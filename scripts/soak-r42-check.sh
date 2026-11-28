@@ -38,6 +38,14 @@ for t in node cc perl pgrep; do
 done
 [ -z "$(engines)" ] || { echo "soak-r42-check: an nbe-engine is running (pids $(engines)); the check would kill it" >&2; exit 2; }
 
+# Fake ffprobes (2026-11-28): the pre-flight runs ffprobe on a test file, in
+# stub runs too, so every case gets a working one by default (SOAK_FFPROBE).
+# The check never depends on this machine's ffprobe.
+mkprobe() { printf '#!/bin/sh\n%s\n' "$2" > "$WORK/$1"; chmod +x "$WORK/$1"; echo "$WORK/$1"; }
+GOODPROBE="$(mkprobe probe-good.sh 'case "$1" in -version) echo "ffprobe version stub";; *) echo 0.100000;; esac')"
+CRASHPROBE="$(mkprobe probe-crash.sh 'echo "dyld[1]: Library not loaded: /usr/local/opt/ggml/lib/libggml.0.dylib" >&2; exit 134')"
+EMPTYPROBE="$(mkprobe probe-empty.sh 'exit 0')"
+
 ok=0; bad=0
 # case name | stub case | extra environment | expected exit | a line the output must hold | a line it must not ("" for none)
 # | the script's arguments (--stub when left out)
@@ -45,7 +53,7 @@ check() {
   local name=$1 kase=$2 extra=$3 want=$4 must=$5 mustnt=$6 args=${7---stub} out="$WORK/$1"
   local log="$out.log" rc left
   # shellcheck disable=SC2086 # $extra is a list of NAME=value words; $args is empty or --stub
-  env SOAK_HARNESS="$STUB" SOAK_STUB_CASE="$kase" SOAK_OUT="$out" SOAK_ADMIT=1000 SOAK_KEEP=1000 $extra \
+  env SOAK_FFPROBE="$GOODPROBE" SOAK_HARNESS="$STUB" SOAK_STUB_CASE="$kase" SOAK_OUT="$out" SOAK_ADMIT=1000 SOAK_KEEP=1000 $extra \
     perl -e 'alarm 180; exec @ARGV' bash "$SCRIPT" $args > "$log" 2>&1
   rc=$?
   left="$(engines)"
@@ -65,6 +73,13 @@ check() {
 }
 
 check pass     pass     "SOAK_SHOWS=20"                    0 "STUB PASS"                                           "FINDING"
+# The ffprobe pre-flight (2026-11-28): it must run and read a duration, or the
+# soak voids before any show; a working one is printed with its version.
+check ffprobe-ok      pass "SOAK_SHOWS=20"                           0 "STUB ffprobe: $GOODPROBE (ffprobe version stub); reads the 0.1 s test file as 0.100000 s" "VOID"
+check ffprobe-crash   pass "SOAK_SHOWS=1 SOAK_FFPROBE=$CRASHPROBE"   2 "STUB VOID: ffprobe at $CRASHPROBE does not run (exit 134)" "show-1"
+check ffprobe-empty   pass "SOAK_SHOWS=1 SOAK_FFPROBE=$EMPTYPROBE"   2 "STUB VOID: ffprobe at $EMPTYPROBE read no duration" "show-1"
+check ffprobe-missing pass "SOAK_SHOWS=1 SOAK_FFPROBE=$WORK/none"    2 "STUB VOID: no runnable ffprobe at $WORK/none" "show-1"
+check ffprobe-relative pass "SOAK_SHOWS=1 SOAK_FFPROBE=ffprobe"      2 "STUB VOID: SOAK_FFPROBE must be an absolute path" "show-1"
 check short    short    "SOAK_SHOWS=1"                     1 "record video 1798 s against a 1800 s span"          ""
 check null     null     "SOAK_SHOWS=20"                    1 "stream video: no duration (ffprobe read none)"      ""
 check crash    crash    "SOAK_SHOWS=2"                     1 "FINDING at show 1: no result in a kept window"      "void twice"
