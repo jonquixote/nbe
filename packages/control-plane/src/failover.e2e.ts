@@ -266,6 +266,20 @@ test("[drill] engine restart: killed mid-show under the supervisor, the View and
         )
         .slice(-4)
         .map((l) => l.replace(/\u001b\[[0-9;]*m/g, "").slice(0, 400)),
+      // The hypothesis for the 1.3-2.7 s gap (2026-11-24, from a code read,
+      // unconfirmed): the directive reader shares the render thread's LocalSet,
+      // so the first frame after the resync's load starves it. Every line the
+      // restarted engine logged between "show.resync applied" and its
+      // record.start says what that thread was doing (12 lines at most).
+      engineGapLines: ((lines: string[]) => {
+        const from = lines.map((l) => l.includes("show.resync applied")).lastIndexOf(true);
+        const to = lines.findIndex((l, i) => i > from && l.includes("record.start: frame path selected"));
+        if (from < 0) return [];
+        return lines
+          .slice(from + 1, to < 0 ? undefined : to)
+          .slice(0, 12)
+          .map((l) => l.replace(/\u001b\[[0-9;]*m/g, "").slice(0, 300));
+      })(engineLog()),
       ...Object.fromEntries(Object.entries(at).map(([k, v]) => [k, round(v)])),
       outputGapMs: round(at.sinkBytes),
       clock: {
