@@ -106,6 +106,35 @@ say "=== R42 soak $(date -u +%Y-%m-%dT%H:%M:%SZ): $SHOWS shows x $MINUTES min; r
 say "=== artifacts: $OUT"
 
 # --- Pre-flight (section 8's checklist; each failure is a VOID) ---------------
+# ffprobe measures every output's duration, so it must RUN, not merely exist.
+# The 2026-11-28 soak (a9d342d) ended FAIL with 20 findings, every one
+# "ffprobe read none": Homebrew had re-linked ffprobe to a build that died at
+# load on a missing dylib, and this check only looked for the file.
+# SOAK_FFPROBE pins it by absolute path; else the one on PATH, else Homebrew's
+# two prefixes. It is probed on a 0.1 s test file, in stub runs too, and its
+# path and version are printed. The measure harness uses the same binary.
+ffprobe_check() {
+  local fp="${SOAK_FFPROBE:-}" probe d v
+  if [ -n "$fp" ]; then
+    case "$fp" in /*) ;; *) void "SOAK_FFPROBE must be an absolute path, not $fp" ;; esac
+  else
+    fp="$(command -v ffprobe || true)"
+    [ -n "$fp" ] || for c in /opt/homebrew/bin/ffprobe /usr/local/bin/ffprobe; do [ -x "$c" ] && { fp=$c; break; }; done
+  fi
+  [ -n "$fp" ] && [ -x "$fp" ] || void "no runnable ffprobe${fp:+ at $fp}"
+  probe="$OUT/ffprobe-check.wav"
+  node -e 'const n=800,b=Buffer.alloc(44+n*2);b.write("RIFF",0);b.writeUInt32LE(36+n*2,4);b.write("WAVEfmt ",8);
+b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(8000,24);b.writeUInt32LE(16000,28);
+b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write("data",36);b.writeUInt32LE(n*2,40);require("fs").writeFileSync(process.argv[1],b)' "$probe" \
+    || void "could not write the ffprobe test file"
+  d="$("$fp" -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$probe" 2>"$OUT/ffprobe-check.err")" \
+    || void "ffprobe at $fp does not run (exit $?): $(head -c 300 "$OUT/ffprobe-check.err" | tr '\n' ' ')"
+  awk -v d="$d" 'BEGIN {exit !(d + 0 > 0)}' || void "ffprobe at $fp read no duration from a 0.1 s test file (got \"$d\")"
+  v="$("$fp" -version 2>/dev/null | head -1)"
+  say "ffprobe: $fp (${v:-version unknown}); reads the 0.1 s test file as $d s"
+  export SOAK_FFPROBE="$fp"
+}
+ffprobe_check
 # A stub harness only with --stub: never a soak that runs a stub by accident.
 [ "$STUB_RUN" = 1 ] || [ -z "$HARNESS" ] || void "SOAK_HARNESS is set ($HARNESS) without --stub: unset it for a soak"
 # No engine is running: a show's engine must be the only one.
@@ -146,8 +175,6 @@ case "$(ioreg -r -k AppleClamshellCausesSleep -d 4 | awk -F'= ' '/"AppleClamshel
   Yes) say "lid: closing it sleeps this machine and stops the run (keep it open)" ;;
   *) say "lid: closing it does not sleep this machine" ;;
 esac
-# ffprobe, for the outputs' durations.
-command -v ffprobe >/dev/null || [ -x /opt/homebrew/bin/ffprobe ] || [ -x /usr/local/bin/ffprobe ] || void "no ffprobe"
 say "binaries: nbe-engine $(shasum -a 256 "$BIN" | cut -c1-16), nbe-preflight $(shasum -a 256 "$PREFLIGHT_BIN" | cut -c1-16)"
 fi
 

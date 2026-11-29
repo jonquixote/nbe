@@ -44,7 +44,9 @@ function ffprobe(): string | null {
   for (const p of [onPath, "/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"]) if (p && existsSync(p)) return p;
   return null;
 }
-const FFPROBE = ffprobe();
+// scripts/soak-r42.sh pins the ffprobe its pre-flight ran (SOAK_FFPROBE), so
+// the binary that measures is the one that was checked.
+const FFPROBE = process.env["SOAK_FFPROBE"] || ffprobe();
 /** One stream's frame count and duration in seconds, as ffprobe reads the file; null without ffprobe. */
 function probe(file: string, stream: "v:0" | "a:0"): { frames: number | null; seconds: number | null } | null {
   if (FFPROBE === null) return null;
