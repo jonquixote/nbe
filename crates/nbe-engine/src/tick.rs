@@ -386,6 +386,12 @@ impl Cadence {
                 preview_encode_ms = ms(report.render_phases.preview.encode),
                 preview_finish_ms = ms(report.render_phases.preview.finish),
                 preview_submit_ms = ms(report.render_phases.preview.submit),
+                // 2026-11-29 (log-only): each bus's CPU over its encode, the
+                // pass's end, finish and submit, beside the wall times: a
+                // phase far above its CPU waited (#241 step 6's View stall).
+                preview_encode_cpu_ms = ms(report.render_phases.preview.cpu.encode),
+                preview_finish_cpu_ms = ms(report.render_phases.preview.cpu.finish),
+                preview_submit_cpu_ms = ms(report.render_phases.preview.cpu.submit),
                 view_build_ms = ms(report.render_phases.view.build),
                 view_encode_ms = ms(report.render_phases.view.encode),
                 // Step 11 (log-only): the View's encode by wgpu call, and
@@ -405,6 +411,10 @@ impl Cadence {
                 view_finish_ms = ms(report.render_phases.view.finish),
                 view_submit_ms = ms(report.render_phases.view.submit),
                 view_cpu_ms = ms(report.render_phases.cpu.view),
+                view_encode_cpu_ms = ms(report.render_phases.view.cpu.encode),
+                view_encode_end_cpu_ms = ms(report.render_phases.view.cpu.end),
+                view_finish_cpu_ms = ms(report.render_phases.view.cpu.finish),
+                view_submit_cpu_ms = ms(report.render_phases.view.cpu.submit),
                 dropped_total = state.dropped_frames_total.load(Ordering::SeqCst),
                 suppressed,
                 "R21: master frame {f} was drawn but submitted after frame {}'s boundary",
@@ -747,6 +757,9 @@ fn first_draw_line(report: &TickReport, previous_tick: Duration) {
         view_encode_ms = ms(p.view.encode),
         view_finish_ms = ms(p.view.finish),
         view_submit_ms = ms(p.view.submit),
+        view_encode_cpu_ms = ms(p.view.cpu.encode),
+        view_finish_cpu_ms = ms(p.view.cpu.finish),
+        view_submit_cpu_ms = ms(p.view.cpu.submit),
         "render phases: the run's first draw"
     );
 }
@@ -1154,6 +1167,12 @@ mod tests {
                             encode: Duration::from_micros(22),
                             finish: Duration::from_micros(33),
                             submit: Duration::from_micros(44),
+                            cpu: crate::render::BusCpu {
+                                encode: Duration::from_micros(21),
+                                end: Duration::from_micros(2),
+                                finish: Duration::from_micros(31),
+                                submit: Duration::from_micros(41),
+                            },
                             ..Default::default()
                         },
                         view: BusPhases {
@@ -1173,6 +1192,14 @@ mod tests {
                                 binds: Duration::from_micros(410),
                                 draws: Duration::from_micros(13),
                                 end: Duration::from_micros(14),
+                            },
+                            // 2026-11-29: CPU under each wall time, unlike
+                            // every figure above.
+                            cpu: crate::render::BusCpu {
+                                encode: Duration::from_micros(470),
+                                end: Duration::from_micros(7),
+                                finish: Duration::from_micros(90),
+                                submit: Duration::from_micros(1_500),
                             },
                         },
                         cpu: PhaseCpu {
@@ -1245,6 +1272,13 @@ mod tests {
             ("view_encode_draws_ms", 0.013),
             ("view_encode_end_ms", 0.014),
             ("view_encode_rest_ms", 0.013),
+            ("preview_encode_cpu_ms", 0.021),
+            ("preview_finish_cpu_ms", 0.031),
+            ("preview_submit_cpu_ms", 0.041),
+            ("view_encode_cpu_ms", 0.47),
+            ("view_encode_end_cpu_ms", 0.007),
+            ("view_finish_cpu_ms", 0.09),
+            ("view_submit_cpu_ms", 1.5),
         ] {
             assert!((value(name) - want).abs() < 1e-6, "{name}: {line}");
         }

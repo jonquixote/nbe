@@ -155,5 +155,29 @@ async fn every_drawn_tick_s_phases_are_measured_inside_its_draw() {
             "frame {:?}: the View's phases were not recorded: {p:?}",
             r.master_frame
         );
+        // 2026-11-29: the View's CPU by phase is recorded too, and it is the
+        // CPU of that phase: the encode always works, and the CPU of the
+        // encode and of the submit fits inside the View's own CPU (a few µs
+        // for the thread clock's granularity).
+        assert!(
+            p.view.cpu.encode > Duration::ZERO,
+            "frame {:?}: the View's encode CPU was not recorded: {p:?}",
+            r.master_frame
+        );
+        let slack = Duration::from_micros(50);
+        let parts = p.view.cpu.encode + p.view.cpu.finish + p.view.cpu.submit;
+        assert!(
+            parts <= p.cpu.view + slack,
+            "frame {:?}: the View's phase CPU ({parts:?}) exceeds the View's CPU ({:?}): {p:?}",
+            r.master_frame,
+            p.cpu.view
+        );
+        assert!(
+            p.view.cpu.end <= p.view.cpu.encode + slack,
+            "frame {:?}: the pass's end CPU ({:?}) is part of the encode's ({:?})",
+            r.master_frame,
+            p.view.cpu.end,
+            p.view.cpu.encode
+        );
     }
 }

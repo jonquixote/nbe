@@ -432,6 +432,24 @@ pub struct BusPhases {
     pub submit: Duration,
     /// `encode`, split by call (step 11's spike, log-only).
     pub split: EncodeSplit,
+    /// The render thread's CPU time over `encode`, the pass's end, `finish`
+    /// and `submit` (2026-11-29, log-only). #241's step 6 had a View frame
+    /// with `view_finish_ms` 23.1 and `view_encode_end_ms` 11.8 on 1-2 ms of
+    /// the View's CPU: these say which of those phases waited and which
+    /// worked.
+    pub cpu: BusCpu,
+}
+
+/// A bus's CPU time by phase, beside its wall times in `BusPhases`. CPU close
+/// to wall: the phase was working. CPU far below wall: it waited (a lock in
+/// the driver, the GPU, or the thread descheduled).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BusCpu {
+    pub encode: Duration,
+    /// The pass's end (its drop), summed over the bus's passes.
+    pub end: Duration,
+    pub finish: Duration,
+    pub submit: Duration,
 }
 
 /// Where a bus's `encode` went, by wgpu call (step 11's first-tick spike, the
@@ -1982,6 +2000,7 @@ impl RenderLoop {
             });
         phases.build = build_started.elapsed();
         let encode_started = Instant::now();
+        let encode_cpu = thread_cpu_time();
         // Step 11 (log-only): each call timed into the split.
         let split = &mut phases.split;
         let t = Instant::now();
@@ -1992,7 +2011,14 @@ impl RenderLoop {
                 label: Some("frame"),
             });
         split.encoder = t.elapsed();
-        self.encode_composite(&mut enc, target, &draws, &self.uniforms, split);
+        self.encode_composite(
+            &mut enc,
+            target,
+            &draws,
+            &self.uniforms,
+            split,
+            &mut phases.cpu,
+        );
         // The clean feed, in the same submission: the View's `DrawDone`
         // covers it, so the record thread waits on nothing new (one poller).
         if let Some(clean) = &clean_draws {
@@ -2002,15 +2028,21 @@ impl RenderLoop {
                 clean,
                 &self.uniforms_clean,
                 split,
+                &mut phases.cpu,
             );
         }
         phases.encode = encode_started.elapsed();
+        let finish_cpu = thread_cpu_time();
+        phases.cpu.encode = finish_cpu.saturating_sub(encode_cpu);
         let finish_started = Instant::now();
         let commands = enc.finish();
         phases.finish = finish_started.elapsed();
+        let submit_cpu = thread_cpu_time();
+        phases.cpu.finish = submit_cpu.saturating_sub(finish_cpu);
         let submit_started = Instant::now();
         let submission = self.gpu.queue.submit([commands]);
         phases.submit = submit_started.elapsed();
+        phases.cpu.submit = thread_cpu_time().saturating_sub(submit_cpu);
         Ok(submission)
     }
 
@@ -2023,6 +2055,7 @@ impl RenderLoop {
         draws: &[(wgpu::Texture, LayerUniform)],
         uniforms: &wgpu::Buffer,
         split: &mut EncodeSplit,
+        cpu: &mut BusCpu,
     ) {
         let t = Instant::now();
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2113,8 +2146,10 @@ impl RenderLoop {
                 split.draws += t.elapsed();
             }
             let t = Instant::now();
+            let end_cpu = thread_cpu_time();
             drop(pass);
-            split.end = t.elapsed();
+            split.end += t.elapsed();
+            cpu.end += thread_cpu_time().saturating_sub(end_cpu);
         }
     }
 
