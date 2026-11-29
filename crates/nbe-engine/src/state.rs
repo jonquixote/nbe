@@ -317,6 +317,14 @@ pub struct EngineState {
     /// SPEC §9.6 (v0.4.22 row 1): the take records the clean feed
     /// (`outputs.record.source: "clean"`), read at `record.start`.
     pub record_clean: std::sync::atomic::AtomicBool,
+    /// The tick gate (2026-11-29). The directive reader runs on a tokio worker,
+    /// no longer on the render thread, so a directive could land mid-frame:
+    /// `apply_take` writes the transition, the View item and its start frame
+    /// under three locks, and a frame between them would draw the new item at
+    /// the old start. Each synchronous handler, and the resync's part after
+    /// its load, applies with this held, and `run_tick` holds it from after
+    /// the package sync through its draw. Never held across an await.
+    pub apply_gate: std::sync::Mutex<()>,
     /// Record frames skipped over budget or on a saturated handoff
     /// (loop-updated, observable to tests). `Arc` so the record thread can
     /// count its own sheds into the same counter — no skip is invisible.
@@ -481,6 +489,7 @@ impl EngineState {
             record_tap_ms: Mutex::new(0.0),
             record_tap_selection: Mutex::new(None),
             record_clean: std::sync::atomic::AtomicBool::new(false),
+            apply_gate: std::sync::Mutex::new(()),
             skipped_record_frames: Arc::default(),
             record_dir: Mutex::new(None),
             stream_state: Mutex::new(StreamState::Idle),

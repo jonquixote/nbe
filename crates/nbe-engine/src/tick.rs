@@ -529,6 +529,16 @@ pub async fn run_tick(
     let tick_started = Instant::now();
     let mut report = TickReport::default();
 
+    // The package sync first, outside the tick gate: after a load it uploads
+    // every clip and loop ring, which took 919 ms locally and 1.3-2.7 s on CI
+    // ([local] #237's drill lines). A directive may apply while it runs.
+    // `render_frame`'s own sync below then finds nothing to do.
+    render.sync_package();
+    // The tick gate (`EngineState::apply_gate`), from here through the draw
+    // and its loans: a directive applies whole between frames, never in the
+    // middle of one. Dropped before the record handoff's await.
+    let gate = state.apply_gate.lock().unwrap();
+
     // One lock acquisition resolves the take's pool and handoff endpoint, so
     // they cannot describe different takes.
     let recording = *state.record_state.lock().unwrap() == RecordState::Recording;
@@ -646,6 +656,7 @@ pub async fn run_tick(
     // branch moves the loan (read-only; record's path is untouched).
     let shared_surface = loan.surface().filter(|_| !loan.is_clean());
     let clean_readback = loan.is_clean();
+    drop(gate);
 
     if recording {
         let record_started = Instant::now();

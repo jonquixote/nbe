@@ -302,6 +302,15 @@ test("[drill] engine restart: killed mid-show under the supervisor, the View and
   assert.deepEqual(corrections, [], "no belief correction across the restart (#205: the outputs are owed, not lost)");
   assert.ok(!raised.includes("stream.divergence"), `no stream.divergence raised: ${JSON.stringify(raised)}`);
   assert.ok(!raised.some((a) => a.startsWith("command.unacknowledged")), `no unacknowledged command raised: ${JSON.stringify(raised)}`);
+  // The re-sent starts apply promptly after the resync, not after the first
+  // post-load frame (2026-11-29). With the directive reader on the render
+  // thread they waited for that frame's ring uploads: 922 ms locally and
+  // 1.3-2.7 s on CI, which raised the alert above in 6 CI runs. A worker
+  // reader applies them during the uploads (4-5 ms locally).
+  for (const k of ["recordStartApplied", "streamStartApplied"] as const) {
+    const lag = (at[k] ?? Infinity) - (at.resyncApplied ?? 0);
+    assert.ok(lag < 500, `${k} came ${Math.round(lag)} ms after the resync was applied (bound 500 ms)`);
+  }
   assert.equal(sup2.filter((e) => e.kind === "exited").length, 1, `one exit: ${JSON.stringify(sup2)}`);
   assert.ok(sup2.some((e) => e.kind === "exited" && e.signal === "SIGKILL"), `the exit is the kill: ${JSON.stringify(sup2)}`);
   assert.deepEqual(

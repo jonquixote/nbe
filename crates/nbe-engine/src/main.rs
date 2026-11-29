@@ -91,7 +91,16 @@ async fn main() -> anyhow::Result<()> {
         nbe_engine::tick::run_loop(&mut render, &render_state, house_rate, |_| true).await;
     });
 
-    let engine = render_loops.run_until(channel::run_forever(cfg, state, outgoing));
+    // The directive reader runs on a tokio worker, not on this thread's
+    // LocalSet (2026-11-29). On the LocalSet it shared the render thread, so a
+    // long frame starved it. After a resync's package load, the first frame
+    // uploads the clip and loop rings (919 ms locally, [local] #237's drill
+    // lines), and the failover drill's re-sent record.start waited that long
+    // for an ack: 1.3-2.7 s on CI, 6 sightings.
+    let channel = tokio::spawn(channel::run_forever(cfg, state, outgoing));
+    let engine = render_loops.run_until(async move {
+        let _ = channel.await;
+    });
     if !device {
         // The null sink holds nothing to put back: termination stays the
         // default, untouched.

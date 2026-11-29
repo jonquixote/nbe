@@ -136,36 +136,23 @@ impl DirectiveHandler {
                     .await
                     .map_err(|e| DirectiveError::Invalid(format!("show.load panicked: {e}")))??;
             }
-            "show.start" => self.on_show_start(d)?,
             "show.stop" => self.on_show_stop(d).await?,
-            "view.take" | "view.cut" => self.on_take(d)?,
-            "view.fallback" => self.on_fallback(d)?,
-            "view.ftb" => self.on_ftb(d),
-            "overlay.show" | "overlay.hide" => self.on_overlay(d)?,
-            "soundboard.play" | "soundboard.stop" | "soundboard.stopAll" | "audio.bus.set"
-            | "audio.duck" | "guest.mute" => self.on_audio(d)?,
-            "record.start" => self.on_record_start(d)?,
             "record.stop" => self.on_record_stop(d).await?,
-            "stream.start" => self.on_stream_start(d)?,
             "stream.stop" => self.on_stream_stop(d).await?,
-            "marker.add" => self.on_marker_add(d)?,
-            "snapshot.recall" => self.on_recall(d)?,
             "graphic.show" => self.on_graphic_show(d).await?,
             "graphic.update" => self.on_graphic_update(d).await?,
-            "graphic.hide" => self.on_graphic_hide(d),
             "breaking.show" => self.on_breaking_show(d).await?,
-            "breaking.hide" => self.on_breaking_hide(),
             "ticker.override" | "ticker.clearOverride" | "ticker.setSource" => {
                 self.on_ticker(d).await?
             }
             "clock.configure" => self.on_clock_configure(d).await?,
-            "item.stop" => self.on_item_stop(d),
-            "preview.set" => self.on_preview_set(d),
-            "guest.connect" => self.on_guest_connect(d)?,
-            "guest.disconnect" => self.on_guest_disconnect(d),
             nbe_protocol::command::RESYNC => self.on_resync(d).await?,
-            other => {
-                debug!(command = other, "directive ignored (no engine effect)");
+            // Every handler with no await: applied whole, with the tick gate
+            // held (`EngineState::apply_gate`), so no frame sees half of it.
+            // The block holds no await, so the gate is never held across one.
+            _ => {
+                let _gate = self.state.apply_gate.lock().unwrap();
+                self.apply_sync(d)?;
             }
         }
         // Ack every applied directive (SPEC 5.9.3: appliedStateVersion is the
@@ -176,6 +163,34 @@ impl DirectiveHandler {
         // observable after the file + sidecar are complete.
         self.state.set_last_applied(d.state_version);
         self.ack(d.state_version);
+        Ok(())
+    }
+
+    /// The directives whose handlers do not await, applied whole. The caller
+    /// holds the tick gate.
+    fn apply_sync(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        match d.command.as_str() {
+            "show.start" => self.on_show_start(d)?,
+            "view.take" | "view.cut" => self.on_take(d)?,
+            "view.fallback" => self.on_fallback(d)?,
+            "view.ftb" => self.on_ftb(d),
+            "overlay.show" | "overlay.hide" => self.on_overlay(d)?,
+            "soundboard.play" | "soundboard.stop" | "soundboard.stopAll" | "audio.bus.set"
+            | "audio.duck" | "guest.mute" => self.on_audio(d)?,
+            "record.start" => self.on_record_start(d)?,
+            "stream.start" => self.on_stream_start(d)?,
+            "marker.add" => self.on_marker_add(d)?,
+            "snapshot.recall" => self.on_recall(d)?,
+            "graphic.hide" => self.on_graphic_hide(d),
+            "breaking.hide" => self.on_breaking_hide(),
+            "item.stop" => self.on_item_stop(d),
+            "preview.set" => self.on_preview_set(d),
+            "guest.connect" => self.on_guest_connect(d)?,
+            "guest.disconnect" => self.on_guest_disconnect(d),
+            other => {
+                debug!(command = other, "directive ignored (no engine effect)");
+            }
+        }
         Ok(())
     }
 
@@ -1657,6 +1672,10 @@ impl DirectiveHandler {
         // the rest of the snapshot still applies, and the on-air item is
         // reported missing below.
         let unloadable = self.reconcile_package(&package).await;
+        // From here to the end the resync is synchronous: the View, the
+        // overlays, the end, the fade, the clock. It is applied whole with the
+        // tick gate held, so no frame sees half of the snapshot (2026-11-29).
+        let _gate = self.state.apply_gate.lock().unwrap();
         let show_state = snapshot
             .get("showState")
             .and_then(|v| v.as_str())
