@@ -36,7 +36,10 @@ async fn the_render_thread_polls_only_while_a_draw_is_waited_on() {
     );
 
     // A thread waits on each draw: the render thread polls for it, and every
-    // draw is seen done.
+    // draw is seen done. The Preview is drawn after the View (2026-11-29), and
+    // its submit can fire the View's flag before the next frame starts, so
+    // the Preview is failed here: only the frame-start poll can fire the flag.
+    render.fail_preview = true;
     let (tx, rx) = std::sync::mpsc::channel::<Option<DrawDone>>();
     let consumer = std::thread::spawn(move || {
         let mut seen = 0;
