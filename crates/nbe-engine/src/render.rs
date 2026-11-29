@@ -670,7 +670,7 @@ pub struct RenderLoop {
     /// device at a frame's start. A waiter reads it to tell "the render
     /// thread is polling, the GPU is slow" from "the render thread is not
     /// drawing", and polls itself only in the second case.
-    render_polls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    poll_sync: std::sync::Arc<crate::record::PollSync>,
     /// One upload thread per live source in the package (`live.rs`), keyed
     /// by source id; started and stopped at the package boundary.
     live_uploaders: HashMap<String, crate::live::LiveUploader>,
@@ -785,7 +785,7 @@ impl RenderLoop {
             clean_surface: None,
             view_submission: None,
             view_done: None,
-            render_polls: Default::default(),
+            poll_sync: Default::default(),
             live_uploaders: HashMap::new(),
             live_fresh_since: None,
             live_sync: HashMap::new(),
@@ -1495,11 +1495,19 @@ impl RenderLoop {
         // later submit happened to triage the finished work: on CI's slow GPU,
         // too late for the waiters, which then polled the device themselves
         // (#225's first CI run: 116 lock acquires by `nbe-record`).
-        let poll_started = Instant::now();
-        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
-        phases.poll = poll_started.elapsed();
-        self.render_polls
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        //
+        // Only while a thread waits on a draw (2026-11-29): with nobody
+        // waiting the poll fired no flag anyone needed, and on CI one held this
+        // thread 40.5 ms ([CI-read], #241's dress, step 5, before any take).
+        // The heartbeat advances every frame either way.
+        use std::sync::atomic::Ordering;
+        if self.poll_sync.waiters.load(Ordering::Acquire) > 0 {
+            let poll_started = Instant::now();
+            let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+            phases.poll = poll_started.elapsed();
+            self.poll_sync.polls.fetch_add(1, Ordering::Release);
+        }
+        self.poll_sync.frames.fetch_add(1, Ordering::Release);
         self.view_submission = None;
         self.view_done = None;
         let sync_started = Instant::now();
@@ -1772,8 +1780,8 @@ impl RenderLoop {
     }
 
     /// The render thread's poll count (one poller, 2026-11-24).
-    pub fn render_polls(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-        self.render_polls.clone()
+    pub fn poll_sync(&self) -> std::sync::Arc<crate::record::PollSync> {
+        self.poll_sync.clone()
     }
 
     /// Point the View at a shared surface for the next frame, or back at the
