@@ -349,3 +349,48 @@ async fn a_clean_take_on_the_zero_copy_path_records_no_overlay_and_a_program_tak
 async fn a_clean_take_by_readback_records_no_overlay_and_a_program_take_does() {
     program_and_clean(true).await;
 }
+
+/// SPEC §9.3.1 item 3: the clean pass's added render cost. A measurement, not
+/// a gate (ignored; run with `--ignored --nocapture`): the median and p95 of
+/// `render_frame` over 300 frames, with the clean feed off and then on, on
+/// the same scene with an overlay up. The two runs interleave in blocks of 50
+/// so machine drift lands on both.
+#[tokio::test]
+#[ignore]
+async fn measure_the_clean_pass_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((_state, _h, mut render)) = on_air(dir.path(), serde_json::json!({})).await else {
+        return;
+    };
+    for f in 0..60 {
+        render.render_frame(f, None);
+    }
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    let mut frame = 60u64;
+    for block in 0..12 {
+        let clean = block % 2 == 1;
+        render.set_clean_feed(clean, None).unwrap();
+        for _ in 0..50 {
+            let t = Instant::now();
+            render.render_frame(frame, None);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if clean {
+                on.push(ms)
+            } else {
+                off.push(ms)
+            }
+            frame += 1;
+        }
+    }
+    let stat = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (v[v.len() / 2], v[v.len() * 95 / 100])
+    };
+    let (off_med, off_p95) = stat(&mut off);
+    let (on_med, on_p95) = stat(&mut on);
+    eprintln!(
+        "CLEAN-PASS COST: render_frame median {off_med:.3} ms off, {on_med:.3} ms on (+{:.3}); p95 {off_p95:.3} off, {on_p95:.3} on; {} frames each",
+        on_med - off_med,
+        off.len()
+    );
+}
