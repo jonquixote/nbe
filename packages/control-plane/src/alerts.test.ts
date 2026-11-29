@@ -316,6 +316,44 @@ test("held: live beside closed after an unacknowledged show.stop is the held ale
   r.signals.close();
 });
 
+test("[queue 2] held: a stop's claim on the stream holds until the stop is held or acknowledged, not just until its own timer (2026-11-29)", async () => {
+  // Main 365dc7a's [queue 2] held leg (1 failure in 146 CI runs): the stop's
+  // stateChange carried stream idle where held was due. The stop's claim had
+  // a 2 s timer of its own, started at acceptance, a few ms before the
+  // command path's 2 s ack wait; when it ran out first, a report landing in
+  // those few ms corrected live -> idle, and the command path, finding idle,
+  // never set held.
+  const r = rig({ apply: true });
+  r.state.streamState = "live";
+  r.signals.onApplied(1, true);
+  r.signals.onAccepted("show.stop", 2);
+  await sleep(WINDOW + 15); // the stop's own window is over; the command path has not yet said held
+  r.report("closed");
+  r.signals.evaluate();
+  assert.equal(r.corrections.length, 0, `no correction while the stop has not yet been held or acknowledged: ${JSON.stringify(r.corrections)}`);
+  assert.equal(r.state.streamState, "live");
+  r.state.streamState = "held"; // the command path's own move (commands/show.ts)
+  r.signals.held(2);
+  await after(r, "closed");
+  assert.deepEqual(
+    r.corrections.map((c) => [c.from, c.to]),
+    [["held", "idle"]],
+    "after held, the next fresh report corrects it",
+  );
+  r.signals.close();
+});
+
+test("[queue 2] a stop that is neither held nor acknowledged gives up its claim at the backstop, twice the window", async () => {
+  const r = rig({ apply: true });
+  r.state.streamState = "live";
+  r.signals.onApplied(1, true);
+  r.signals.onAccepted("show.stop", 2);
+  await sleep(2 * WINDOW + 20);
+  await after(r, "closed");
+  assert.deepEqual(r.corrections.map((c) => [c.from, c.to]), [["live", "idle"]]);
+  r.signals.close();
+});
+
 // --- edge auditing and R18 ----------------------------------------------------
 
 test("edge auditing: an episode is one raise row and one clear row, however many evaluations it spans", async () => {

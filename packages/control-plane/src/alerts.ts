@@ -407,9 +407,18 @@ export class OperatorSignals {
     if (command === "show.stop") {
       this.showStopPending = version;
       if (this.showStopTimer) clearTimeout(this.showStopTimer);
+      // The claim ends at the stop's acknowledgement (`onApplied`) or when the
+      // command path holds it (`held`), never on a timer of its own in
+      // between (2026-11-29). This timer ran the same window as the command
+      // path's ack wait but started a few ms earlier, at acceptance; in those
+      // few ms the stream had no claim and the anchor had not moved, so a
+      // fresh report corrected live -> idle and the stop was never held
+      // (main 365dc7a's [queue 2] held leg; alerts.test.ts reproduces it). It
+      // is a backstop now, for a stop that is neither acknowledged nor held:
+      // one whose outputs were already stopped.
       this.showStopTimer = setTimeout(() => {
         if (this.showStopPending === version) this.showStopPending = null;
-      }, this.i.windowMs);
+      }, this.i.windowMs * 2);
       this.showStopTimer.unref?.();
       return;
     }
