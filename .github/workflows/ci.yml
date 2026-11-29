@@ -153,13 +153,17 @@ jobs:
           # What did not was a suite or a test silently leaving the run: a
           # renamed target, an added #[ignore], a dropped file. These lower the
           # total while CI stays green. 86 suites and 726 passed held on every
-          # run from d63646f to 0a14f0e. Adding tests needs no change here;
-          # removing one means lowering a floor in the same PR, on purpose.
+          # run from d63646f to 0a14f0e. Raised to 93 and 746, the counts on
+          # main's 0118a60 (2026-11-29): 92 and 745 held on d11d02b, 73f9541 and
+          # a9d342d after the 11-24 suites (one_poller, clean_feed, ftb and
+          # others), and #242 added poll_when_waited. Adding tests needs
+          # no change here; removing one means lowering a floor in the same PR,
+          # on purpose.
           suites=$(grep -c "^test result" /tmp/rust-test.log)
           passed=$(grep "^test result" /tmp/rust-test.log | awk '{p+=$4} END {print p+0}')
-          echo "workspace floors: suites=$suites (floor 86), passed=$passed (floor 726)"
-          [ "$suites" -ge 86 ] || { echo "::error::a test suite left the workspace run: $suites suites, floor 86"; exit 1; }
-          [ "$passed" -ge 726 ] || { echo "::error::tests left the workspace run: $passed passed, floor 726"; exit 1; }
+          echo "workspace floors: suites=$suites (floor 93), passed=$passed (floor 746)"
+          [ "$suites" -ge 93 ] || { echo "::error::a test suite left the workspace run: $suites suites, floor 93"; exit 1; }
+          [ "$passed" -ge 746 ] || { echo "::error::tests left the workspace run: $passed passed, floor 746"; exit 1; }
         timeout-minutes: 28
       - name: "R10 load capture: after the workspace tests, every sample"
         if: always()
