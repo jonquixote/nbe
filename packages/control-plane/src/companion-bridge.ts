@@ -26,7 +26,8 @@
 //! no Origin; its WebSocket module sends `Origin: http://<target host>`, which
 //! is `http://127.0.0.1` here.
 //!
-//! Run: node --import tsx src/companion-bridge.ts --token-file <file>
+//! Run: npm run bridge -- --token-file <file> [options below], or
+//!      node --import tsx src/companion-bridge.ts --token-file <file>
 //!        [--port 8470] [--cp ws://127.0.0.1:8462/nbe/v0.3] [--role operator]
 //!        [--package <dir>] [--profile bridge]
 //! The token file holds the token alone and must not be readable by group or
