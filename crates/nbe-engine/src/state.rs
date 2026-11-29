@@ -167,6 +167,14 @@ pub struct EngineState {
     /// Bumped on every successful `show.load` so the renderer knows to
     /// re-upload its texture cache at a load boundary, never per frame.
     pub package_generation: AtomicU64,
+    /// The package generation the render loop has synced: its images, clip
+    /// and loop rings and slate resident (`RenderLoop::sync_package`). A
+    /// resync waits for it before it is applied (2026-11-29).
+    pub synced_generation: AtomicU64,
+    /// Set by `tick::run_loop`: a render loop is drawing, so a resync can wait
+    /// for its package sync. Tests that drive `render_frame` by hand leave it
+    /// unset and never wait.
+    pub run_loop_active: std::sync::atomic::AtomicBool,
     /// The package the engine holds: its path and the control plane's load
     /// generation for it (SPEC v0.4.8 row 5). A `show.load` that worked
     /// records its own `stateVersion`; a resync that reloaded records the
@@ -437,6 +445,8 @@ impl EngineState {
             preview_item: std::sync::Mutex::new(None),
             package: Mutex::new(None),
             package_generation: AtomicU64::new(0),
+            synced_generation: AtomicU64::new(0),
+            run_loop_active: std::sync::atomic::AtomicBool::new(false),
             loaded_package: Mutex::new(None),
             package_load_attempts: AtomicU64::new(0),
             transition: Mutex::new(None),

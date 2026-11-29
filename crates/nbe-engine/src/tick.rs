@@ -777,6 +777,10 @@ pub async fn run_loop(
     mut on_tick: impl FnMut(&TickReport) -> bool,
 ) {
     let frame_budget = Duration::from_secs_f64(1.0 / house_rate.max(1) as f64);
+    // A resync may now wait for this loop's package sync (2026-11-29).
+    state
+        .run_loop_active
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut next_boundary = Instant::now();
     let mut stopped_frame: u64 = 0;
     let mut cadence = Cadence::default();

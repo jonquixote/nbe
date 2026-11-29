@@ -878,6 +878,11 @@ impl RenderLoop {
             settle_ms = settling.elapsed().as_secs_f64() * 1000.0,
             "load: the GPU finished the load's uploads"
         );
+        // The package is renderable: a resync that loaded it may now be
+        // applied and acknowledged (2026-11-29).
+        self.state
+            .synced_generation
+            .store(generation, Ordering::SeqCst);
     }
 
     /// Upload one video asset's decoded frames as its VRAM ring (SPEC §12.7).

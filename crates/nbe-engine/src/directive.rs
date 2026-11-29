@@ -100,6 +100,11 @@ impl PlaybackTracker {
 /// (SPEC §16.2, v0.4.20 row 1).
 pub const FTB_DEFAULT_FRAMES: u64 = 30;
 
+/// How long a resync waits for the render loop's package sync before it
+/// applies anyway (`await_package_sync`). The control plane allows a resync
+/// 10 s (`REISSUE_WAIT_MS`); CI's longest sync seen was 2.2 s.
+pub const RESYNC_SYNC_WAIT: Duration = Duration::from_secs(8);
+
 #[derive(Clone)]
 pub struct DirectiveHandler {
     state: SharedEngineState,
@@ -1657,6 +1662,7 @@ impl DirectiveHandler {
         // the rest of the snapshot still applies, and the on-air item is
         // reported missing below.
         let unloadable = self.reconcile_package(&package).await;
+        self.await_package_sync().await;
         let show_state = snapshot
             .get("showState")
             .and_then(|v| v.as_str())
@@ -1809,6 +1815,52 @@ impl DirectiveHandler {
     /// most one attempt. A failure clears every remain of any previous
     /// package (`forget_package`), so no path through here can leave the
     /// previous show renderable: there is no early return past the failure.
+    /// The failover drill's late acks (7 CI sightings by 2026-11-29). A
+    /// restarted engine acknowledged its resync right after the package load,
+    /// while the render thread still had the load's sync ahead of it: every
+    /// clip and loop ring uploaded in one frame.
+    /// - The directive reader shares that thread, so the control plane's
+    ///   re-sent record.start waited for that frame, and missed its 2 s ack
+    ///   window.
+    /// - [CI-read] main 365dc7a's drill: R21 "previous_tick_ms=2229.6"
+    ///   between the resync's ack and record.start, against a 2239 ms wait.
+    ///
+    /// So the resync is applied, and acknowledged, only once its package is
+    /// renderable: this waits for the render loop's sync of the current
+    /// generation. While it waits, the reader yields, so the render loop runs
+    /// the sync.
+    /// - Only with a running render loop (`run_loop_active`): tests that apply
+    ///   a resync and then draw by hand never wait.
+    /// - Bounded by `RESYNC_SYNC_WAIT`; past it the resync applies anyway,
+    ///   logged.
+    async fn await_package_sync(&self) {
+        use std::sync::atomic::Ordering;
+        if !self.state.run_loop_active.load(Ordering::SeqCst) {
+            return;
+        }
+        let target = self.state.package_generation.load(Ordering::SeqCst);
+        let started = Instant::now();
+        while self.state.synced_generation.load(Ordering::SeqCst) < target {
+            if started.elapsed() >= RESYNC_SYNC_WAIT {
+                tracing::warn!(
+                    target,
+                    waited_ms = started.elapsed().as_millis() as u64,
+                    "show.resync: the render loop has not synced the package; applying anyway"
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waited = started.elapsed();
+        if waited >= Duration::from_millis(5) {
+            info!(
+                target,
+                waited_ms = waited.as_secs_f64() * 1000.0,
+                "show.resync: waited for the render loop's package sync"
+            );
+        }
+    }
+
     async fn reconcile_package(&self, package: &nbe_protocol::ResyncPackage) -> bool {
         let Some((path, version)) = package.identity() else {
             return false;
