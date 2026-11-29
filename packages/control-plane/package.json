@@ -12,6 +12,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "node --import tsx src/index.ts",
     "bridge": "node --import tsx src/companion-bridge.ts",
+    "companion-layout": "node --import tsx src/companion-layout.ts",
     "build": "tsc",
     "test": "node --import tsx --test $(ls src/*.test.ts | grep -v dress-rehearsal)",
     "typecheck": "tsc --noEmit",
