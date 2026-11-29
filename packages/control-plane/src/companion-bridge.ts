@@ -264,7 +264,25 @@ export interface BridgeOptions {
   bindings?: ControlBinding[];
   requestTimeoutMs?: number;
   log?: (line: string) => void;
+  /** The guard's clock, in ms (tests inject one). */
+  now?: () => number;
 }
+
+/**
+ * Commands a deck key must press twice to send: they end a take or end the
+ * stream. `view.fallback` (the slate) stays a single press: it is the
+ * operator's escape hatch (the user's lean, 2026-11-29). The second press of the same key must
+ * come at least `CONFIRM_MIN_MS` and at most `CONFIRM_MAX_MS` after the
+ * first.
+ * - The floor keeps a fast double fire from confirming: the unclassified
+ *   22:32 event on 2026-11-28 was two triggers about 150 ms apart
+ *   (~/nbe-streamdeck-handoff-2026-11-28, 01).
+ * - Companion's button sends the press only (`up: []`), so there is no
+ *   release to make a hold-to-confirm from.
+ */
+export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(["record.stop", "stream.stop"]);
+export const CONFIRM_MIN_MS = 400;
+export const CONFIRM_MAX_MS = 3000;
 
 export interface PressResult {
   httpStatus: number;
@@ -292,6 +310,9 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   const { profile, deck } = bridgeProfile(profileId, opts.bindings ?? []);
   const link = new CpLink(opts.cpUrl, opts.token, role, opts.requestTimeoutMs ?? 5000, log);
   link.start();
+  const now = opts.now ?? (() => Date.now());
+  /** A guarded key's first press, by key label: when it came. */
+  const armed = new Map<string, number>();
 
   async function press(button: CompanionButton): Promise<PressResult> {
     const label = `${button.page}/${button.bank}/${button.key}`;
@@ -305,6 +326,28 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
     try {
       const resolved = resolveIntent(entry);
       command = resolved.command;
+      if (GUARDED_COMMANDS.has(command)) {
+        const t = now();
+        const first = armed.get(label);
+        const since = first === undefined ? null : t - first;
+        if (since === null || since > CONFIRM_MAX_MS) {
+          armed.set(label, t);
+          log(`press ${label}: ${command} armed; press again in ${CONFIRM_MIN_MS}-${CONFIRM_MAX_MS} ms to send it`);
+          return {
+            httpStatus: 409,
+            body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM", message: `${command} not sent: press the key again within ${CONFIRM_MAX_MS / 1000} s to confirm` } },
+          };
+        }
+        if (since < CONFIRM_MIN_MS) {
+          log(`press ${label}: ${command} second press after ${since} ms, under ${CONFIRM_MIN_MS} ms: not a confirmation`);
+          return {
+            httpStatus: 409,
+            body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM_TOO_FAST", message: `${command} not sent: the second press came ${since} ms after the first; confirm between ${CONFIRM_MIN_MS} and ${CONFIRM_MAX_MS} ms` } },
+          };
+        }
+        armed.delete(label);
+        log(`press ${label}: ${command} confirmed after ${since} ms`);
+      }
       const envelope = intentToEnvelope(resolved);
       const r = await link.send({ ...envelope, intentSource });
       if (r.status === "ok") {
