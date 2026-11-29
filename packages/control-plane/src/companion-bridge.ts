@@ -16,8 +16,18 @@
 //!                                     be forged by any web page's <img>)
 //!   GET  /deck                        the deck JSON (`generateDeck`)
 //!   GET  /health                      control-plane link state
+//!   GET  /armed                       the guarded keys armed now
+//!   GET  /armed/<page>/<bank>/<key>   one key: `armed`, `text` ("CONFIRM"
+//!                                     while armed, else ""), `remainingMs`
 //!   WS   /ws                          a message `<page>/<bank>/<key>` or
-//!                                     `{"page":..,"bank":..,"key":..}`
+//!                                     `{"page":..,"bank":..,"key":..}`;
+//!                                     every client also gets
+//!                                     `{"event":"guard","state":"armed"|
+//!                                     "disarmed",...}` as keys arm and clear
+//!
+//! record.stop and stream.stop need a second press (`deck-guard.ts`). Every
+//! press is logged as one line: time, key, command, gap since that key's last
+//! press, and the guard's decision.
 //!
 //! Every request is refused unless the peer is loopback, the Host header names
 //! a loopback host, and any Origin header is a loopback origin. That keeps a
@@ -30,6 +40,8 @@
 //!      node --import tsx src/companion-bridge.ts --token-file <file>
 //!        [--port 8470] [--cp ws://127.0.0.1:8462/nbe/v0.3] [--role operator]
 //!        [--package <dir>] [--profile bridge]
+//! The guard's floor and window come from NBE_BRIDGE_CONFIRM_MIN_MS and
+//! NBE_BRIDGE_CONFIRM_MAX_MS (defaults 400 and 3000).
 //! The token file holds the token alone and must not be readable by group or
 //! others (chmod 600).
 
@@ -49,6 +61,16 @@ import {
   type Deck,
 } from "./companion.js";
 import type { ControlBinding } from "./generated/manifest-schema.js";
+import {
+  DEFAULT_GUARD_TIMING,
+  DeckGuard,
+  formatGuardRecord,
+  GUARDED_COMMANDS,
+  guardTimingFromEnv,
+  SYSTEM_GUARD_CLOCK,
+  validateGuardTiming,
+  type GuardClock,
+} from "./deck-guard.js";
 import { intentToEnvelope, profileFromBindings, resolveIntent, type IntentProfile } from "./intent.js";
 import { CpError, DEFAULT_PORT, RoleSchema, WS_PATH, type Role } from "./protocol.js";
 
@@ -264,25 +286,14 @@ export interface BridgeOptions {
   bindings?: ControlBinding[];
   requestTimeoutMs?: number;
   log?: (line: string) => void;
-  /** The guard's clock, in ms (tests inject one). */
-  now?: () => number;
+  /** The guard's floor and window; the defaults are 400 ms and 3 s (`deck-guard.ts`). */
+  confirmMinMs?: number;
+  confirmMaxMs?: number;
+  /** The guard's clocks and timers (tests inject fakes). */
+  clock?: GuardClock;
 }
 
-/**
- * Commands a deck key must press twice to send: they end a take or end the
- * stream. `view.fallback` (the slate) stays a single press: it is the
- * operator's escape hatch (the user's lean, 2026-11-29). The second press of the same key must
- * come at least `CONFIRM_MIN_MS` and at most `CONFIRM_MAX_MS` after the
- * first.
- * - The floor keeps a fast double fire from confirming: the unclassified
- *   22:32 event on 2026-11-28 was two triggers about 150 ms apart
- *   (~/nbe-streamdeck-handoff-2026-11-28, 01).
- * - Companion's button sends the press only (`up: []`), so there is no
- *   release to make a hold-to-confirm from.
- */
-export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(["record.stop", "stream.stop"]);
-export const CONFIRM_MIN_MS = 400;
-export const CONFIRM_MAX_MS = 3000;
+export { CONFIRM_MAX_MS, CONFIRM_MIN_MS, GUARDED_COMMANDS } from "./deck-guard.js";
 
 export interface PressResult {
   httpStatus: number;
@@ -304,21 +315,37 @@ const HTTP_STATUS: Record<string, number> = {
 };
 
 export async function startCompanionBridge(opts: BridgeOptions): Promise<CompanionBridge> {
+  // Refuse a bad floor or window before anything starts: nothing to close on the way out.
+  const timing = validateGuardTiming({
+    confirmMinMs: opts.confirmMinMs ?? DEFAULT_GUARD_TIMING.confirmMinMs,
+    confirmMaxMs: opts.confirmMaxMs ?? DEFAULT_GUARD_TIMING.confirmMaxMs,
+  });
   const log = opts.log ?? ((line: string) => console.log(line));
   const role = opts.role ?? "operator";
   const profileId = opts.profileId ?? "bridge";
   const { profile, deck } = bridgeProfile(profileId, opts.bindings ?? []);
   const link = new CpLink(opts.cpUrl, opts.token, role, opts.requestTimeoutMs ?? 5000, log);
   link.start();
-  const now = opts.now ?? (() => Date.now());
-  /** A guarded key's first press, by key label: when it came. */
-  const armed = new Map<string, number>();
+  const clock = opts.clock ?? SYSTEM_GUARD_CLOCK;
+  const { confirmMinMs, confirmMaxMs } = timing;
+  /** Bridge WebSocket clients: each gets the guard's armed/disarmed changes. */
+  const wss = new WebSocketServer({ noServer: true });
+  const guard = new DeckGuard(
+    timing,
+    clock,
+    (r) => log(formatGuardRecord(r)),
+    (e) => {
+      const text = JSON.stringify({ event: "guard", ...e });
+      for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(text);
+    },
+  );
+  const stamp = (): string => new Date(clock.wallNow()).toISOString();
 
   async function press(button: CompanionButton): Promise<PressResult> {
     const label = `${button.page}/${button.bank}/${button.key}`;
     const entry = findCompanionEntry(profile, button);
     if (!entry) {
-      log(`press ${label}: no button`);
+      guard.press(label, null);
       return { httpStatus: 404, body: { ok: false, error: { code: "BRIDGE_NO_BUTTON", message: `no button ${label}` } } };
     }
     const intentSource = companionIntentSource(profileId, entry.intentId);
@@ -326,40 +353,31 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
     try {
       const resolved = resolveIntent(entry);
       command = resolved.command;
-      if (GUARDED_COMMANDS.has(command)) {
-        const t = now();
-        const first = armed.get(label);
-        const since = first === undefined ? null : t - first;
-        if (since === null || since > CONFIRM_MAX_MS) {
-          armed.set(label, t);
-          log(`press ${label}: ${command} armed; press again in ${CONFIRM_MIN_MS}-${CONFIRM_MAX_MS} ms to send it`);
-          return {
-            httpStatus: 409,
-            body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM", message: `${command} not sent: press the key again within ${CONFIRM_MAX_MS / 1000} s to confirm` } },
-          };
-        }
-        if (since < CONFIRM_MIN_MS) {
-          log(`press ${label}: ${command} second press after ${since} ms, under ${CONFIRM_MIN_MS} ms: not a confirmation`);
-          return {
-            httpStatus: 409,
-            body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM_TOO_FAST", message: `${command} not sent: the second press came ${since} ms after the first; confirm between ${CONFIRM_MIN_MS} and ${CONFIRM_MAX_MS} ms` } },
-          };
-        }
-        armed.delete(label);
-        log(`press ${label}: ${command} confirmed after ${since} ms`);
+      const decided = guard.press(label, command);
+      if (decided.decision === "armed") {
+        return {
+          httpStatus: 409,
+          body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM", message: `${command} not sent: press the key again within ${confirmMaxMs / 1000} s to confirm` } },
+        };
+      }
+      if (decided.decision === "rejected-too-fast") {
+        return {
+          httpStatus: 409,
+          body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM_TOO_FAST", message: `${command} not sent: the second press came ${Math.round(decided.sinceArmMs ?? 0)} ms after the first; confirm between ${confirmMinMs} and ${confirmMaxMs} ms` } },
+        };
       }
       const envelope = intentToEnvelope(resolved);
       const r = await link.send({ ...envelope, intentSource });
       if (r.status === "ok") {
-        log(`press ${label}: ${command} ok, stateVersion ${r.stateVersion}`);
+        log(`result ${stamp()} ${label} ${command} ok stateVersion=${r.stateVersion}`);
         return { httpStatus: 200, body: { ok: true, command, intentSource, stateVersion: r.stateVersion, data: r.data ?? {} } };
       }
-      log(`press ${label}: ${command} refused, ${r.error?.code}`);
+      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code}`);
       return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: r.stateVersion, error: r.error } };
     } catch (err) {
       const code = err instanceof CpError || err instanceof BridgeError ? err.code : "BRIDGE_INTERNAL";
       const message = err instanceof Error ? err.message : String(err);
-      log(`press ${label}: ${command} failed, ${code}: ${message}`);
+      log(`result ${stamp()} ${label} ${command} failed code=${code}: ${message}`);
       return {
         httpStatus: HTTP_STATUS[code] ?? 500,
         body: { ok: false, command, intentSource, error: { code, message } },
@@ -400,6 +418,22 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
       json(res, 200, deck);
       return;
     }
+    if (req.method === "GET" && parts[0] === "armed") {
+      const all = guard.armed();
+      if (parts.length === 1) {
+        json(res, 200, { ok: true, confirmMinMs, confirmMaxMs, armed: all });
+        return;
+      }
+      const button = parseButton(parts.slice(1));
+      if (!button) {
+        json(res, 400, { ok: false, error: { code: "BRIDGE_BAD_PRESS", message: "expected /armed/<page>/<bank>/<key>" } });
+        return;
+      }
+      const key = `${button.page}/${button.bank}/${button.key}`;
+      const hit = all.find((a) => a.key === key);
+      json(res, 200, hit ? { ok: true, armed: true, text: "CONFIRM", ...hit } : { ok: true, armed: false, text: "", key });
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/health") {
       json(res, 200, { ok: true, profileId, role, controlPlane: { url: opts.cpUrl, connected: link.connected, lastError: link.lastError } });
       return;
@@ -407,7 +441,6 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
     json(res, 404, { ok: false, error: { code: "BRIDGE_NO_PATH", message: "unknown path" } });
   });
 
-  const wss = new WebSocketServer({ noServer: true });
   http.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const why = refusal(req);
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -432,17 +465,24 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   });
 
   await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
+    http.once("error", (err) => {
+      // No bridge to close: stop the control-plane link and the guard's timers with it.
+      guard.close();
+      link.close();
+      reject(err);
+    });
     http.listen(opts.port, BRIDGE_HOST, () => resolve());
   });
   const addr = http.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   log(`companion bridge listening on http://${BRIDGE_HOST}:${port} (profile ${profileId}, ${profile.entries.length} buttons)`);
+  log(`deck guard: ${[...GUARDED_COMMANDS].join(", ")} need a second press of the same key ${confirmMinMs}-${confirmMaxMs} ms after the first`);
 
   return {
     port,
     press,
     close: async () => {
+      guard.close();
       link.close();
       for (const c of wss.clients) c.terminate();
       await new Promise<void>((resolve) => {
@@ -519,7 +559,9 @@ async function main(argv: string[]): Promise<void> {
   }
   let token: string;
   let bindings: ControlBinding[] = [];
+  let timing;
   try {
+    timing = guardTimingFromEnv(process.env);
     token = readTokenFile(tokenFile);
     const pkg = arg(argv, "package");
     if (pkg) bindings = packageBindings(pkg);
@@ -534,6 +576,7 @@ async function main(argv: string[]): Promise<void> {
     role: role.data,
     profileId: arg(argv, "profile") ?? "bridge",
     bindings,
+    ...timing,
   });
   const stop = (): void => {
     void bridge.close().then(() => process.exit(0));
