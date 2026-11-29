@@ -24,12 +24,14 @@ use std::time::Duration;
 
 use nbe_engine::record::{AudioTap, RecordMsg, RecordSession};
 
+#[path = "common/ffmpeg_tools.rs"]
+mod ffmpeg_tools;
+
 const W: u32 = 640;
 const H: u32 = 360;
 const FPS: u32 = 30;
 /// Master audio frames per master video frame at 48 kHz and 30 fps.
 const SPF: i64 = 48_000 / FPS as i64;
-const FFPROBE: &str = "/usr/local/bin/ffprobe";
 /// One AAC packet, in seconds: the audio track's length is whole packets.
 const PACKET_S: f64 = 1024.0 / 48_000.0;
 
@@ -42,9 +44,9 @@ fn ready() -> Option<PathBuf> {
         eprintln!("SKIP: AudioToolbox AAC absent");
         return None;
     }
-    let ffprobe = PathBuf::from(FFPROBE);
+    let ffprobe = ffmpeg_tools::ffprobe().unwrap_or_default();
     if !ffprobe.exists() {
-        eprintln!("SKIP: {FFPROBE} absent");
+        eprintln!("SKIP: no ffprobe (NBE_FFPROBE, PATH, /usr/local/bin, /opt/homebrew/bin)");
         return None;
     }
     Some(ffprobe)

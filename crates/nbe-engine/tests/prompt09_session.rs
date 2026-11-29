@@ -32,6 +32,9 @@ use nbe_engine::record::{handoff_record_frame, should_skip_record_frame};
 use nbe_engine::state::{EngineState, OutgoingQueue, RecordState};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, EngineFrame, PROTOCOL_VERSION};
 
+#[path = "common/ffmpeg_tools.rs"]
+mod ffmpeg_tools;
+
 fn directive(
     command: &str,
     sv: u64,
@@ -168,11 +171,11 @@ fn assert_moov_present(path: &Path) {
 }
 
 fn ffprobe_or_skip() -> Option<PathBuf> {
-    let p = PathBuf::from("/usr/local/bin/ffprobe");
+    let p = ffmpeg_tools::ffprobe().unwrap_or_default();
     if p.is_file() {
         Some(p)
     } else {
-        eprintln!("SKIP: /usr/local/bin/ffprobe absent — falling back to moov walk");
+        eprintln!("SKIP: no ffprobe (NBE_FFPROBE, PATH, /usr/local/bin, /opt/homebrew/bin) — falling back to moov walk");
         None
     }
 }

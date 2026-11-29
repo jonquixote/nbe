@@ -27,6 +27,9 @@ use nbe_engine::render::{RenderLoop, VIEW_H, VIEW_W};
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 
+#[path = "common/ffmpeg_tools.rs"]
+mod ffmpeg_tools;
+
 /// One take at a time: the hardware encoder is a shared resource.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -59,11 +62,11 @@ fn aac_or_skip() -> bool {
 }
 
 fn ffprobe_or_skip() -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from("/usr/local/bin/ffprobe");
+    let p = ffmpeg_tools::ffprobe().unwrap_or_default();
     if p.is_file() {
         return Some(p);
     }
-    eprintln!("SKIP: /usr/local/bin/ffprobe absent — the structure assertions need it");
+    eprintln!("SKIP: no ffprobe (NBE_FFPROBE, PATH, /usr/local/bin, /opt/homebrew/bin) — the structure assertions need it");
     None
 }
 
