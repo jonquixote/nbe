@@ -1693,6 +1693,30 @@ jobs:
           if [ "$ran" -lt 3 ]; then echo "FAIL take-duration e2e: expected at least 3 tests to run, got $ran"; exit 1; fi
           if [ "$exercised" -lt 3 ]; then echo "FAIL take-duration e2e: expected at least 3 tests to execute, got $exercised"; exit 1; fi
         timeout-minutes: 5
+      - name: "the show.load ack end-to-end actually ran (the load acks once its package is renderable)"
+        if: ${{ !cancelled() }}
+        # Two floors, rule 8: ran = `# tests`, exercised = `# pass`, zero
+        # failures. 1 test (new, 2026-11-29), on the real engine built above:
+        # two loads, each followed 100 ms after its ack by show.start, which
+        # must apply within 500 ms of reaching the engine. Without the wait
+        # for the render loop's package sync it applied 864-885 ms late
+        # locally (the drill's class, #245). The file never skips: a missing
+        # binary fails its `stack`.
+        run: |
+          set -u
+          out=$(node --import tsx --test src/show-load-ack.e2e.ts 2>&1) && rc=0 || rc=$?
+          echo "$out" | grep -E "^(ok|not ok|# )|SHOW_LOAD_ACK" || true
+          if [ "$rc" -ne 0 ]; then echo "$out"; echo "FAIL show-load-ack.e2e.ts: node exited $rc (the full output is above)"; exit "$rc"; fi
+          ran=$(echo "$out" | grep -E "^# tests " | awk '{print $3}')
+          exercised=$(echo "$out" | grep -E "^# pass " | awk '{print $3}')
+          failed=$(echo "$out" | grep -E "^# fail " | awk '{print $3}')
+          case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+          case "$exercised" in ''|*[!0-9]*) exercised=0 ;; esac
+          echo "show-load-ack e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=1 exercised>=1)"
+          if [ "${failed:-1}" -ne 0 ]; then echo "$out"; echo "FAIL show-load-ack e2e: expected 0 failures"; exit 1; fi
+          if [ "$ran" -lt 1 ]; then echo "FAIL show-load-ack e2e: expected at least 1 test to run, got $ran"; exit 1; fi
+          if [ "$exercised" -lt 1 ]; then echo "FAIL show-load-ack e2e: expected at least 1 test to execute, got $exercised"; exit 1; fi
+        timeout-minutes: 5
       - name: "the resync-end end-to-end actually ran (SPEC v0.4.8 row 3)"
         if: ${{ !cancelled() }}
         # Two floors, rule 8: ran = `# tests`, exercised = `# pass`, zero
