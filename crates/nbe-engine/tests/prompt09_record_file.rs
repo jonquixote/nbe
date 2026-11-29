@@ -15,7 +15,7 @@
 //!    AudioToolbox fails loudly.
 //! 5. `E_DISK` on an unwritable target via thiserror.
 //!
-//! ffprobe lives at `/usr/local/bin/ffprobe` (9.0.1). If the binary is absent
+//! ffprobe and ffmpeg come from tests/common/ffmpeg_tools.rs (NBE_FFPROBE, PATH, Homebrew). If absent
 //! the tests print a skip note and return — the ONLY allowed skip.
 
 use std::path::{Path, PathBuf};
@@ -24,8 +24,9 @@ use std::process::Command;
 use nbe_engine::encode::{is_available as hw_available, EncodeSession};
 use nbe_engine::record::{write_recording, AudioTap, RecordParams, RecordingWriter};
 
-const FFPROBE: &str = "/usr/local/bin/ffprobe";
-const FFMPEG: &str = "/usr/local/bin/ffmpeg";
+#[path = "common/ffmpeg_tools.rs"]
+mod ffmpeg_tools;
+
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
 const FPS: u32 = 30;
@@ -33,11 +34,11 @@ const FRAMES_2S: u32 = 60;
 const SAMPLE_RATE: u32 = 48_000;
 
 fn ffprobe_or_skip() -> Option<PathBuf> {
-    let p = PathBuf::from(FFPROBE);
+    let p = ffmpeg_tools::ffprobe().unwrap_or_default();
     if p.is_file() {
         Some(p)
     } else {
-        eprintln!("SKIP: {FFPROBE} absent — recording file tests need ffprobe 9.0.1");
+        eprintln!("SKIP: no ffprobe (NBE_FFPROBE, PATH, /usr/local/bin, /opt/homebrew/bin) — recording file tests need it");
         None
     }
 }
@@ -557,7 +558,7 @@ fn silence_then_tone() -> Vec<f32> {
 /// first frame index where the tone has clearly started (3 consecutive
 /// frames above threshold, to reject codec idling noise). Time = frame / rate.
 fn decoded_tone_onset_secs(path: &Path) -> f64 {
-    let out = Command::new(FFMPEG)
+    let out = Command::new(ffmpeg_tools::ffmpeg().unwrap_or_default())
         .arg("-v")
         .arg("error")
         .arg("-i")
@@ -812,8 +813,8 @@ fn av_sync_offset_within_20ms_after_priming_trim() {
     let Some(ffprobe) = ffprobe_or_skip() else {
         return;
     };
-    if !PathBuf::from(FFMPEG).is_file() {
-        eprintln!("SKIP: {FFMPEG} absent — A/V sync test needs ffmpeg decode");
+    if !ffmpeg_tools::ffmpeg().is_some_and(|p| p.is_file()) {
+        eprintln!("SKIP: no ffmpeg (NBE_FFMPEG, PATH, /usr/local/bin, /opt/homebrew/bin) — A/V sync test needs ffmpeg decode");
         return;
     }
     let _ = &ffprobe;

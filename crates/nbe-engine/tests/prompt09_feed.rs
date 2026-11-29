@@ -33,6 +33,9 @@ use nbe_engine::render::VIEW_W;
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 
+#[path = "common/ffmpeg_tools.rs"]
+mod ffmpeg_tools;
+
 fn directive(
     command: &str,
     sv: u64,
@@ -76,11 +79,11 @@ fn aac_or_skip() -> bool {
 }
 
 fn ffprobe_or_skip() -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from("/usr/local/bin/ffprobe");
+    let p = ffmpeg_tools::ffprobe().unwrap_or_default();
     if p.is_file() {
         Some(p)
     } else {
-        eprintln!("SKIP: /usr/local/bin/ffprobe absent");
+        eprintln!("SKIP: no ffprobe (NBE_FFPROBE, PATH, /usr/local/bin, /opt/homebrew/bin)");
         None
     }
 }
