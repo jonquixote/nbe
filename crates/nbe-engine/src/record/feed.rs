@@ -149,7 +149,33 @@ pub struct DrawDone {
     device: wgpu::Device,
     submission: wgpu::SubmissionIndex,
     done: std::sync::Arc<DrawDoneFlag>,
-    render_polls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    sync: std::sync::Arc<PollSync>,
+}
+
+/// What the render thread and the draw waiters share (one poller).
+/// - `frames`: the render thread's frame count, the heartbeat a waiter reads
+///   to tell "drawing" from "stopped".
+/// - `waiters`: how many threads are inside [`DrawDone`]'s wait right now.
+///   The render thread polls the device at a frame's start only while it is
+///   above zero (2026-11-29). A poll with nobody waiting fired no flag anyone
+///   needed, and on CI one held the render thread 40.5 ms ([CI-read], #241's
+///   dress, step 5: frame_poll_ms 40.53 of render_ms 42.3, before any take).
+/// - `polls`: the frame-start polls actually made (tests read it).
+#[derive(Debug, Default)]
+pub struct PollSync {
+    pub frames: std::sync::atomic::AtomicU64,
+    pub waiters: std::sync::atomic::AtomicUsize,
+    pub polls: std::sync::atomic::AtomicU64,
+}
+
+/// Counts a waiter out of [`PollSync::waiters`] on every exit path.
+struct Waiting<'a>(&'a PollSync);
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0
+            .waiters
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 impl DrawDone {
@@ -157,13 +183,13 @@ impl DrawDone {
         device: wgpu::Device,
         submission: wgpu::SubmissionIndex,
         done: std::sync::Arc<DrawDoneFlag>,
-        render_polls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        sync: std::sync::Arc<PollSync>,
     ) -> Self {
         Self {
             device,
             submission,
             done,
-            render_polls,
+            sync,
         }
     }
 
@@ -177,7 +203,7 @@ impl DrawDone {
             render.gpu.device.clone(),
             submission,
             done,
-            render.render_polls(),
+            render.poll_sync(),
         ))
     }
 }
@@ -186,9 +212,12 @@ impl AwaitDraw for DrawDone {
     fn wait(&self, timeout: Duration) -> bool {
         use std::sync::atomic::Ordering;
         let deadline = Instant::now() + timeout;
+        // Counted in, so the render thread polls for us; out on every return.
+        self.sync.waiters.fetch_add(1, Ordering::AcqRel);
+        let _waiting = Waiting(&self.sync);
         // The render thread's poll fires the flag: no wgpu lock taken here,
         // for as long as that thread keeps polling.
-        let mut polls = self.render_polls.load(Ordering::Acquire);
+        let mut polls = self.sync.frames.load(Ordering::Acquire);
         let mut polled_at = Instant::now();
         loop {
             let now = Instant::now();
@@ -198,7 +227,7 @@ impl AwaitDraw for DrawDone {
             if self.done.wait_for(FLAG_SLICE.min(deadline - now)) {
                 return true;
             }
-            let p = self.render_polls.load(Ordering::Acquire);
+            let p = self.sync.frames.load(Ordering::Acquire);
             if p != polls {
                 polls = p;
                 polled_at = Instant::now();
