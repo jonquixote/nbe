@@ -2543,7 +2543,11 @@ each `record.start`.
    in the View's own submission, so its completion is the View's (the record
    thread waits on nothing new). It reuses the View's uploaded textures and
    re-decodes nothing. Its added cost is one pass's encoding on the render
-   thread; it is not yet measured against §10.2's budget.
+   thread; ~~it is not yet measured against §10.2's budget~~. Measured
+   on the normative machine (i7-9750H, 2026-11-29, `measure_the_clean_pass_cost`,
+   three runs of 300 frames each way): `render_frame` median +0.43 to +0.48 ms,
+   p95 +0.5 to +0.7 ms, about 1.4% of a 33.3 ms frame. This is render-thread
+   time to submit; the pass's GPU execution time is not in it.
 4. A take with no `source` records the program, so every package written before
    v0.4.22 keeps its meaning.
 
