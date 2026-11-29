@@ -14,7 +14,8 @@
 //! Surface (all on 127.0.0.1 only):
 //!   POST /press/<page>/<bank>/<key>   press one button (POST only: a GET can
 //!                                     be forged by any web page's <img>)
-//!   GET  /deck                        the deck JSON (`generateDeck`)
+//!   GET  /deck                        the deck JSON (`generateDeck`, plus
+//!                                     the bridge's preview-next/-prev keys)
 //!   GET  /health                      control-plane link state
 //!   GET  /armed                       the guarded keys armed now
 //!   GET  /armed/<page>/<bank>/<key>   one key: `armed`, `text` ("CONFIRM"
@@ -71,6 +72,7 @@ import {
   validateGuardTiming,
   type GuardClock,
 } from "./deck-guard.js";
+import { PREVIEW_STEP_COMMAND, PREVIEW_STEP_KEYS, previewStepTarget, type StepDirection, type StepView } from "./preview-step.js";
 import { intentToEnvelope, profileFromBindings, resolveIntent, type IntentProfile } from "./intent.js";
 import { CpError, DEFAULT_PORT, RoleSchema, WS_PATH, type Role } from "./protocol.js";
 
@@ -109,7 +111,39 @@ export function bridgeProfile(profileId: string, bindings: ControlBinding[]): { 
   for (const d of defaults) {
     if (ids.has(d.id)) throw new Error(`binding id ${d.id} collides with a default button's intent id`);
   }
-  return { profile: profileFromBindings(profileId, "companion", [...bindings, ...defaults]), deck };
+  const profile = profileFromBindings(profileId, "companion", [...bindings, ...defaults]);
+  // Preview next / previous (`preview-step.ts`): bridge-only keys beside the
+  // default buttons. They are in the deck (GET /deck, the layout generator)
+  // but not in the profile: no control-plane command steps the Preview, so
+  // the bridge resolves each press itself.
+  const home = deck.pages.find((p) => p.banks.some((b) => b.buttons.some((x) => x.bindingId === null)));
+  const bank = home?.banks.find((b) => b.bank === 1);
+  if (home && bank) {
+    for (const [key, direction] of Object.entries(PREVIEW_STEP_KEYS)) {
+      if (bank.buttons.some((b) => b.key === key)) throw new Error(`deck key ${home.page}/1/${key} is taken`);
+      bank.buttons.push({
+        page: home.page,
+        bank: 1,
+        key,
+        bindingId: null,
+        label: direction === "next" ? "Preview next" : "Preview previous",
+        command: PREVIEW_STEP_COMMAND,
+        payload: { direction },
+      });
+    }
+    bank.buttons.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+  return { profile, deck };
+}
+
+/** The direction a press steps the Preview, when the button is a step key on the deck. */
+function stepDirection(deck: Deck, button: CompanionButton): StepDirection | null {
+  const b = deck.pages
+    .find((p) => p.page === button.page)
+    ?.banks.find((x) => x.bank === button.bank)
+    ?.buttons.find((x) => x.key === button.key && x.command === PREVIEW_STEP_COMMAND);
+  const d = b?.payload["direction"];
+  return d === "next" || d === "previous" ? d : null;
 }
 
 /** The `control.bindings` of a package's manifest.json (none when absent). */
@@ -291,6 +325,8 @@ export interface BridgeOptions {
   confirmMaxMs?: number;
   /** The guard's clocks and timers (tests inject fakes). */
   clock?: GuardClock;
+  /** Test seam: runs between a preview step's rundown read and its preview.set. */
+  afterStepRead?: () => Promise<void>;
 }
 
 export { CONFIRM_MAX_MS, CONFIRM_MIN_MS, GUARDED_COMMANDS } from "./deck-guard.js";
@@ -343,6 +379,8 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
 
   async function press(button: CompanionButton): Promise<PressResult> {
     const label = `${button.page}/${button.bank}/${button.key}`;
+    const direction = stepDirection(deck, button);
+    if (direction) return pressStep(label, button, direction);
     const entry = findCompanionEntry(profile, button);
     if (!entry) {
       guard.press(label, null);
@@ -382,6 +420,40 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
         httpStatus: HTTP_STATUS[code] ?? 500,
         body: { ok: false, command, intentSource, error: { code, message } },
       };
+    }
+  }
+
+  /** Preview next / previous: read the rundown, then preview.set the neighbour at the read's version. */
+  async function pressStep(label: string, button: CompanionButton, direction: StepDirection): Promise<PressResult> {
+    const intentSource = companionIntentSource(profileId, `default-${button.key}`);
+    guard.press(label, PREVIEW_STEP_COMMAND);
+    let command = "show.getState";
+    try {
+      const read = await link.send({ ...intentToEnvelope(resolveIntent({ action: "show.getState", payload: {} })), intentSource });
+      if (read.status !== "ok") {
+        log(`result ${stamp()} ${label} ${command} refused code=${read.error?.code}`);
+        return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: read.stateVersion, error: read.error } };
+      }
+      const target = previewStepTarget((read.data ?? {}) as StepView, direction);
+      command = "preview.set";
+      if ("none" in target) {
+        log(`result ${stamp()} ${label} ${command} not sent code=BRIDGE_NO_ITEM: ${target.none}`);
+        return { httpStatus: 409, body: { ok: false, command, intentSource, error: { code: "BRIDGE_NO_ITEM", message: `preview ${direction}: ${target.none}` } } };
+      }
+      await opts.afterStepRead?.();
+      const resolved = resolveIntent({ action: "preview.set", payload: { itemRef: target.itemRef } });
+      const r = await link.send({ ...intentToEnvelope(resolved, read.stateVersion), intentSource });
+      if (r.status === "ok") {
+        log(`result ${stamp()} ${label} ${command} ok stateVersion=${r.stateVersion} itemRef=${target.itemRef}`);
+        return { httpStatus: 200, body: { ok: true, command, intentSource, stateVersion: r.stateVersion, data: { ...(r.data ?? {}), itemRef: target.itemRef } } };
+      }
+      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code} itemRef=${target.itemRef}`);
+      return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: r.stateVersion, error: r.error } };
+    } catch (err) {
+      const code = err instanceof CpError || err instanceof BridgeError ? err.code : "BRIDGE_INTERNAL";
+      const message = err instanceof Error ? err.message : String(err);
+      log(`result ${stamp()} ${label} ${command} failed code=${code}: ${message}`);
+      return { httpStatus: HTTP_STATUS[code] ?? 500, body: { ok: false, command, intentSource, error: { code, message } } };
     }
   }
 
