@@ -457,6 +457,22 @@ test("[D] the guest's picture is on air: it moves in the recorded take", (t) => 
   const [a, b] = [framesFrom(1.0, 1)[0]!, framesFrom(1.5, 1)[0]!];
   const moved = changedInGuest(a, b);
   console.log(`guest picture: ${moved} pixels moved in 0.5 s in the guest's part of the View`);
+  const slow = engineLog
+    .join("")
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n")
+    .filter((l) => l.includes("live upload: slow"));
+  const gaps = slow.map((l) => Number(/gap_ms=([0-9.]+)/.exec(l)?.[1] ?? NaN)).filter((g) => Number.isFinite(g));
+  console.log(`guest upload stalls: ${slow.length} lines, longest gap ${gaps.length ? Math.max(...gaps).toFixed(1) : "-"} ms`);
+  if (moved <= 2000) {
+    // 2026-11-29: four CI failures in 161 runs, each with the guest's upload
+    // thread far behind (91-165 frames overwritten). Say where the take froze,
+    // and what the upload thread logged about its stalls.
+    const frames = framesFrom(0.5, 60);
+    const steps = frames.slice(1).map((f, i) => changedInGuest(frames[i]!, f));
+    console.log(`guest picture by frame from 0.5 s (pixels changed from the frame before): ${JSON.stringify(steps)}`);
+    console.log(`guest upload stall lines:\n${slow.slice(0, 20).join("\n")}`);
+  }
   assert.ok(moved > 2000, `the guest's test pattern moves on air (${moved})`);
 });
 

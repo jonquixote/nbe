@@ -1025,10 +1025,16 @@ impl LiveUploader {
             .spawn(move || {
                 let mut dims = (0u32, 0u32);
                 let mut slot = 0usize;
+                let mut timing = UploadTiming::new(&source_id);
                 while !r.stop.load(Ordering::SeqCst) {
+                    let take_started = Instant::now();
                     let Some(frame) = mailbox.take(Duration::from_millis(50)) else {
+                        timing.idle(take_started.elapsed());
                         continue;
                     };
+                    let take_wait = take_started.elapsed();
+                    let step_started = Instant::now();
+                    let step_cpu = nbe_decode::thread_time::thread_cpu_time();
                     if frame.bgra.len() != (frame.width * frame.height * 4) as usize {
                         continue;
                     }
@@ -1059,6 +1065,7 @@ impl LiveUploader {
                         break;
                     }
                     let tex = r.textures.lock().unwrap()[slot].clone();
+                    let write_started = Instant::now();
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &tex,
@@ -1078,10 +1085,22 @@ impl LiveUploader {
                             depth_or_array_layers: 1,
                         },
                     );
+                    let write = write_started.elapsed();
                     let seq = frame.seq.max(1);
                     r.slot_seq[slot].store(seq, Ordering::SeqCst);
                     r.newest.store(seq, Ordering::SeqCst);
                     r.uploaded.fetch_add(1, Ordering::Release);
+                    let _ = timing.uploaded(UploadStep {
+                        take_wait,
+                        step: step_started.elapsed(),
+                        step_cpu: nbe_decode::thread_time::thread_cpu_time()
+                            .saturating_sub(step_cpu),
+                        write,
+                        overwritten: mailbox.frames_overwritten.load(Ordering::SeqCst),
+                        seq,
+                        width: frame.width,
+                        height: frame.height,
+                    });
                 }
             })
             .expect("spawn a live upload thread");
@@ -1103,6 +1122,101 @@ impl Drop for LiveUploader {
     fn drop(&mut self) {
         self.ring.stop.store(true, Ordering::SeqCst);
         drop(self.thread.take());
+    }
+}
+
+/// One upload, timed (2026-11-29, log-only).
+#[derive(Debug, Clone, Copy)]
+struct UploadStep {
+    /// Blocked in the mailbox for this frame.
+    take_wait: Duration,
+    /// From the frame taken to its upload published: the slot choice, the
+    /// texture lock and `write_texture`.
+    step: Duration,
+    step_cpu: Duration,
+    /// `queue.write_texture` alone.
+    write: Duration,
+    /// The mailbox's overwritten count after this upload.
+    overwritten: u64,
+    seq: u64,
+    width: u32,
+    height: u32,
+}
+
+/// The upload thread's own account of a stall (2026-11-29, log-only).
+///
+/// The guest e2e's "[D] the guest's picture is on air" failed 4 times in 161
+/// CI runs (#222's probe, c880ecc, aff0eb5, main a9d342d, main 260c7ce): 0
+/// pixels moved between the take's 1.0 s and 1.5 s. Every failure had 91-165
+/// of the guest's frames overwritten in the mailbox and 35-62% uploaded;
+/// every pass had at most 73 overwritten. The upload thread fell behind, and
+/// nothing said where its time went. A gap between uploads past
+/// `GAP_LINE` is logged with what the last upload spent: waiting for a
+/// frame, the step's wall and CPU, and `write_texture`'s own wall. CPU far
+/// below wall: the thread waited (a lock in wgpu, or descheduled).
+struct UploadTiming {
+    source: String,
+    last: Option<Instant>,
+    last_overwritten: u64,
+    idle: Duration,
+    lines: u32,
+}
+
+impl UploadTiming {
+    /// A gap between two uploads this long is a line: 6 frames at 30 fps.
+    const GAP_LINE: Duration = Duration::from_millis(200);
+    /// One `write_texture` this long is a line on its own.
+    const WRITE_LINE: Duration = Duration::from_millis(33);
+    /// Lines per source, so a starved runner cannot bury the log.
+    const MAX_LINES: u32 = 60;
+
+    fn new(source: &str) -> Self {
+        Self {
+            source: source.to_string(),
+            last: None,
+            last_overwritten: 0,
+            idle: Duration::ZERO,
+            lines: 0,
+        }
+    }
+
+    /// A mailbox wait that timed out with no frame.
+    fn idle(&mut self, waited: Duration) {
+        self.idle += waited;
+    }
+
+    /// Whether this upload was logged.
+    fn uploaded(&mut self, u: UploadStep) -> bool {
+        self.uploaded_at(u, Instant::now())
+    }
+
+    fn uploaded_at(&mut self, u: UploadStep, now: Instant) -> bool {
+        let gap = self.last.map(|t| now.duration_since(t));
+        let overwritten_in_gap = u.overwritten.saturating_sub(self.last_overwritten);
+        let slow_gap = gap.is_some_and(|g| g >= Self::GAP_LINE);
+        let logged = (slow_gap || u.write >= Self::WRITE_LINE) && self.lines < Self::MAX_LINES;
+        if logged {
+            self.lines += 1;
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            tracing::warn!(
+                source = %self.source,
+                gap_ms = gap.map(ms).unwrap_or(-1.0),
+                overwritten_in_gap,
+                idle_in_gap_ms = ms(self.idle),
+                take_wait_ms = ms(u.take_wait),
+                step_ms = ms(u.step),
+                step_cpu_ms = ms(u.step_cpu),
+                write_texture_ms = ms(u.write),
+                seq = u.seq,
+                width = u.width,
+                height = u.height,
+                "live upload: slow"
+            );
+        }
+        self.last = Some(now);
+        self.last_overwritten = u.overwritten;
+        self.idle = Duration::ZERO;
+        logged
     }
 }
 
@@ -1128,6 +1242,55 @@ fn make_live_texture(device: &wgpu::Device, width: u32, height: u32, label: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-11-29: the upload thread logs a gap of 200 ms or more between
+    /// uploads, or one write of 33 ms or more, and nothing else; and no more
+    /// than its line budget.
+    #[test]
+    fn the_upload_thread_logs_its_stalls_and_only_its_stalls() {
+        let step = |write_ms: u64, overwritten: u64| UploadStep {
+            take_wait: Duration::ZERO,
+            step: Duration::from_millis(write_ms),
+            step_cpu: Duration::from_millis(1),
+            write: Duration::from_millis(write_ms),
+            overwritten,
+            seq: 1,
+            width: 1280,
+            height: 720,
+        };
+        let mut t = UploadTiming::new("guest:g1");
+        let t0 = Instant::now();
+        assert!(
+            !t.uploaded_at(step(2, 0), t0),
+            "the first upload has no gap"
+        );
+        assert!(
+            !t.uploaded_at(step(2, 0), t0 + Duration::from_millis(33)),
+            "a frame's gap"
+        );
+        assert!(
+            !t.uploaded_at(step(2, 3), t0 + Duration::from_millis(232)),
+            "199 ms"
+        );
+        assert!(
+            t.uploaded_at(step(2, 9), t0 + Duration::from_millis(432)),
+            "200 ms"
+        );
+        assert!(
+            t.uploaded_at(step(40, 9), t0 + Duration::from_millis(465)),
+            "a 40 ms write"
+        );
+        let mut at = t0 + Duration::from_secs(1);
+        for _ in 0..UploadTiming::MAX_LINES {
+            at += Duration::from_millis(300);
+            t.uploaded_at(step(2, 0), at);
+        }
+        assert_eq!(t.lines, UploadTiming::MAX_LINES);
+        assert!(
+            !t.uploaded_at(step(2, 0), at + Duration::from_secs(1)),
+            "past the budget"
+        );
+    }
 
     /// The second key's item 7d: a live input whose block lock was poisoned
     /// (a panic while it was held) is read as silence by the audio thread,
