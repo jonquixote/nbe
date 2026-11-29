@@ -268,8 +268,9 @@ export interface BridgeOptions {
 }
 
 /**
- * Commands a deck key must press twice to send: they end a take, end the
- * stream, or put the slate on air. The second press of the same key must
+ * Commands a deck key must press twice to send: they end a take or end the
+ * stream. `view.fallback` (the slate) stays a single press: it is the
+ * operator's escape hatch (the user's lean, 2026-11-29). The second press of the same key must
  * come at least `CONFIRM_MIN_MS` and at most `CONFIRM_MAX_MS` after the
  * first.
  * - The floor keeps a fast double fire from confirming: the unclassified
@@ -278,7 +279,7 @@ export interface BridgeOptions {
  * - Companion's button sends the press only (`up: []`), so there is no
  *   release to make a hold-to-confirm from.
  */
-export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(["record.stop", "stream.stop", "view.fallback"]);
+export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(["record.stop", "stream.stop"]);
 export const CONFIRM_MIN_MS = 400;
 export const CONFIRM_MAX_MS = 3000;
 

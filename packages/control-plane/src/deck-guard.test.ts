@@ -1,5 +1,5 @@
-//! The deck's stop guard (2026-11-29). record.stop, stream.stop and
-//! view.fallback from a deck key need a second press of the same key, at least
+//! The deck's stop guard (2026-11-29). record.stop and stream.stop from a
+//! deck key need a second press of the same key, at least
 //! CONFIRM_MIN_MS and at most CONFIRM_MAX_MS after the first. Anything else
 //! sends on the first press.
 //!
@@ -30,7 +30,7 @@ async function guardedBridge(t: { after: (fn: () => void | Promise<void>) => voi
 
 test("a guarded key's first press sends nothing; a second press in the window sends it", async (t) => {
   const g = await guardedBridge(t);
-  for (const key of ["rec-stop", "stream-stop", "fallback"]) {
+  for (const key of ["rec-stop", "stream-stop"]) {
     const first = await g.press(key);
     assert.equal(first.httpStatus, 409, key);
     assert.equal(g.code(first), "BRIDGE_CONFIRM", `${key}: the first press only arms`);
@@ -59,9 +59,9 @@ test("a second press after the window re-arms instead of sending, and one key's 
   assert.equal(g.code(await g.press("rec-stop")), "BRIDGE_CONFIRM", "another key starts its own arming");
 });
 
-test("an unguarded key sends on its first press", async (t) => {
+test("an unguarded key sends on its first press, the fallback (the escape hatch) among them", async (t) => {
   const g = await guardedBridge(t);
-  for (const key of ["take", "rec-start", "stream-start", "next"]) {
+  for (const key of ["fallback", "take", "rec-start", "stream-start", "next"]) {
     assert.equal(g.code(await g.press(key)), "BRIDGE_NOT_CONNECTED", key);
   }
 });
