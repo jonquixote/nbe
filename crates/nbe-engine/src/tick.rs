@@ -619,7 +619,9 @@ pub async fn run_tick(
     // frame never drawn is counted by the loop's cadence instead. The loop's
     // cadence logs this drop too (R21), since no frame was skipped.
     if deadline.is_some() {
-        let submitted = Instant::now();
+        // The View's own submit, not the end of render_frame: the Preview is
+        // drawn after the View and must not make it late (2026-11-29).
+        let submitted = frame_report.view_submitted_at.unwrap_or_else(Instant::now);
         if let Some(next) = state.frame_boundary(frame + 1).filter(|&n| submitted >= n) {
             state.dropped_frames_total.fetch_add(1, Ordering::SeqCst);
             report.submitted_late = Some(submitted - next);

@@ -413,6 +413,10 @@ pub struct FrameReport {
     pub read_ahead: Duration,
     /// Window frames the read-ahead uploaded this frame.
     pub read_ahead_uploads: usize,
+    /// When the View's submission went to the GPU (2026-11-29). The Preview
+    /// is drawn after it, so the tick judges a dropped View frame by this,
+    /// not by when `render_frame` returned. `None` from test fixtures.
+    pub view_submitted_at: Option<Instant>,
 }
 
 /// One bus's draw, by phase (step F's render-phases extension, log-only).
@@ -615,6 +619,9 @@ pub struct RenderLoop {
     sampler: wgpu::Sampler,
     /// Test seam: extra work per View frame, to drive the deadline path.
     pub injected_view_delay: Option<Duration>,
+    /// Test seam: a stall in each Preview frame, to show it cannot make the
+    /// View late (2026-11-29).
+    pub injected_preview_delay: Option<Duration>,
     /// Test seam: sleep inside the live sources' resync on the frame they
     /// change, so a test knows the resync waited (R21's diagnostic reads its
     /// wall and CPU time).
@@ -772,6 +779,7 @@ impl RenderLoop {
             uniforms_clean,
             sampler,
             injected_view_delay: None,
+            injected_preview_delay: None,
             injected_resync_delay: None,
             injected_live_publish_hold: false,
             fail_preview: false,
@@ -1537,28 +1545,6 @@ impl RenderLoop {
             Rung::Nominal => true,
             Rung::PreviewHalfRate | Rung::LoopsShed => frame.is_multiple_of(2),
         };
-        // Preview re-prerolls its loops only once rung 2 has cleared; under
-        // rung 2 it draws without them (the preview may degrade; the View
-        // may not).
-        if preview_due && rung < Rung::LoopsShed {
-            self.reacquire_for(Bus::Preview, frame, "preroll");
-        }
-
-        // Preview first, and never allowed to affect the View: its failure is
-        // counted and swallowed here (SPEC §10.2 — preview misses are logged,
-        // never counted as dropped frames).
-        let mut preview_failed = false;
-        if preview_due {
-            let preview_cpu = thread_cpu_time();
-            let preview = self.render_bus(Bus::Preview, frame, &mut phases.preview);
-            phases.cpu.preview = thread_cpu_time().saturating_sub(preview_cpu);
-            if let Err(e) = preview {
-                preview_failed = true;
-                self.state.preview_missed.fetch_add(1, Ordering::SeqCst);
-                tracing::warn!(err = %e, frame, "preview render missed (View unaffected)");
-            }
-        }
-
         let started = Instant::now();
         let view_cpu = thread_cpu_time();
         if let Some(d) = self.injected_view_delay {
@@ -1594,6 +1580,39 @@ impl RenderLoop {
             }
         }
         let elapsed = started.elapsed();
+        // When the View's submission went to the GPU: the frame's drop is
+        // judged by it, not by when render_frame returns (2026-11-29).
+        let view_submitted_at = Instant::now();
+
+        // The Preview AFTER the View (2026-11-29). It was drawn first, so a
+        // Preview stall delayed the View's submit and cost a View frame
+        // ([CI-read]: main e3d164b's dress, frame 207: preview_finish_ms 32.9
+        // of render_ms 34.1, 1.7 ms CPU; #236's dress, preview_encode_ms 32.9).
+        // SPEC §10.5: the Preview may degrade, the View may not.
+        // Preview re-prerolls its loops only once rung 2 has cleared; under
+        // rung 2 it draws without them (the preview may degrade; the View
+        // may not).
+        if preview_due && rung < Rung::LoopsShed {
+            self.reacquire_for(Bus::Preview, frame, "preroll");
+        }
+
+        // Never allowed to affect the View: its failure is counted and
+        // swallowed here (SPEC §10.2 — preview misses are logged,
+        // never counted as dropped frames).
+        let mut preview_failed = false;
+        if preview_due {
+            if let Some(d) = self.injected_preview_delay {
+                std::thread::sleep(d);
+            }
+            let preview_cpu = thread_cpu_time();
+            let preview = self.render_bus(Bus::Preview, frame, &mut phases.preview);
+            phases.cpu.preview = thread_cpu_time().saturating_sub(preview_cpu);
+            if let Err(e) = preview {
+                preview_failed = true;
+                self.state.preview_missed.fetch_add(1, Ordering::SeqCst);
+                tracing::warn!(err = %e, frame, "preview render missed (View unaffected)");
+            }
+        }
 
         // Step 3: the watchdog hears the measured lateness — never a
         // constant (§10.3, unchanged). A dropped frame is the loop's to count
@@ -1621,6 +1640,7 @@ impl RenderLoop {
             preview_failed,
             read_ahead,
             read_ahead_uploads,
+            view_submitted_at: Some(view_submitted_at),
         }
     }
 
