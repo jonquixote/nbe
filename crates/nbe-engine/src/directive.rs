@@ -140,6 +140,11 @@ impl DirectiveHandler {
                 tokio::task::spawn_blocking(move || handler.on_show_load(&frame))
                     .await
                     .map_err(|e| DirectiveError::Invalid(format!("show.load panicked: {e}")))??;
+                // Acknowledged only once the package is renderable, as a
+                // resync is (#245): the next command must not wait behind
+                // the render loop's sync of this package (2026-11-29,
+                // show-load-ack.e2e.ts: 885 ms locally without this wait).
+                self.await_package_sync("show.load").await;
             }
             "show.start" => self.on_show_start(d)?,
             "show.stop" => self.on_show_stop(d).await?,
@@ -1662,7 +1667,7 @@ impl DirectiveHandler {
         // the rest of the snapshot still applies, and the on-air item is
         // reported missing below.
         let unloadable = self.reconcile_package(&package).await;
-        self.await_package_sync().await;
+        self.await_package_sync("show.resync").await;
         let show_state = snapshot
             .get("showState")
             .and_then(|v| v.as_str())
@@ -1833,7 +1838,10 @@ impl DirectiveHandler {
     ///   a resync and then draw by hand never wait.
     /// - Bounded by `RESYNC_SYNC_WAIT`; past it the resync applies anyway,
     ///   logged.
-    async fn await_package_sync(&self) {
+    ///
+    /// `show.load` waits the same way (2026-11-29): an operator's next
+    /// command after a load hit the same frame (`show-load-ack.e2e.ts`).
+    async fn await_package_sync(&self, command: &'static str) {
         use std::sync::atomic::Ordering;
         if !self.state.run_loop_active.load(Ordering::SeqCst) {
             return;
@@ -1844,8 +1852,9 @@ impl DirectiveHandler {
             if started.elapsed() >= RESYNC_SYNC_WAIT {
                 tracing::warn!(
                     target,
+                    command,
                     waited_ms = started.elapsed().as_millis() as u64,
-                    "show.resync: the render loop has not synced the package; applying anyway"
+                    "the render loop has not synced the package; applying anyway"
                 );
                 return;
             }
@@ -1855,8 +1864,9 @@ impl DirectiveHandler {
         if waited >= Duration::from_millis(5) {
             info!(
                 target,
+                command,
                 waited_ms = waited.as_secs_f64() * 1000.0,
-                "show.resync: waited for the render loop's package sync"
+                "waited for the render loop's package sync"
             );
         }
     }
