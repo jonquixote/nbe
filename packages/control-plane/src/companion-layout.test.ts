@@ -1,6 +1,6 @@
 //! The Companion layout generator (2026-11-29): a page export written from
 //! the bridge's deck, never from a hand-edited layout. Checked: every key
-//! presses a button the bridge has, the guarded keys say so, every button
+//! presses a button the bridge has, the guarded keys poll their armed picture, every button
 //! has one press action and nothing else, and the output is byte-stable.
 
 import { test } from "node:test";
@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 
 import { bridgeProfile } from "./companion-bridge.js";
 import type { ControlBinding } from "./generated/manifest-schema.js";
-import { companionPageExport, FIRST_DECK, keyText, layoutSheet, XL_GRID } from "./companion-layout.js";
+import { ARMED_RGB } from "./armed-png.js";
+import { ARMED_POLL_MS, COLOUR, companionPageExport, FIRST_DECK, keyText, layoutSheet, XL_GRID } from "./companion-layout.js";
 
 type Control = Record<string, unknown> & { type: string };
 type Action = { definitionId: string; connectionId: string; options: Record<string, { value: unknown; isExpression: boolean }> };
@@ -68,22 +69,41 @@ test("every key presses a button the bridge's deck has, with one press action an
   assert.deepEqual(exp["instances"], { abc: { label: "http", moduleId: "generic-http", lastUpgradeIndex: -1 } });
 });
 
-test("guarded keys say they need two presses and are red; the fallback is one press, not red", () => {
-  const exp = companionPageExport(deck, FIRST_DECK);
-  const text = (row: number, column: number) => {
-    const c = buttons(exp).find((b) => b.row === row && b.column === column)!.control;
-    return c["style"] as { text: string; bgcolor: number };
-  };
-  for (const key of ["rec-stop", "stream-stop"]) {
+test("labels and colours (decision 2): short two-line labels, stop keys red with a 4 Hz armed picture, fallback blue and one press", () => {
+  const exp = companionPageExport(deck, FIRST_DECK, { bridgeUrl: "http://127.0.0.1:8470", connectionId: "abc" });
+  const at = (key: string) => {
     const s = FIRST_DECK.find((x) => x.key === key)!;
-    assert.match(text(s.row, s.column).text, /\n\(PRESS 2x\)$/);
-    assert.equal(text(s.row, s.column).bgcolor, 0x8b0000);
+    return buttons(exp).find((b) => b.row === s.row && b.column === s.column)!.control;
+  };
+  const style = (key: string) => at(key)["style"] as { text: string; bgcolor: number; alignment: string };
+  type Feedback = { type: string; definitionId: string; connectionId: string; options: Record<string, { value: unknown; isExpression: boolean }> };
+  assert.equal(style("rec-stop").text, "STOP\nREC");
+  assert.equal(style("stream-stop").text, "STOP\nSTREAM");
+  assert.equal(style("rec-start").text, "START\nREC");
+  assert.equal(style("preview-next").text, "PVW\nNEXT");
+  for (const key of ["rec-stop", "stream-stop"]) {
+    assert.ok(!style(key).text.includes("2x"), "no (PRESS 2x)");
+    assert.equal(style(key).bgcolor, COLOUR.guarded);
+    assert.equal(style(key).alignment, "center:bottom", "the text sits under the armed picture's CONFIRM");
+    const fb = at(key)["feedbacks"] as Feedback[];
+    assert.equal(fb.length, 1);
+    assert.equal(fb[0]!.type, "feedback");
+    assert.equal(fb[0]!.definitionId, "imageFromUrl");
+    assert.equal(fb[0]!.connectionId, "abc");
+    assert.deepEqual(fb[0]!.options["url"], { value: `http://127.0.0.1:8470/armed/0/1/${key}.png`, isExpression: false });
+    assert.deepEqual(fb[0]!.options["interval"], { value: ARMED_POLL_MS, isExpression: false });
   }
-  const f = FIRST_DECK.find((x) => x.key === "fallback")!;
-  assert.equal(text(f.row, f.column).text, "FALLBACK");
-  assert.notEqual(text(f.row, f.column).bgcolor, 0x8b0000);
-  const n = FIRST_DECK.find((x) => x.key === "preview-next")!;
-  assert.equal(text(n.row, n.column).text, "PREVIEW NEXT");
+  assert.ok(ARMED_POLL_MS >= 200 && ARMED_POLL_MS <= 250, "4 to 5 Hz");
+  for (const key of ["rec-start", "stream-start", "take", "fallback", "preview-prev", "preview-next"]) {
+    assert.deepEqual(at(key)["feedbacks"], [], `${key}: no feedback`);
+    assert.equal(style(key).alignment, "center:center");
+  }
+  assert.equal(style("fallback").text, "FALLBACK");
+  assert.equal(style("take").bgcolor, COLOUR.take);
+  const fallback = style("fallback").bgcolor;
+  assert.equal(fallback, COLOUR.fallback);
+  const amber = (ARMED_RGB[0] << 16) | (ARMED_RGB[1] << 8) | ARMED_RGB[2];
+  for (const other of [COLOUR.guarded, COLOUR.take, COLOUR.normal, amber]) assert.notEqual(fallback, other, "the fallback is distinct from red, green, grey and the armed amber");
 });
 
 test("the export is byte-stable, and a layout off the grid or with a key twice is refused", () => {
@@ -102,11 +122,16 @@ test("with a manifest that uses page 0, the defaults move and the layout follows
     .filter((b) => b.control.type === "button")
     .map((b) => String(((b.control["steps"] as Record<string, { action_sets: { down: Action[] } }>)["0"]!.action_sets.down[0]!.options["url"]!.value)));
   assert.ok(urls.every((u) => u.includes("/press/1/1/")), urls.join("\n"));
+  const armed = buttons(exp).flatMap((b) => ((b.control["feedbacks"] as Array<{ options: { url: { value: string } } }> | undefined) ?? []).map((f) => f.options.url.value));
+  assert.equal(armed.length, 2);
+  assert.ok(armed.every((u) => u.includes("/armed/1/1/")), armed.join("\n"));
 });
 
 test("the sheet lists the same keys for building the page by hand", () => {
   const sheet = layoutSheet(deck, FIRST_DECK);
   for (const slot of FIRST_DECK) assert.ok(sheet.includes(`/press/0/1/${slot.key} |`), slot.key);
-  assert.ok(sheet.includes("RECORD STOP (PRESS 2x)"));
+  assert.ok(sheet.includes("| STOP REC | record.stop |"));
+  assert.ok(sheet.includes("/armed/0/1/rec-stop.png, 250 ms"));
+  assert.ok(!sheet.includes("2x"));
   assert.equal(keyText({ page: 0, bank: 1, key: "next", bindingId: null, label: "Next item (placeholder A1)", command: "preview.set", payload: {} }), "NEXT ITEM");
 });
