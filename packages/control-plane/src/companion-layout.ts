@@ -22,11 +22,17 @@
 //!        [--package <dir>] [--profile bridge] [--bridge http://127.0.0.1:8470]
 //!        [--connection-id <id>] [--connection-label http] [--layout first]
 //!        [--sheet]   (a plain table of the same layout instead, for building by hand)
+//!
+//! With --package, the rundown and sound keys are the show's own: one per
+//! rundown item and one per audio asset, named by their manifest ids, and a
+//! binding naming an id the manifest lacks fails here (exit 2), not on air.
+//! Without it, the old placeholders (A1, sfx-1, sfx-2), and the page name,
+//! the sheet and the console all say PLACEHOLDERS.
 
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import { bridgeProfile, DEFAULT_BRIDGE_PORT, packageBindings } from "./companion-bridge.js";
+import { bridgeProfile, DEFAULT_BRIDGE_PORT, packageShow } from "./companion-bridge.js";
 import type { Deck, DeckButton } from "./companion.js";
 import { GUARDED_COMMANDS } from "./deck-guard.js";
 
@@ -59,6 +65,45 @@ export const FIRST_DECK: readonly LayoutSlot[] = Object.freeze([
 ]);
 
 export const LAYOUTS: Readonly<Record<string, readonly LayoutSlot[]>> = Object.freeze({ first: FIRST_DECK });
+
+/**
+ * Where the loaded show's keys go (2026-11-30): rundown items, in rundown
+ * order, to the right of record/stream (rows 1-2, columns 4-7); sounds along
+ * the bottom row (columns 1-5), with column 6 left empty beside the
+ * fallback. Which items and sounds belong on the first deck is the user's
+ * open question; until then every one that fits is placed, the rest listed.
+ */
+export const RUNDOWN_SLOTS: ReadonlyArray<{ row: number; column: number }> = Object.freeze(
+  [1, 2].flatMap((row) => [4, 5, 6, 7].map((column) => ({ row, column }))),
+);
+export const SOUND_SLOTS: ReadonlyArray<{ row: number; column: number }> = Object.freeze([1, 2, 3, 4, 5].map((column) => ({ row: 3, column })));
+
+/** Whether the deck's rundown and sound keys are the no-manifest placeholders. */
+export function usesPlaceholders(deck: Deck): boolean {
+  return showKeys(deck, "rundown").concat(showKeys(deck, "sound")).some((b) => /placeholder/i.test(b.label));
+}
+
+/** The deck's default-page keys of a role, in rundown / asset order. */
+function showKeys(deck: Deck, role: "rundown" | "sound"): DeckButton[] {
+  return deck.pages
+    .flatMap((p) => p.banks.flatMap((b) => b.buttons))
+    .filter((b) => b.bindingId === null && b.bank === 1 && b.role === role)
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+}
+
+/** The show's keys placed on the page, and those that did not fit. */
+export function showPlacement(deck: Deck): { placed: Array<LayoutSlot & { button: DeckButton }>; unplaced: DeckButton[] } {
+  const placed: Array<LayoutSlot & { button: DeckButton }> = [];
+  const unplaced: DeckButton[] = [];
+  for (const [role, slots] of [["rundown", RUNDOWN_SLOTS], ["sound", SOUND_SLOTS]] as const) {
+    showKeys(deck, role).forEach((button, n) => {
+      const slot = slots[n];
+      if (slot) placed.push({ key: button.key, ...slot, button });
+      else unplaced.push(button);
+    });
+  }
+  return { placed, unplaced };
+}
 
 export interface LayoutOptions {
   /** The bridge's base URL, no trailing slash. */
@@ -125,9 +170,23 @@ function background(b: DeckButton): number {
   return COLOUR.normal;
 }
 
-/** The key's text: its short label, else its deck label in capitals. */
+const pretty = (id: string): string => id.replace(/[_-]+/g, " ").trim().toUpperCase();
+
+/**
+ * The key's text. Fixed keys: their short label. A placeholder: its label and
+ * PLACEHOLDER. A rundown key: the item's id over what it plays; a sound: the
+ * asset's id (an asset has no other name in the manifest).
+ */
 export function keyText(b: DeckButton): string {
-  return SHORT_LABELS[b.key] ?? b.label.replace(/\s*\(placeholder[^)]*\)/i, "").toUpperCase();
+  const fixed = SHORT_LABELS[b.key];
+  if (fixed !== undefined) return fixed;
+  if (/\(placeholder/i.test(b.label)) return `${b.label.replace(/\s*\(placeholder[^)]*\)/i, "").toUpperCase()}\nPLACEHOLDER`;
+  if (b.role === "rundown") {
+    const [id, ...rest] = b.label.split(" ");
+    return rest.length > 0 ? `${id}\n${pretty(rest.join(" "))}` : (id ?? "");
+  }
+  if (b.role === "sound") return pretty(b.label);
+  return b.label.toUpperCase();
 }
 
 const value = <T>(v: T): { value: T; isExpression: false } => ({ value: v, isExpression: false });
@@ -218,11 +277,18 @@ export function companionPageExport(deck: Deck, layout: readonly LayoutSlot[], o
     keys.add(slot.key);
     put(slot.row, slot.column, buttonControl(o, defaultButton(deck, slot.key)));
   }
+  for (const p of showPlacement(deck).placed) {
+    if (keys.has(p.key)) throw new Error(`key ${p.key} is in the layout twice`);
+    keys.add(p.key);
+    put(p.row, p.column, buttonControl(o, p.button));
+  }
+  // Without a manifest the show's keys are placeholders: the page says so.
+  const name = usesPlaceholders(deck) ? `${o.pageName} (PLACEHOLDERS: no manifest)` : o.pageName;
   return {
     version: 12,
     type: "page",
     companionBuild: "nbe-companion-layout",
-    page: { name: o.pageName, controls, gridSize: { ...XL_GRID } },
+    page: { name, controls, gridSize: { ...XL_GRID } },
     instances: { [o.connectionId]: { label: o.connectionLabel, moduleId: "generic-http", lastUpgradeIndex: -1 } },
     connectionCollections: [],
     oldPageNumber: 1,
@@ -232,14 +298,23 @@ export function companionPageExport(deck: Deck, layout: readonly LayoutSlot[], o
 /** The same layout as a table, for building it by hand. */
 export function layoutSheet(deck: Deck, layout: readonly LayoutSlot[], opts: Partial<LayoutOptions> = {}): string {
   const o: LayoutOptions = { ...DEFAULT_LAYOUT_OPTIONS, ...opts };
-  const rows = [...layout]
+  const show = showPlacement(deck);
+  const rows = [...layout.map((s) => ({ ...s, button: defaultButton(deck, s.key) })), ...show.placed]
     .sort((a, b) => a.row - b.row || a.column - b.column)
     .map((s) => {
-      const b = defaultButton(deck, s.key);
+      const b = s.button;
       const fb = GUARDED_COMMANDS.has(b.command) ? `Image from URL ${armedUrl(o, b)}, ${ARMED_POLL_MS} ms; text bottom` : "";
       return `| ${s.row} | ${s.column} | ${keyText(b).replace("\n", " ")} | ${b.command} | POST ${pressUrl(o, b)} | ${fb} |`;
     });
+  const notes = [
+    usesPlaceholders(deck)
+      ? "NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2). Pass --package <show> for the show's own ids."
+      : "Rundown and sound keys from the loaded show's manifest.",
+    ...(show.unplaced.length > 0 ? [`Not on this page (no free slot): ${show.unplaced.map((b) => b.key).join(", ")}.`] : []),
+    "",
+  ];
   return [
+    ...notes,
     "| row | column | text | command | Press action (generic-http post, body {}) | Feedback (generic-http) |",
     "|---|---|---|---|---|---|",
     "| 0 | 0 | page up | | | |",
@@ -263,7 +338,14 @@ function main(argv: string[]): void {
     process.exit(2);
   }
   const pkg = arg(argv, "package");
-  const { deck } = bridgeProfile(arg(argv, "profile") ?? "bridge", pkg ? packageBindings(pkg) : []);
+  let deck: Deck;
+  try {
+    const loaded = pkg ? packageShow(pkg) : undefined;
+    ({ deck } = bridgeProfile(arg(argv, "profile") ?? "bridge", loaded?.bindings ?? [], loaded?.show));
+  } catch (err) {
+    console.error(`companion-layout: ${(err as Error).message}`);
+    process.exit(2);
+  }
   const opts: Partial<LayoutOptions> = {};
   const bridge = arg(argv, "bridge");
   const conn = arg(argv, "connection-id");
@@ -276,7 +358,10 @@ function main(argv: string[]): void {
     : `${JSON.stringify(companionPageExport(deck, layout, opts), null, 2)}\n`;
   if (out) {
     writeFileSync(out, text);
-    console.log(`companion-layout: wrote ${out} (layout ${layoutName}, ${layout.length} keys)`);
+    const show = showPlacement(deck);
+    console.log(`companion-layout: wrote ${out} (layout ${layoutName}, ${layout.length} fixed keys, ${show.placed.length} show keys)`);
+    if (usesPlaceholders(deck)) console.log("companion-layout: NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2)");
+    if (show.unplaced.length > 0) console.log(`companion-layout: not on this page (no free slot): ${show.unplaced.map((b) => b.key).join(", ")}`);
   } else {
     process.stdout.write(text);
   }
