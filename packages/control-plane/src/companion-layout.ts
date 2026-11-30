@@ -11,6 +11,10 @@
 //! the layered button it stores. Entity options are `{value, isExpression}`
 //! from v11 on. The generic-http action is `post` with url/body/header/
 //! contenttype (the user's NEXT A1 button, handoff 02 section 10).
+//! A guarded key's CONFIRM state is generic-http 3.x's "Image from URL"
+//! feedback (`imageFromUrl`: url, header, interval in ms), polling the
+//! bridge's GET /armed/<page>/<bank>/<key>.png every 250 ms (`armed-png.ts`;
+//! Companion's own interval triggers cannot go below 1 s).
 //! UNVERIFIED until a file is imported into Companion: this was written
 //! from Companion's source, not checked against an import.
 //!
@@ -37,11 +41,11 @@ export interface LayoutSlot {
 }
 
 /**
- * The first deck: a proposal, the user's to change (it is a product
- * decision). Preview previous/next and TAKE on the top row; record and
- * stream, start then stop, on rows 1 and 2; the fallback alone in the
- * bottom-right corner, away from the stops, one press. Column 0 holds
- * Companion's page up / page number / page down.
+ * The first deck, as the user approved it on 2026-11-29 (decision 1):
+ * preview previous/next and TAKE on the top row; record and stream, start
+ * then stop, on rows 1 and 2; the fallback alone in the bottom-right corner,
+ * away from the stops, one press. Column 0 holds Companion's page up / page
+ * number / page down.
  */
 export const FIRST_DECK: readonly LayoutSlot[] = Object.freeze([
   { key: "preview-prev", row: 0, column: 1 },
@@ -84,14 +88,34 @@ function defaultButton(deck: Deck, key: string): DeckButton {
   throw new Error(`the deck has no default key "${key}"`);
 }
 
-/** Colours as Companion stores them: 0xRRGGBB. */
-const COLOUR = Object.freeze({
+/**
+ * Colours as Companion stores them: 0xRRGGBB (the user's decision 2,
+ * 2026-11-29). Stop keys red; their armed state amber (the bridge's picture,
+ * `ARMED_RGB`), so it cannot be taken for a tally; TAKE green; the fallback
+ * blue, distinct from all three; the rest dark grey.
+ */
+export const COLOUR = Object.freeze({
   white: 0xffffff,
   black: 0x000000,
-  guarded: 0x8b0000,
-  fallback: 0xb36b00,
+  guarded: 0xb00000,
+  fallback: 0x1f4e9b,
   take: 0x006400,
   normal: 0x202020,
+});
+
+/** How often Companion polls a guarded key's armed picture: 250 ms, 4 Hz. */
+export const ARMED_POLL_MS = 250;
+
+/** Short two-line labels (decision 2): no "(PRESS 2x)". Other keys use their deck label. */
+export const SHORT_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  "preview-prev": "PVW\nPREV",
+  "preview-next": "PVW\nNEXT",
+  take: "TAKE",
+  "rec-start": "START\nREC",
+  "rec-stop": "STOP\nREC",
+  "stream-start": "START\nSTREAM",
+  "stream-stop": "STOP\nSTREAM",
+  fallback: "FALLBACK",
 });
 
 function background(b: DeckButton): number {
@@ -101,10 +125,9 @@ function background(b: DeckButton): number {
   return COLOUR.normal;
 }
 
-/** The key's text: its label, and for a guarded key the second press it needs. */
+/** The key's text: its short label, else its deck label in capitals. */
 export function keyText(b: DeckButton): string {
-  const base = b.label.replace(/\s*\(placeholder[^)]*\)/i, "").toUpperCase();
-  return GUARDED_COMMANDS.has(b.command) ? `${base}\n(PRESS 2x)` : base;
+  return SHORT_LABELS[b.key] ?? b.label.replace(/\s*\(placeholder[^)]*\)/i, "").toUpperCase();
 }
 
 const value = <T>(v: T): { value: T; isExpression: false } => ({ value: v, isExpression: false });
@@ -113,7 +136,12 @@ function pressUrl(o: LayoutOptions, b: DeckButton): string {
   return `${o.bridgeUrl}/press/${b.page}/${b.bank}/${encodeURIComponent(b.key)}`;
 }
 
+function armedUrl(o: LayoutOptions, b: DeckButton): string {
+  return `${o.bridgeUrl}/armed/${b.page}/${b.bank}/${encodeURIComponent(b.key)}.png`;
+}
+
 function buttonControl(o: LayoutOptions, b: DeckButton): Record<string, unknown> {
+  const guarded = GUARDED_COMMANDS.has(b.command);
   return {
     type: "button",
     options: { stepProgression: "auto", rotaryActions: false },
@@ -121,14 +149,26 @@ function buttonControl(o: LayoutOptions, b: DeckButton): Record<string, unknown>
       text: keyText(b),
       textExpression: false,
       size: "auto",
-      alignment: "center:center",
+      // A guarded key's text sits low, under the armed picture's CONFIRM.
+      alignment: guarded ? "center:bottom" : "center:center",
       pngalignment: "center:center",
       color: COLOUR.white,
       bgcolor: background(b),
       show_topbar: "default",
       png64: null,
     },
-    feedbacks: [],
+    feedbacks: guarded
+      ? [
+          {
+            type: "feedback",
+            id: `nbe-armed-${b.page}-${b.bank}-${b.key}`,
+            connectionId: o.connectionId,
+            definitionId: "imageFromUrl",
+            options: { url: value(armedUrl(o, b)), header: value(""), interval: value(ARMED_POLL_MS) },
+            isInverted: false,
+          },
+        ]
+      : [],
     // One press action and nothing on release, held or rotary: exactly the
     // shape of the button verified on the deck on 2026-11-28.
     steps: {
@@ -196,14 +236,15 @@ export function layoutSheet(deck: Deck, layout: readonly LayoutSlot[], opts: Par
     .sort((a, b) => a.row - b.row || a.column - b.column)
     .map((s) => {
       const b = defaultButton(deck, s.key);
-      return `| ${s.row} | ${s.column} | ${keyText(b).replace("\n", " ")} | ${b.command} | POST ${pressUrl(o, b)} |`;
+      const fb = GUARDED_COMMANDS.has(b.command) ? `Image from URL ${armedUrl(o, b)}, ${ARMED_POLL_MS} ms; text bottom` : "";
+      return `| ${s.row} | ${s.column} | ${keyText(b).replace("\n", " ")} | ${b.command} | POST ${pressUrl(o, b)} | ${fb} |`;
     });
   return [
-    "| row | column | text | command | Press action (generic-http post, body {}) |",
-    "|---|---|---|---|---|",
-    "| 0 | 0 | page up | | |",
-    "| 1 | 0 | page number | | |",
-    "| 2 | 0 | page down | | |",
+    "| row | column | text | command | Press action (generic-http post, body {}) | Feedback (generic-http) |",
+    "|---|---|---|---|---|---|",
+    "| 0 | 0 | page up | | | |",
+    "| 1 | 0 | page number | | | |",
+    "| 2 | 0 | page down | | | |",
     ...rows,
   ].join("\n");
 }

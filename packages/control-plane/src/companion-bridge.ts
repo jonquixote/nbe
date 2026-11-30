@@ -20,6 +20,10 @@
 //!   GET  /armed                       the guarded keys armed now
 //!   GET  /armed/<page>/<bank>/<key>   one key: `armed`, `text` ("CONFIRM"
 //!                                     while armed, else ""), `remainingMs`
+//!   GET  /armed/<page>/<bank>/<key>.png  the same as a picture for
+//!                                     Companion's 4 Hz image feedback: amber
+//!                                     CONFIRM while armed, else transparent
+//!                                     (`armed-png.ts`)
 //!   WS   /ws                          a message `<page>/<bank>/<key>` or
 //!                                     `{"page":..,"bank":..,"key":..}`;
 //!                                     every client also gets
@@ -72,6 +76,7 @@ import {
   validateGuardTiming,
   type GuardClock,
 } from "./deck-guard.js";
+import { ARMED_PNG, IDLE_PNG } from "./armed-png.js";
 import { PREVIEW_STEP_COMMAND, PREVIEW_STEP_KEYS, previewStepTarget, type StepDirection, type StepView } from "./preview-step.js";
 import { intentToEnvelope, profileFromBindings, resolveIntent, type IntentProfile } from "./intent.js";
 import { CpError, DEFAULT_PORT, RoleSchema, WS_PATH, type Role } from "./protocol.js";
@@ -496,13 +501,21 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
         json(res, 200, { ok: true, confirmMinMs, confirmMaxMs, armed: all });
         return;
       }
-      const button = parseButton(parts.slice(1));
+      const last = parts[parts.length - 1] ?? "";
+      const png = last.endsWith(".png");
+      const button = parseButton(png ? [...parts.slice(1, -1), last.slice(0, -".png".length)] : parts.slice(1));
       if (!button) {
-        json(res, 400, { ok: false, error: { code: "BRIDGE_BAD_PRESS", message: "expected /armed/<page>/<bank>/<key>" } });
+        json(res, 400, { ok: false, error: { code: "BRIDGE_BAD_PRESS", message: "expected /armed/<page>/<bank>/<key>[.png]" } });
         return;
       }
       const key = `${button.page}/${button.bank}/${button.key}`;
       const hit = all.find((a) => a.key === key);
+      if (png) {
+        const body = hit ? ARMED_PNG : IDLE_PNG;
+        res.writeHead(200, { "content-type": "image/png", "content-length": body.length, "cache-control": "no-store" });
+        res.end(body);
+        return;
+      }
       json(res, 200, hit ? { ok: true, armed: true, text: "CONFIRM", ...hit } : { ok: true, armed: false, text: "", key });
       return;
     }

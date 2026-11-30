@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import WebSocket from "ws";
 
+import { ARMED_PNG, IDLE_PNG } from "./armed-png.js";
 import { startCompanionBridge, type BridgeOptions, type PressResult } from "./companion-bridge.js";
 import {
   CONFIRM_MAX_MS,
@@ -325,6 +326,27 @@ test("GET /armed shows what is armed, per key with a CONFIRM text, and clears wh
   assert.equal((await get(port, "/armed/x/1/rec-stop")).status, 400);
   g.advance(CONFIRM_MAX_MS);
   assert.deepEqual((await get(port, "/armed/0/1/rec-stop")).body["armed"], false);
+});
+
+test("GET /armed/<p>/<b>/<k>.png: the amber CONFIRM picture while armed, a transparent pixel otherwise", async (t) => {
+  const g = await guardedBridge(t);
+  const png = async (key: string): Promise<{ status: number; type: string | null; cache: string | null; body: Buffer }> => {
+    const r = await fetch(`http://127.0.0.1:${g.bridge.port}/armed/0/1/${key}.png`);
+    return { status: r.status, type: r.headers.get("content-type"), cache: r.headers.get("cache-control"), body: Buffer.from(await r.arrayBuffer()) };
+  };
+  const idle = await png("rec-stop");
+  assert.equal(idle.status, 200);
+  assert.equal(idle.type, "image/png");
+  assert.equal(idle.cache, "no-store");
+  assert.ok(idle.body.equals(IDLE_PNG));
+  await g.press("rec-stop");
+  g.advance(500);
+  assert.ok((await png("rec-stop")).body.equals(ARMED_PNG), "armed: the CONFIRM picture");
+  assert.ok((await png("stream-stop")).body.equals(IDLE_PNG), "another key stays idle");
+  assert.equal((await png("x")).status, 200, "an unknown key is simply not armed");
+  assert.equal((await fetch(`http://127.0.0.1:${g.bridge.port}/armed/x/1/rec-stop.png`)).status, 400);
+  g.advance(CONFIRM_MAX_MS);
+  assert.ok((await png("rec-stop")).body.equals(IDLE_PNG), "cleared when the window closes");
 });
 
 test("a bridge WebSocket client is told when a key arms and when it clears", async (t) => {
