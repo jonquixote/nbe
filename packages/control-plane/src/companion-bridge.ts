@@ -62,8 +62,10 @@ import {
   CompanionButtonSchema,
   findCompanionEntry,
   generateDeck,
+  showCatalog,
   type CompanionButton,
   type Deck,
+  type ShowCatalog,
 } from "./companion.js";
 import type { ControlBinding } from "./generated/manifest-schema.js";
 import {
@@ -95,8 +97,12 @@ const BRIDGE_HOST = "127.0.0.1";
  * `findCompanionEntry` like a manifest key does. A default button's intent id
  * is `default-<key>`.
  */
-export function bridgeProfile(profileId: string, bindings: ControlBinding[]): { profile: IntentProfile; deck: Deck } {
-  const deck = generateDeck(bindings);
+export function bridgeProfile(
+  profileId: string,
+  bindings: ControlBinding[],
+  show?: ShowCatalog,
+): { profile: IntentProfile; deck: Deck } {
+  const deck = generateDeck(bindings, show);
   const defaults: ControlBinding[] = [];
   for (const page of deck.pages) {
     for (const bank of page.banks) {
@@ -153,10 +159,15 @@ function stepDirection(deck: Deck, button: CompanionButton): StepDirection | nul
 
 /** The `control.bindings` of a package's manifest.json (none when absent). */
 export function packageBindings(packageDir: string): ControlBinding[] {
-  const manifest = JSON.parse(readFileSync(join(packageDir, "manifest.json"), "utf8")) as {
+  return packageShow(packageDir).bindings;
+}
+
+/** A show package's bindings and its catalog (rundown items, sounds, assets). */
+export function packageShow(packageDir: string): { bindings: ControlBinding[]; show: ShowCatalog } {
+  const manifest = JSON.parse(readFileSync(join(packageDir, "manifest.json"), "utf8")) as Parameters<typeof showCatalog>[0] & {
     control?: { bindings?: ControlBinding[] };
   };
-  return manifest.control?.bindings ?? [];
+  return { bindings: manifest.control?.bindings ?? [], show: showCatalog(manifest) };
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +334,8 @@ export interface BridgeOptions {
   role?: Role;
   profileId?: string;
   bindings?: ControlBinding[];
+  /** The loaded show's catalog: the deck's rundown and sound keys come from it (none: placeholders). */
+  show?: ShowCatalog;
   requestTimeoutMs?: number;
   log?: (line: string) => void;
   /** The guard's floor and window; the defaults are 400 ms and 3 s (`deck-guard.ts`). */
@@ -364,7 +377,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   const log = opts.log ?? ((line: string) => console.log(line));
   const role = opts.role ?? "operator";
   const profileId = opts.profileId ?? "bridge";
-  const { profile, deck } = bridgeProfile(profileId, opts.bindings ?? []);
+  const { profile, deck } = bridgeProfile(profileId, opts.bindings ?? [], opts.show);
   const link = new CpLink(opts.cpUrl, opts.token, role, opts.requestTimeoutMs ?? 5000, log);
   link.start();
   const clock = opts.clock ?? SYSTEM_GUARD_CLOCK;
@@ -562,6 +575,11 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   log(`companion bridge listening on http://${BRIDGE_HOST}:${port} (profile ${profileId}, ${profile.entries.length} buttons)`);
   log(`deck guard: ${[...GUARDED_COMMANDS].join(", ")} need a second press of the same key ${confirmMinMs}-${confirmMaxMs} ms after the first`);
+  log(
+    opts.show
+      ? `deck ids: ${opts.show.items.length} rundown item key(s) and ${opts.show.sounds.length} sound key(s) from the loaded show's manifest`
+      : "deck ids: no manifest given; the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2)",
+  );
 
   return {
     port,
@@ -644,12 +662,13 @@ async function main(argv: string[]): Promise<void> {
   }
   let token: string;
   let bindings: ControlBinding[] = [];
+  let show: ShowCatalog | undefined;
   let timing;
   try {
     timing = guardTimingFromEnv(process.env);
     token = readTokenFile(tokenFile);
     const pkg = arg(argv, "package");
-    if (pkg) bindings = packageBindings(pkg);
+    if (pkg) ({ bindings, show } = packageShow(pkg));
   } catch (err) {
     console.error(`companion bridge: ${(err as Error).message}`);
     process.exit(2);
@@ -661,6 +680,7 @@ async function main(argv: string[]): Promise<void> {
     role: role.data,
     profileId: arg(argv, "profile") ?? "bridge",
     bindings,
+    ...(show ? { show } : {}),
     ...timing,
   });
   const stop = (): void => {

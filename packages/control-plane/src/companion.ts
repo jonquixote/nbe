@@ -146,6 +146,77 @@ export interface DeckButton {
   label: string;
   command: string;
   payload: Record<string, unknown>;
+  /** A key built from the loaded show (or its no-manifest placeholder): a rundown item or a sound. */
+  role?: "rundown" | "sound";
+  /** With `role`: the key's place in the rundown, or in the manifest's asset list. */
+  seq?: number;
+}
+
+/**
+ * What a loaded show offers the deck (the user's direction of 2026-11-30):
+ * its rundown items, in rundown order, and its soundboard sounds. Ids come
+ * from the manifest, never by hand. The engine makes every `audio` asset
+ * soundboard-resident at show load (SPEC §8.4; `audio_driver.rs`
+ * `sync_library`), so the sounds are exactly the manifest's audio assets.
+ * The manifest has no name field: an item's or asset's id is its name.
+ */
+export interface ShowCatalog {
+  items: Array<{ id: string; kind: string; assetId?: string; sceneRef?: string }>;
+  sounds: string[];
+  /** Every asset id, of any kind. */
+  assets: string[];
+}
+
+/** The catalog of a parsed manifest (`manifest.json`). */
+export function showCatalog(manifest: {
+  assets?: Array<{ id: string; kind: string }>;
+  rundown?: { items?: Array<{ id: string; kind: string; assetId?: string; sceneRef?: string }> };
+}): ShowCatalog {
+  const assets = manifest.assets ?? [];
+  return {
+    items: (manifest.rundown?.items ?? []).map((i) => ({
+      id: i.id,
+      kind: i.kind,
+      ...(i.assetId !== undefined ? { assetId: i.assetId } : {}),
+      ...(i.sceneRef !== undefined ? { sceneRef: i.sceneRef } : {}),
+    })),
+    sounds: assets.filter((a) => a.kind === "audio").map((a) => a.id),
+    assets: assets.map((a) => a.id),
+  };
+}
+
+/** Payload fields that name a rundown item, and those that name an asset. */
+const ITEM_FIELDS = ["itemRef", "itemId"] as const;
+const ASSET_FIELDS = ["assetId"] as const;
+
+/**
+ * Every id a binding's payload names must be in the show: a missing or
+ * unknown id fails here, when the deck is generated, not on air. A
+ * `soundboard.play` must name an audio asset.
+ */
+export function unknownIds(bindings: readonly ControlBinding[], show: ShowCatalog): string[] {
+  const items = new Set(show.items.map((i) => i.id));
+  const assets = new Set(show.assets);
+  const sounds = new Set(show.sounds);
+  const bad: string[] = [];
+  for (const b of bindings) {
+    const p = (b.payload ?? {}) as Record<string, unknown>;
+    for (const f of ITEM_FIELDS) {
+      if (f in p && !(typeof p[f] === "string" && items.has(p[f] as string))) {
+        bad.push(`binding ${b.id} (${b.action}): ${f} ${JSON.stringify(p[f])} is not a rundown item of the loaded show`);
+      }
+    }
+    for (const f of ASSET_FIELDS) {
+      if (!(f in p)) continue;
+      const v = p[f];
+      if (!(typeof v === "string" && assets.has(v))) {
+        bad.push(`binding ${b.id} (${b.action}): ${f} ${JSON.stringify(v)} is not an asset of the loaded show`);
+      } else if (b.action === "soundboard.play" && !sounds.has(v)) {
+        bad.push(`binding ${b.id} (${b.action}): ${f} ${JSON.stringify(v)} is not an audio asset`);
+      }
+    }
+  }
+  return bad;
 }
 
 export interface DeckBank {
@@ -167,25 +238,39 @@ function cmpStr(a: string, b: string): number {
 }
 
 /** Built-in defaults: always present, always schema-valid payloads.
- * Id-requiring entries carry placeholder ids (`A1`, `sfx-1`) and are labelled
- * as such — the operator rebinds them to the loaded show. `view.take`,
+ *
+ * With a loaded show (`show`), the id-requiring keys come from it: one
+ * `item-<id>` key per rundown item (`preview.set` that item, labelled with
+ * the item's id and what it plays) and one `sfx-<id>` key per sound
+ * (`soundboard.play`, labelled with the asset's id). Without one, the old
+ * placeholders (`A1`, `sfx-1`, `sfx-2`), labelled as such. `view.take`,
  * `breaking.*`, `record.*`, `stream.*` and `view.fallback` need no ids. */
-function defaultButtons(page: number): DeckButton[] {
+function defaultButtons(page: number, show?: ShowCatalog): DeckButton[] {
   const b = (
     key: string,
     label: string,
     command: string,
     payload: Record<string, unknown>,
-  ): DeckButton => ({ page, bank: 1, key, bindingId: null, label, command, payload });
+    role?: "rundown" | "sound",
+    seq?: number,
+  ): DeckButton => ({ page, bank: 1, key, bindingId: null, label, command, payload, ...(role ? { role, seq: seq ?? 0 } : {}) });
+  const idKeys: DeckButton[] = show
+    ? [
+        ...show.items.map((i, n) => b(`item-${i.id}`, `${i.id} ${i.assetId ?? i.sceneRef ?? i.kind}`, "preview.set", { itemRef: i.id }, "rundown", n)),
+        ...show.sounds.map((id, n) => b(`sfx-${id}`, id, "soundboard.play", { assetId: id }, "sound", n)),
+      ]
+    : [
+        b("cut", "CUT (placeholder A1)", "view.cut", { itemRef: "A1" }),
+        b("arm-next", "Arm next (placeholder A1)", "item.arm", { itemId: "A1" }),
+        b("next", "Next item (placeholder A1)", "preview.set", { itemRef: "A1" }, "rundown", 0),
+        b("sfx-1", "SFX 1 (placeholder)", "soundboard.play", { assetId: "sfx-1" }, "sound", 0),
+        b("sfx-2", "SFX 2 (placeholder)", "soundboard.play", { assetId: "sfx-2" }, "sound", 1),
+      ];
   return [
     b("take", "TAKE", "view.take", {}),
-    b("cut", "CUT (placeholder A1)", "view.cut", { itemRef: "A1" }),
-    b("arm-next", "Arm next (placeholder A1)", "item.arm", { itemId: "A1" }),
-    b("next", "Next item (placeholder A1)", "preview.set", { itemRef: "A1" }),
+    ...idKeys,
     b("breaking-show", "Breaking show", "breaking.show", { headline: "Breaking" }),
     b("breaking-hide", "Breaking hide", "breaking.hide", {}),
-    b("sfx-1", "SFX 1 (placeholder)", "soundboard.play", { assetId: "sfx-1" }),
-    b("sfx-2", "SFX 2 (placeholder)", "soundboard.play", { assetId: "sfx-2" }),
     b("rec-start", "Record start", "record.start", {}),
     b("rec-stop", "Record stop", "record.stop", {}),
     b("stream-start", "Stream start", "stream.start", {}),
@@ -204,7 +289,11 @@ function defaultButtons(page: number): DeckButton[] {
  * maxPage + 1 — never overwriting keys, though on a large manifest that page
  * may sit far from page 0 (documented tradeoff, not a bug: manifest wins).
  */
-export function generateDeck(bindings: ControlBinding[]): Deck {
+export function generateDeck(bindings: ControlBinding[], show?: ShowCatalog): Deck {
+  if (show) {
+    const bad = unknownIds(bindings, show);
+    if (bad.length > 0) throw new Error(`the deck names ids the loaded show does not have:\n- ${bad.join("\n- ")}`);
+  }
   const sorted = [...bindings].sort((a, b) => cmpStr(a.id, b.id));
   const used = new Set<string>();
   const buttons: DeckButton[] = [];
@@ -248,7 +337,7 @@ export function generateDeck(bindings: ControlBinding[]): Deck {
   }
 
   const defaultPage = pagesUsed.has(0) ? Math.max(...pagesUsed) + 1 : 0;
-  for (const d of defaultButtons(defaultPage)) {
+  for (const d of defaultButtons(defaultPage, show)) {
     d.key = claim(d.page, d.bank, d.key);
     buttons.push(d);
   }

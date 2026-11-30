@@ -282,6 +282,28 @@ after(async () => {
   if (server) await server.close();
 });
 
+test("with --package, the deck's rundown keys are the manifest's items and there are no placeholders", { skip: NO_PREFLIGHT, timeout: 30000 }, async () => {
+  const deck = (await http(bridge.port, "GET", "/deck")).body as unknown as {
+    pages: Array<{ page: number; banks: Array<{ bank: number; buttons: Array<{ key: string; command: string; payload: Record<string, unknown>; label: string }> }> }>;
+  };
+  const home = deck.pages.find((p) => p.page === 0)!.banks.find((b) => b.bank === 1)!.buttons;
+  const items = home.filter((b) => b.key.startsWith("item-"));
+  assert.deepEqual(items.map((b) => [b.key, b.command, b.payload["itemRef"], b.label]), [
+    ["item-A1", "preview.set", "A1", "A1 SCN_A1"],
+    ["item-A2", "preview.set", "A2", "A2 SCN_A2"],
+  ]);
+  assert.ok(!home.some((b) => /placeholder/i.test(b.label)), JSON.stringify(home.map((b) => b.key)));
+  assert.ok(!home.some((b) => ["sfx-1", "sfx-2", "next", "cut", "arm-next"].includes(b.key)));
+  assert.ok(bridge.out.some((l) => /deck ids: 2 rundown item key\(s\) and 0 sound key\(s\) from the loaded show's manifest/.test(l)), bridge.out.join("\n"));
+  // The key presses for real: A2 into the Preview.
+  const r = await press(bridge.port, 0, 1, "item-A2");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(state.previewItem, "A2");
+  // Back to the setup's Preview, for the tests after this one.
+  assert.equal((await press(bridge.port, 0, 1, "item-A1")).status, 200);
+  assert.equal(state.previewItem, "A1");
+});
+
 test("a manifest button pressed over HTTP runs its command on the bridge's operator session, audited as companion/<profile>:<binding>", { skip: NO_PREFLIGHT, timeout: 30000 }, async () => {
   const before = state.stateVersion;
   const r = await press(bridge.port, 1, 1, "0");
@@ -327,13 +349,13 @@ test("the bridge's WebSocket takes Companion's message form, with the Origin Com
     assert.equal(state.viewItem, target);
     assert.equal(commandRows().at(-1)!.intentSource, `companion/${PROFILE}:default-take`);
 
-    // The JSON form, and a refusal over the WebSocket: the default SFX 1
-    // button's placeholder asset is not in this package.
-    ws.send(JSON.stringify({ page: 0, bank: 1, key: "sfx-1" }));
+    // The JSON form, and a refusal over the WebSocket: this package declares
+    // no breaking template, so the default breaking-show key is refused.
+    ws.send(JSON.stringify({ page: 0, bank: 1, key: "breaking-show" }));
     const b = await nextMessage(ws);
     assert.equal(b.httpStatus, 409, JSON.stringify(b));
-    assert.equal(b.command, "soundboard.play");
-    assert.equal(commandRows().at(-1)!.intentSource, `companion/${PROFILE}:default-sfx-1`);
+    assert.equal(b.command, "breaking.show");
+    assert.equal(commandRows().at(-1)!.intentSource, `companion/${PROFILE}:default-breaking-show`);
 
     ws.send("not a press");
     const c = await nextMessage(ws);
@@ -344,20 +366,20 @@ test("the bridge's WebSocket takes Companion's message form, with the Origin Com
 });
 
 test("a control-plane refusal comes back with the control plane's own code, and is audited with the button's identity", { skip: NO_PREFLIGHT, timeout: 30000 }, async () => {
-  // The default SFX 1 button names the placeholder asset `sfx-1`, which this
-  // package does not have.
+  // The default breaking-show key: this package declares no breaking
+  // template, so the control plane refuses it.
   const rows = commandRows().length;
-  const r = await press(bridge.port, 0, 1, "sfx-1");
+  const r = await press(bridge.port, 0, 1, "breaking-show");
   assert.equal(r.status, 409, JSON.stringify(r.body));
   assert.equal(r.body.ok, false);
-  assert.equal(r.body.command, "soundboard.play");
+  assert.equal(r.body.command, "breaking.show");
   const code = (r.body.error as { code: string }).code;
   assert.match(code, /^E_/, "a §16 code, passed through");
   const row = commandRows().at(-1)!;
   assert.equal(commandRows().length, rows + 1);
   assert.equal(row.outcome, "rejected");
   assert.equal(row.errorCode, code);
-  assert.equal(row.intentSource, `companion/${PROFILE}:default-sfx-1`);
+  assert.equal(row.intentSource, `companion/${PROFILE}:default-breaking-show`);
 });
 
 test("an unknown button and a malformed press reach nothing", { timeout: 30000 }, async () => {
