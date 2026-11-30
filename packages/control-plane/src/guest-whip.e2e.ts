@@ -452,18 +452,59 @@ after(async () => {
   if (server) await server.close();
 });
 
+/** A log line's leading RFC 3339 timestamp, in ms, or null. */
+function lineTime(l: string): number | null {
+  const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)/.exec(l.trim());
+  if (!m) return null;
+  const t = Date.parse(m[1]!);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** Each upload stall of at least `minMs`: the window from its start (end minus gap) to its end. */
+function stallWindows(slow: readonly string[], minMs: number): Array<{ from: number; to: number; gapMs: number }> {
+  const out: Array<{ from: number; to: number; gapMs: number }> = [];
+  for (const l of slow) {
+    const gap = Number(/gap_ms=([0-9.]+)/.exec(l)?.[1] ?? NaN);
+    const to = lineTime(l);
+    if (!Number.isFinite(gap) || gap < minMs || to === null) continue;
+    const w = { from: to - gap, to, gapMs: gap };
+    // Two sources stalling together are one window.
+    const same = out.find((o) => w.from <= o.to + 200 && w.to >= o.from - 200);
+    if (same) {
+      same.from = Math.min(same.from, w.from);
+      same.to = Math.max(same.to, w.to);
+      same.gapMs = Math.max(same.gapMs, w.gapMs);
+    } else {
+      out.push(w);
+    }
+  }
+  return out;
+}
+
 test("[D] the guest's picture is on air: it moves in the recorded take", (t) => {
   if (skipReason) return t.skip(skipReason);
   const [a, b] = [framesFrom(1.0, 1)[0]!, framesFrom(1.5, 1)[0]!];
   const moved = changedInGuest(a, b);
   console.log(`guest picture: ${moved} pixels moved in 0.5 s in the guest's part of the View`);
-  const slow = engineLog
-    .join("")
-    .replace(/\x1b\[[0-9;]*m/g, "")
-    .split("\n")
-    .filter((l) => l.includes("live upload: slow"));
+  const lines = engineLog.join("").replace(/\x1b\[[0-9;]*m/g, "").split("\n");
+  const slow = lines.filter((l) => l.includes("live upload: slow"));
   const gaps = slow.map((l) => Number(/gap_ms=([0-9.]+)/.exec(l)?.[1] ?? NaN)).filter((g) => Number.isFinite(g));
   console.log(`guest upload stalls: ${slow.length} lines, longest gap ${gaps.length ? Math.max(...gaps).toFixed(1) : "-"} ms`);
+  // 2026-11-30, sighting 5 (PR #256): both live upload threads (camera and
+  // guest) sat in write_texture for ~4.1 s at once, on ~2 ms of CPU, while the
+  // render thread kept drawing. What held them is in the engine's other lines
+  // of that window (the lock probe's `nbe_lock` waits, NBE_LOCK_TIMING=1 on
+  // CI; R21/R33; anything else): print them for any stall of 1 s or more.
+  for (const window of stallWindows(slow, 1000)) {
+    const near = lines.filter((l) => {
+      const t = lineTime(l);
+      return t !== null && t >= window.from - 200 && t <= window.to + 200 && !l.includes("live upload: slow");
+    });
+    const locks = near.filter((l) => l.includes("nbe_lock"));
+    console.log(
+      `guest upload stall ${window.gapMs.toFixed(1)} ms ending ${new Date(window.to).toISOString()}: ${near.length} other engine lines in it, ${locks.length} lock-probe lines:\n${near.slice(0, 40).join("\n")}`,
+    );
+  }
   if (moved <= 2000) {
     // 2026-11-29: four CI failures in 161 runs, each with the guest's upload
     // thread far behind (91-165 frames overwritten). Say where the take froze,
