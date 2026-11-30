@@ -490,7 +490,12 @@ impl DirectiveHandler {
     }
 
     fn on_show_start(&self, _d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let before = self.state.clock_state();
         self.state.start_clock();
+        // One line per show.start: a run whose clock still read STOPPED 11 s
+        // after the ack (recall e2e, 2026-11-30) had nothing to say whether
+        // the directive reached the engine.
+        info!(was = ?before, now = ?self.state.clock_state(), "show.start: master clock started");
         Ok(())
     }
 

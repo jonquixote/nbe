@@ -94,6 +94,25 @@ async function engineReports(want: (d: Report) => boolean, from: number): Promis
   return (ticks.at(-1)?.["data"] as Report | undefined) ?? {};
 }
 
+/**
+ * A precondition of the scenario. When it fails, say what the engine said:
+ * the clock in the last reports, and the tail of its log (warn, and the
+ * directive handler's info lines). 2026-11-30, PR #257's run 46481813394:
+ * "C's audio reaches the clip bus" failed with the show RUNNING and the
+ * engine's clock STOPPED at frame 0 eleven seconds after show.start's ack,
+ * and nothing to tell whether show.start reached the engine.
+ */
+function precondition(cond: boolean, what: string): void {
+  if (cond) return;
+  const clock = ticks.slice(-8).map((t) => {
+    const d = (t["data"] ?? {}) as Report;
+    return `${String(d["ts"])} ${String(d["masterClockState"])} frame=${String(d["masterClockFrame"])} view=${String(d["viewItem"])} drift=${String(d["audioDriftMs"])}`;
+  });
+  const log = engineLog.join("").replace(/\x1b\[[0-9;]*m/g, "").split("\n").filter((l) => l.trim() !== "");
+  console.log(`precondition failed: ${what.slice(0, 120)}\nthe last reports' clock:\n${clock.join("\n")}\nthe engine's log (${log.length} lines, last 60):\n${log.slice(-60).join("\n")}`);
+  assert.fail(`precondition: ${what}`);
+}
+
 /** The next `n` fresh engine reports after `from`. */
 async function nextReports(from: number, n: number): Promise<Report[]> {
   const deadline = Date.now() + REPORT_MS + n * 1000;
@@ -169,7 +188,10 @@ before(async () => {
       // re-rates, the machine's speakers. A soak may set `device`.
       NBE_AUDIO_SINK: process.env.NBE_AUDIO_SINK ?? "null",
       NBE_HOUSE_RATE: "30",
-      RUST_LOG: "warn",
+      // warn, plus the directive handler's info lines: which directives the
+      // engine applied, and when (2026-11-30: a run whose clock read STOPPED
+      // 11 s after show.start's ack, with no line to say why).
+      RUST_LOG: "warn,nbe_engine::directive=info",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -198,13 +220,13 @@ before(async () => {
   let from = ticks.length;
   await ok("view.cut", { itemRef: "C" });
   const up = await engineReports((d) => clipDbfs(d) > AUDIBLE_DBFS, from);
-  assert.ok(clipDbfs(up) > AUDIBLE_DBFS, `precondition: C's audio reaches the clip bus: ${JSON.stringify(up)}`);
+  precondition(clipDbfs(up) > AUDIBLE_DBFS, `C's audio reaches the clip bus: ${JSON.stringify(up)}`);
   await ok("snapshot.save", { name: "on-c" });
   // Then G: the clip bus goes quiet.
   from = ticks.length;
   await ok("view.cut", { itemRef: "G" });
   const quiet = await engineReports((d) => clipDbfs(d) <= AUDIBLE_DBFS, from);
-  assert.ok(clipDbfs(quiet) <= AUDIBLE_DBFS, `precondition: G silences the clip bus: ${JSON.stringify(quiet)}`);
+  precondition(clipDbfs(quiet) <= AUDIBLE_DBFS, `G silences the clip bus: ${JSON.stringify(quiet)}`);
 });
 
 after(async () => {
@@ -238,11 +260,11 @@ test("[P1] a recall under the operator's slate: both keep the slate, and the eng
   let from = ticks.length;
   await ok("view.cut", { itemRef: "G" });
   const quiet = await engineReports((d) => clipDbfs(d) <= AUDIBLE_DBFS, from);
-  assert.ok(clipDbfs(quiet) <= AUDIBLE_DBFS, `precondition: G on air, silent: ${JSON.stringify(quiet)}`);
+  precondition(clipDbfs(quiet) <= AUDIBLE_DBFS, `G on air, silent: ${JSON.stringify(quiet)}`);
   from = ticks.length;
   await ok("view.fallback", {});
   const slate = await engineReports((d) => d["fallbackActive"] === true, from);
-  assert.equal(slate["fallbackActive"], true, `precondition: the engine reports the slate: ${JSON.stringify(slate)}`);
+  precondition(slate["fallbackActive"] === true, `the engine reports the slate: ${JSON.stringify(slate)}`);
 
   from = ticks.length;
   await ok("snapshot.recall", { name: "on-c" });
