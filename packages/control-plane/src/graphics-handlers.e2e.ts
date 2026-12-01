@@ -656,6 +656,7 @@ test("[A] item.stop: the playing clip freezes on its frame; the View is not empt
   const frozen = changed(sample("stop", 0.5), sample("stop", 0.9), PICTURE);
   const lit = count(sample("stop", 0.5), PICTURE, (r, g, b) => r + g + b > 120);
   console.log(`item.stop: changed pixels while playing ${moving}, after the stop ${frozen}; lit after the stop ${lit}`);
+  if (moving <= 500) engineContext("playing context", recordStartMs - 1000, (appliedMs["stop"] ?? Date.now()) + 1000);
   assert.ok(moving > 500, `the counter clip must move before the stop (changed ${moving})`);
   assert.ok(frozen < 50, `the stopped clip must hold its frame (changed ${frozen})`);
   assert.ok(lit > 500, `the View keeps the stopped item's picture, not black (lit ${lit})`);
@@ -709,24 +710,28 @@ function motionRun(t: number, secs: number): string[] {
 }
 
 /**
- * When the second stop's hold comes out short (CI, run 46641674992: 8 held
- * frames, then ~30 dark ones mid-hold, before the take), what the engine
- * said from a second before the restop to a second and a half after the
- * retake. Printed, never asserted. Not reproduced locally in 100 runs, nor
- * in 30 under periodic SIGSTOP stalls (2026-12-01).
+ * What the engine said between two wall-clock instants. Printed, never
+ * asserted: a failure of the timeline's checks then carries the engine's
+ * own account (CI, 2026-12-01: run 46641674992, the second stop's hold went
+ * dark mid-hold; run 46675273851, the counter clip did not move in the
+ * playing window; neither reproduced locally in 100 plain runs nor 30 under
+ * periodic SIGSTOP stalls).
  */
-function holdContext(): void {
-  const from = (appliedMs["restop"] ?? 0) - 1000;
-  const to = (appliedMs["retake"] ?? Date.now()) + 1500;
+function engineContext(label: string, fromMs: number, toMs: number): void {
   const lines = engineLog
     .join("")
     .replace(/\x1b\[[0-9;]*m/g, "")
     .split("\n")
     .filter((l) => {
       const t = Date.parse(l.slice(0, 27));
-      return !Number.isNaN(t) && t >= from && t <= to;
+      return !Number.isNaN(t) && t >= fromMs && t <= toMs;
     });
-  console.log(`hold context: engine lines from restop-1 s to retake+1.5 s (${lines.length}, first 60):\n${lines.slice(0, 60).join("\n")}`);
+  console.log(`${label}: engine lines (${lines.length}, first 60):\n${lines.slice(0, 60).join("\n")}`);
+}
+
+/** The second stop's hold came out short: from a second before the restop to 1.5 s after the retake. */
+function holdContext(): void {
+  engineContext("hold context", (appliedMs["restop"] ?? 0) - 1000, (appliedMs["retake"] ?? Date.now()) + 1500);
 }
 
 test("[A] item.stop's hold is released by a cut and by a take: A1 stopped, cut away, cut back plays; stopped again, taken plays", (t) => {
