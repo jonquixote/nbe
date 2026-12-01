@@ -204,6 +204,42 @@ export class ControlPlaneState {
    * outside the command path (a test calling `loadPackage` directly).
    */
   packageLoadStateVersion: number | null = null;
+  /**
+   * Set by the server (`createControlPlaneServer`): whether a render node is
+   * connected, and the highest stateVersion one has applied. `null` where no
+   * server runs (dispatch-level tests): then nothing is gated on the engine.
+   */
+  engineStatus: (() => { connected: boolean; applied: number | null }) | null = null;
+
+  /**
+   * Why `show.start` must wait for the engine, or null (2026-12-01, the
+   * user's ruling: a control plane that says RUNNING while the engine's
+   * clock says STOPPED is a lie the operator would act on). The engine acks
+   * `show.load` only once its render loop has synced the package (#245/#248)
+   * and applies directives one at a time, so a `show.start` accepted before
+   * that ack waited behind it for seconds on a slow machine (CI: 1.3-6.4 s)
+   * while the control plane already said RUNNING.
+   */
+  engineNotLoaded(): { reason: "loading"; message: string } | null {
+    if (this.engineStatus === null || this.showState !== "LOADED" || this.packageLoadStateVersion === null) return null;
+    const e = this.engineStatus();
+    // No render node at all is a designed mode, not this lie: a node that
+    // joins later is sent the show's state by its resync, which starts its
+    // clock where the show's is (SPEC §5.9.4).
+    if (!e.connected) return null;
+    if (e.applied === null || e.applied < this.packageLoadStateVersion) {
+      return {
+        reason: "loading",
+        message: `the engine is still loading the show (show.load at stateVersion ${this.packageLoadStateVersion}; the engine has applied ${e.applied ?? "nothing"} so far): start it once the engine has`,
+      };
+    }
+    return null;
+  }
+
+  /** The show state an operator is shown: LOADING while a connected engine has not yet applied the load. */
+  publicShowState(): ShowState | "LOADING" {
+    return this.showState === "LOADED" && this.engineNotLoaded() !== null ? "LOADING" : this.showState;
+  }
   /** Last `masterClockFrame` the engine reported, for the field above. */
   lastKnownMasterFrame = 0;
   /** When the engine reported `lastKnownMasterFrame` (ms), and whether its
@@ -362,7 +398,7 @@ export class ControlPlaneState {
     const pkg = this.pkg;
     return {
       stateVersion: this.stateVersion,
-      showState: this.showState,
+      showState: this.publicShowState(),
       package: pkg
         ? { path: pkg.packagePath, showId: pkg.showId, houseRate: pkg.houseRate, manifestVersion: pkg.manifestVersion }
         : null,
@@ -750,7 +786,7 @@ export class ControlPlaneState {
     },
   ): Record<string, unknown> {
     return {
-      showState: this.showState,
+      showState: this.publicShowState(),
       package: this.pkg ? { path: this.pkg.packagePath } : null,
       preflightPassed: this.preflightPassed,
       masterClockState: renderNode.clockState,

@@ -194,7 +194,8 @@ after(async () => {
 test("[review4 case C, no journal] the show is held on air, show.adopt takes it over as it runs, and a later restart adopts it at the same start frame", async () => {
   // A show on air under control plane 1.
   const a = cp!;
-  await ok(a.admin, "show.load", { packagePath: writePackage() });
+  // show.start is refused until the engine has applied the load (state.engineNotLoaded).
+  assert.ok(await a.server.awaitApplied(await ok(a.admin, "show.load", { packagePath: writePackage() }), 30_000), "show.load applied");
   await ok(a.admin, "show.start");
   await ok(a.admin, "preview.set", { itemRef: "U1" });
   await ok(a.admin, "view.take");

@@ -74,6 +74,10 @@ function send(command: string, payload: Record<string, unknown> = {}): Promise<R
 }
 
 async function ok(command: string, payload: Record<string, unknown> = {}): Promise<void> {
+  // show.start is refused until the engine has applied the load (state.engineNotLoaded).
+  if (command === "show.start" && state.packageLoadStateVersion !== null) {
+    if (!(await server.awaitApplied(state.packageLoadStateVersion, 30_000))) throw new Error("the engine never applied show.load");
+  }
   const r = await send(command, payload);
   if (r.status !== "ok") throw new Error(`${command}: ${JSON.stringify(r)}`);
 }

@@ -86,6 +86,10 @@ function send(command: string, payload: Record<string, unknown> = {}, on: WebSoc
 }
 
 async function ok(command: string, payload: Record<string, unknown> = {}, on: WebSocket = ws): Promise<Record<string, unknown>> {
+  // show.start is refused until the engine has applied the load (state.engineNotLoaded).
+  if (command === "show.start" && state.packageLoadStateVersion !== null) {
+    assert.ok(await server.awaitApplied(state.packageLoadStateVersion, 30_000), "the engine applied show.load before show.start");
+  }
   const r = await send(command, payload, on);
   assert.equal(r.status, "ok", `${command}: ${JSON.stringify(r)}`);
   return r;

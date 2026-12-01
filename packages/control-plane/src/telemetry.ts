@@ -13,7 +13,8 @@ export interface TelemetryTick {
   ts: number;
   // engine-owned (stubbed when stale)
   /** SPEC §10.1 (v0.4): control-plane owned. */
-  showState: ShowState;
+  /** The operator's view of it: LOADING while the engine has not applied the load (`publicShowState`). */
+  showState: ShowState | "LOADING";
   masterClockFrame: number;
   /** SPEC §11.4, §10.1 (v0.4.15 row 1): see `masterClockState()`. */
   masterClockState: MasterClockStateReading;
@@ -140,7 +141,7 @@ export function buildTick(
   const f = engineFresh ? engine.last!.frame : null;
   return {
     ts: now,
-    showState: state.showState,
+    showState: state.publicShowState() as ShowState | "LOADING",
     masterClockFrame: f?.masterClockFrame ?? 0,
     masterClockState: masterClockState(state, engine, now),
     droppedFramesTotal: f?.droppedFramesTotal ?? 0,

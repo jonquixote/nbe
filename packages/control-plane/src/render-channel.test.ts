@@ -472,8 +472,9 @@ test("show.stop: acknowledged within the window is graceful; the outputs go idle
   const render = conn("render", RENDER);
   const directives = collect(render, "directive");
   await connect(render);
+  ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
 
-  await send(admin, "show.load", { packagePath: pkgPath });
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
   await send(admin, "show.start", {});
   state.recordState = "recording"; // active outputs to quiesce
   state.streamState = "live";
@@ -510,8 +511,9 @@ test("show.stop: unacknowledged times out, logs the exact warning, and HOLDS the
   // quiesce failed — the control plane cannot tell the two apart.
   const render = conn("render", RENDER);
   await connect(render);
+  ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
 
-  await send(admin, "show.load", { packagePath: pkgPath });
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
   await send(admin, "show.start", {});
   state.recordState = "recording";
   state.streamState = "live";
@@ -535,8 +537,9 @@ test("show.stop: a later command's acknowledgement does not stand in for the sto
   await connect(second);
   const render = conn("render", RENDER);
   await connect(render);
+  ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
 
-  await send(admin, "show.load", { packagePath: pkgPath });
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
   await send(admin, "show.start", {});
   state.recordState = "recording";
 
@@ -574,8 +577,9 @@ test("show.stop: a reconnect's resync at the stop's own version does not stand i
   await connect(admin);
   const first = conn("render", RENDER);
   await connect(first);
+  ackOn(first, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
 
-  await send(admin, "show.load", { packagePath: pkgPath });
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
   await send(admin, "show.start", {});
   state.streamState = "live";
 
@@ -612,8 +616,9 @@ test("show.stop: a resync requested on the same connection inside the window doe
   await connect(admin);
   const render = conn("render", RENDER);
   await connect(render);
+  ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
 
-  await send(admin, "show.load", { packagePath: pkgPath });
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
   await send(admin, "show.start", {});
   state.recordState = "recording";
 
@@ -646,8 +651,9 @@ test("show.stop force: the control plane still waits for the ack, warns, and goe
   await connect(admin);
   const render = conn("render", RENDER);
   await connect(render);
+  ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
 
-  await send(admin, "show.load", { packagePath: pkgPath });
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
   await send(admin, "show.start", {});
   state.streamState = "live";
   let atSend: string | null = null;
@@ -670,8 +676,9 @@ test("show.stop with no active output: forwarded, no wait, no warning", { skip: 
   const render = conn("render", RENDER); // silent: nothing to wait for
   const directives = collect(render, "directive");
   await connect(render);
+  ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
 
-  await send(admin, "show.load", { packagePath: pkgPath });
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
   await send(admin, "show.start", {});
   const t0 = Date.now();
   const r = await send(admin, "show.stop", {});
@@ -686,6 +693,7 @@ test("show.stop with no active output: forwarded, no wait, no warning", { skip: 
 test("appliedStateVersion: recorded per session; a stale value is ignored", async () => {
   const render = conn("render", RENDER);
   await connect(render);
+  ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
   await new Promise((r) => setTimeout(r, 30));
 
   render.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: 10 }));
