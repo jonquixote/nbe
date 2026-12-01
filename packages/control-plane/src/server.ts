@@ -790,6 +790,12 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   function renderSessions(): ClientSession[] {
     return [...clients.values()].filter((c) => c.render !== null && !c.closed);
   }
+  // show.start waits for a connected engine to have applied the load.
+  state.engineStatus = () => {
+    const nodes = renderSessions();
+    const applied = nodes.reduce<number | null>((m, n) => (n.render!.lastApplied === null ? m : Math.max(m ?? -1, n.render!.lastApplied)), null);
+    return { connected: nodes.length > 0, applied };
+  };
 
   async function waitForGrace(ms: number, version: number, exact = false): Promise<boolean> {
     const nodes = renderSessions();

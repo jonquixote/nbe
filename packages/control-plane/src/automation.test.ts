@@ -1036,6 +1036,13 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ],
   });
   const render = await renderSession();
+  // An engine acks the load before show.start is accepted (state.engineNotLoaded).
+  render.on("message", (buf: Buffer) => {
+    const m = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (m["kind"] === "directive" && m["command"] === "show.load") {
+      render.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: m["stateVersion"] }));
+    }
+  });
   const cmd = async (command: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
     nextFrame();
     const c = conn("admin", ADMIN);
@@ -1080,6 +1087,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
   };
 
   await probe("show.load", { packagePath: pkg });
+  assert.ok(await server.awaitApplied(state.packageLoadStateVersion ?? -1, 2000), "the engine applied the load");
   await probe("show.preflight", {});
   await probe("show.start", {});
   await probe("preview.set", { itemRef: "A1" });

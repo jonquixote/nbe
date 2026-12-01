@@ -176,7 +176,8 @@ after(async () => {
 test("[review4 step 7b] a control-plane restart mid-show: the clock never stops, the View item and its start frame stand, and the next take applies", async () => {
   // A show on air.
   const a = cp!;
-  await ok(a.admin, "show.load", { packagePath: writePackage() });
+  // show.start is refused until the engine has applied the load (state.engineNotLoaded).
+  assert.ok(await a.server.awaitApplied(await ok(a.admin, "show.load", { packagePath: writePackage() }), 30_000), "show.load applied");
   await ok(a.admin, "show.start");
   await ok(a.admin, "preview.set", { itemRef: "U1" });
   await ok(a.admin, "view.take");

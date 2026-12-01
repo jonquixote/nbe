@@ -91,7 +91,10 @@ final class AC16LiveTests: XCTestCase {
         s = try await state(c)
         XCTAssertEqual(s.rundown?.items.first?.state, "ARMED", "the first item is armed")
 
-        // 4. Start the show.
+        // 4. Start the show, once the engine has the package: until it has
+        // applied the load the control plane says LOADING and refuses a start
+        // (state.engineNotLoaded, 2026-12-01).
+        try await wait("the engine has the show", ticks, seconds: 30) { $0.showState == "LOADED" }
         try await ok(c, .showStart, .startShow)
         try await wait("the show running", ticks) { $0.showState == "RUNNING" && $0.masterClockFrame ?? 0 > 0 }
 

@@ -279,6 +279,9 @@ function writePackage(automation: unknown[], opts: { audio?: boolean } = {}): st
 /** Load `automation` over the wire (preflight included) and, unless told not to, start the show. */
 async function loadShow(ctx: Ctx, admin: WebSocket, automation: unknown[], start = true): Promise<void> {
   await ok(admin, "show.load", { packagePath: writePackage(automation) });
+  // show.start is refused until a connected engine has applied the load (state.engineNotLoaded);
+  // with no engine attached nothing is gated, and this returns at once.
+  await ctx.server.awaitApplied(ctx.state.packageLoadStateVersion ?? 0, 30_000);
   if (start) await ok(admin, "show.start", {});
   await ctx.server.automation.settled();
 }
@@ -587,6 +590,8 @@ async function tierEngine(): Promise<Row[]> {
       marker("fall", { kind: "audioLevel", params: { bus: "sfx", thresholdDbfs: -40, direction: "falling" } }),
     ];
     await ok(admin, "show.load", { packagePath: writePackage(rules, { audio: true }) });
+    // show.start is refused until the engine has applied the load (state.engineNotLoaded).
+    if (!(await ctx.server.awaitApplied(ctx.state.packageLoadStateVersion ?? 0, 30_000))) throw new Error("the engine never applied show.load");
     await ok(admin, "show.start", {});
     // The engine installs the watches with the load; the first stab proves it.
     const waitFor = async (count: number, ms: number): Promise<boolean> => {

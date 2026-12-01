@@ -114,6 +114,9 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       const state = ctx.state;
       if (state.showState === "RUNNING") throw new CpError("E_FORBIDDEN_STATE", "show already running");
       if (state.showState !== "LOADED") throw new CpError("E_FORBIDDEN_STATE", "no package loaded");
+      // Never RUNNING ahead of the engine: start only once it has the load.
+      const waiting = state.engineNotLoaded();
+      if (waiting) throw new CpError("E_FORBIDDEN_STATE", waiting.message);
       // SPEC §16.1 warnings policy: exit 0 starts; exit 1 (warnings only)
       // starts only with an explicit allowWarnings; exit 2 never loaded.
       if (!state.preflightPassed) {
