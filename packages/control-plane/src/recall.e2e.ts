@@ -76,6 +76,17 @@ async function ok(command: string, payload: Record<string, unknown> = {}): Promi
   assert.equal(r.status, "ok", `${command}: ${JSON.stringify(r)}`);
 }
 
+/** The engine's apply of a command can wait behind a package sync of up to 8 s (RESYNC_SYNC_WAIT). */
+const APPLY_MS = 20_000;
+
+/** The command, acknowledged by the control plane and then applied by the engine. */
+async function applied(command: string, payload: Record<string, unknown> = {}): Promise<void> {
+  const r = await send(command, payload);
+  assert.equal(r.status, "ok", `${command}: ${JSON.stringify(r)}`);
+  const sv = (r["stateVersion"] ?? 0) as number;
+  precondition(await server.awaitApplied(sv, APPLY_MS), `the engine applies ${command} (stateVersion ${sv}) within ${APPLY_MS} ms`);
+}
+
 type Report = Record<string, unknown>;
 
 const clipDbfs = (d: Report): number => ((d["busPeakDbfs"] as Record<string, number> | undefined)?.["clip"] ?? -120);
@@ -214,8 +225,16 @@ before(async () => {
     ws.once("error", rej);
   });
   await ok("system.telemetry.subscribe", { intervalMs: 1000 });
-  await ok("show.load", { packagePath: writePackage() });
-  await ok("show.start", {});
+  // The engine acks show.load only once the render loop has synced the
+  // package (#245/#248), and it applies directives one at a time, so
+  // show.start and the first view.cut queue behind that sync. On CI the
+  // sync took 1.3-6.4 s (p50 2.4 s, 30 dress-rehearsal loads); a scenario
+  // that started its 10 s window before the engine had applied show.start
+  // read the clock STOPPED and C silent (runs 46481813394, 2026-11-30, and
+  // 46630890151, 2026-12-01: no "show.start" engine line, no "waited for
+  // the render loop's package sync" line, in the window). Wait for both.
+  await applied("show.load", { packagePath: writePackage() });
+  await applied("show.start", {});
   // C on air, audibly — the witness works on this machine — and saved.
   let from = ticks.length;
   await ok("view.cut", { itemRef: "C" });
