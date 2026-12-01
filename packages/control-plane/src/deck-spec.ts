@@ -63,6 +63,7 @@ export const DECK_ACTIONS = Object.freeze({
   "stream.stop": { key: "stream-stop", command: "stream.stop", payload: {}, text: "STOP\nSTREAM", label: "Stream stop" },
   "view.fallback": { key: "fallback", command: "view.fallback", payload: {}, text: "FALLBACK", label: "Fallback" },
   "breaking.hide": { key: "breaking-hide", command: "breaking.hide", payload: {}, text: "BREAKING\nHIDE", label: "Breaking hide" },
+  "soundboard.stopAll": { key: "sfx-stop-all", command: "soundboard.stopAll", payload: {}, text: "STOP\nSOUNDS", label: "Stop all sounds" },
   /** Needs `item`: a rundown item's id. */
   "preview.set": { key: null, command: "preview.set", payload: null, text: null, label: null },
   /** Needs `sound`: an audio asset's id. */
@@ -268,6 +269,11 @@ export function resolveDeckSpec(spec: DeckSpec, show?: ShowCatalog): ResolvedDec
     if (!wantItem && k.item !== undefined) problems.push(`${where}: takes no item`);
     if (!wantSound && k.sound !== undefined) problems.push(`${where}: takes no sound`);
     if (k.label !== undefined) for (const p of labelProblems(k.label)) problems.push(`${where}: label ${p}`);
+    // The safety keys keep their own words: a relabelled stop ("TAKE" on
+    // record.stop) would be a lie the guard does not catch, and the fallback
+    // must read as the fallback.
+    const fixedText = GUARDED_COMMANDS.has(a.command) || a.command === "view.fallback";
+    if (k.label !== undefined && fixedText) problems.push(`${where}: a guarded key or the fallback keeps its own label (${JSON.stringify(a.text)})`);
     let button: DeckButton | null = null;
     if (wantItem) {
       if (k.item === undefined) problems.push(`${where}: needs an item (a rundown item's id)`);

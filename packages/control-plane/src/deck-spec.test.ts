@@ -246,3 +246,55 @@ test("the generated page and sheet carry no token: the generator never reads one
   const text = JSON.stringify(specPageExport(r, 0)) + specSheet(r, 0);
   assert.ok(!/token|bearer|authorization/i.test(text), "no token, bearer or authorization anywhere in the output");
 });
+
+// ---------------------------------------------------------------------------
+// The first show (2026-12-01): shows/first_show, its spec, and a second spec
+// for a different show (the dress fixture), both generated, nothing by hand.
+// ---------------------------------------------------------------------------
+
+const FIRST_SHOW = join(REPO, "shows/first_show");
+const FIRST_SHOW_SPEC = resolve(import.meta.dirname, "../decks/first-show.deck.json");
+const DRESS_SPEC = resolve(import.meta.dirname, "../decks/dress.deck.json");
+
+test("the first show's deck: every rundown item and sound placed, labelled by the scene's name and the sound's purpose, all fitting", () => {
+  const { show, bindings } = packageShow(FIRST_SHOW);
+  const r = resolveDeckSpec(readDeckSpec(FIRST_SHOW_SPEC), show);
+  assert.deepEqual(r.unplaced, [], "nothing left off the page");
+  assert.equal(r.placeholders, false);
+  const items = r.keys.filter((k) => k.role === "rundown").map((k) => k.text.split("\n")[0]);
+  assert.deepEqual(items, ["A1", "A2", "A3", "B1", "B2", "B3", "C1"], "rundown ids in the A1/B3 convention, in rundown order");
+  for (const id of items) assert.match(id!, /^[A-Z][1-9]$/, "block letter and position, no bare G");
+  const a1 = r.keys.find((k) => k.key === "item-A1")!;
+  assert.equal(a1.text, "A1\nNEWS OPEN", "the item's title is its scene's name");
+  const sounds = r.keys.filter((k) => k.role === "sound").map((k) => k.key);
+  assert.deepEqual(sounds, ["sfx-sting_news_open", "sfx-sting_breaking", "sfx-bed_news", "sfx-whoosh", "sfx-hit_soft"]);
+  for (const k of r.keys) assert.deepEqual(labelProblems(k.text), [], `${k.key}: ${JSON.stringify(k.text)} fits`);
+  const stop = r.keys.find((k) => k.command === "soundboard.stopAll")!;
+  assert.equal(stop.text, "STOP\nSOUNDS");
+  assert.equal(stop.guarded, false, "stopping sounds is one press");
+  const { deck } = bridgeProfile("bridge", bindings, show, r);
+  assert.equal(deck.pages.flatMap((p) => p.banks.flatMap((b) => b.buttons)).length, r.keys.length, "the bridge maps exactly the spec's keys");
+});
+
+test("a second spec for a different show (the dress fixture) builds from the same rules", () => {
+  const { show } = packageShow(join(REPO, "tests/fixtures/dress_show"));
+  const r = resolveDeckSpec(readDeckSpec(DRESS_SPEC), show);
+  assert.equal(r.companionPage, 3);
+  assert.deepEqual(
+    r.keys.map((k) => `${k.row},${k.column} ${k.key}`),
+    ["0,1 take", "0,3 item-A1", "0,4 item-A3", "1,1 sfx-stab_sfx", "1,2 sfx-stop-all", "3,7 fallback"],
+  );
+});
+
+test("a manifest without scene names still labels items by what they play", () => {
+  const r = resolveDeckSpec(spec({ fills: [{ fill: "rundown", slots: [[1, 1]] }] }), SHOW);
+  assert.equal(r.keys[0]!.text, "A1\nINTRO");
+});
+
+test("the safety keys keep their own words: no label on a guarded key or the fallback", () => {
+  for (const press of ["record.stop", "stream.stop", "view.fallback"] as const) {
+    const p = problems(() => resolveDeckSpec(spec({ keys: [{ at: [1, 1], press, label: "TAKE" }] })));
+    assert.match(p[0]!, /keeps its own label/, press);
+  }
+  assert.doesNotThrow(() => resolveDeckSpec(spec({ keys: [{ at: [1, 1], press: "view.take", label: "GO" }] })), "other keys may be relabelled");
+});

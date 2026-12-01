@@ -38,7 +38,7 @@ import { pathToFileURL } from "node:url";
 
 import { bridgeProfile, DEFAULT_BRIDGE_PORT, packageShow } from "./companion-bridge.js";
 import { homePage, type Deck, type DeckButton } from "./companion.js";
-import { readDeckSpec, resolveDeckSpec, type ResolvedDeck } from "./deck-spec.js";
+import { fitLabel, readDeckSpec, resolveDeckSpec, type ResolvedDeck } from "./deck-spec.js";
 import { GUARDED_COMMANDS } from "./deck-guard.js";
 
 /** Stream Deck XL: 4 rows of 8. Column 0 keeps Companion's page keys. */
@@ -185,12 +185,13 @@ const pretty = (id: string): string => id.replace(/[_-]+/g, " ").trim().toUpperC
 export function keyText(b: DeckButton): string {
   const fixed = SHORT_LABELS[b.key];
   if (fixed !== undefined) return fixed;
-  if (/\(placeholder/i.test(b.label)) return `${b.label.replace(/\s*\(placeholder[^)]*\)/i, "").toUpperCase()}\nPLACEHOLDER`;
+  // Generated text is fitted to the key (deck-spec.ts `fitLabel`), as a spec's is.
+  if (/\(placeholder/i.test(b.label)) return fitLabel(`${b.label.replace(/\s*\(placeholder[^)]*\)/i, "").toUpperCase()}\nPLACEHOLDER`).text;
   if (b.role === "rundown") {
     const [id, ...rest] = b.label.split(" ");
-    return rest.length > 0 ? `${id}\n${pretty(rest.join(" "))}` : (id ?? "");
+    return fitLabel(rest.length > 0 ? `${id}\n${pretty(rest.join(" "))}` : (id ?? "")).text;
   }
-  if (b.role === "sound") return pretty(b.label);
+  if (b.role === "sound") return fitLabel(pretty(b.label)).text;
   return b.label.toUpperCase();
 }
 

@@ -2,8 +2,10 @@
 //! running Companion, without changing Companion.
 //!
 //!   npm run deck -- build  --spec <deck.json> [--package <show>] [--out-dir <dir>]
+//!                          [--connection-id <Companion connection id>] [--connection-label http] [--bridge-url http://127.0.0.1:8470]
+//!   (plan and verify take the same three, so they compare the same page)
 //!   npm run deck -- plan   --spec <deck.json> [--package <show>] [--companion http://127.0.0.1:8000] [--state <dir>]
-//!                          [--bridge http://127.0.0.1:8470]
+//!                          [--bridge http://127.0.0.1:8470] [--against <earlier.companionconfig>]
 //!   npm run deck -- verify --spec <deck.json> [--package <show>]  --companion http://127.0.0.1:8000  [--state <dir>]
 //!
 //! build: the Companion page export (<name>.companionconfig) and its sheet
@@ -17,6 +19,8 @@
 //!   key there when no import was ever verified, is a hand edit: plan lists
 //!   each one and exits 3, because importing would replace them.
 //!   `--overwrite-hand-edits` lets plan pass anyway and logs that it did.
+//!   With --against, offline: what changes against an earlier build of the
+//!   page (a rename in the manifest or the spec, regenerated).
 //!   With --bridge, the running bridge's keys (GET /deck) must be exactly the
 //!   page's: one spec and one package make both, or plan exits 5.
 //! verify: after the operator imports the page (Companion: Import, the
@@ -178,10 +182,16 @@ export const FRESH_PAGE: ReadonlyMap<string, KeyFace> = new Map([
   ["2,0", { kind: "pagedown" }],
 ]);
 
-/** The plan: live page vs generated, and live page vs the last verified import (none: a fresh page). */
+/**
+ * The plan: live page vs generated, and live page vs the last verified
+ * import. With none verified, the baseline is a new page, and only keys the
+ * live page HAS that a new page lacks count as hand edits: a page made
+ * without Companion's page keys has removed nothing anyone customised.
+ */
 export function plan(live: Map<string, KeyFace>, generated: Map<string, KeyFace>, snapshot: Snapshot | null): Plan {
   const last = snapshot ? new Map(Object.entries(snapshot.faces)) : new Map(FRESH_PAGE);
-  return { changes: diffFaces(live, generated), handEdits: diffFaces(last, live), verifiedBefore: snapshot !== null };
+  const edits = diffFaces(last, live);
+  return { changes: diffFaces(live, generated), handEdits: snapshot ? edits : edits.filter((c) => c.to !== undefined), verifiedBefore: snapshot !== null };
 }
 
 /** Companion's page export, read over loopback. Refuses any other host. */
@@ -254,12 +264,22 @@ export async function main(argv: string[], out: (l: string) => void = console.lo
   const cmd = argv[0];
   const specFile = arg(argv, "spec");
   if (!cmd || !["build", "plan", "verify"].includes(cmd) || !specFile) {
-    out("usage: deck <build|plan|verify> --spec <deck.json> [--package <show>] [--companion http://127.0.0.1:8000] [--bridge http://127.0.0.1:8470] [--state <dir>] [--out-dir <dir>]");
+    out("usage: deck <build|plan|verify> --spec <deck.json> [--package <show>] [--companion http://127.0.0.1:8000] [--bridge http://127.0.0.1:8470] [--against <file>] [--state <dir>] [--out-dir <dir>]");
     return 2;
   }
   let b: Built;
   try {
-    b = build(specFile, arg(argv, "package"));
+    // The Companion connection the page's actions name (the operator's own
+    // generic-http connection's id, so the import needs no remapping), and
+    // the bridge's URL, as companion-layout takes them.
+    const opts: Partial<LayoutOptions> = {};
+    const conn = arg(argv, "connection-id");
+    const label = arg(argv, "connection-label");
+    const bridgeBase = arg(argv, "bridge-url");
+    if (conn) opts.connectionId = conn;
+    if (label) opts.connectionLabel = label;
+    if (bridgeBase) opts.bridgeUrl = bridgeBase;
+    b = build(specFile, arg(argv, "package"), opts);
   } catch (err) {
     out(`deck: ${(err as Error).message}`);
     return 2;
@@ -302,6 +322,21 @@ export async function main(argv: string[], out: (l: string) => void = console.lo
   const companion = arg(argv, "companion");
   const state = arg(argv, "state") ?? join(homedir(), ".nbe", "deck-state");
   const generated = pageFaces(JSON.parse(b.exportJson));
+  const against = arg(argv, "against");
+  if (against && cmd === "plan") {
+    // Offline: what regenerating changes against an earlier build of the page.
+    let before: Map<string, KeyFace>;
+    try {
+      before = pageFaces(JSON.parse(readFileSync(against, "utf8")));
+    } catch (err) {
+      out(`deck: could not read ${against}: ${(err as Error).message}`);
+      return 4;
+    }
+    const changes = diffFaces(before, generated);
+    out(changes.length === 0 ? `deck: no change against ${against}` : `deck: against ${against}, ${changes.length} key(s) change:`);
+    for (const c of changes) out(`  ${formatChange(c)}`);
+    return 0;
+  }
   if (!companion) {
     if (cmd === "verify") {
       out("deck: verify needs --companion (Companion's admin URL on loopback)");
