@@ -63,6 +63,7 @@ export const DECK_ACTIONS = Object.freeze({
   "stream.stop": { key: "stream-stop", command: "stream.stop", payload: {}, text: "STOP\nSTREAM", label: "Stream stop" },
   "view.fallback": { key: "fallback", command: "view.fallback", payload: {}, text: "FALLBACK", label: "Fallback" },
   "breaking.hide": { key: "breaking-hide", command: "breaking.hide", payload: {}, text: "BREAKING\nHIDE", label: "Breaking hide" },
+  "soundboard.stopAll": { key: "sfx-stop-all", command: "soundboard.stopAll", payload: {}, text: "STOP\nSOUNDS", label: "Stop all sounds" },
   /** Needs `item`: a rundown item's id. */
   "preview.set": { key: null, command: "preview.set", payload: null, text: null, label: null },
   /** Needs `sound`: an audio asset's id. */

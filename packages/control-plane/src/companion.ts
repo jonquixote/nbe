@@ -161,7 +161,8 @@ export interface DeckButton {
  * The manifest has no name field: an item's or asset's id is its name.
  */
 export interface ShowCatalog {
-  items: Array<{ id: string; kind: string; assetId?: string; sceneRef?: string }>;
+  /** `title`: the item's scene's `name`, the manifest's only human name for an item. */
+  items: Array<{ id: string; kind: string; assetId?: string; sceneRef?: string; title?: string }>;
   sounds: string[];
   /** Every asset id, of any kind. */
   assets: string[];
@@ -170,16 +171,22 @@ export interface ShowCatalog {
 /** The catalog of a parsed manifest (`manifest.json`). */
 export function showCatalog(manifest: {
   assets?: Array<{ id: string; kind: string }>;
+  scenes?: Array<{ id: string; name?: string }>;
   rundown?: { items?: Array<{ id: string; kind: string; assetId?: string; sceneRef?: string }> };
 }): ShowCatalog {
   const assets = manifest.assets ?? [];
+  const sceneNames = new Map((manifest.scenes ?? []).filter((sc) => typeof sc.name === "string" && sc.name.trim() !== "").map((sc) => [sc.id, sc.name!.trim()]));
   return {
-    items: (manifest.rundown?.items ?? []).map((i) => ({
-      id: i.id,
-      kind: i.kind,
-      ...(i.assetId !== undefined ? { assetId: i.assetId } : {}),
-      ...(i.sceneRef !== undefined ? { sceneRef: i.sceneRef } : {}),
-    })),
+    items: (manifest.rundown?.items ?? []).map((i) => {
+      const title = i.sceneRef !== undefined ? sceneNames.get(i.sceneRef) : undefined;
+      return {
+        id: i.id,
+        kind: i.kind,
+        ...(i.assetId !== undefined ? { assetId: i.assetId } : {}),
+        ...(i.sceneRef !== undefined ? { sceneRef: i.sceneRef } : {}),
+        ...(title !== undefined ? { title } : {}),
+      };
+    }),
     sounds: assets.filter((a) => a.kind === "audio").map((a) => a.id),
     assets: assets.map((a) => a.id),
   };
@@ -251,7 +258,7 @@ function homeButton(
 
 /** A rundown item's key: `item-<id>`, `preview.set` that item, labelled with its id and what it plays. */
 export function itemKey(page: number, item: ShowCatalog["items"][number], seq: number): DeckButton {
-  return homeButton(page, `item-${item.id}`, `${item.id} ${item.assetId ?? item.sceneRef ?? item.kind}`, "preview.set", { itemRef: item.id }, "rundown", seq);
+  return homeButton(page, `item-${item.id}`, `${item.id} ${item.title ?? item.assetId ?? item.sceneRef ?? item.kind}`, "preview.set", { itemRef: item.id }, "rundown", seq);
 }
 
 /** A sound's key: `sfx-<id>`, `soundboard.play` that audio asset, labelled with its id. */

@@ -1,0 +1,279 @@
+{
+  "manifestVersion": "0.3",
+  "network": {
+    "id": "nbe",
+    "name": "News Broadcasting Engine"
+  },
+  "show": {
+    "id": "first-show",
+    "title": "First Show",
+    "video": {
+      "width": 1920,
+      "height": 1080,
+      "frameRate": 30,
+      "colorSpace": "rec709",
+      "aspectRatio": "16:9"
+    },
+    "audio": {
+      "sampleRate": 48000,
+      "loudnessTargetLufs": -16.0,
+      "truePeakDbtp": -1.5
+    },
+    "fallbackAssetId": "fallback_slate"
+  },
+  "qualityProfile": "reference",
+  "assets": [
+    {
+      "id": "fallback_slate",
+      "kind": "image",
+      "source": "media/fallback.png",
+      "format": "png"
+    },
+    {
+      "id": "open_clip",
+      "kind": "video",
+      "source": "media/open_clip.mp4",
+      "format": "h264",
+      "expectedDurationFrames": 150
+    },
+    {
+      "id": "field_clip",
+      "kind": "video",
+      "source": "media/field_clip.mp4",
+      "format": "h264",
+      "expectedDurationFrames": 300
+    },
+    {
+      "id": "close_clip",
+      "kind": "video",
+      "source": "media/close_clip.mp4",
+      "format": "h264",
+      "expectedDurationFrames": 150
+    },
+    {
+      "id": "anchor_loop",
+      "kind": "video",
+      "source": "media/anchor_loop.mp4",
+      "format": "h264",
+      "expectedDurationFrames": 30,
+      "loop": {
+        "periodFrames": 30,
+        "seamless": true,
+        "cachePolicy": "vram"
+      }
+    },
+    {
+      "id": "sting_news_open",
+      "kind": "audio",
+      "source": "media/sting_news_open.m4a",
+      "format": "aac",
+      "loudness": {
+        "integratedLufs": -16.9,
+        "truePeakDbtp": -1.8,
+        "measuredBy": "ffmpeg ebur128 (make-first-show.py)"
+      }
+    },
+    {
+      "id": "sting_breaking",
+      "kind": "audio",
+      "source": "media/sting_breaking.m4a",
+      "format": "aac",
+      "loudness": {
+        "integratedLufs": -16.0,
+        "truePeakDbtp": -5.3,
+        "measuredBy": "ffmpeg ebur128 (make-first-show.py)"
+      }
+    },
+    {
+      "id": "bed_news",
+      "kind": "audio",
+      "source": "media/bed_news.m4a",
+      "format": "aac",
+      "loudness": {
+        "integratedLufs": -16.0,
+        "truePeakDbtp": -7.7,
+        "measuredBy": "ffmpeg ebur128 (make-first-show.py)"
+      }
+    },
+    {
+      "id": "whoosh",
+      "kind": "audio",
+      "source": "media/whoosh.m4a",
+      "format": "aac",
+      "loudness": {
+        "integratedLufs": -16.1,
+        "truePeakDbtp": -7.5,
+        "measuredBy": "ffmpeg ebur128 (make-first-show.py)"
+      }
+    },
+    {
+      "id": "hit_soft",
+      "kind": "audio",
+      "source": "media/hit_soft.m4a",
+      "format": "aac",
+      "loudness": {
+        "integratedLufs": -16.0,
+        "truePeakDbtp": -3.4,
+        "measuredBy": "ffmpeg ebur128 (make-first-show.py)"
+      }
+    }
+  ],
+  "scenes": [
+    {
+      "id": "SCN_OPEN",
+      "name": "News open",
+      "elements": [
+        {
+          "id": "open",
+          "kind": "clip",
+          "z": 1,
+          "assetId": "open_clip"
+        }
+      ]
+    },
+    {
+      "id": "SCN_HEADLINES",
+      "name": "Headlines",
+      "elements": [
+        {
+          "id": "bg",
+          "kind": "graphic",
+          "z": 1,
+          "templateId": "TPL_GENERIC",
+          "fields": {
+            "color": "#1b3a5c"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN_ANCHOR",
+      "name": "Anchor",
+      "elements": [
+        {
+          "id": "loop",
+          "kind": "videoLoop",
+          "z": 1,
+          "assetId": "anchor_loop",
+          "loop": {
+            "periodFrames": 30,
+            "seamless": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN_FIELD",
+      "name": "Field report",
+      "elements": [
+        {
+          "id": "field",
+          "kind": "clip",
+          "z": 1,
+          "assetId": "field_clip"
+        }
+      ]
+    },
+    {
+      "id": "SCN_BREAKING",
+      "name": "Breaking",
+      "elements": [
+        {
+          "id": "bg",
+          "kind": "graphic",
+          "z": 1,
+          "templateId": "TPL_GENERIC",
+          "fields": {
+            "color": "#9b1c1c"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN_WEATHER",
+      "name": "Weather",
+      "elements": [
+        {
+          "id": "bg",
+          "kind": "graphic",
+          "z": 1,
+          "templateId": "TPL_GENERIC",
+          "fields": {
+            "color": "#1f6f6b"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN_CLOSE",
+      "name": "Close",
+      "elements": [
+        {
+          "id": "close",
+          "kind": "clip",
+          "z": 1,
+          "assetId": "close_clip"
+        }
+      ]
+    }
+  ],
+  "rundown": {
+    "id": "R",
+    "title": "First show rundown",
+    "items": [
+      {
+        "id": "A1",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_OPEN",
+        "durationFrames": 150
+      },
+      {
+        "id": "A2",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_HEADLINES"
+      },
+      {
+        "id": "A3",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_ANCHOR"
+      },
+      {
+        "id": "B1",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_FIELD",
+        "durationFrames": 300
+      },
+      {
+        "id": "B2",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_BREAKING"
+      },
+      {
+        "id": "B3",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_WEATHER"
+      },
+      {
+        "id": "C1",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_CLOSE",
+        "durationFrames": 150
+      }
+    ]
+  },
+  "control": {
+    "bindings": []
+  },
+  "templates": [
+    {
+      "id": "TPL_GENERIC",
+      "kind": "generic",
+      "fields": [
+        {
+          "name": "color",
+          "label": "Background colour"
+        }
+      ]
+    }
+  ]
+}

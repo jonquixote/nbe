@@ -202,3 +202,31 @@ test("plan --bridge: the running bridge must map exactly the page's keys", async
   assert.equal(bad.code, 5, bad.out.join("\n"));
   assert.ok(bad.out.some((l) => l.includes("the bridge maps 0/1/breaking-hide breaking.hide; the page has no key for it")), bad.out.join("\n"));
 });
+
+test("plan --against: a rename in the manifest and the spec, regenerated, changes exactly the renamed keys", async () => {
+  const { cpSync, mkdtempSync: mk, readFileSync: rf, writeFileSync: wf } = await import("node:fs");
+  const dir = mk(join(tmpdir(), "nbe-deck-rename-"));
+  const showDir = join(dir, "show");
+  cpSync(join(REPO, "shows/first_show"), showDir, { recursive: true });
+  const specFile = join(dir, "spec.deck.json");
+  wf(specFile, rf(resolve(import.meta.dirname, "../decks/first-show.deck.json"), "utf8"));
+  const before = join(dir, "before.companionconfig");
+  wf(before, build(specFile, showDir).exportJson);
+  const m = JSON.parse(rf(join(showDir, "manifest.json"), "utf8")) as { assets: Array<{ id: string }>; scenes: Array<{ id: string; name?: string }> };
+  m.assets.find((a) => a.id === "hit_soft")!.id = "hit_accent";
+  m.scenes.find((s) => s.id === "SCN_ANCHOR")!.name = "Anchor desk";
+  wf(join(showDir, "manifest.json"), JSON.stringify(m));
+  const stale = await run(["plan", "--spec", specFile, "--package", showDir, "--against", before]);
+  assert.equal(stale.code, 2, "the spec still names the old id: refused at generation");
+  assert.ok(stale.out.some((l) => l.includes('"hit_soft" is not a sound')), stale.out.join("\n"));
+  wf(specFile, rf(specFile, "utf8").replace('"hit_soft"]', '"hit_accent"]'));
+  const r = await run(["plan", "--spec", specFile, "--package", showDir, "--against", before]);
+  assert.equal(r.code, 0, r.out.join("\n"));
+  assert.deepEqual(
+    r.out.filter((l) => l.startsWith("  [")),
+    [
+      '  [1, 6] "A3\\nANCHOR" post http://127.0.0.1:8470/press/0/1/item-A3 -> "A3\\nANCHOR DESK" post http://127.0.0.1:8470/press/0/1/item-A3',
+      '  [3, 5] "HIT SOFT" post http://127.0.0.1:8470/press/0/1/sfx-hit_soft -> "HIT ACCENT" post http://127.0.0.1:8470/press/0/1/sfx-hit_accent',
+    ],
+  );
+});

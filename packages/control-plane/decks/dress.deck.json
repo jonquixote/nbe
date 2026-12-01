@@ -1,0 +1,14 @@
+{
+  "deckSpec": 1,
+  "name": "NBE Dress",
+  "companionPage": 3,
+  "keys": [
+    { "at": [0, 1], "press": "view.take" },
+    { "at": [0, 3], "press": "preview.set", "item": "A1", "label": "A1\nCLIP" },
+    { "at": [0, 4], "press": "preview.set", "item": "A3", "label": "A3\n12 FPS" },
+    { "at": [1, 1], "press": "soundboard.play", "sound": "stab_sfx", "label": "STAB" },
+    { "at": [1, 2], "press": "soundboard.stopAll" },
+    { "at": [3, 7], "press": "view.fallback" }
+  ],
+  "fills": []
+}
