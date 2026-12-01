@@ -51,6 +51,7 @@ let mediamtx: ChildProcess;
 let guest: ChildProcess | null = null;
 const engineLog: string[] = [];
 const mtxLog: string[] = [];
+const pubLog: string[] = [];
 let ws: WebSocket;
 const ticks: Array<{ at: number; data: Record<string, unknown> }> = [];
 let recordDir = "";
@@ -114,7 +115,32 @@ async function until(what: string, ms: number, want: (d: Record<string, unknown>
     if (d && d["engineConnected"] === true && want(d)) return d;
     await sleep(100);
   }
+  guestContext(what);
   throw new Error(`timed out waiting for ${what}; last tick: ${JSON.stringify(ticks.at(-1)?.data?.["liveInputs"])}`);
+}
+
+/**
+ * When the guest never arrives, what each side of the WHIP -> MediaMTX ->
+ * RTSP -> engine chain said: the publisher's stderr and exit, MediaMTX's
+ * log, and the engine's guest lines. Printed, never asserted.
+ */
+function guestContext(what: string): void {
+  const strip = (t: string): string[] => t.replace(/\x1b\[[0-9;]*m/g, "").split("\n").filter((l) => l.trim() !== "");
+  const eng = strip(engineLog.join("")).filter((l) => /guest|g1|rtsp|whip|18554|ffmpeg|live_input|live input/i.test(l));
+  console.log(
+    [
+      `guest context (${what}):`,
+      `publisher: pid ${guest?.pid ?? "-"}, exit ${guest?.exitCode ?? "running"}, signal ${guest?.signalCode ?? "-"}`,
+      `publisher stderr (last 20):`,
+      ...strip(pubLog.join("")).slice(-20),
+      `MediaMTX WebRTC lines (last 20):`,
+      ...strip(mtxLog.join("")).filter((l) => l.includes("[WebRTC]")).slice(-20),
+      `MediaMTX (last 30):`,
+      ...strip(mtxLog.join("")).slice(-30),
+      `engine guest lines (${eng.length}, last 40):`,
+      ...eng.slice(-40),
+    ].join("\n"),
+  );
 }
 
 function guestLine(d: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -123,7 +149,7 @@ function guestLine(d: Record<string, unknown>): Record<string, unknown> | undefi
 
 /** A WHIP publisher, as the guest's browser would be: a test pattern and a 1 kHz tone. */
 function publisher(): ChildProcess {
-  return spawn(
+  const p = spawn(
     FFMPEG,
     [
       "-v", "error", "-re",
@@ -136,6 +162,8 @@ function publisher(): ChildProcess {
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
   );
+  p.stderr?.on("data", (b: Buffer) => pubLog.push(b.toString()));
+  return p;
 }
 
 /** The engine's direct children: pid, state, command line. */
@@ -274,14 +302,21 @@ before(async () => {
       "logLevel: info",
       "rtsp: true",
       "rtspTransports: [tcp]",
-      `rtspAddress: :${RTSP_PORT}`,
+      // Loopback only: no listener on the LAN, and the one ICE candidate
+      // MediaMTX offers the WHIP publisher is 127.0.0.1. With every
+      // interface offered, the publisher's DTLS handshake timed out in 8 of
+      // 47 local runs (2026-12-01); a non-loopback candidate taken first is
+      // the suspected cause, not a confirmed one.
+      `rtspAddress: 127.0.0.1:${RTSP_PORT}`,
       "rtmp: false",
       "hls: false",
       "srt: false",
       "moq: false",
       "webrtc: true",
-      `webrtcAddress: :${WEBRTC_PORT}`,
-      "webrtcLocalUDPAddress: :18189",
+      `webrtcAddress: 127.0.0.1:${WEBRTC_PORT}`,
+      "webrtcLocalUDPAddress: 127.0.0.1:18189",
+      "webrtcIPsFromInterfaces: false",
+      "webrtcAdditionalHosts: [127.0.0.1]",
       "paths:",
       "  all_others:",
       "",
