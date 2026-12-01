@@ -189,7 +189,9 @@ export async function readLivePage(companionUrl: string, page: number): Promise<
   const u = new URL(`/int/export/page/${page}?format=json`, companionUrl);
   if (!/^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/.test(u.hostname)) throw new Error(`Companion must be on loopback, not ${u.hostname}`);
   const res = await fetch(u, { headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(`Companion answered ${res.status} for page ${page}'s export`);
+  // Companion 5.1.3 throws "Page not found" inside the handler for a page
+  // that does not exist, which reaches the client as a bare 500: say so.
+  if (!res.ok) throw new Error(`Companion answered ${res.status} for page ${page}'s export${res.status === 500 ? ` (if page ${page} does not exist yet, add it in Companion and plan again)` : ""}`);
   return JSON.parse(await res.text()) as unknown;
 }
 
