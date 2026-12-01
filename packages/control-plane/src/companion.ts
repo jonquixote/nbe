@@ -237,6 +237,51 @@ function cmpStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function homeButton(
+  page: number,
+  key: string,
+  label: string,
+  command: string,
+  payload: Record<string, unknown>,
+  role?: "rundown" | "sound",
+  seq?: number,
+): DeckButton {
+  return { page, bank: 1, key, bindingId: null, label, command, payload, ...(role ? { role, seq: seq ?? 0 } : {}) };
+}
+
+/** A rundown item's key: `item-<id>`, `preview.set` that item, labelled with its id and what it plays. */
+export function itemKey(page: number, item: ShowCatalog["items"][number], seq: number): DeckButton {
+  return homeButton(page, `item-${item.id}`, `${item.id} ${item.assetId ?? item.sceneRef ?? item.kind}`, "preview.set", { itemRef: item.id }, "rundown", seq);
+}
+
+/** A sound's key: `sfx-<id>`, `soundboard.play` that audio asset, labelled with its id. */
+export function soundKey(page: number, id: string, seq: number): DeckButton {
+  return homeButton(page, `sfx-${id}`, id, "soundboard.play", { assetId: id }, "sound", seq);
+}
+
+/** One key per rundown item (rundown order) and per sound (asset order). */
+export function showKeys(page: number, show: ShowCatalog): DeckButton[] {
+  return [...show.items.map((i, n) => itemKey(page, i, n)), ...show.sounds.map((id, n) => soundKey(page, id, n))];
+}
+
+/** Without a manifest: the old placeholders, labelled as such (A1, sfx-1, sfx-2). */
+export function placeholderShowKeys(page: number): DeckButton[] {
+  return [
+    homeButton(page, "next", "Next item (placeholder A1)", "preview.set", { itemRef: "A1" }, "rundown", 0),
+    homeButton(page, "sfx-1", "SFX 1 (placeholder)", "soundboard.play", { assetId: "sfx-1" }, "sound", 0),
+    homeButton(page, "sfx-2", "SFX 2 (placeholder)", "soundboard.play", { assetId: "sfx-2" }, "sound", 1),
+  ];
+}
+
+/**
+ * The page the built-in (or a spec's) keys live on: page 0, unless the
+ * manifest's triggered bindings already use it, then the page after the last.
+ */
+export function homePage(bindings: readonly ControlBinding[]): number {
+  const pages = new Set(bindings.filter((b) => b.trigger).map((b) => b.trigger!.page ?? 1));
+  return pages.has(0) ? Math.max(...pages) + 1 : 0;
+}
+
 /** Built-in defaults: always present, always schema-valid payloads.
  *
  * With a loaded show (`show`), the id-requiring keys come from it: one
@@ -255,16 +300,11 @@ function defaultButtons(page: number, show?: ShowCatalog): DeckButton[] {
     seq?: number,
   ): DeckButton => ({ page, bank: 1, key, bindingId: null, label, command, payload, ...(role ? { role, seq: seq ?? 0 } : {}) });
   const idKeys: DeckButton[] = show
-    ? [
-        ...show.items.map((i, n) => b(`item-${i.id}`, `${i.id} ${i.assetId ?? i.sceneRef ?? i.kind}`, "preview.set", { itemRef: i.id }, "rundown", n)),
-        ...show.sounds.map((id, n) => b(`sfx-${id}`, id, "soundboard.play", { assetId: id }, "sound", n)),
-      ]
+    ? showKeys(page, show)
     : [
         b("cut", "CUT (placeholder A1)", "view.cut", { itemRef: "A1" }),
         b("arm-next", "Arm next (placeholder A1)", "item.arm", { itemId: "A1" }),
-        b("next", "Next item (placeholder A1)", "preview.set", { itemRef: "A1" }, "rundown", 0),
-        b("sfx-1", "SFX 1 (placeholder)", "soundboard.play", { assetId: "sfx-1" }, "sound", 0),
-        b("sfx-2", "SFX 2 (placeholder)", "soundboard.play", { assetId: "sfx-2" }, "sound", 1),
+        ...placeholderShowKeys(page),
       ];
   return [
     b("take", "TAKE", "view.take", {}),
@@ -289,7 +329,12 @@ function defaultButtons(page: number, show?: ShowCatalog): DeckButton[] {
  * maxPage + 1 — never overwriting keys, though on a large manifest that page
  * may sit far from page 0 (documented tradeoff, not a bug: manifest wins).
  */
-export function generateDeck(bindings: ControlBinding[], show?: ShowCatalog): Deck {
+export function generateDeck(
+  bindings: ControlBinding[],
+  show?: ShowCatalog,
+  /** The home page's keys in place of the built-in defaults (a deck spec's, `deck-spec.ts`). */
+  homeKeys?: (page: number) => DeckButton[],
+): Deck {
   if (show) {
     const bad = unknownIds(bindings, show);
     if (bad.length > 0) throw new Error(`the deck names ids the loaded show does not have:\n- ${bad.join("\n- ")}`);
@@ -337,7 +382,7 @@ export function generateDeck(bindings: ControlBinding[], show?: ShowCatalog): De
   }
 
   const defaultPage = pagesUsed.has(0) ? Math.max(...pagesUsed) + 1 : 0;
-  for (const d of defaultButtons(defaultPage, show)) {
+  for (const d of homeKeys ? homeKeys(defaultPage) : defaultButtons(defaultPage, show)) {
     d.key = claim(d.page, d.bank, d.key);
     buttons.push(d);
   }

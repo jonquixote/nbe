@@ -44,7 +44,9 @@
 //! Run: npm run bridge -- --token-file <file> [options below], or
 //!      node --import tsx src/companion-bridge.ts --token-file <file>
 //!        [--port 8470] [--cp ws://127.0.0.1:8462/nbe/v0.3] [--role operator]
-//!        [--package <dir>] [--profile bridge]
+//!        [--package <dir>] [--profile bridge] [--deck <spec.json>]
+//! With --deck, the bridge maps the deck spec's keys and no others
+//! (`deck-spec.ts`); the spec is checked against --package's manifest.
 //! The guard's floor and window come from NBE_BRIDGE_CONFIRM_MIN_MS and
 //! NBE_BRIDGE_CONFIRM_MAX_MS (defaults 400 and 3000).
 //! The token file holds the token alone and must not be readable by group or
@@ -79,6 +81,7 @@ import {
   type GuardClock,
 } from "./deck-guard.js";
 import { ARMED_PNG, IDLE_PNG } from "./armed-png.js";
+import { readDeckSpec, resolveDeckSpec, specHomeKeys, type ResolvedDeck } from "./deck-spec.js";
 import { PREVIEW_STEP_COMMAND, PREVIEW_STEP_KEYS, previewStepTarget, type StepDirection, type StepView } from "./preview-step.js";
 import { intentToEnvelope, profileFromBindings, resolveIntent, type IntentProfile } from "./intent.js";
 import { CpError, DEFAULT_PORT, RoleSchema, WS_PATH, type Role } from "./protocol.js";
@@ -101,13 +104,17 @@ export function bridgeProfile(
   profileId: string,
   bindings: ControlBinding[],
   show?: ShowCatalog,
+  /** A resolved deck spec: its keys, and only those, in place of the built-in defaults and step keys. */
+  spec?: ResolvedDeck,
 ): { profile: IntentProfile; deck: Deck } {
-  const deck = generateDeck(bindings, show);
+  const deck = generateDeck(bindings, show, spec ? specHomeKeys(spec) : undefined);
   const defaults: ControlBinding[] = [];
   for (const page of deck.pages) {
     for (const bank of page.banks) {
       for (const b of bank.buttons) {
         if (b.bindingId !== null) continue;
+        // A spec's preview step keys are bridge-only, like the built-in ones below.
+        if (b.command === PREVIEW_STEP_COMMAND) continue;
         defaults.push({
           id: `default-${b.key}`,
           description: b.label,
@@ -129,7 +136,7 @@ export function bridgeProfile(
   // the bridge resolves each press itself.
   const home = deck.pages.find((p) => p.banks.some((b) => b.buttons.some((x) => x.bindingId === null)));
   const bank = home?.banks.find((b) => b.bank === 1);
-  if (home && bank) {
+  if (home && bank && !spec) {
     for (const [key, direction] of Object.entries(PREVIEW_STEP_KEYS)) {
       if (bank.buttons.some((b) => b.key === key)) throw new Error(`deck key ${home.page}/1/${key} is taken`);
       bank.buttons.push({
@@ -336,6 +343,8 @@ export interface BridgeOptions {
   bindings?: ControlBinding[];
   /** The loaded show's catalog: the deck's rundown and sound keys come from it (none: placeholders). */
   show?: ShowCatalog;
+  /** A resolved deck spec (`--deck`): the bridge maps its keys and no others. */
+  spec?: ResolvedDeck;
   requestTimeoutMs?: number;
   log?: (line: string) => void;
   /** The guard's floor and window; the defaults are 400 ms and 3 s (`deck-guard.ts`). */
@@ -377,7 +386,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   const log = opts.log ?? ((line: string) => console.log(line));
   const role = opts.role ?? "operator";
   const profileId = opts.profileId ?? "bridge";
-  const { profile, deck } = bridgeProfile(profileId, opts.bindings ?? [], opts.show);
+  const { profile, deck } = bridgeProfile(profileId, opts.bindings ?? [], opts.show, opts.spec);
   const link = new CpLink(opts.cpUrl, opts.token, role, opts.requestTimeoutMs ?? 5000, log);
   link.start();
   const clock = opts.clock ?? SYSTEM_GUARD_CLOCK;
@@ -575,6 +584,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   log(`companion bridge listening on http://${BRIDGE_HOST}:${port} (profile ${profileId}, ${profile.entries.length} buttons)`);
   log(`deck guard: ${[...GUARDED_COMMANDS].join(", ")} need a second press of the same key ${confirmMinMs}-${confirmMaxMs} ms after the first`);
+  if (opts.spec) log(`deck spec "${opts.spec.name}": ${opts.spec.keys.length} key(s), Companion page ${opts.spec.companionPage}; no other key is mapped`);
   log(
     opts.show
       ? `deck ids: ${opts.show.items.length} rundown item key(s) and ${opts.show.sounds.length} sound key(s) from the loaded show's manifest`
@@ -663,12 +673,15 @@ async function main(argv: string[]): Promise<void> {
   let token: string;
   let bindings: ControlBinding[] = [];
   let show: ShowCatalog | undefined;
+  let spec: ResolvedDeck | undefined;
   let timing;
   try {
     timing = guardTimingFromEnv(process.env);
     token = readTokenFile(tokenFile);
     const pkg = arg(argv, "package");
     if (pkg) ({ bindings, show } = packageShow(pkg));
+    const deckFile = arg(argv, "deck");
+    if (deckFile) spec = resolveDeckSpec(readDeckSpec(deckFile), show);
   } catch (err) {
     console.error(`companion bridge: ${(err as Error).message}`);
     process.exit(2);
@@ -681,6 +694,7 @@ async function main(argv: string[]): Promise<void> {
     profileId: arg(argv, "profile") ?? "bridge",
     bindings,
     ...(show ? { show } : {}),
+    ...(spec ? { spec } : {}),
     ...timing,
   });
   const stop = (): void => {

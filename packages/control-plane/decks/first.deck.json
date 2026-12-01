@@ -1,0 +1,19 @@
+{
+  "deckSpec": 1,
+  "name": "NBE",
+  "companionPage": 2,
+  "keys": [
+    { "at": [0, 1], "press": "preview.previous" },
+    { "at": [0, 2], "press": "preview.next" },
+    { "at": [0, 4], "press": "view.take" },
+    { "at": [1, 1], "press": "record.start" },
+    { "at": [1, 2], "press": "record.stop" },
+    { "at": [2, 1], "press": "stream.start" },
+    { "at": [2, 2], "press": "stream.stop" },
+    { "at": [3, 7], "press": "view.fallback" }
+  ],
+  "fills": [
+    { "fill": "rundown", "slots": [[1, 4], [1, 5], [1, 6], [1, 7], [2, 4], [2, 5], [2, 6], [2, 7]] },
+    { "fill": "sounds", "slots": [[3, 1], [3, 2], [3, 3], [3, 4], [3, 5]] }
+  ]
+}
