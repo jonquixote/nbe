@@ -230,3 +230,21 @@ test("plan --against: a rename in the manifest and the spec, regenerated, change
     ],
   );
 });
+
+test("hostile review: build names the operator's own connection; a new page without page keys is not a hand edit", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "nbe-deck-conn-"));
+  const r = await run(["build", "--spec", SPEC, "--package", PKG, "--out-dir", dir, "--connection-id", "6kbJurUqM7K6KWk4iwvTa", "--connection-label", "http"]);
+  assert.equal(r.code, 0, r.out.join("\n"));
+  const exp = JSON.parse(readFileSync(join(dir, "first.companionconfig"), "utf8")) as { instances: Record<string, unknown>; page: { controls: Record<string, Record<string, { steps?: Record<string, { action_sets: { down: Array<{ connectionId: string }> } }>; feedbacks?: Array<{ connectionId: string }> }>> } };
+  assert.deepEqual(Object.keys(exp.instances), ["6kbJurUqM7K6KWk4iwvTa"]);
+  for (const cols of Object.values(exp.page.controls)) {
+    for (const c of Object.values(cols)) {
+      for (const a of c.steps?.["0"]?.action_sets.down ?? []) assert.equal(a.connectionId, "6kbJurUqM7K6KWk4iwvTa");
+      for (const f of c.feedbacks ?? []) assert.equal(f.connectionId, "6kbJurUqM7K6KWk4iwvTa");
+    }
+  }
+  const bare: PageExport = { version: 12, type: "page", page: { controls: {} } };
+  const c = await fakeCompanion(t, { 2: bare });
+  const p = await run(["plan", "--spec", SPEC, "--package", PKG, "--companion", c.url, "--state", dir]);
+  assert.equal(p.code, 0, `a page with no keys at all holds no hand edits: ${p.out.join("\n")}`);
+});

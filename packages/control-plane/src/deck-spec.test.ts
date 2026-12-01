@@ -290,3 +290,11 @@ test("a manifest without scene names still labels items by what they play", () =
   const r = resolveDeckSpec(spec({ fills: [{ fill: "rundown", slots: [[1, 1]] }] }), SHOW);
   assert.equal(r.keys[0]!.text, "A1\nINTRO");
 });
+
+test("the safety keys keep their own words: no label on a guarded key or the fallback", () => {
+  for (const press of ["record.stop", "stream.stop", "view.fallback"] as const) {
+    const p = problems(() => resolveDeckSpec(spec({ keys: [{ at: [1, 1], press, label: "TAKE" }] })));
+    assert.match(p[0]!, /keeps its own label/, press);
+  }
+  assert.doesNotThrow(() => resolveDeckSpec(spec({ keys: [{ at: [1, 1], press: "view.take", label: "GO" }] })), "other keys may be relabelled");
+});

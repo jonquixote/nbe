@@ -2,6 +2,8 @@
 //! running Companion, without changing Companion.
 //!
 //!   npm run deck -- build  --spec <deck.json> [--package <show>] [--out-dir <dir>]
+//!                          [--connection-id <Companion connection id>] [--connection-label http] [--bridge-url http://127.0.0.1:8470]
+//!   (plan and verify take the same three, so they compare the same page)
 //!   npm run deck -- plan   --spec <deck.json> [--package <show>] [--companion http://127.0.0.1:8000] [--state <dir>]
 //!                          [--bridge http://127.0.0.1:8470] [--against <earlier.companionconfig>]
 //!   npm run deck -- verify --spec <deck.json> [--package <show>]  --companion http://127.0.0.1:8000  [--state <dir>]
@@ -180,10 +182,16 @@ export const FRESH_PAGE: ReadonlyMap<string, KeyFace> = new Map([
   ["2,0", { kind: "pagedown" }],
 ]);
 
-/** The plan: live page vs generated, and live page vs the last verified import (none: a fresh page). */
+/**
+ * The plan: live page vs generated, and live page vs the last verified
+ * import. With none verified, the baseline is a new page, and only keys the
+ * live page HAS that a new page lacks count as hand edits: a page made
+ * without Companion's page keys has removed nothing anyone customised.
+ */
 export function plan(live: Map<string, KeyFace>, generated: Map<string, KeyFace>, snapshot: Snapshot | null): Plan {
   const last = snapshot ? new Map(Object.entries(snapshot.faces)) : new Map(FRESH_PAGE);
-  return { changes: diffFaces(live, generated), handEdits: diffFaces(last, live), verifiedBefore: snapshot !== null };
+  const edits = diffFaces(last, live);
+  return { changes: diffFaces(live, generated), handEdits: snapshot ? edits : edits.filter((c) => c.to !== undefined), verifiedBefore: snapshot !== null };
 }
 
 /** Companion's page export, read over loopback. Refuses any other host. */
@@ -261,7 +269,17 @@ export async function main(argv: string[], out: (l: string) => void = console.lo
   }
   let b: Built;
   try {
-    b = build(specFile, arg(argv, "package"));
+    // The Companion connection the page's actions name (the operator's own
+    // generic-http connection's id, so the import needs no remapping), and
+    // the bridge's URL, as companion-layout takes them.
+    const opts: Partial<LayoutOptions> = {};
+    const conn = arg(argv, "connection-id");
+    const label = arg(argv, "connection-label");
+    const bridgeBase = arg(argv, "bridge-url");
+    if (conn) opts.connectionId = conn;
+    if (label) opts.connectionLabel = label;
+    if (bridgeBase) opts.bridgeUrl = bridgeBase;
+    b = build(specFile, arg(argv, "package"), opts);
   } catch (err) {
     out(`deck: ${(err as Error).message}`);
     return 2;
