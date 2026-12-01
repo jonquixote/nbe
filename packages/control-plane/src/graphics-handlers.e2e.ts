@@ -656,6 +656,7 @@ test("[A] item.stop: the playing clip freezes on its frame; the View is not empt
   const frozen = changed(sample("stop", 0.5), sample("stop", 0.9), PICTURE);
   const lit = count(sample("stop", 0.5), PICTURE, (r, g, b) => r + g + b > 120);
   console.log(`item.stop: changed pixels while playing ${moving}, after the stop ${frozen}; lit after the stop ${lit}`);
+  if (moving <= 500) engineContext("playing context", recordStartMs - 1000, (appliedMs["stop"] ?? Date.now()) + 1000);
   assert.ok(moving > 500, `the counter clip must move before the stop (changed ${moving})`);
   assert.ok(frozen < 50, `the stopped clip must hold its frame (changed ${frozen})`);
   assert.ok(lit > 500, `the View keeps the stopped item's picture, not black (lit ${lit})`);
@@ -708,6 +709,31 @@ function motionRun(t: number, secs: number): string[] {
   return out;
 }
 
+/**
+ * What the engine said between two wall-clock instants. Printed, never
+ * asserted: a failure of the timeline's checks then carries the engine's
+ * own account (CI, 2026-12-01: run 46641674992, the second stop's hold went
+ * dark mid-hold; run 46675273851, the counter clip did not move in the
+ * playing window; neither reproduced locally in 100 plain runs nor 30 under
+ * periodic SIGSTOP stalls).
+ */
+function engineContext(label: string, fromMs: number, toMs: number): void {
+  const lines = engineLog
+    .join("")
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n")
+    .filter((l) => {
+      const t = Date.parse(l.slice(0, 27));
+      return !Number.isNaN(t) && t >= fromMs && t <= toMs;
+    });
+  console.log(`${label}: engine lines (${lines.length}, first 60):\n${lines.slice(0, 60).join("\n")}`);
+}
+
+/** The second stop's hold came out short: from a second before the restop to 1.5 s after the retake. */
+function holdContext(): void {
+  engineContext("hold context", (appliedMs["restop"] ?? 0) - 1000, (appliedMs["retake"] ?? Date.now()) + 1500);
+}
+
 test("[A] item.stop's hold is released by a cut and by a take: A1 stopped, cut away, cut back plays; stopped again, taken plays", (t) => {
   if (skipIfNoRecording(t)) return;
   // From before the cut back to well after the take: moving (the cut back
@@ -724,6 +750,7 @@ test("[A] item.stop's hold is released by a cut and by a take: A1 stopped, cut a
   assert.ok(m, `a still (held) run between the cut back and the take: ${code}`);
   const start = m.index!;
   const end = start + m[0].length;
+  if (m[0].length < 10) holdContext();
   assert.ok(m[0].length >= 10, `the second stop holds for at least 10 recorded frames (held ${m[0].length}): ${code}`);
   assert.ok(code.slice(0, start).includes("mmm"), `the cut back to the stopped item plays it before the hold: ${code}`);
   assert.ok(code.slice(end).includes("mmm"), `the take of the stopped item plays it after the hold: ${code}`);
