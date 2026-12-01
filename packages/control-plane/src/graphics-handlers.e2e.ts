@@ -708,6 +708,27 @@ function motionRun(t: number, secs: number): string[] {
   return out;
 }
 
+/**
+ * When the second stop's hold comes out short (CI, run 46641674992: 8 held
+ * frames, then ~30 dark ones mid-hold, before the take), what the engine
+ * said from a second before the restop to a second and a half after the
+ * retake. Printed, never asserted. Not reproduced locally in 100 runs, nor
+ * in 30 under periodic SIGSTOP stalls (2026-12-01).
+ */
+function holdContext(): void {
+  const from = (appliedMs["restop"] ?? 0) - 1000;
+  const to = (appliedMs["retake"] ?? Date.now()) + 1500;
+  const lines = engineLog
+    .join("")
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n")
+    .filter((l) => {
+      const t = Date.parse(l.slice(0, 27));
+      return !Number.isNaN(t) && t >= from && t <= to;
+    });
+  console.log(`hold context: engine lines from restop-1 s to retake+1.5 s (${lines.length}, first 60):\n${lines.slice(0, 60).join("\n")}`);
+}
+
 test("[A] item.stop's hold is released by a cut and by a take: A1 stopped, cut away, cut back plays; stopped again, taken plays", (t) => {
   if (skipIfNoRecording(t)) return;
   // From before the cut back to well after the take: moving (the cut back
@@ -724,6 +745,7 @@ test("[A] item.stop's hold is released by a cut and by a take: A1 stopped, cut a
   assert.ok(m, `a still (held) run between the cut back and the take: ${code}`);
   const start = m.index!;
   const end = start + m[0].length;
+  if (m[0].length < 10) holdContext();
   assert.ok(m[0].length >= 10, `the second stop holds for at least 10 recorded frames (held ${m[0].length}): ${code}`);
   assert.ok(code.slice(0, start).includes("mmm"), `the cut back to the stopped item plays it before the hold: ${code}`);
   assert.ok(code.slice(end).includes("mmm"), `the take of the stopped item plays it after the hold: ${code}`);
