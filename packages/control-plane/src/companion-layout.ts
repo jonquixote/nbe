@@ -19,11 +19,15 @@
 //! from Companion's source, not checked against an import.
 //!
 //! Run: npm run companion-layout -- --out <file.companionconfig>
-//!        [--package <dir>] [--profile bridge] [--bridge http://127.0.0.1:8470]
+//!        [--spec <deck.json>] [--package <dir>] [--profile bridge] [--bridge http://127.0.0.1:8470]
 //!        [--connection-id <id>] [--connection-label http] [--layout first]
 //!        [--sheet]   (a plain table of the same layout instead, for building by hand)
 //!
-//! With --package, the rundown and sound keys are the show's own: one per
+//! With --spec, the page is the deck spec's (`deck-spec.ts`): its keys, its
+//! name, its labels, checked against --package's manifest; the bridge run
+//! with the same --deck and --package maps exactly those keys.
+//! Without --spec, the built-in first layout:
+//! with --package, the rundown and sound keys are the show's own: one per
 //! rundown item and one per audio asset, named by their manifest ids, and a
 //! binding naming an id the manifest lacks fails here (exit 2), not on air.
 //! Without it, the old placeholders (A1, sfx-1, sfx-2), and the page name,
@@ -33,7 +37,8 @@ import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import { bridgeProfile, DEFAULT_BRIDGE_PORT, packageShow } from "./companion-bridge.js";
-import type { Deck, DeckButton } from "./companion.js";
+import { homePage, type Deck, type DeckButton } from "./companion.js";
+import { readDeckSpec, resolveDeckSpec, type ResolvedDeck } from "./deck-spec.js";
 import { GUARDED_COMMANDS } from "./deck-guard.js";
 
 /** Stream Deck XL: 4 rows of 8. Column 0 keeps Companion's page keys. */
@@ -163,7 +168,7 @@ export const SHORT_LABELS: Readonly<Record<string, string>> = Object.freeze({
   fallback: "FALLBACK",
 });
 
-function background(b: DeckButton): number {
+function background(b: Pick<KeyRow, "command">): number {
   if (GUARDED_COMMANDS.has(b.command)) return COLOUR.guarded;
   if (b.command === "view.fallback") return COLOUR.fallback;
   if (b.command === "view.take") return COLOUR.take;
@@ -191,21 +196,39 @@ export function keyText(b: DeckButton): string {
 
 const value = <T>(v: T): { value: T; isExpression: false } => ({ value: v, isExpression: false });
 
-function pressUrl(o: LayoutOptions, b: DeckButton): string {
+/** One key on the page: where, which bridge button it presses, and its text. */
+export interface KeyRow {
+  row: number;
+  column: number;
+  page: number;
+  bank: number;
+  key: string;
+  command: string;
+  text: string;
+}
+
+function pressUrl(o: LayoutOptions, b: Pick<KeyRow, "page" | "bank" | "key">): string {
   return `${o.bridgeUrl}/press/${b.page}/${b.bank}/${encodeURIComponent(b.key)}`;
 }
 
-function armedUrl(o: LayoutOptions, b: DeckButton): string {
+function armedUrl(o: LayoutOptions, b: Pick<KeyRow, "page" | "bank" | "key">): string {
   return `${o.bridgeUrl}/armed/${b.page}/${b.bank}/${encodeURIComponent(b.key)}.png`;
 }
 
-function buttonControl(o: LayoutOptions, b: DeckButton): Record<string, unknown> {
+/** A deck button at a slot, with its text from `keyText`. */
+function rowOf(slot: { row: number; column: number }, b: DeckButton): KeyRow {
+  return { row: slot.row, column: slot.column, page: b.page, bank: b.bank, key: b.key, command: b.command, text: keyText(b) };
+}
+
+function buttonControl(o: LayoutOptions, b: KeyRow): Record<string, unknown> {
+  // The guard is the bridge's rule for the command (deck-guard.ts), so the
+  // armed picture follows the command too: never a per-key choice.
   const guarded = GUARDED_COMMANDS.has(b.command);
   return {
     type: "button",
     options: { stepProgression: "auto", rotaryActions: false },
     style: {
-      text: keyText(b),
+      text: b.text,
       textExpression: false,
       size: "auto",
       // A guarded key's text sits low, under the armed picture's CONFIRM.
@@ -256,9 +279,32 @@ function buttonControl(o: LayoutOptions, b: DeckButton): Record<string, unknown>
   };
 }
 
-/** A Companion page export (version 12) of `layout` over `deck`. */
-export function companionPageExport(deck: Deck, layout: readonly LayoutSlot[], opts: Partial<LayoutOptions> = {}): Record<string, unknown> {
-  const o: LayoutOptions = { ...DEFAULT_LAYOUT_OPTIONS, ...opts, bridgeUrl: (opts.bridgeUrl ?? DEFAULT_LAYOUT_OPTIONS.bridgeUrl).replace(/\/+$/, "") };
+/** The keys of `layout` over `deck`: the fixed slots, then the show's keys that fit. */
+export function layoutRows(deck: Deck, layout: readonly LayoutSlot[]): KeyRow[] {
+  const keys = new Set<string>();
+  const rows: KeyRow[] = [];
+  const add = (key: string, r: KeyRow): void => {
+    if (keys.has(key)) throw new Error(`key ${key} is in the layout twice`);
+    keys.add(key);
+    rows.push(r);
+  };
+  for (const slot of layout) add(slot.key, rowOf(slot, defaultButton(deck, slot.key)));
+  for (const p of showPlacement(deck).placed) add(p.key, rowOf(p, p.button));
+  return rows;
+}
+
+/** A resolved deck spec's keys, pressing the bridge's buttons on `page` (its home page), bank 1. */
+export function specRows(spec: ResolvedDeck, page: number): KeyRow[] {
+  return spec.keys.map((k) => ({ row: k.row, column: k.column, page, bank: 1, key: k.key, command: k.command, text: k.text }));
+}
+
+function options(opts: Partial<LayoutOptions>): LayoutOptions {
+  return { ...DEFAULT_LAYOUT_OPTIONS, ...opts, bridgeUrl: (opts.bridgeUrl ?? DEFAULT_LAYOUT_OPTIONS.bridgeUrl).replace(/\/+$/, "") };
+}
+
+/** A Companion page export (version 12) of these keys, page keys in column 0. */
+export function pageExport(rows: readonly KeyRow[], placeholders: boolean, opts: Partial<LayoutOptions> = {}): Record<string, unknown> {
+  const o = options(opts);
   const controls: Record<number, Record<number, Record<string, unknown>>> = {};
   const put = (row: number, column: number, control: Record<string, unknown>): void => {
     if (row < XL_GRID.minRow || row > XL_GRID.maxRow || column < XL_GRID.minColumn || column > XL_GRID.maxColumn) {
@@ -271,19 +317,9 @@ export function companionPageExport(deck: Deck, layout: readonly LayoutSlot[], o
   put(0, 0, { type: "pageup" });
   put(1, 0, { type: "pagenum" });
   put(2, 0, { type: "pagedown" });
-  const keys = new Set<string>();
-  for (const slot of layout) {
-    if (keys.has(slot.key)) throw new Error(`key ${slot.key} is in the layout twice`);
-    keys.add(slot.key);
-    put(slot.row, slot.column, buttonControl(o, defaultButton(deck, slot.key)));
-  }
-  for (const p of showPlacement(deck).placed) {
-    if (keys.has(p.key)) throw new Error(`key ${p.key} is in the layout twice`);
-    keys.add(p.key);
-    put(p.row, p.column, buttonControl(o, p.button));
-  }
+  for (const r of rows) put(r.row, r.column, buttonControl(o, r));
   // Without a manifest the show's keys are placeholders: the page says so.
-  const name = usesPlaceholders(deck) ? `${o.pageName} (PLACEHOLDERS: no manifest)` : o.pageName;
+  const name = placeholders ? `${o.pageName} (PLACEHOLDERS: no manifest)` : o.pageName;
   return {
     version: 12,
     type: "page",
@@ -295,33 +331,60 @@ export function companionPageExport(deck: Deck, layout: readonly LayoutSlot[], o
   };
 }
 
-/** The same layout as a table, for building it by hand. */
-export function layoutSheet(deck: Deck, layout: readonly LayoutSlot[], opts: Partial<LayoutOptions> = {}): string {
-  const o: LayoutOptions = { ...DEFAULT_LAYOUT_OPTIONS, ...opts };
-  const show = showPlacement(deck);
-  const rows = [...layout.map((s) => ({ ...s, button: defaultButton(deck, s.key) })), ...show.placed]
+/** A Companion page export (version 12) of `layout` over `deck`. */
+export function companionPageExport(deck: Deck, layout: readonly LayoutSlot[], opts: Partial<LayoutOptions> = {}): Record<string, unknown> {
+  return pageExport(layoutRows(deck, layout), usesPlaceholders(deck), opts);
+}
+
+/** A resolved deck spec's Companion page export, named after the spec. */
+export function specPageExport(spec: ResolvedDeck, page: number, opts: Partial<LayoutOptions> = {}): Record<string, unknown> {
+  return pageExport(specRows(spec, page), spec.placeholders, { pageName: spec.name, ...opts });
+}
+
+/** The keys as a table, for building by hand or reading before a board session. */
+export function sheet(rows: readonly KeyRow[], notes: readonly string[], opts: Partial<LayoutOptions> = {}): string {
+  const o = options(opts);
+  const lines = [...rows]
     .sort((a, b) => a.row - b.row || a.column - b.column)
-    .map((s) => {
-      const b = s.button;
+    .map((b) => {
       const fb = GUARDED_COMMANDS.has(b.command) ? `Image from URL ${armedUrl(o, b)}, ${ARMED_POLL_MS} ms; text bottom` : "";
-      return `| ${s.row} | ${s.column} | ${keyText(b).replace("\n", " ")} | ${b.command} | POST ${pressUrl(o, b)} | ${fb} |`;
+      return `| ${b.row} | ${b.column} | ${b.text.replace(/\n/g, " ")} | ${b.command} | POST ${pressUrl(o, b)} | ${fb} |`;
     });
-  const notes = [
-    usesPlaceholders(deck)
-      ? "NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2). Pass --package <show> for the show's own ids."
-      : "Rundown and sound keys from the loaded show's manifest.",
-    ...(show.unplaced.length > 0 ? [`Not on this page (no free slot): ${show.unplaced.map((b) => b.key).join(", ")}.`] : []),
-    "",
-  ];
   return [
     ...notes,
+    "",
     "| row | column | text | command | Press action (generic-http post, body {}) | Feedback (generic-http) |",
     "|---|---|---|---|---|---|",
     "| 0 | 0 | page up | | | |",
     "| 1 | 0 | page number | | | |",
     "| 2 | 0 | page down | | | |",
-    ...rows,
+    ...lines,
   ].join("\n");
+}
+
+/** The same layout as a table, for building it by hand. */
+export function layoutSheet(deck: Deck, layout: readonly LayoutSlot[], opts: Partial<LayoutOptions> = {}): string {
+  const show = showPlacement(deck);
+  const notes = [
+    usesPlaceholders(deck)
+      ? "NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2). Pass --package <show> for the show's own ids."
+      : "Rundown and sound keys from the loaded show's manifest.",
+    ...(show.unplaced.length > 0 ? [`Not on this page (no free slot): ${show.unplaced.map((b) => b.key).join(", ")}.`] : []),
+  ];
+  return sheet(layoutRows(deck, layout), notes, opts);
+}
+
+/** A resolved spec's sheet: the same table, with its placeholders, unplaced ids and shortened labels said. */
+export function specSheet(spec: ResolvedDeck, page: number, opts: Partial<LayoutOptions> = {}): string {
+  const notes = [
+    `Deck spec "${spec.name}", Companion page ${spec.companionPage} (applying replaces that page whole; no other page is touched).`,
+    spec.placeholders
+      ? "NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2). Pass --package <show> for the show's own ids."
+      : "Rundown and sound keys from the loaded show's manifest.",
+    ...(spec.unplaced.length > 0 ? [`Not on this page (no slot left): ${spec.unplaced.map((u) => `${u.fill} ${u.id}`).join(", ")}.`] : []),
+    ...spec.notes.map((n) => `Note: ${n}.`),
+  ];
+  return sheet(specRows(spec, page), notes, opts);
 }
 
 function arg(argv: string[], name: string): string | undefined {
@@ -331,21 +394,14 @@ function arg(argv: string[], name: string): string | undefined {
 
 function main(argv: string[]): void {
   const out = arg(argv, "out");
+  const specFile = arg(argv, "spec");
   const layoutName = arg(argv, "layout") ?? "first";
   const layout = LAYOUTS[layoutName];
-  if (!layout) {
+  if (!specFile && !layout) {
     console.error(`companion-layout: no layout "${layoutName}" (have: ${Object.keys(LAYOUTS).join(", ")})`);
     process.exit(2);
   }
   const pkg = arg(argv, "package");
-  let deck: Deck;
-  try {
-    const loaded = pkg ? packageShow(pkg) : undefined;
-    ({ deck } = bridgeProfile(arg(argv, "profile") ?? "bridge", loaded?.bindings ?? [], loaded?.show));
-  } catch (err) {
-    console.error(`companion-layout: ${(err as Error).message}`);
-    process.exit(2);
-  }
   const opts: Partial<LayoutOptions> = {};
   const bridge = arg(argv, "bridge");
   const conn = arg(argv, "connection-id");
@@ -353,15 +409,41 @@ function main(argv: string[]): void {
   if (bridge) opts.bridgeUrl = bridge;
   if (conn) opts.connectionId = conn;
   if (label) opts.connectionLabel = label;
-  const text = argv.includes("--sheet")
-    ? layoutSheet(deck, layout, opts)
-    : `${JSON.stringify(companionPageExport(deck, layout, opts), null, 2)}\n`;
+  let text: string;
+  let summary: string[];
+  try {
+    const loaded = pkg ? packageShow(pkg) : undefined;
+    if (specFile) {
+      const spec = resolveDeckSpec(readDeckSpec(specFile), loaded?.show);
+      // The bridge, given the same spec and package, maps exactly these keys:
+      // building its profile here proves it (and fails as the bridge would).
+      bridgeProfile(arg(argv, "profile") ?? "bridge", loaded?.bindings ?? [], loaded?.show, spec);
+      const page = homePage(loaded?.bindings ?? []);
+      text = argv.includes("--sheet") ? `${specSheet(spec, page, opts)}\n` : `${JSON.stringify(specPageExport(spec, page, opts), null, 2)}\n`;
+      summary = [
+        `spec ${specFile}, Companion page ${spec.companionPage}, ${spec.keys.length} keys`,
+        ...(spec.placeholders ? ["NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2)"] : []),
+        ...(spec.unplaced.length > 0 ? [`not on this page (no slot left): ${spec.unplaced.map((u) => `${u.fill} ${u.id}`).join(", ")}`] : []),
+        ...spec.notes,
+      ];
+    } else {
+      const { deck } = bridgeProfile(arg(argv, "profile") ?? "bridge", loaded?.bindings ?? [], loaded?.show);
+      text = argv.includes("--sheet") ? layoutSheet(deck, layout!, opts) : `${JSON.stringify(companionPageExport(deck, layout!, opts), null, 2)}\n`;
+      const show = showPlacement(deck);
+      summary = [
+        `layout ${layoutName}, ${layout!.length} fixed keys, ${show.placed.length} show keys`,
+        ...(usesPlaceholders(deck) ? ["NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2)"] : []),
+        ...(show.unplaced.length > 0 ? [`not on this page (no free slot): ${show.unplaced.map((b) => b.key).join(", ")}`] : []),
+      ];
+    }
+  } catch (err) {
+    console.error(`companion-layout: ${(err as Error).message}`);
+    process.exit(2);
+  }
   if (out) {
     writeFileSync(out, text);
-    const show = showPlacement(deck);
-    console.log(`companion-layout: wrote ${out} (layout ${layoutName}, ${layout.length} fixed keys, ${show.placed.length} show keys)`);
-    if (usesPlaceholders(deck)) console.log("companion-layout: NO MANIFEST: the rundown and sound keys are PLACEHOLDERS (A1, sfx-1, sfx-2)");
-    if (show.unplaced.length > 0) console.log(`companion-layout: not on this page (no free slot): ${show.unplaced.map((b) => b.key).join(", ")}`);
+    console.log(`companion-layout: wrote ${out}`);
+    for (const line of summary) console.log(`companion-layout: ${line}`);
   } else {
     process.stdout.write(text);
   }
