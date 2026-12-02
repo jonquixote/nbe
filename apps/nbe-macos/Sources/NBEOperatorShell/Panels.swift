@@ -5,11 +5,10 @@ import SwiftUI
 /// §10.8 / §17.1: the indications the operator UI must show.
 enum Indication {
     static func color(forShowState s: String?) -> Color {
-        switch s {
-        case "RUNNING": .red
-        case "READY", "LOADED": .gray
-        case "ERROR": .red
-        default: .secondary
+        switch ShowStateTint.of(s) {
+        case .red: .red
+        case .gray: .gray
+        case .neutral: .secondary
         }
     }
 
@@ -28,10 +27,13 @@ struct HeaderBar: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Text(model.status.showState ?? model.telemetry.showState ?? "—")
+            // One source for the word and its tint: before, the tint read
+            // status alone, so a state known only from telemetry showed untinted.
+            let showState = model.status.showState ?? model.telemetry.showState
+            Text(showState ?? "—")
                 .font(.title2.bold())
                 .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Indication.color(forShowState: model.status.showState).opacity(0.25), in: .rect(cornerRadius: 6))
+                .background(Indication.color(forShowState: showState).opacity(0.25), in: .rect(cornerRadius: 6))
             Text("frame \(model.telemetry.masterClockFrame.map(String.init) ?? "—")").monospacedDigit()
             Text("sv \(model.status.stateVersion.map(String.init) ?? "—")").monospacedDigit().foregroundStyle(.secondary)
             Spacer()
