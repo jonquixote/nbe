@@ -115,7 +115,9 @@ async function main(): Promise<void> {
     const applied = async (command: string, payload: Report = {}): Promise<void> => {
       const r = await send(command, payload);
       assert.equal(r["status"], "ok", `${command}: ${JSON.stringify(r)}`);
-      assert.ok(await server.awaitApplied(Number(r["stateVersion"]), 30_000), `the engine applied ${command}`);
+      const ok = await server.awaitApplied(Number(r["stateVersion"]), 30_000);
+      const refused = state.engineRefusals.get(command);
+      assert.ok(ok, `the engine applied ${command}${refused ? ` (it refused: ${refused.code}: ${refused.reason})` : ""}`);
     };
     const report = async (want: (d: Report) => boolean, ms = 5000): Promise<Report | null> => {
       const from = ticks.length;

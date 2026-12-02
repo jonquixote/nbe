@@ -158,6 +158,21 @@ pub fn hello(state: &EngineState) -> nbe_protocol::EngineFrame {
     }
 }
 
+/// The `directiveRefused` frame for a directive `apply` refused (2026-12-02):
+/// its stateVersion and command, the error's token and the engine's words.
+pub fn refusal_frame(
+    frame: &DirectiveFrame,
+    e: &crate::directive::DirectiveError,
+) -> nbe_protocol::EngineFrame {
+    nbe_protocol::EngineFrame::DirectiveRefused {
+        v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+        state_version: frame.state_version,
+        command: frame.command.clone(),
+        code: e.code(),
+        reason: e.reason(),
+    }
+}
+
 pub fn pump_tick(state: &EngineState) -> nbe_protocol::EngineFrame {
     let dir = state.record_dir.lock().unwrap().clone();
     build_tick_for_dir(state, dir.as_deref())
@@ -335,6 +350,9 @@ impl RenderChannel {
                 GateDecision::Accept => {
                     if let Err(e) = handler.apply(&frame).await {
                         warn!(err = %e, command = %frame.command, "directive failed");
+                        // The refusal's reason goes back (2026-12-02): the
+                        // control plane logs it and the shell shows it.
+                        self.outgoing.push(refusal_frame(&frame, &e));
                     }
                 }
             }
@@ -394,6 +412,48 @@ mod tests {
             target: serde_json::json!({}),
             payload: serde_json::json!({}),
         }
+    }
+
+    #[test]
+    fn a_refused_directive_sends_its_token_and_reason() {
+        use crate::directive::DirectiveError;
+        let f = mk("record.start", 5, 42);
+        let e = DirectiveError::Disk(
+            "record directory's parent /Volumes/X does not exist: create it, or mount its volume"
+                .into(),
+        );
+        let wire = serde_json::to_value(refusal_frame(&f, &e)).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "v": nbe_protocol::PROTOCOL_VERSION, "kind": "directiveRefused", "stateVersion": 42,
+                "command": "record.start", "code": "E_DISK",
+                "reason": "record directory's parent /Volumes/X does not exist: create it, or mount its volume"
+            })
+        );
+        // A message that carries its own token keeps it, without repeating it.
+        let bad =
+            DirectiveError::Invalid("E_BAD_PAYLOAD: stream.start url must be a string".into());
+        assert_eq!(
+            (bad.code(), bad.reason()),
+            (
+                "E_BAD_PAYLOAD".into(),
+                "stream.start url must be a string".into()
+            )
+        );
+        let plain = DirectiveError::Invalid("record.start requires a running show".into());
+        assert_eq!(
+            (plain.code(), plain.reason()),
+            (
+                "E_INVALID".into(),
+                "record.start requires a running show".into()
+            )
+        );
+        let state = DirectiveError::ForbiddenState("already recording".into());
+        assert_eq!(
+            (state.code(), state.reason()),
+            ("E_FORBIDDEN_STATE".into(), "already recording".into())
+        );
     }
 
     #[test]

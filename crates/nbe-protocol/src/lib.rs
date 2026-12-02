@@ -1023,6 +1023,25 @@ pub enum EngineFrame {
     },
     #[serde(rename = "resyncRequest")]
     ResyncRequest { v: String, reason: ResyncReason },
+    /// A directive the engine refused (the user's ruling of 2026-12-02: the
+    /// refusal's reason goes back to the control plane, logged there and shown
+    /// in the shell). Before, a refused directive sent nothing: the control
+    /// plane saw only a missing `appliedStateVersion`. No ack follows this: the
+    /// engine's state did not change. A control plane that predates this
+    /// frame answers it with an `invalid envelope` error, which the engine
+    /// logs and ignores; the connection stands.
+    #[serde(rename = "directiveRefused")]
+    DirectiveRefused {
+        v: String,
+        /// The refused directive's stateVersion.
+        #[serde(rename = "stateVersion")]
+        state_version: u64,
+        command: String,
+        /// The error token (`E_DISK`, `E_FORBIDDEN_STATE`, ...).
+        code: String,
+        /// The engine's words for why, the token not repeated.
+        reason: String,
+    },
     /// Review4 step 7a: first on every connection (`EngineHello`).
     #[serde(rename = "engineHello")]
     EngineHello {
@@ -1071,5 +1090,6 @@ impl EngineFrame {
         "resyncRequest",
         "audioLevelCrossing",
         "engineHello",
+        "directiveRefused",
     ];
 }

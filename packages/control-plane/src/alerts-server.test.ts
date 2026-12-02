@@ -378,6 +378,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       // 2026-12-01: the commanded belief beside the operator's output view.
       "commandedRecordState",
       "commandedStreamState",
+      // 2026-12-02: the engine's last refused directive, with its reason.
+      "engineRefusal",
       "fallbackActive",
       "health",
       "lastError",
