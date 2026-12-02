@@ -36,7 +36,9 @@
 //!
 //! The live format's reading (legacy `button` and 5.x `button-layered`
 //! controls) comes from Companion 5.1.3's source; it is checked against a
-//! real import only by the throwaway-instance run (sprint notes 2026-12-01).
+//! real import by the throwaway-instance run (sprint notes 2026-12-01,
+//! [local-emulator]: plan, import, verify and hand-edit refusal on pages 2
+//! and 3 of a fresh 5.1.3; page 1 byte-identical throughout).
 
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -269,9 +271,11 @@ export async function main(argv: string[], out: (l: string) => void = console.lo
   }
   let b: Built;
   try {
-    // The Companion connection the page's actions name (the operator's own
-    // generic-http connection's id, so the import needs no remapping), and
-    // the bridge's URL, as companion-layout takes them.
+    // The Companion connection the page's actions name, and the bridge's URL,
+    // as companion-layout takes them. Naming the operator's own connection id
+    // does not spare the import dialog's choice: Companion 5.1.3 remaps a
+    // page's connections only as the dialog says, and its default is a new
+    // connection ([local-emulator] 2026-12-01); the file just reads true.
     const opts: Partial<LayoutOptions> = {};
     const conn = arg(argv, "connection-id");
     const label = arg(argv, "connection-label");
@@ -373,7 +377,14 @@ export async function main(argv: string[], out: (l: string) => void = console.lo
       log(state, { event: "overwrite-hand-edits", page: s.companionPage, spec: specFile, keys: p.handEdits.map((c) => c.slot) });
       out("deck: --overwrite-hand-edits: logged; importing will replace them");
     }
-    out(`deck: to apply: Companion > Buttons > Import/Export > Import, the file ${name}.companionconfig (deck build), into page ${s.companionPage}; then deck verify`);
+    // Companion 5.1.3's page import creates a new connection for the page's
+    // unless the operator links it ([local-emulator] 2026-12-01: four imports
+    // with the dialog's default, four new "http" connections).
+    if (p.changes.length > 0)
+      out(
+        `deck: to apply: Companion > Buttons > Import/Export > Import, the file ${name}.companionconfig (deck build), into page ${s.companionPage}; ` +
+          `under "Import Connections Behavior" pick "Link to" the bridge's connection (the default creates a new one); then deck verify`,
+      );
     return 0;
   }
   // verify

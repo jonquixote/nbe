@@ -1,0 +1,21 @@
+# The first show's local stream target (2026-12-01): MediaMTX taking the
+# engine's RTMP publish on loopback, so STOP STREAM stops something real at
+# the board. Loopback only, every other protocol off, no API, nothing
+# outbound. shows/first_show's outputs.stream.url points here.
+#   /path/to/mediamtx scripts/mediamtx-first-show.yml
+logLevel: info
+api: false
+metrics: false
+pprof: false
+playback: false
+rtsp: false
+rtmp: true
+rtmpAddress: 127.0.0.1:19350
+rtmpEncryption: "no"
+hls: false
+webrtc: false
+srt: false
+moq: false
+paths:
+  live/first-show:
+    source: publisher

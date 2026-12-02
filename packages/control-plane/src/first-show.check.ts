@@ -1,15 +1,19 @@
 //! A local check of shows/first_show against the real engine (2026-12-01):
 //! it loads, starts, takes every rundown item, plays every sound, and the
-//! stop-sounds key stops the long bed. Not in CI (it is a show package's
-//! smoke test, not a product test); run before a board session:
-//!   node --import tsx src/first-show.check.ts
+//! stop-sounds key stops the long bed. Then the local output targets: a take
+//! recorded into the manifest's temp directory and stopped (the file must
+//! grow and stay), and a stream published to MediaMTX on loopback
+//! (scripts/mediamtx-first-show.yml, started here) and stopped (MediaMTX must
+//! see the publish and its close). Not in CI (it is a show package's smoke
+//! test, not a product test); run before a board session:
+//!   NBE_MEDIAMTX_BIN=/path/to/mediamtx node --import tsx src/first-show.check.ts
 //! (engine: $NBE_ENGINE_BIN, default target/release/nbe-engine; the null
 //! audio sink: nothing plays through the speakers.)
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
@@ -23,6 +27,14 @@ const RENDER = "render-token";
 const REPO = resolve(import.meta.dirname, "../../..");
 const SHOW = join(REPO, "shows/first_show");
 const ENGINE_BIN = resolve(process.env.NBE_ENGINE_BIN ?? join(REPO, "target/release/nbe-engine"));
+const MEDIAMTX = process.env.NBE_MEDIAMTX_BIN ?? "mediamtx";
+const MTX_CONF = join(REPO, "scripts/mediamtx-first-show.yml");
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The record directory's files and sizes (the manifest's absolute temp directory). */
+function takes(dir: string): Map<string, number> {
+  return new Map(readdirSync(dir).map((f) => [f, statSync(join(dir, f)).size]));
+}
 
 type Report = Record<string, unknown>;
 const sfx = (d: Report): number => ((d["busPeakDbfs"] as Record<string, number> | undefined)?.["sfx"] ?? -120);
@@ -38,6 +50,23 @@ async function main(): Promise<void> {
     persistence: { onDirty: () => {}, flushNow: () => {} },
     warn: () => {},
   });
+  const outputs = (JSON.parse(readFileSync(join(SHOW, "manifest.json"), "utf8")) as { show: { outputs: { record: { directory: string }; stream: { url: string } } } }).show.outputs;
+  const recordDir = outputs.record.directory;
+  assert.ok(recordDir.startsWith("/tmp/"), `the first show records to a temp directory: ${recordDir}`);
+  assert.ok(outputs.stream.url.startsWith("rtmp://127.0.0.1:"), "the first show streams to loopback only");
+  // The operator's prep, as at the board: the engine refuses record.start on
+  // a missing directory (its admission probe, before the take opens), and
+  // /tmp does not survive a reboot.
+  mkdirSync(recordDir, { recursive: true });
+  const mtxLog: string[] = [];
+  const mtx: ChildProcess = spawn(MEDIAMTX, [MTX_CONF], { stdio: ["ignore", "pipe", "pipe"] });
+  mtx.stdout?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
+  mtx.stderr?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
+  const mtxUp = Date.now() + 10_000;
+  while (!mtxLog.join("").includes("[RTMP] started")) {
+    if (mtx.exitCode !== null || Date.now() > mtxUp) throw (mtx.kill("SIGTERM"), new Error(`MediaMTX did not start (NBE_MEDIAMTX_BIN):\n${mtxLog.join("")}`));
+    await sleep(100);
+  }
   const log: string[] = [];
   const engine: ChildProcess = spawn(ENGINE_BIN, [], {
     env: { ...process.env, NBE_CP_URL: `ws://127.0.0.1:${server.port}/nbe/v0.3`, NBE_RENDER_TOKEN: RENDER, NBE_AUDIO_SINK: "null", NBE_HOUSE_RATE: "30", RUST_LOG: "warn" },
@@ -46,6 +75,12 @@ async function main(): Promise<void> {
   engine.stdout?.on("data", (b: Buffer) => log.push(b.toString()));
   engine.stderr?.on("data", (b: Buffer) => log.push(b.toString()));
   const results: string[] = [];
+  const failures: string[] = [];
+  /** A result line; a false `ok` makes the check exit 1 after printing everything. */
+  const note = (ok: boolean, line: string): void => {
+    results.push(ok ? line : `${line}  <-- FAIL`);
+    if (!ok) failures.push(line);
+  };
   try {
     const deadline = Date.now() + 30_000;
     while (server.wsBridge.renderNodeCount() === 0) {
@@ -100,30 +135,64 @@ async function main(): Promise<void> {
       await applied("preview.set", { itemRef: item });
       await applied("view.take", { transition: "cut" });
       const on = await report((d) => d["viewItem"] === item || state.viewItem === item);
-      results.push(`take ${item}: ${on ? "on air" : "NOT reported"}`);
+      note(on !== null, `take ${item}: ${on ? "on air" : "NOT reported"}`);
     }
     for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) {
       await applied("soundboard.play", { assetId: sound });
       const up = await report((d) => sfx(d) > -40);
-      results.push(`play ${sound}: sfx bus ${up ? `${sfx(up).toFixed(1)} dBFS` : "SILENT"}`);
+      note(up !== null, `play ${sound}: sfx bus ${up ? `${sfx(up).toFixed(1)} dBFS` : "SILENT"}`);
       if (sound !== "bed_news") await new Promise((r) => setTimeout(r, 2500));
     }
     await new Promise((r) => setTimeout(r, 2000));
     const bed = await report((d) => sfx(d) > -40, 2000);
-    results.push(`bed_news after 2 s more: ${bed ? `${sfx(bed).toFixed(1)} dBFS (still playing)` : "silent"}`);
+    note(bed !== null, `bed_news after 2 s more: ${bed ? `${sfx(bed).toFixed(1)} dBFS (still playing)` : "silent"}`);
     await applied("soundboard.stopAll");
     const down = await report((d) => sfx(d) < -60, 4000);
-    results.push(`stopAll: sfx bus ${down ? `${sfx(down).toFixed(1)} dBFS (stopped)` : "STILL PLAYING"}`);
+    note(down !== null, `stopAll: sfx bus ${down ? `${sfx(down).toFixed(1)} dBFS (stopped)` : "STILL PLAYING"}`);
+
+    // START REC / STOP REC: a real take in the temp directory, finalised by the stop.
+    const before = takes(recordDir);
+    await applied("record.start");
+    await sleep(3000);
+    const during = takes(recordDir);
+    const fresh = [...during.keys()].filter((f) => !before.has(f));
+    note(fresh.length === 1, `record.start: ${fresh.length} new take(s) in ${recordDir}${fresh.length ? ` (${fresh.map((f) => `${f} ${during.get(f)} B`).join(", ")})` : ""}`);
+    await applied("record.stop");
+    await sleep(1000);
+    const after = takes(recordDir);
+    const grown = fresh.filter((f) => (after.get(f) ?? 0) > 0);
+    note(state.recordState === "idle" && grown.length === 1, `record.stop: recordState ${state.recordState}; take(s) kept: ${grown.map((f) => `${f} ${after.get(f)} B`).join(", ") || "NONE"}`);
+    await sleep(1000);
+    const settled = takes(recordDir);
+    const still = grown.every((f) => settled.get(f) === after.get(f));
+    note(grown.length > 0 && still, `after stop: take ${still ? "no longer growing" : "STILL GROWING"}`);
+
+    // START STREAM / STOP STREAM: a real publish to MediaMTX on loopback, closed by the stop.
+    const mark = mtxLog.length;
+    await applied("stream.start");
+    const pubBy = Date.now() + 10_000;
+    while (!mtxLog.slice(mark).join("").includes("is publishing to path 'live/first-show'") && Date.now() < pubBy) await sleep(100);
+    const publishing = mtxLog.slice(mark).join("").includes("is publishing to path 'live/first-show'");
+    note(publishing && state.streamState === "live", `stream.start: streamState ${state.streamState}; MediaMTX ${publishing ? "sees the publish on live/first-show" : "saw NO publish"}`);
+    await sleep(3000);
+    const mark2 = mtxLog.length;
+    await applied("stream.stop");
+    const closeBy = Date.now() + 10_000;
+    const closed = () => /\[RTMP\] \[conn [^\]]+\] closed/.test(mtxLog.slice(mark2).join(""));
+    while (!closed() && Date.now() < closeBy) await sleep(100);
+    note(closed() && state.streamState === "idle", `stream.stop: streamState ${state.streamState}; MediaMTX ${closed() ? "saw the publisher close" : "saw NO close"}`);
     await applied("show.stop", {});
     const warn = log.join("").split("\n").filter((l) => / (WARN|ERROR) /.test(l) && !l.includes("audio runs silent"));
-    results.push(`engine warnings/errors: ${warn.length}`);
+    note(warn.length === 0, `engine warnings/errors: ${warn.length}`);
     for (const w of warn.slice(0, 10)) results.push(`  ${w.replace(/\x1b\[[0-9;]*m/g, "").slice(0, 200)}`);
     ws.close();
   } finally {
     engine.kill("SIGTERM");
+    mtx.kill("SIGTERM");
     await server.close();
   }
   for (const r of results) console.log(`first-show: ${r}`);
+  if (failures.length > 0) throw new Error(`${failures.length} check(s) failed`);
 }
 
 main().then(
