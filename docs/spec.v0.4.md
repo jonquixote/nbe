@@ -18,6 +18,18 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.23 — **DRAFT, UNRATIFIED: drafted by engineering under the user's
+rulings of 2026-12-01 and 2026-12-02 for the user to read first; not to be
+merged until the user says so.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The operator sees an output's state as the engine reports it** (the user's ruling of 2026-12-01: "STREAM and REC must not show live until the engine reports it is actually publishing or writing. Use STARTING, then LIVE, and FAILED with a reason on timeout or error, as with LOADING"). The tick's and `system.status`'s `streamState` and `recordState` are no longer the control plane's belief *as commanded*: they are derived from it and the render node's fresh report. Stream: `starting` until the render node has applied this `stream.start` and its `streamTransportState` reads `live`; then `live`; `reconnecting` when a stream that was live redials; `failed`, with `streamFailure` saying why, when the start timeout (10 s) passes first or the render node refuses the start; `held` and `idle` as before. Record: `starting` until the render node reports its take `recording`; then `recording`; `failed` with `recordFailure` when its take ends on its own, the timeout passes, or it refuses the start. The belief itself is unchanged and is carried beside them as `commandedStreamState` / `commandedRecordState`: it is what §13.2's `stateChange` triggers, the journal and adoption read | 10.1 (field block; the `streamState` note, struck and rewritten, §2c), 10.1.1 (ownership) | #267 (`state.publicStream` / `publicRecord`; `output-starting.test.ts`) |
+| 2 | **`engineRefusal`** (the user's ruling of 2026-12-02): the render node's last refused directive — `{ command, stateVersion, code, reason, at }` — from its new `directiveRefused` frame (§5.9.3, not drafted here), or `null`. A refused `record.start` / `stream.start` is `failed` at once with the render node's own reason | 10.1 (field block), 10.1.1 | #271 (open) |
+| 3 | **Low space mid-take** (the user's ruling of 2026-12-02): `recordMinutesLeft`, the rough minutes of take left on the record volume at the take's rate before the render node's stop floor, or `null` with no fresh measurement; a `record.lowSpace` warning under 1024 MiB free while recording. The render node stops and finalises a take itself under 256 MiB free, and that take's `recordTake` reads `failed` with the reason (so `record.failed` raises, as for any take that ended on its own) | 10.1 (field block), 10.1.2 (the alert table) | #272 (open) |
+
+Rows 1-3 add telemetry and status fields and one alert; no command or error code changes. Row 1 changes what two existing fields mean on the tick and in status: a consumer that read `streamState: "live"` as "the operator asked for a stream" now reads `commandedStreamState`.
+
 v0.4.22 — **drafted by engineering under the user's direction of 2026-11-24
 item 4 (clean feed, third of the three features; "treat clean feed as
 touching the recording path"); ratified by its merge.**
@@ -2802,10 +2814,16 @@ Telemetry fields:
   "vramUsedMib": 1830,
   "textureCacheUsedMib": 512,
   "streamState": "live",
+  "streamFailure": null,
+  "commandedStreamState": "live",
   "streamBufferMs": 210,
   "streamTransportState": "live",
   "recordState": "recording",
+  "recordFailure": null,
+  "commandedRecordState": "recording",
   "recordSpaceMib": 512000,
+  "recordMinutesLeft": 8740,
+  "engineRefusal": null,
   "masterClockDriftMs": 0.2,
   "fallbackActive": false,
   "qualityProfile": "consumer",
@@ -2953,7 +2971,7 @@ is the §10.1.1 stub with no take running, never a take state. Before this field
 the render node reported no record state, and a take that died mid-show was
 invisible until its `record.stop`.
 
-It is a separate field from `streamState`, deliberately, and the split is
+~~It is a separate field from `streamState`, deliberately, and the split is
 §9.5's survival shape. `streamState` is the control plane's, *as commanded*: it
 stays `"live"` through a redial, because local playout — and the operator's
 intent — do not follow the socket. `streamTransportState` is the render node's
@@ -2961,7 +2979,39 @@ and says what the socket is actually doing. Before v0.4.6 a redial existed only
 inside the engine; no telemetry consumer, and no soak, could see one. On a
 healthy stream the two read `"live"` together; a redial shows as `streamState:
 "live"` beside `streamTransportState: "reconnecting"`, and that pair is the
-event this field exists to expose.
+event this field exists to expose.~~ *(§2c, v0.4.23 row 1, DRAFT: the commanded
+belief is `commandedStreamState` now; the paragraph below replaces this one.)*
+
+**What the operator is shown, and what was commanded (v0.4.23 row 1, DRAFT).**
+`commandedStreamState` and `commandedRecordState` are the control plane's
+belief, *as commanded*: `commandedStreamState` stays `"live"` through a redial,
+because local playout and the operator's intent do not follow the socket, and
+it is what §13.2's `stateChange` triggers and the §10.1.3 / §10.1.4 belief rules
+read. `streamTransportState` is the render node's, and says what the socket is
+doing (v0.4.6). `streamState` and `recordState` are what the operator is shown,
+derived from the two, so neither claims an output the render node does not
+report:
+
+| `streamState` | When |
+|---|---|
+| `idle`, `held` | the belief reads `idle` / `held` |
+| `starting` | the belief reads `live`, the render node has not applied this `stream.start` or its transport is not `live` yet, and the start timeout (10 s) has not passed |
+| `live` | the belief reads `live`, the render node has applied this `stream.start`, and a fresh report's `streamTransportState` is `live` |
+| `reconnecting` | the belief reads `live`, the stream was `live` since this start, and the transport is not `live` now |
+| `failed` | the belief reads `live`, and the render node refused this `stream.start` (`engineRefusal`), or the timeout passed with the stream never `live`; `streamFailure` says which, in words |
+
+| `recordState` | When |
+|---|---|
+| `idle` | the belief reads `idle` |
+| `starting` | the belief reads `recording`, no fresh report reads this take `recording` yet, and the timeout has not passed |
+| `recording` | the render node has applied this `record.start` and a fresh report's `recordTake.state` is `recording` |
+| `failed` | the render node refused this `record.start`, its take ended on its own (`recordTake.state` `failed`, the reason quoted), or the timeout passed; `recordFailure` says which |
+
+A late report still moves the shown state on: a publisher that connects after
+the timeout reads `live`. With no render node ever attached (a control plane
+alone), nothing reports, and the shown state never claims `live` or
+`recording`: it reads `failed` once the timeout passes. `streamFailure` and
+`recordFailure` are `null` unless the state is `failed`.
 
 Implementation note (v0.4): `busPeakDbfs` is a **peak-hold across a meter
 window**, not an instantaneous sample. The engine's audio graph meters every
@@ -2983,7 +3033,7 @@ Two processes hold the truth for different fields, and the control plane is the 
 
 | Owner | Fields |
 |---|---|
-| Control plane | `showState`, `viewItem`, `previewItem`, `automationHold`, `streamState`, `recordState` (as commanded), `alerts` and `health` (§10.1.2, v0.4.8 row 8) |
+| Control plane | `showState`, `viewItem`, `previewItem`, `automationHold`, ~~`streamState`, `recordState` (as commanded)~~ `commandedStreamState`, `commandedRecordState` (as commanded), `streamState`, `recordState`, `streamFailure`, `recordFailure` (derived from the belief and the render node's report, v0.4.23 row 1, DRAFT), `engineRefusal` (the render node's last `directiveRefused`, held by the control plane, v0.4.23 row 2, DRAFT), `recordMinutesLeft` (derived from `recordSpaceMib`, v0.4.23 row 3, DRAFT), `alerts` and `health` (§10.1.2, v0.4.8 row 8) |
 | Render node | `masterClockFrame`, `masterClockState`, `droppedFramesTotal`, `renderGpuTimeMs`, `decodeSessions`, `vramUsedMib`, `textureCacheUsedMib`, `streamBufferMs`, `recordSpaceMib`, `masterClockDriftMs`, `fallbackActive`, `degradationRung`, `qualityProfile` (effective), `audioUnderrunsTotal`, `audioDriftMs`, `busPeakDbfs`, `recordTapPath`, `recordTapReason`, `streamTransportState` (new in v0.4.6), `watchdogTripsTotal`, `watchdogClearsTotal` (new in v0.4.7), `readAheadMissesTotal`, `decodeFailuresTotal`, `unattributableDecodeFailuresTotal` (new in v0.4.8) |
 
 **`qualityProfile` has two sources and one winner (clarified in v0.3.2).** The manifest declares a profile and Section 10.5 has the engine probe the hardware. These are different statements:
@@ -3024,6 +3074,7 @@ The control plane holds beliefs about its outputs (`streamState`, `recordState`)
 | `item.failed` | The item on the View failed mid-play after the render node's retries, and the View holds its last frame: an `itemEvent decodeError` whose `detail` begins `held:`. Cleared when a take or a cut moves the View on, or the item is reset. | `critical` | `item.failed` |
 | `ticker.notOnAir` | 2 s after the ticker last changed (a `ticker.*` command, `show.load`, `show.unload` or a TTL expiry) and after the render node registered, a fresh engine report's `overlayState.tickerOverrideItems` differs from the control plane's ticker count: a ticker change the render node did not apply. The reason names both counts. Cleared when they agree, or when the engine stops reporting (v0.4.9 row 5) | `critical` | `ticker.notOnAir` |
 | `record.failed` | Believed `recording`, no record command or `show.stop` pending, and a fresh report received after the record anchor (the record command's acknowledgement or expiry, a resync's acknowledgement, the registration, `show.stop`'s acknowledgement or hold) reads `recordTake.state` `failed` (the take's record thread ended without a stop; the reason quotes the render node's) or `none` (no take at all: an engine restart). Nothing more is being recorded. Cleared when the take is stopped, or a fresh report reads the take recording (v0.4.9 row 6) | `critical` | `record.failed` |
+| `record.lowSpace` | Believed `recording`, and a fresh report's `recordSpaceMib` is above 0 (0 is unmeasured) and under 1024 MiB. The reason gives the free space and the rough minutes left at the take's rate, and says the render node stops and finalises the take itself under 256 MiB. Cleared when the take is stopped or the space is back above 1088 MiB (v0.4.23 row 3, DRAFT) | `warning` | `record.lowSpace` |
 | `engine.unidentified` | The render node runs a show this control plane cannot identify, and its resync is held (§5.9.4, case C; v0.4.10 row 2): the reason says why (another package or load generation, the journal not `RUNNING`, no package, an unreadable package, no journal). Cleared by the operator's `show.load` or `show.unload`, or the render node's disconnect | `critical` | `engine.unidentified` |
 | `controlPlane.restarted` | The control plane restarted and adopted the running show (§5.9.4; v0.4.10 row 3): the reason names the show, the automation actions dropped, the rundown items marked `DONE`, and any recording disagreement. Cleared by the adopted show's end (`show.stop`, `show.load`, `show.unload`) | `info` | `controlPlane.restarted` |
 
