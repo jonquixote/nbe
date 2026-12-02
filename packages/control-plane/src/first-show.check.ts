@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
@@ -33,6 +33,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The record directory's files and sizes (the manifest's absolute temp directory). */
 function takes(dir: string): Map<string, number> {
+  if (!existsSync(dir)) return new Map(); // before record.start, the engine has not made it yet
   return new Map(readdirSync(dir).map((f) => [f, statSync(join(dir, f)).size]));
 }
 
@@ -54,10 +55,10 @@ async function main(): Promise<void> {
   const recordDir = outputs.record.directory;
   assert.ok(recordDir.startsWith("/tmp/"), `the first show records to a temp directory: ${recordDir}`);
   assert.ok(outputs.stream.url.startsWith("rtmp://127.0.0.1:"), "the first show streams to loopback only");
-  // The operator's prep, as at the board: the engine refuses record.start on
-  // a missing directory (its admission probe, before the take opens), and
-  // /tmp does not survive a reboot.
-  mkdirSync(recordDir, { recursive: true });
+  // The operator's prep, as at the board: the parent only. The engine makes
+  // the final directory itself and never a parent (2026-12-01): a missing
+  // parent refuses record.start, and /tmp does not survive a reboot.
+  mkdirSync(dirname(recordDir), { recursive: true });
   const mtxLog: string[] = [];
   const mtx: ChildProcess = spawn(MEDIAMTX, [MTX_CONF], { stdio: ["ignore", "pipe", "pipe"] });
   mtx.stdout?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
