@@ -1126,7 +1126,7 @@ test("[P10] step 9: a live stream publishes beside the running show and stops in
       return;
     }
     console.log("PATH step 9: the stream exercised (the engine acknowledged stream.start)");
-    await untilTelemetry("the tick reports the stream live (as commanded)", (t) =>
+    await untilTelemetry("the tick reports the stream live (the engine's publisher is, 2026-12-01)", (t) =>
       (t["data"] as Record<string, unknown>)?.["streamState"] === "live",
     );
     await sleep(STREAM_SECS * 1000);

@@ -13,11 +13,11 @@ enum Indication {
     }
 
     static func color(forOutput s: String?) -> Color {
-        switch s {
-        case "live", "recording": .red
-        case "reconnecting", "starting", "stopping", "held": .yellow
-        case "error", "failed": .orange
-        default: .gray
+        switch OutputTint.of(s) {
+        case .red: .red
+        case .gray: .gray
+        case .yellow: .yellow
+        case .orange: .orange
         }
     }
 }
@@ -27,9 +27,9 @@ struct HeaderBar: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            // One source for the word and its tint: before, the tint read
-            // status alone, so a state known only from telemetry showed untinted.
-            let showState = model.status.showState ?? model.telemetry.showState
+            // One source for the word and its tint. The tick first: LOADING ->
+            // LOADED arrives in telemetry only (no stateChange frame).
+            let showState = OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)
             Text(showState ?? "—")
                 .font(.title2.bold())
                 .padding(.horizontal, 10).padding(.vertical, 4)
@@ -203,14 +203,16 @@ struct OutputsPanel: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
                     Text("Record")
-                    state(model.status.recordState ?? model.telemetry.recordState)
+                    state(OperatorView.pick(telemetry: model.telemetry.recordState, status: model.status.recordState),
+                          failure: model.telemetry.recordFailure ?? model.status.recordFailure)
                     Button("Start") { model.run(.recordStart(outputId: nil)) }.disabled(!model.may(.recordStart(outputId: nil)))
                     Button("Stop") { model.press(.recordStop) }.disabled(!model.may(.recordStop))
                     Text(model.telemetry.recordSpaceMib.map { "\(Int($0)) MiB free" } ?? "").font(.caption)
                 }
                 GridRow {
                     Text("Stream")
-                    state(model.status.streamState ?? model.telemetry.streamState)
+                    state(OperatorView.pick(telemetry: model.telemetry.streamState, status: model.status.streamState),
+                          failure: model.telemetry.streamFailure ?? model.status.streamFailure)
                     Button("Start") { model.run(.streamStart(outputId: nil)) }.disabled(!model.may(.streamStart(outputId: nil)))
                     Button("Stop") { model.press(.streamStop) }.disabled(!model.may(.streamStop))
                     Text(model.telemetry.streamBufferMs.map { "buffer \(Int($0)) ms" } ?? "").font(.caption)
@@ -219,8 +221,14 @@ struct OutputsPanel: View {
         }
     }
 
-    private func state(_ s: String?) -> some View {
-        Text(s ?? "—").bold().foregroundStyle(Indication.color(forOutput: s))
+    /// The state word, and under it, when FAILED, the control plane's reason.
+    private func state(_ s: String?, failure: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(s?.uppercased() ?? "—").bold().foregroundStyle(Indication.color(forOutput: s))
+            if s == "failed", let failure {
+                Text(failure).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

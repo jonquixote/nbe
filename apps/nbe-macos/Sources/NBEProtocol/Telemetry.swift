@@ -37,6 +37,9 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// ended without a stop; `reason` says why) or "none".
     public var recordTake: RecordTake?
     public var recordState: String?
+    /// FAILED's reason (2026-12-01), null otherwise; likewise `streamFailure`.
+    public var recordFailure: String?
+    public var streamFailure: String?
     public var recordSpaceMib: Double?
     public var masterClockDriftMs: Double?
     public var fallbackActive: Bool?
@@ -93,6 +96,9 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public var fallbackActive: Bool?
     public var recordState: String?
     public var streamState: String?
+    /// FAILED's reason (2026-12-01), null otherwise.
+    public var recordFailure: String?
+    public var streamFailure: String?
     public var automationHold: Bool?
     public var qualityProfile: String?
     public var lastError: String?
@@ -124,7 +130,7 @@ private struct EncodableSnapshot: Encodable {
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
         case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, previewItem,
-             visibleOverlays, fallbackActive, recordState, streamState, automationHold, qualityProfile, lastError, alerts
+             visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, automationHold, qualityProfile, lastError, alerts
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: K.self)
@@ -139,6 +145,8 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.fallbackActive, forKey: .fallbackActive)
         try c.encodeIfPresent(s.recordState, forKey: .recordState)
         try c.encodeIfPresent(s.streamState, forKey: .streamState)
+        try c.encodeIfPresent(s.recordFailure, forKey: .recordFailure)
+        try c.encodeIfPresent(s.streamFailure, forKey: .streamFailure)
         try c.encodeIfPresent(s.automationHold, forKey: .automationHold)
         try c.encodeIfPresent(s.qualityProfile, forKey: .qualityProfile)
         try c.encodeIfPresent(s.lastError, forKey: .lastError)
