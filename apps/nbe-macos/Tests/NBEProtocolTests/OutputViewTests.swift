@@ -21,3 +21,12 @@ final class OutputViewTests: XCTestCase {
         XCTAssertEqual(OutputTint.of("idle"), .gray)
     }
 }
+
+final class RecordSpaceTextTests: XCTestCase {
+    func testFreeSpaceAndMinutesLeft() {
+        XCTAssertEqual(RecordSpaceText.line(freeMib: 800, minutesLeft: 9), "800 MiB free, about 9 min")
+        XCTAssertEqual(RecordSpaceText.line(freeMib: 40570, minutesLeft: 688), "39.6 GiB free, about 688 min")
+        XCTAssertEqual(RecordSpaceText.line(freeMib: 800, minutesLeft: nil), "800 MiB free", "an older control plane sends no minutes")
+        XCTAssertEqual(RecordSpaceText.line(freeMib: 0, minutesLeft: nil), "", "0 is unmeasured, not full")
+    }
+}

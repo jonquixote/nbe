@@ -29,3 +29,14 @@ public enum OutputTint: Equatable, Sendable {
         }
     }
 }
+
+/// The record row's space line (2026-12-02): free space and, when the control
+/// plane gives it, the rough minutes of take left at the take's rate.
+public enum RecordSpaceText {
+    public static func line(freeMib: Double?, minutesLeft: Int?) -> String {
+        guard let free = freeMib, free > 0 else { return "" }
+        let space = free >= 10240 ? String(format: "%.1f GiB free", free / 1024) : "\(Int(free)) MiB free"
+        guard let m = minutesLeft else { return space }
+        return "\(space), about \(m) min"
+    }
+}

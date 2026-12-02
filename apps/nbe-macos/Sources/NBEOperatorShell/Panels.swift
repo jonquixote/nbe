@@ -207,7 +207,7 @@ struct OutputsPanel: View {
                           failure: model.telemetry.recordFailure ?? model.status.recordFailure)
                     Button("Start") { model.run(.recordStart(outputId: nil)) }.disabled(!model.may(.recordStart(outputId: nil)))
                     Button("Stop") { model.press(.recordStop) }.disabled(!model.may(.recordStop))
-                    Text(model.telemetry.recordSpaceMib.map { "\(Int($0)) MiB free" } ?? "").font(.caption)
+                    Text(RecordSpaceText.line(freeMib: model.telemetry.recordSpaceMib, minutesLeft: model.telemetry.recordMinutesLeft)).font(.caption)
                 }
                 GridRow {
                     Text("Stream")
