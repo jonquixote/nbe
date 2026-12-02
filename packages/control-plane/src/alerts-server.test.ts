@@ -201,8 +201,11 @@ test("an unacknowledged stream.start raises after the window, not before, on eve
   const changes = collect(admin, "stateChange");
   await connect(admin);
   await send(admin, "system.telemetry.subscribe", { intervalMs: 100 });
-  await send(admin, "show.load", { packagePath: pkgPath });
-  await send(admin, "show.start", {});
+  const load = await send(admin, "show.load", { packagePath: pkgPath });
+  // show.start waits for a connected engine to have the load (#262): under
+  // load its ack can come after the start, which is then refused (LOADING).
+  assert.ok(await server.awaitApplied(Number(load.stateVersion), 5000), "the engine applied the load");
+  assert.equal((await send(admin, "show.start", {})).status, "ok");
   assert.equal((await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k" })).status, "ok");
   const before = idsOf(((await send(admin, "system.status")).data as Record<string, unknown>).alerts);
   assert.deepEqual(before, [], "inside the window: nothing");
@@ -261,8 +264,11 @@ test("held: a show.stop the engine never acknowledges raises outputs.held with i
   const admin = conn("admin", ADMIN);
   t.after(() => admin.close());
   await connect(admin);
-  await send(admin, "show.load", { packagePath: pkgPath });
-  await send(admin, "show.start", {});
+  const load = await send(admin, "show.load", { packagePath: pkgPath });
+  // show.start waits for a connected engine to have the load (#262): under
+  // load its ack can come after the start, which is then refused (LOADING).
+  assert.ok(await server.awaitApplied(Number(load.stateVersion), 5000), "the engine applied the load");
+  assert.equal((await send(admin, "show.start", {})).status, "ok");
   await send(admin, "record.start", {});
   await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k" });
   await send(admin, "show.stop", {});
@@ -293,8 +299,11 @@ test("held, path (iv): a control-plane restart clears the held alert, as it clea
   const admin = conn("admin", ADMIN);
   t.after(() => admin.close());
   await connect(admin);
-  await send(admin, "show.load", { packagePath: pkgPath });
-  await send(admin, "show.start", {});
+  const load = await send(admin, "show.load", { packagePath: pkgPath });
+  // show.start waits for a connected engine to have the load (#262): under
+  // load its ack can come after the start, which is then refused (LOADING).
+  assert.ok(await server.awaitApplied(Number(load.stateVersion), 5000), "the engine applied the load");
+  assert.equal((await send(admin, "show.start", {})).status, "ok");
   await send(admin, "record.start", {});
   await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k" });
   await send(admin, "show.stop", {});
