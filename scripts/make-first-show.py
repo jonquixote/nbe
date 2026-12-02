@@ -6,7 +6,7 @@ expression oscillators, noise, gradients, boxes): no samples, no recordings,
 nothing copyrighted. It is separate from tests/fixtures/dress_show, which the
 dress rehearsal in CI depends on.
 
-  python3 scripts/make-first-show.py [--ffmpeg /path/to/ffmpeg]
+  python3 scripts/make-first-show.py [--ffmpeg /path/to/ffmpeg] [--manifest-only]
 
 Sounds are named by purpose (an asset id is its only name in the manifest)
 and matched to the show's audio spec: AAC in .m4a, 48 kHz stereo, gained to
@@ -33,6 +33,13 @@ RATE = 48000
 TARGET_LUFS = -16.0
 TRUE_PEAK = -1.5
 W, H, FPS = 1920, 1080, 30
+# Local-only output targets (2026-12-01), so STOP REC and STOP STREAM stop
+# something real at the board: takes go to a temp directory, and the stream
+# publishes to a MediaMTX on loopback (.git/nbe-staged/board/mediamtx-rtmp.yml).
+# No real endpoint, no stream key, nothing leaves the machine. The url's last
+# segment is the MediaMTX path name, not a credential.
+RECORD_DIR = "/tmp/nbe-first-show/rec"
+STREAM_URL = "rtmp://127.0.0.1:19350/live/first-show"
 
 
 def run(ff, args):
@@ -146,7 +153,7 @@ def make_slate(ff):
 def manifest(loudness):
     audio = [{"id": sid, "kind": "audio", "source": f"media/{sid}.m4a", "format": "aac", "loudness": loudness[sid]} for sid, *_ in SOUNDS]
     return {
-        "manifestVersion": "0.3",
+        "manifestVersion": "0.4",
         "network": {"id": "nbe", "name": "News Broadcasting Engine"},
         "show": {
             "id": "first-show",
@@ -154,6 +161,10 @@ def manifest(loudness):
             "video": {"width": W, "height": H, "frameRate": FPS, "colorSpace": "rec709", "aspectRatio": "16:9"},
             "audio": {"sampleRate": RATE, "loudnessTargetLufs": TARGET_LUFS, "truePeakDbtp": TRUE_PEAK},
             "fallbackAssetId": "fallback_slate",
+            "outputs": {
+                "record": {"directory": RECORD_DIR},
+                "stream": {"protocol": "rtmp", "url": STREAM_URL},
+            },
         },
         "qualityProfile": "reference",
         "assets": [
@@ -192,10 +203,25 @@ def manifest(loudness):
     }
 
 
+def write_manifest(loudness):
+    with open(os.path.join(OUT, "manifest.json"), "w") as f:
+        json.dump(manifest(loudness), f, indent=2)
+        f.write("\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
-    ff = ap.parse_args().ffmpeg
+    ap.add_argument("--manifest-only", action="store_true",
+                    help="rewrite manifest.json only, keeping the media and the loudness measured when it was made")
+    args = ap.parse_args()
+    ff = args.ffmpeg
+    if args.manifest_only:
+        with open(os.path.join(OUT, "manifest.json")) as f:
+            old = json.load(f)
+        loudness = {a["id"]: a["loudness"] for a in old["assets"] if a["kind"] == "audio"}
+        write_manifest(loudness)
+        return 0
     if os.path.isdir(MEDIA):
         shutil.rmtree(MEDIA)
     os.makedirs(MEDIA)
@@ -204,9 +230,7 @@ def main():
         make_clip(ff, *c)
     make_loop(ff)
     make_slate(ff)
-    with open(os.path.join(OUT, "manifest.json"), "w") as f:
-        json.dump(manifest(loudness), f, indent=2)
-        f.write("\n")
+    write_manifest(loudness)
     for sid, l in loudness.items():
         print(f"{sid}: {l['integratedLufs']} LUFS, true peak {l['truePeakDbtp']} dBTP")
     print(f"wrote {OUT}")

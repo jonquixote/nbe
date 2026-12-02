@@ -1,5 +1,5 @@
 {
-  "manifestVersion": "0.3",
+  "manifestVersion": "0.4",
   "network": {
     "id": "nbe",
     "name": "News Broadcasting Engine"
@@ -19,7 +19,16 @@
       "loudnessTargetLufs": -16.0,
       "truePeakDbtp": -1.5
     },
-    "fallbackAssetId": "fallback_slate"
+    "fallbackAssetId": "fallback_slate",
+    "outputs": {
+      "record": {
+        "directory": "/tmp/nbe-first-show/rec"
+      },
+      "stream": {
+        "protocol": "rtmp",
+        "url": "rtmp://127.0.0.1:19350/live/first-show"
+      }
+    }
   },
   "qualityProfile": "reference",
   "assets": [
