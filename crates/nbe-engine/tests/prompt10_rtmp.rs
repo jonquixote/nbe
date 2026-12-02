@@ -1964,9 +1964,18 @@ async fn both_live_stream_shares_the_record_composite() {
         arrived,
         "the stream receives frames from the shared composite"
     );
-    assert_eq!(
-        own_taken, 0,
-        "the stream's own pool is untouched while it shares: it handed out no surface"
+    // G1: while the take holds a surface, the stream shares it. Its own pool
+    // lends only on a tick whose take skipped before the draw (record's "no
+    // surface"; tick.rs: "a take that skipped pre-draw: the stream's own
+    // pool"). A loaded runner exhausts the take's pool now and then: main
+    // d74ebfc's rust run 46824419341 had record "no surface 1" and one
+    // own-pool loan, against the old `own_taken == 0` ([CI-read] 2026-12-02).
+    // A stream that stopped sharing would loan on every tick.
+    let record_no_surface = record.path(nbe_engine::record::SkipPath::NoSurface);
+    assert!(
+        own_taken <= record_no_surface,
+        "the stream shares the take's composite: its own pool lends only when the take had no surface \
+         (own-pool loans {own_taken}, record no-surface skips {record_no_surface})"
     );
     // R46's accounting: each skip under exactly one path, the paths summing
     // to the total.
