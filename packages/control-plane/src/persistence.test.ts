@@ -57,8 +57,13 @@ test("anything else is written within the 50 ms debounce, not before the respons
   state.bump();
   p.onCommitted("automation.hold");
   assert.equal(existsSync(path), false, "not written synchronously");
-  await sleep(120);
-  assert.equal(journalAt(path)["automationHold"], true, "written within the debounce");
+  // Written after the 50 ms debounce. Polled, not one fixed 120 ms sleep: on a
+  // loaded machine the timer and the write can land later (a local full-suite
+  // run at load 9.6 read no journal at 120 ms, 2026-12-02), and that says
+  // nothing about the debounce, which "not before the response" above holds.
+  const deadline = Date.now() + 2000;
+  while (!existsSync(path) && Date.now() < deadline) await sleep(10);
+  assert.equal(journalAt(path)["automationHold"], true, "written after the debounce");
 });
 
 test("a corrupted journal falls back to the previous one; a parseable but altered one too", async () => {

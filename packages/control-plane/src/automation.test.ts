@@ -175,6 +175,9 @@ async function loadAndStart(automation: unknown[], start = true): Promise<WebSoc
   const load = await send(ws, "show.load", { packagePath: automationPackage(automation) });
   assert.equal(load.status, "ok", `show.load must succeed: ${JSON.stringify(load)}`);
   if (start) {
+    // show.start waits for a connected engine to have the load (#262): under
+    // load its ack can come after the start, which is then refused (LOADING).
+    if (server.wsBridge.renderNodeCount() > 0) assert.ok(await server.awaitApplied(Number(load.stateVersion), 5000), "the engine applied the load");
     const s = await send(ws, "show.start", {});
     assert.equal(s.status, "ok", `show.start must succeed: ${JSON.stringify(s)}`);
   }

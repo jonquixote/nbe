@@ -183,7 +183,11 @@ afterEach(async () => {
 async function loadAndStart(automation: unknown[] = []): Promise<WebSocket> {
   const admin = conn("admin", ADMIN);
   await connect(admin);
-  assert.equal((await send(admin, "show.load", { packagePath: makePackage(automation) })).status, "ok");
+  const load = await send(admin, "show.load", { packagePath: makePackage(automation) });
+  assert.equal(load.status, "ok");
+  // show.start waits for a connected engine to have the load (#262): under
+  // load its ack can come after the start, which is then refused (LOADING).
+  if (server.wsBridge.renderNodeCount() > 0) assert.ok(await server.awaitApplied(Number(load.stateVersion), 5000), "the engine applied the load");
   assert.equal((await send(admin, "show.start", {})).status, "ok");
   await server.automation.settled();
   return admin;
