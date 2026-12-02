@@ -48,7 +48,7 @@ import { pathToFileURL } from "node:url";
 
 import { bridgeProfile, packageShow } from "./companion-bridge.js";
 import { homePage } from "./companion.js";
-import { specPageExport, specSheet, type LayoutOptions } from "./companion-layout.js";
+import { DEFAULT_LAYOUT_OPTIONS, specPageExport, specSheet, type LayoutOptions } from "./companion-layout.js";
 import { readDeckSpec, resolveDeckSpec, type ResolvedDeck } from "./deck-spec.js";
 
 /** A key as it looks and acts, whatever format Companion stores it in. */
@@ -120,6 +120,70 @@ export function keyFace(control: Record<string, unknown>): KeyFace {
     extra: face.extra,
     feedbacks: face.feedbacks,
   };
+}
+
+/**
+ * What on a page export is not carried by the bridge's one connection
+ * (2026-12-01, the user's ruling: warn in plan and verify when the page's keys
+ * use more than one connection, or any connection other than the bridge).
+ * Companion's import makes a new connection unless the dialog links one, so a
+ * re-import without "Link to" leaves the page on a second connection; and a
+ * hand-added key may drive another module altogether.
+ *
+ * The bridge's connection: a generic-http one whose actions all go to the
+ * bridge's URL. With `expectId` (the `--connection-id` the file was built
+ * for), it must also be that one. Companion's own `internal` actions are not
+ * a connection. Returns one line per finding; empty when the page is clean.
+ */
+export function connectionWarnings(exp: unknown, bridgeUrl: string, expectId?: string): string[] {
+  const e = exp as {
+    page?: { controls?: Record<string, Record<string, Record<string, unknown>>> };
+    instances?: Record<string, { moduleId?: string; label?: string } | null>;
+  } | null;
+  const base = bridgeUrl.replace(/\/+$/, "");
+  const uses = new Map<string, { slots: Set<string>; urls: string[] }>();
+  for (const [r, cols] of Object.entries(e?.page?.controls ?? {})) {
+    for (const [c, control] of Object.entries(cols ?? {})) {
+      if (!control) continue;
+      const entries: Array<Record<string, unknown>> = [];
+      for (const step of Object.values((control["steps"] ?? {}) as Record<string, { action_sets?: Record<string, unknown> }>)) {
+        for (const list of Object.values(step.action_sets ?? {})) if (Array.isArray(list)) entries.push(...(list as Array<Record<string, unknown>>));
+      }
+      if (Array.isArray(control["feedbacks"])) entries.push(...(control["feedbacks"] as Array<Record<string, unknown>>));
+      for (const a of entries) {
+        const id = String(a["connectionId"] ?? "");
+        if (id === "" || id === "internal") continue;
+        const u = uses.get(id) ?? { slots: new Set<string>(), urls: [] };
+        u.slots.add(`[${r}, ${c}]`);
+        u.urls.push(str((a["options"] as Record<string, unknown> | undefined)?.["url"]) ?? "");
+        uses.set(id, u);
+      }
+    }
+  }
+  const name = (id: string): string => {
+    const i = e?.instances?.[id];
+    return `"${i?.label ?? "?"}" (${i?.moduleId ?? "unknown module"}, id ${id})`;
+  };
+  const out: string[] = [];
+  if (uses.size > 1) {
+    out.push(
+      `the page's keys use ${uses.size} connections: ${[...uses.entries()].map(([id, u]) => `${name(id)} on ${u.slots.size} key(s)`).join("; ")}. ` +
+        `One connection, the bridge's, should carry the page: re-import with "Link to" the bridge's connection.`,
+    );
+  }
+  for (const [id, u] of uses) {
+    const module = e?.instances?.[id]?.moduleId;
+    const offBridge = u.urls.filter((x) => x !== base && !x.startsWith(`${base}/`));
+    if (module !== "generic-http" || offBridge.length > 0) {
+      out.push(
+        `connection ${name(id)} on ${[...u.slots].join(" ")} is not the bridge: ` +
+          (module !== "generic-http" ? `its module is not generic-http` : `it sends to ${[...new Set(offBridge)].join(", ") || "no URL"}, not ${base}`),
+      );
+    } else if (expectId !== undefined && id !== expectId) {
+      out.push(`connection ${name(id)} on ${[...u.slots].join(" ")} is not the bridge connection the page was built for (--connection-id ${expectId})`);
+    }
+  }
+  return out;
 }
 
 /** Every key of a page export, by "row,column". */
@@ -351,12 +415,18 @@ export async function main(argv: string[], out: (l: string) => void = console.lo
     return 0;
   }
   let live: Map<string, KeyFace>;
+  let liveExport: unknown;
   try {
-    live = pageFaces(await readLivePage(companion, s.companionPage));
+    liveExport = await readLivePage(companion, s.companionPage);
+    live = pageFaces(liveExport);
   } catch (err) {
     out(`deck: could not read Companion's page ${s.companionPage}: ${(err as Error).message}`);
     return 4;
   }
+  // A warning, not a refusal: the keys may still press the bridge, but the
+  // page is not on the one connection the operator thinks it is.
+  for (const w of connectionWarnings(liveExport, arg(argv, "bridge-url") ?? DEFAULT_LAYOUT_OPTIONS.bridgeUrl, arg(argv, "connection-id")))
+    out(`deck: WARNING: page ${s.companionPage}: ${w}`);
   const sp = snapshotPath(state, s.companionPage);
   const snapshot = existsSync(sp) ? (JSON.parse(readFileSync(sp, "utf8")) as Snapshot) : null;
   if (cmd === "plan") {

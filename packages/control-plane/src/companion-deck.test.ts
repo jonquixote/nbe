@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { packageShow, startCompanionBridge } from "./companion-bridge.js";
-import { build, diffFaces, keyFace, main, pageFaces, plan, FRESH_PAGE } from "./companion-deck.js";
+import { build, connectionWarnings, diffFaces, keyFace, main, pageFaces, plan, FRESH_PAGE } from "./companion-deck.js";
 import { readDeckSpec, resolveDeckSpec } from "./deck-spec.js";
 
 const REPO = resolve(import.meta.dirname, "../../..");
@@ -247,4 +247,68 @@ test("hostile review: build names the operator's own connection; a new page with
   const c = await fakeCompanion(t, { 2: bare });
   const p = await run(["plan", "--spec", SPEC, "--package", PKG, "--companion", c.url, "--state", dir]);
   assert.equal(p.code, 0, `a page with no keys at all holds no hand edits: ${p.out.join("\n")}`);
+});
+
+// The page's connections (2026-12-01, the user's ruling: warn in plan and
+// verify when page 2's keys use more than one connection or any connection
+// other than the bridge).
+
+/** Every action and feedback on `slots` moved to connection `id`, with `instance` declared for it. */
+function onConnection(exp: PageExport, slots: string[], id: string, instance: { moduleId: string; label: string }, url?: string): PageExport {
+  const e = JSON.parse(JSON.stringify(exp)) as PageExport & { instances: Record<string, unknown> };
+  for (const slot of slots) {
+    const [r, c] = slot.split(",") as [string, string];
+    const control = e.page.controls[r]![c]!;
+    const steps = control["steps"] as Record<string, { action_sets: Record<string, Array<Record<string, unknown>>> }>;
+    const actions = [...Object.values(steps).flatMap((st) => Object.values(st.action_sets).flat()), ...((control["feedbacks"] as Array<Record<string, unknown>>) ?? [])];
+    for (const a of actions) {
+      a["connectionId"] = id;
+      if (url !== undefined) (a["options"] as Record<string, { value: unknown }>)["url"] = { value: url, isExpression: false } as { value: unknown };
+    }
+  }
+  e.instances[id] = { ...instance, lastUpgradeIndex: -1 };
+  return e;
+}
+
+test("connections: the generated page is on the bridge's one connection, as built and as stored", () => {
+  assert.deepEqual(connectionWarnings(generated(), "http://127.0.0.1:8470"), []);
+  assert.deepEqual(connectionWarnings(asStored(generated()), "http://127.0.0.1:8470/", "nbe-bridge-http"), []);
+});
+
+test("connections: a page split across two connections warns, naming each and its keys", () => {
+  const split = onConnection(generated(), ["1,1", "1,2"], "dup2", { moduleId: "generic-http", label: "http_2" });
+  const w = connectionWarnings(split, "http://127.0.0.1:8470");
+  assert.equal(w.length, 1, w.join("\n"));
+  assert.match(w[0]!, /^the page's keys use 2 connections: .*"http_2" \(generic-http, id dup2\) on 2 key\(s\).*re-import with "Link to" the bridge's connection/);
+});
+
+test("connections: a key on another module, or a generic-http key sending elsewhere, is not the bridge", () => {
+  const obs = onConnection(generated(), ["0,1"], "obs1", { moduleId: "obs-studio", label: "OBS" });
+  const w1 = connectionWarnings(obs, "http://127.0.0.1:8470");
+  assert.ok(w1.some((l) => /connection "OBS" \(obs-studio, id obs1\) on \[0, 1\] is not the bridge: its module is not generic-http/.test(l)), w1.join("\n"));
+  const elsewhere = onConnection(generated(), ["0,2"], "lan", { moduleId: "generic-http", label: "lan" }, "http://10.0.0.5/do");
+  const w2 = connectionWarnings(elsewhere, "http://127.0.0.1:8470");
+  assert.ok(w2.some((l) => /"lan" .* on \[0, 2\] is not the bridge: it sends to http:\/\/10\.0\.0\.5\/do, not http:\/\/127\.0\.0\.1:8470/.test(l)), w2.join("\n"));
+  // A look-alike host is not the bridge either.
+  const lookalike = onConnection(generated(), ["0,2"], "nbe-bridge-http", { moduleId: "generic-http", label: "http" }, "http://127.0.0.1:84700/press/x");
+  assert.ok(connectionWarnings(lookalike, "http://127.0.0.1:8470").some((l) => l.includes("is not the bridge")));
+});
+
+test("connections: with --connection-id, a page on a different (bridge-shaped) connection warns", () => {
+  const w = connectionWarnings(generated(), "http://127.0.0.1:8470", "6kbJurUqM7K6KWk4iwvTa");
+  assert.equal(w.length, 1);
+  assert.match(w[0]!, /is not the bridge connection the page was built for \(--connection-id 6kbJurUqM7K6KWk4iwvTa\)/);
+});
+
+test("connections: plan and verify print the warning and keep their exit codes", async (t) => {
+  const stored = asStored(generated());
+  const split = onConnection(stored, ["1,1"], "dup2", { moduleId: "generic-http", label: "http_2" });
+  const { url } = await fakeCompanion(t, { 2: split });
+  const state = mkdtempSync(join(tmpdir(), "nbe-deck-conn-"));
+  const p = await run(["plan", "--spec", SPEC, "--package", PKG, "--companion", url, "--state", state, "--overwrite-hand-edits"]);
+  assert.ok(p.out.some((l) => /^deck: WARNING: page 2: the page's keys use 2 connections/.test(l)), p.out.join("\n"));
+  assert.equal(p.code, 0, "a warning, not a refusal");
+  const v = await run(["verify", "--spec", SPEC, "--package", PKG, "--companion", url, "--state", state]);
+  assert.ok(v.out.some((l) => /^deck: WARNING: page 2: the page's keys use 2 connections/.test(l)), v.out.join("\n"));
+  assert.equal(v.code, 0, "the keys still match the spec key for key");
 });
