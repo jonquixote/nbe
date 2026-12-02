@@ -182,7 +182,11 @@ pub fn prepare_record_dir(dir: &Path) -> Result<f64, RecordError> {
 }
 
 /// [`prepare_record_dir`] with its volumes root and threshold given (tests).
-pub fn prepare_record_dir_in(dir: &Path, volumes_root: &Path, min_free_mib: f64) -> Result<f64, RecordError> {
+pub fn prepare_record_dir_in(
+    dir: &Path,
+    volumes_root: &Path,
+    min_free_mib: f64,
+) -> Result<f64, RecordError> {
     if let Some(volume) = unmounted_volume(dir, volumes_root) {
         return Err(RecordError::Disk(format!(
             "record volume {} is not mounted (it is a plain folder on the startup disk): mount it before recording to {}",
@@ -193,7 +197,12 @@ pub fn prepare_record_dir_in(dir: &Path, volumes_root: &Path, min_free_mib: f64)
     let parent = dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| RecordError::Disk(format!("record directory {} has no parent directory", dir.display())))?;
+        .ok_or_else(|| {
+            RecordError::Disk(format!(
+                "record directory {} has no parent directory",
+                dir.display()
+            ))
+        })?;
     match std::fs::metadata(parent) {
         Ok(m) if m.is_dir() => {}
         Ok(_) => {
@@ -226,9 +235,16 @@ pub fn prepare_record_dir_in(dir: &Path, volumes_root: &Path, min_free_mib: f64)
 pub fn ensure_final_dir(dir: &Path) -> Result<(), RecordError> {
     match std::fs::metadata(dir) {
         Ok(m) if m.is_dir() => Ok(()),
-        Ok(_) => Err(RecordError::Disk(format!("record target is not a directory: {}", dir.display()))),
-        Err(_) => std::fs::create_dir(dir)
-            .map_err(|e| RecordError::Disk(format!("could not create the record directory {}: {e}", dir.display()))),
+        Ok(_) => Err(RecordError::Disk(format!(
+            "record target is not a directory: {}",
+            dir.display()
+        ))),
+        Err(_) => std::fs::create_dir(dir).map_err(|e| {
+            RecordError::Disk(format!(
+                "could not create the record directory {}: {e}",
+                dir.display()
+            ))
+        }),
     }
 }
 
@@ -437,7 +453,8 @@ mod tests {
     fn record_dir_creates_the_final_directory_only() {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("rec");
-        let free = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0).expect("parent exists: the final directory is made");
+        let free = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0)
+            .expect("parent exists: the final directory is made");
         assert!(dir.is_dir(), "the final directory exists");
         assert!(free > 0.0);
         // Again, existing: fine.
@@ -448,9 +465,17 @@ mod tests {
     fn record_dir_refuses_a_missing_parent_and_builds_nothing() {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("typo").join("rec");
-        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0).unwrap_err().to_string();
-        assert!(err.starts_with("E_DISK: record directory's parent "), "{err}");
-        assert!(err.contains("does not exist: create it, or mount its volume"), "{err}");
+        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("E_DISK: record directory's parent "),
+            "{err}"
+        );
+        assert!(
+            err.contains("does not exist: create it, or mount its volume"),
+            "{err}"
+        );
         assert!(!t.path().join("typo").exists(), "no parent is ever created");
         // The session's own creation is final-only too.
         assert!(ensure_final_dir(&dir).is_err());
@@ -464,12 +489,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("ShowDisk")).unwrap();
         let dir = root.path().join("ShowDisk").join("rec");
-        let err = prepare_record_dir_in(&dir, root.path(), 0.0).unwrap_err().to_string();
-        assert!(err.contains("ShowDisk is not mounted (it is a plain folder on the startup disk)"), "{err}");
+        let err = prepare_record_dir_in(&dir, root.path(), 0.0)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("ShowDisk is not mounted (it is a plain folder on the startup disk)"),
+            "{err}"
+        );
         assert!(!dir.exists(), "nothing written to the startup disk");
         // A volume entry that does not exist is the parent check's to report.
         let gone = root.path().join("Gone").join("rec");
-        let err = prepare_record_dir_in(&gone, root.path(), 0.0).unwrap_err().to_string();
+        let err = prepare_record_dir_in(&gone, root.path(), 0.0)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("does not exist"), "{err}");
     }
 
@@ -477,8 +509,14 @@ mod tests {
     fn record_dir_refuses_below_the_free_space_threshold() {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("rec");
-        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), f64::MAX).unwrap_err().to_string();
-        assert!(err.contains("MiB free for the record directory") && err.contains("a take needs at least"), "{err}");
+        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), f64::MAX)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("MiB free for the record directory")
+                && err.contains("a take needs at least"),
+            "{err}"
+        );
         assert_eq!(MIN_RECORD_FREE_MIB, 2048.0, "the ruled threshold");
     }
 
@@ -487,7 +525,9 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("rec");
         std::fs::write(&dir, b"x").unwrap();
-        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0).unwrap_err().to_string();
+        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("not a directory"), "{err}");
     }
 
