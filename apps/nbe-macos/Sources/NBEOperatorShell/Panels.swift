@@ -17,7 +17,6 @@ enum Indication {
         case .red: .red
         case .gray: .gray
         case .yellow: .yellow
-        case .orange: .orange
         }
     }
 }
@@ -207,7 +206,7 @@ struct OutputsPanel: View {
                           failure: model.telemetry.recordFailure ?? model.status.recordFailure)
                     Button("Start") { model.run(.recordStart(outputId: nil)) }.disabled(!model.may(.recordStart(outputId: nil)))
                     Button("Stop") { model.press(.recordStop) }.disabled(!model.may(.recordStop))
-                    Text(model.telemetry.recordSpaceMib.map { "\(Int($0)) MiB free" } ?? "").font(.caption)
+                    Text(RecordSpaceText.line(freeMib: model.telemetry.recordSpaceMib, minutesLeft: model.telemetry.recordMinutesLeft)).font(.caption)
                 }
                 GridRow {
                     Text("Stream")
@@ -226,7 +225,7 @@ struct OutputsPanel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(s?.uppercased() ?? "—").bold().foregroundStyle(Indication.color(forOutput: s))
             if s == "failed", let failure {
-                Text(failure).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -245,6 +244,8 @@ struct HealthPanel: View {
                 row("degradation rung", t.degradationRung.map(String.init))
                 row("audio device", t.audioDevice.map { "\($0.state) \($0.name ?? "")" })
                 row("record tap", t.recordTapPath)
+                // 2026-12-02: the engine's own words when it refused a directive.
+                row("engine refused", (t.engineRefusal ?? model.status.engineRefusal).map { "\($0.command): \($0.code) \($0.reason)" })
                 Divider()
                 ForEach((t.busPeakDbfs ?? [:]).keys.sorted(), id: \.self) { bus in
                     Meter(bus: bus, dbfs: (t.busPeakDbfs?[bus]).flatMap { $0 })
@@ -303,9 +304,10 @@ struct AlertsBanner: View {
                 }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(6)
-                    // Info (the restart note) is news, not a fault: blue, not orange.
-                    .background(a.severity == "critical" ? Color.red : a.severity == "info" ? Color.blue : .orange)
-                    .foregroundStyle(.white)
+                    // Info (the restart note) is news, not a fault: blue. A warning
+                    // is yellow, not orange: amber is the deck's CONFIRM only (2026-12-02).
+                    .background(a.severity == "critical" ? Color.red : a.severity == "info" ? Color.blue : .yellow)
+                    .foregroundStyle(a.severity == "critical" || a.severity == "info" ? .white : .black)
             }
             if let p = model.lastProblem {
                 Text(p).frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -368,7 +370,7 @@ struct RundownPanel: View {
                 }
                 if model.show == nil, model.showNote == nil {
                     Text("Waiting on show.getState (a proposal: SPEC v0.4 §16 has no command that returns the rundown).")
-                        .font(.caption2).foregroundStyle(.orange)
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

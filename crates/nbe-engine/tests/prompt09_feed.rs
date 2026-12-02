@@ -530,3 +530,119 @@ fn loop_wiring_pre_check_before_readback() {
          two chances for the paths to disagree about when a frame skips"
     );
 }
+
+/// Clears the free-space seam however the test ends.
+struct FreeSpaceSeam;
+impl FreeSpaceSeam {
+    fn set(mib: f64) -> Self {
+        nbe_engine::record::thread::set_free_space_override(Some(mib));
+        FreeSpaceSeam
+    }
+}
+impl Drop for FreeSpaceSeam {
+    fn drop(&mut self) {
+        nbe_engine::record::thread::set_free_space_override(None);
+    }
+}
+
+/// The user's ruling of 2026-12-02: when space runs out mid-take, the engine
+/// stops the take itself and finalises the file before the disk fills. Under
+/// RECORD_STOP_FREE_MIB the take ends on its own with the reason (telemetry's
+/// take line reads it, so the control plane's REC turns FAILED and its
+/// record.failed alert raises); the file is finalised and readable; the
+/// operator's record.stop afterwards still succeeds.
+#[tokio::test]
+async fn under_the_stop_floor_the_take_stops_itself_and_finalises_the_file() {
+    let _serial = SERIAL.lock().await;
+    if !hw_or_skip() || !aac_or_skip() {
+        return;
+    }
+    let Some(ffprobe) = ffprobe_or_skip() else {
+        return;
+    };
+    nbe_engine::record::markers::clear();
+    let (state, handler, _) = harness();
+    let video_path = start_recording(&state, &handler, 1).await;
+    let tap: Arc<AudioTap> = state.record_session.lock().unwrap().as_ref().unwrap().tap();
+    tap.push(&tone_secs(2));
+    feed_frames(&state, 40);
+
+    // Above the warning line: nothing happens.
+    {
+        let _seam = FreeSpaceSeam::set(5000.0);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            state
+                .record_session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .ended_on_its_own(),
+            None
+        );
+    }
+    // Between the lines: a warning in the log, the take goes on.
+    {
+        let _seam = FreeSpaceSeam::set(800.0);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            state
+                .record_session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .ended_on_its_own(),
+            None,
+            "under 1 GiB the take warns, it does not stop"
+        );
+    }
+    // Under the stop floor: the take stops itself.
+    let _seam = FreeSpaceSeam::set(200.0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reason = loop {
+        let r = state
+            .record_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .ended_on_its_own();
+        if let Some(r) = r {
+            break r;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the take did not stop itself within 5 s"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        reason.starts_with("stopped before the disk filled: 200 MiB free on the record volume (a take stops itself under 256 MiB); "),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with(" finalised"),
+        "the file was finalised: {reason}"
+    );
+    let line = nbe_engine::telemetry::record_take_line(&state);
+    let wire = serde_json::to_value(&line).unwrap();
+    assert_eq!(wire["state"], "failed", "telemetry's take line: {wire}");
+    assert_eq!(wire["reason"], serde_json::json!(reason));
+    // The operator's stop afterwards still succeeds.
+    handler
+        .apply(&directive(
+            "record.stop",
+            9,
+            serde_json::json!({}),
+            serde_json::json!({}),
+        ))
+        .await
+        .expect("record.stop after the take stopped itself must succeed");
+    // The finalised file reads back, video and audio.
+    let probe = ffprobe_streams(&ffprobe, &video_path);
+    let streams = probe["streams"].as_array().expect("streams");
+    assert!(streams.iter().any(|s| s["codec_name"] == "h264"), "{probe}");
+    assert!(streams.iter().any(|s| s["codec_name"] == "aac"), "{probe}");
+}

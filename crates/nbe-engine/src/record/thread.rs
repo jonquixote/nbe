@@ -60,6 +60,44 @@ pub const RECORD_STOP_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Encoder bitrate for the thread-owned session (content path only).
 const RECORD_BITRATE: u32 = 8_000_000;
 
+/// Below this much free space on the record volume the take stops itself and
+/// finalises the file (the user's ruling of 2026-12-02: "make the engine
+/// stop and finalise the file cleanly before the disk fills"). Far enough
+/// above zero that the last fragment and the sidecar always fit: at the
+/// take's ~8.2 Mbps, about four minutes of it.
+pub const RECORD_STOP_FREE_MIB: f64 = 256.0;
+
+/// The second low-space line (2026-12-02): below it the thread warns once in
+/// the log, and the control plane raises its `record.lowSpace` alert from
+/// `recordSpaceMib` at the same number. The first line is the start floor,
+/// [`crate::record::MIN_RECORD_FREE_MIB`].
+pub const RECORD_WARN_FREE_MIB: f64 = 1024.0;
+
+/// How often the take measures its volume's free space (one statvfs).
+const SPACE_CHECK_EVERY: Duration = Duration::from_secs(1);
+
+/// Test seam: a free-space reading (MiB) the take uses instead of measuring.
+static FREE_SPACE_OVERRIDE: Mutex<Option<f64>> = Mutex::new(None);
+
+/// Set (or clear) the free-space reading takes see. Test seam only.
+pub fn set_free_space_override(mib: Option<f64>) {
+    *FREE_SPACE_OVERRIDE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = mib;
+}
+
+fn take_free_mib(dir: &std::path::Path) -> Result<f64, String> {
+    if let Some(mib) = *FREE_SPACE_OVERRIDE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+    {
+        return Ok(mib);
+    }
+    fs4::available_space(dir)
+        .map(|b| b as f64 / (1024.0 * 1024.0))
+        .map_err(|e| e.to_string())
+}
+
 /// Frame-queue poll quantum: the thread drains the audio tap on every wake,
 /// so audio interleaving (§9.3) never waits longer than this past a frame.
 const DRAIN_POLL: Duration = Duration::from_millis(50);
@@ -146,15 +184,18 @@ fn run_thread(args: ThreadArgs) {
         note: args.ended_on_its_own.clone(),
         armed: true,
     };
-    let (result, done_tx, asked) = drive(args);
+    let (result, done_tx, asked, low_space) = drive(args);
     guard.armed = false;
     if !asked {
-        let reason = match &result {
-            Err(e) => e.to_string(),
-            Ok(path) => format!(
-                "the take's frames stopped arriving; {} kept as written",
-                path.display()
-            ),
+        let reason = match (low_space, &result) {
+            (Some(why), _) => why,
+            (None, result) => match result {
+                Err(e) => e.to_string(),
+                Ok(path) => format!(
+                    "the take's frames stopped arriving; {} kept as written",
+                    path.display()
+                ),
+            },
         };
         tracing::error!(
             reason = %reason,
@@ -242,6 +283,12 @@ struct Drive {
     audio: Option<TakeAudio>,
     /// A `Stop` or `Abandon` ended the take; otherwise it ended on its own.
     asked_to_end: bool,
+    /// When the volume's free space was last measured.
+    space_checked: std::time::Instant,
+    /// The one low-space warning was logged.
+    space_warned: bool,
+    /// Why the take stopped itself on low space, once it has.
+    low_space_stop: Option<String>,
 }
 
 /// How long a stop waits for the audio driver to push the take's last frame
@@ -301,8 +348,9 @@ impl RecordTrace {
     }
 }
 
-/// Run the take. The third value is whether a `Stop` or `Abandon` ended it.
-fn drive(args: ThreadArgs) -> (SessionResult, Sender<SessionResult>, bool) {
+/// Run the take. The third value is whether a `Stop` or `Abandon` ended it;
+/// the fourth, why the take stopped itself on low space, if it did.
+fn drive(args: ThreadArgs) -> (SessionResult, Sender<SessionResult>, bool, Option<String>) {
     let ThreadArgs {
         params,
         initial_sets,
@@ -335,6 +383,9 @@ fn drive(args: ThreadArgs) -> (SessionResult, Sender<SessionResult>, bool) {
         last_frame: None,
         audio: None,
         asked_to_end: false,
+        space_checked: std::time::Instant::now() - SPACE_CHECK_EVERY,
+        space_warned: false,
+        low_space_stop: None,
     };
     // Eager open, off the loop: a missing encoder is known before the first
     // frame rather than discovered mid-take. The forced-unavailable seam
@@ -354,12 +405,53 @@ fn drive(args: ThreadArgs) -> (SessionResult, Sender<SessionResult>, bool) {
         }
     }
     let result = d.run();
-    (result, done_tx, d.asked_to_end)
+    // The take stopped itself on low space: the reason is the operator's, and
+    // the finalise's outcome rides along.
+    let why = d.low_space_stop.take().map(|why| match &result {
+        Ok(path) => format!("{why}; {} finalised", path.display()),
+        Err(e) => format!("{why}; finalising failed: {e}"),
+    });
+    (result, done_tx, d.asked_to_end, why)
 }
 
 impl Drive {
+    /// Once a second: below [`RECORD_STOP_FREE_MIB`] the take stops itself
+    /// (returns why); below [`RECORD_WARN_FREE_MIB`] it warns once. A volume
+    /// that cannot be measured is not a reason to stop a take.
+    fn low_space(&mut self) -> Option<String> {
+        if self.space_checked.elapsed() < SPACE_CHECK_EVERY {
+            return None;
+        }
+        self.space_checked = std::time::Instant::now();
+        let free = match take_free_mib(&self.params.directory) {
+            Ok(free) => free,
+            Err(e) => {
+                tracing::warn!(err = %e, "record: the record volume's free space could not be measured");
+                return None;
+            }
+        };
+        if free < RECORD_STOP_FREE_MIB {
+            return Some(format!(
+                "stopped before the disk filled: {free:.0} MiB free on the record volume (a take stops itself under {RECORD_STOP_FREE_MIB:.0} MiB)"
+            ));
+        }
+        if free < RECORD_WARN_FREE_MIB && !self.space_warned {
+            self.space_warned = true;
+            tracing::warn!(
+                free_mib = free,
+                "record: under {RECORD_WARN_FREE_MIB:.0} MiB free on the record volume; the take stops itself under {RECORD_STOP_FREE_MIB:.0} MiB"
+            );
+        }
+        None
+    }
+
     fn run(&mut self) -> SessionResult {
         loop {
+            if let Some(why) = self.low_space() {
+                tracing::error!(reason = %why, "record: stopping the take before the disk fills");
+                self.low_space_stop = Some(why);
+                return self.finish_take();
+            }
             // Frames first: a pending `Stop` waits behind already-handed-off
             // frames (no handed-off frame is lost at the boundary), while a
             // live loop keeps the queue non-empty and control responsive via

@@ -6,7 +6,7 @@
 
 import type { EngineTelemetryFrame, LiveInputLine, OverlayStateLine } from "./protocol.js";
 import type { ControlPlaneState, ShowState } from "./state.js";
-import type { Alert } from "./alerts.js";
+import { recordMinutesLeft, type Alert } from "./alerts.js";
 
 export interface TelemetryTick {
   // timing
@@ -51,6 +51,11 @@ export interface TelemetryTick {
   recordState: string;
   streamFailure: string | null;
   recordFailure: string | null;
+  /** 2026-12-02: rough minutes of take left on the record volume at the take's
+   *  rate, before the engine's stop floor; null with no fresh measurement. */
+  recordMinutesLeft: number | null;
+  /** The engine's last refused directive (2026-12-02): command, stateVersion, token, reason, when (ms); null with none. */
+  engineRefusal: { command: string; stateVersion: number; code: string; reason: string; at: number } | null;
   commandedStreamState: string;
   commandedRecordState: string;
   automationHold: boolean;
@@ -168,6 +173,7 @@ export function buildTick(
     // v0.4.6 wrote the one it does.
     streamBufferMs: f?.streamBufferMs ?? STREAM_BUFFER_NO_SESSION_MS,
     recordSpaceMib: f?.recordSpaceMib ?? 0,
+    recordMinutesLeft: f !== null && f.recordSpaceMib > 0 ? recordMinutesLeft(f.recordSpaceMib) : null,
     masterClockDriftMs: f?.masterClockDriftMs ?? 0,
     fallbackActive: f?.fallbackActive ?? state.fallbackActive,
     degradationRung: f?.degradationRung ?? 0,
@@ -207,6 +213,7 @@ export function buildTick(
     previewItem: state.previewItem,
     visibleOverlays: Array.from(state.visibleOverlays),
     ...outputViews(state, now),
+    engineRefusal: state.engineRefusal === null ? null : { ...state.engineRefusal },
     automationHold: state.automationHold,
     // SPEC §10.1.1: the engine's probed (effective) profile wins while its
     // report is fresh; otherwise the manifest's requested profile is the only
