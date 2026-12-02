@@ -341,3 +341,66 @@ test("the engine's own low-space stop reaches REC's FAILED with its reason", { s
   assert.ok(await eventually(async () => (await out()).record === "failed"));
   assert.equal((await out()).recordFailure, `the engine's take ended: ${why}`);
 });
+
+// 2026-12-02: the engine's refusal reason comes back (directiveRefused), is
+// logged, and is what FAILED says; an engine or a control plane that predates
+// the frame still works.
+
+test("a refused record.start is FAILED at once with the engine's own reason, audited, and shown", { skip: NO_PREFLIGHT }, async () => {
+  const ws = await open("render", RENDER);
+  const ack = (sv: unknown) => ws.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: sv }));
+  ws.on("message", (buf: Buffer) => {
+    const m = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (m["kind"] !== "directive") return;
+    if (m["command"] === "record.start") {
+      ws.send(
+        JSON.stringify({
+          v: "0.3",
+          kind: "directiveRefused",
+          stateVersion: m["stateVersion"],
+          command: "record.start",
+          code: "E_DISK",
+          reason: "record directory's parent /Volumes/Show does not exist: create it, or mount its volume",
+        }),
+      );
+      return;
+    }
+    ack(m["stateVersion"]);
+  });
+  ack(state.stateVersion);
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  const r = await send(admin, "record.start", {});
+  assert.equal(r["status"], "ok");
+  assert.ok(await eventually(async () => (await out()).record === "failed"), "FAILED as soon as the refusal arrives (no 10 s wait)");
+  const o = await out();
+  assert.equal(o.recordFailure, "the engine refused record.start: E_DISK: record directory's parent /Volumes/Show does not exist: create it, or mount its volume");
+  const s = await status();
+  assert.deepEqual(
+    { ...(s["engineRefusal"] as Record<string, unknown>), at: 0 },
+    { command: "record.start", stateVersion: r["stateVersion"], code: "E_DISK", reason: "record directory's parent /Volumes/Show does not exist: create it, or mount its volume", at: 0 },
+    "status carries the last refusal",
+  );
+  // A refusal of another command does not change the record's reason.
+  state.noteEngineRefusal({ command: "overlay.show", stateVersion: 999, code: "E_INVALID", reason: "x", at: Date.now() });
+  assert.match(String((await out()).recordFailure), /refused record\.start: E_DISK/);
+});
+
+test("compatibility: an engine frame kind this control plane does not know leaves the connection and the show alone", { skip: NO_PREFLIGHT }, async () => {
+  // What a control plane older than directiveRefused does with it: the frame
+  // is not an engine frame it knows, so it answers "invalid envelope", and
+  // the engine logs that and carries on. Shown here with a kind this one
+  // does not know either.
+  const e = await engine();
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  const render = sockets.find((s) => s !== admin)!;
+  const replies: Array<Record<string, unknown>> = [];
+  render.on("message", (b: Buffer) => replies.push(JSON.parse(b.toString("utf8")) as Record<string, unknown>));
+  render.send(JSON.stringify({ v: "0.3", kind: "someFutureFrame", stateVersion: 1, detail: "x" }));
+  assert.ok(await eventually(() => replies.some((m) => (m["error"] as { code?: string } | undefined)?.code === "E_BAD_PAYLOAD")), "answered as an invalid envelope");
+  assert.equal(render.readyState, WebSocket.OPEN, "the engine's connection stands");
+  e.set({ transport: "live" });
+  assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
+  assert.ok(await eventually(async () => (await out()).stream === "live"), "the show goes on");
+});

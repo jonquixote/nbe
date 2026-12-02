@@ -40,6 +40,7 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// FAILED's reason (2026-12-01), null otherwise; likewise `streamFailure`.
     public var recordFailure: String?
     public var streamFailure: String?
+    public var engineRefusal: EngineRefusal?
     public var recordSpaceMib: Double?
     /// 2026-12-02: rough minutes of take left at the take's rate, before the
     /// engine's stop floor; nil with no fresh measurement or an older control plane.
@@ -102,6 +103,7 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     /// FAILED's reason (2026-12-01), null otherwise.
     public var recordFailure: String?
     public var streamFailure: String?
+    public var engineRefusal: EngineRefusal?
     public var automationHold: Bool?
     public var qualityProfile: String?
     public var lastError: String?
@@ -133,7 +135,7 @@ private struct EncodableSnapshot: Encodable {
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
         case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, previewItem,
-             visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, automationHold, qualityProfile, lastError, alerts
+             visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, engineRefusal, automationHold, qualityProfile, lastError, alerts
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: K.self)
@@ -150,6 +152,7 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.streamState, forKey: .streamState)
         try c.encodeIfPresent(s.recordFailure, forKey: .recordFailure)
         try c.encodeIfPresent(s.streamFailure, forKey: .streamFailure)
+        try c.encodeIfPresent(s.engineRefusal, forKey: .engineRefusal)
         try c.encodeIfPresent(s.automationHold, forKey: .automationHold)
         try c.encodeIfPresent(s.qualityProfile, forKey: .qualityProfile)
         try c.encodeIfPresent(s.lastError, forKey: .lastError)
@@ -169,6 +172,17 @@ public enum AlertFeed {
 }
 
 /// The engine's take, as the control plane forwards it.
+/// The engine's last refused directive (2026-12-02): which, at which
+/// stateVersion, its token and words, and when (ms). Absent from a control
+/// plane that predates it; decoding leaves it nil.
+public struct EngineRefusal: Codable, Equatable, Sendable {
+    public var command: String
+    public var stateVersion: Int
+    public var code: String
+    public var reason: String
+    public var at: Double?
+}
+
 public struct RecordTake: Codable, Equatable, Sendable {
     public var state: String
     public var reason: String?

@@ -1494,6 +1494,20 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // and the engine owns the only one. Recording it here keeps the
           // field at worst one tick stale rather than an outage's length.
           state.noteMasterFrame(frame.masterClockFrame, Date.now());
+        } else if (frame.kind === "directiveRefused") {
+          // 2026-12-02: the engine's refusal, with its reason. Logged (audit)
+          // and kept for the operator's views; no version bump (the engine's
+          // state did not change, and neither did the command's acceptance).
+          state.noteEngineRefusal({ command: frame.command, stateVersion: frame.stateVersion, code: frame.code, reason: frame.reason, at: Date.now() });
+          audit.tryRecord({
+            kind: "command",
+            command: "engine:refused",
+            event: "directive.refused",
+            detail: { command: frame.command, stateVersion: frame.stateVersion, code: frame.code, reason: frame.reason },
+            stateVersionBefore: state.stateVersion,
+            stateVersionAfter: state.stateVersion,
+          });
+          (opts.warn ?? ((m: string) => console.warn(m)))(`the engine refused ${frame.command} (stateVersion ${frame.stateVersion}): ${frame.code}: ${frame.reason}`);
         } else if (frame.kind === "appliedStateVersion") {
           // SPEC §5.9.5: the signal show.stop's grace window waits for.
           noteApplied(session, frame.stateVersion);

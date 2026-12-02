@@ -654,6 +654,39 @@ fn rust_and_typescript_agree_on_the_audio_level_crossing_fields() {
     );
 }
 
+/// `directiveRefused` (2026-12-02): its wire, and every key named in the
+/// TypeScript schema (`.strict()` would drop the frame whole on one it lacks).
+#[test]
+fn rust_and_typescript_agree_on_the_directive_refused_fields() {
+    let frame = EngineFrame::DirectiveRefused {
+        v: "0.3".into(),
+        state_version: 7,
+        command: "record.start".into(),
+        code: "E_DISK".into(),
+        reason: "only 900 MiB free".into(),
+    };
+    let value = serde_json::to_value(&frame).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": "0.3", "kind": "directiveRefused", "stateVersion": 7, "command": "record.start", "code": "E_DISK", "reason": "only 900 MiB free"})
+    );
+    assert_eq!(
+        serde_json::from_value::<EngineFrame>(value.clone()).unwrap(),
+        frame
+    );
+    let ts = ts_protocol();
+    let start = ts
+        .find("DirectiveRefusedFrameSchema = z")
+        .expect("TypeScript has a DirectiveRefusedFrameSchema");
+    let block = &ts[start..start + ts[start..].find(".strict()").expect("schema terminates")];
+    for field in value.as_object().unwrap().keys() {
+        assert!(
+            block.contains(&format!("{field}:")),
+            "TypeScript directiveRefused has no `{field}` field"
+        );
+    }
+}
+
 #[test]
 fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
     let ts = ts_protocol();
@@ -671,6 +704,7 @@ fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
         "resyncRequest",
         "audioLevelCrossing",
         "engineHello",
+        "directiveRefused",
     ]
     .into_iter()
     .filter(|k| ts.contains(&format!("z.literal(\"{k}\")")))
