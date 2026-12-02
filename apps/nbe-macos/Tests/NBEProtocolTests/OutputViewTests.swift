@@ -13,7 +13,7 @@ final class OutputViewTests: XCTestCase {
 
     /// STARTING is grey like LOADING, never the live red; FAILED is red and
     /// RECONNECTING yellow (2026-12-02); nothing is orange (amber is the deck's CONFIRM).
-    func testStartingIsGreyAndFailedIsOrange() {
+    func testStartingIsGreyAndFailedIsRed() {
         XCTAssertEqual(OutputTint.of("starting"), .gray)
         XCTAssertEqual(OutputTint.of("live"), .red)
         XCTAssertEqual(OutputTint.of("recording"), .red)
