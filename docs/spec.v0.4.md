@@ -28,7 +28,11 @@ merged until the user says so.**
 | 2 | **`engineRefusal`** (the user's ruling of 2026-12-02): the render node's last refused directive — `{ command, stateVersion, code, reason, at }` — from its new `directiveRefused` frame (§5.9.3, not drafted here), or `null`. A refused `record.start` / `stream.start` is `failed` at once with the render node's own reason | 10.1 (field block), 10.1.1 | #271 (open) |
 | 3 | **Low space mid-take** (the user's ruling of 2026-12-02): `recordMinutesLeft`, the rough minutes of take left on the record volume at the take's rate before the render node's stop floor, or `null` with no fresh measurement; a `record.lowSpace` warning under 1024 MiB free while recording. The render node stops and finalises a take itself under 256 MiB free, and that take's `recordTake` reads `failed` with the reason (so `record.failed` raises, as for any take that ended on its own) | 10.1 (field block), 10.1.2 (the alert table) | #272 (open) |
 
-Rows 1-3 add telemetry and status fields and one alert; no command or error code changes. Row 1 changes what two existing fields mean on the tick and in status: a consumer that read `streamState: "live"` as "the operator asked for a stream" now reads `commandedStreamState`.
+| 4 | **`directiveRefused`, render node → control plane** (the user's ruling of 2026-12-02: "add the refusal reason to the engine's response, logged and shown in the shell; keep it compatible with older clients"). A directive the render node refuses is answered with `{ v, kind: "directiveRefused", stateVersion, command, code, reason }` instead of nothing; no `appliedStateVersion` follows it. The control plane audits it (`directive.refused`), holds it as §10.1's `engineRefusal`, and a refused `record.start` / `stream.start` is shown `failed` at once (row 1). A control plane that predates the frame answers it `E_BAD_PAYLOAD` ("invalid envelope"), which the render node logs and ignores: the connection stands | 5.9.3 (the frame table; a paragraph) | #271 (`channel::refusal_frame`, the mirror's `directiveRefused` audit, `output-starting.test.ts`) |
+| 5 | **The record directory and free space** (the user's rulings of 2026-12-01 and 2026-12-02). At `record.start` the render node creates the record directory itself and never a parent, refuses (`E_DISK`) a missing parent, a `/Volumes/<name>` that is a plain folder rather than a mounted volume, an unwritable target, or under 2048 MiB free. During a take it measures the volume once a second: under 1024 MiB it warns once; under 256 MiB it stops the take itself and finalises the file, and the take reads `failed` with the reason | 9.3.2 (new) | #268, #272 |
+| 6 | **The output commands' state cells name the belief** (follows row 1). `record.start` / `stream.start` set the commanded belief (`commandedRecordState` / `commandedStreamState`); what the operator is shown follows the render node (§10.1). `record.start`'s preconditions gain §9.3.2's admission, and both starts' failure modes gain the render node's refusal after acceptance (row 4) | 16.14 (the table's cells, §2c; a paragraph) | #267, #268, #271 |
+
+Rows 1-6 add telemetry and status fields, one alert, one render-node frame and one subsection; no command and no error code is added (`E_DISK` gains causes). Row 1 changes what two existing fields mean on the tick and in status: a consumer that read `streamState: "live"` as "the operator asked for a stream" now reads `commandedStreamState`.
 
 v0.4.22 — **drafted by engineering under the user's direction of 2026-11-24
 item 4 (clean feed, third of the three features; "treat clean feed as
@@ -1347,7 +1351,22 @@ Accepted only from `render`-role sessions; from any other role they MUST be igno
 | `appliedStateVersion` | `{ v, kind, stateVersion }` | The most recent directive `stateVersion` the engine has applied. |
 | `itemEvent` | `{ v, kind, itemRef, event, detail? }` where `event` is `end` \| `decodeError` \| `deviceLoss` \| `missing` | Drives the engine-observed rows of the Section 17.3 table: `PLAYING → DONE`, and the transitions into `MISSING`/`ERROR`. |
 | `resyncRequest` | `{ v, kind, reason }` where `reason` is `seqGap` \| `reconnect` \| `internal` | The engine asks for a full snapshot. |
+| `directiveRefused` | `{ v, kind, stateVersion, command, code, reason }`: the refused directive's `stateVersion` and command, the error token (`E_DISK`, `E_FORBIDDEN_STATE`, `E_BAD_PAYLOAD`, ...) and the render node's words without it | **New in v0.4.23 (DRAFT, row 4).** The render node refused a directive it was sent; its state did not change, and no `appliedStateVersion` follows. See below. |
 | `audioLevelCrossing` | `{ v, kind, ts, bus, thresholdDbfs, direction, levelDbfs, masterFrame }` where `direction` is `rising` \| `falling` and `ts` is Unix milliseconds, fractional, read when the crossing was computed | **New in v0.4.7.** A bus level crossed an `audioLevel` rule's threshold, on the audio block it happened in (§13.2). Consumed by the automation evaluator, never applied as state. *Amended by Prompt 11 WU7 (§2c), inside the candidate:* ~~`{ v, kind, bus, thresholdDbfs, direction, levelDbfs, masterFrame }`~~ *— without `ts`, the span from crossing to action crossed a process boundary with no clock on the far side, so AC-25 #1 could not be measured end to end. `ts` is `engineTelemetry`'s `ts` (§10.1, Unix milliseconds) at sub-millisecond resolution.* |
+
+**`directiveRefused` (v0.4.23 row 4, DRAFT).** Before it, a directive the
+render node refused sent nothing back: the render node logged a warning, and
+the control plane saw only a missing `appliedStateVersion`, so the operator
+could be told a start "was refused or is stuck" but not why. The control plane
+audits each refusal (`directive.refused`, with the command, version, code and
+reason), keeps the latest as §10.1's `engineRefusal` (and the latest per
+command), and shows a refused `record.start` or `stream.start` as `failed` with
+the render node's words. It bumps no `stateVersion`: neither the render node's
+state nor the command's acceptance changed. **Compatibility:** a control plane
+that predates the frame does not parse it as a render-node frame and answers
+`E_BAD_PAYLOAD` ("invalid envelope"); the render node logs that as an
+unparseable frame and carries on, and the connection stands. A render node that
+predates it sends nothing, and the start timeout of §10.1 stands in.
 
 Without `itemEvent`, the `PLAYING → DONE` and `→ MISSING`/`ERROR` rows of Section 17.3 are unreachable: no other actor observes media completion or decode failure.
 
@@ -2562,6 +2581,38 @@ each `record.start`.
    time to submit; the pass's GPU execution time is not in it.
 4. A take with no `source` records the program, so every package written before
    v0.4.22 keeps its meaning.
+
+### 9.3.2 The record directory and free space (normative, DRAFT, new in v0.4.23 row 5)
+
+**At `record.start` (admission, before the take owns anything).** The record
+directory is `outputs.record.directory`, resolved against the package root when
+relative. The render node:
+
+1. refuses when the path names a volume under `/Volumes/<name>` and that entry
+   is on the same device as `/Volumes` itself: a plain folder an unmounted disk
+   left on the startup disk, where a take would fill the system volume;
+2. refuses when the directory's parent does not exist, or is not a directory.
+   **It never creates a parent**: a missing parent is a typo or an absent
+   volume;
+3. creates the directory itself when it is missing (the final component only);
+4. refuses an unwritable target (a probe file is created and removed);
+5. refuses when the volume has under **2048 MiB** free (`MIN_RECORD_FREE_MIB`,
+   about thirty minutes of a take at its 8.192 Mbps).
+
+Every refusal is `E_DISK`, logged at error level with the path, and sent to
+the control plane as `directiveRefused` (§5.9.3). Nothing is written.
+
+**During a take.** The record thread measures the volume's free space once a
+second:
+
+| Free | What happens |
+|---|---|
+| under **1024 MiB** | the render node warns once in its log; the control plane raises `record.lowSpace` (§10.1.2) from `recordSpaceMib`, with the minutes left at the take's rate |
+| under **256 MiB** | the take **stops itself**: the same finish a `record.stop` runs (the last fragment, the audio, the sidecar), so the file is finalised before the disk fills. The take then reads `recordTake.state` `failed`, with the reason "stopped before the disk filled: N MiB free on the record volume (a take stops itself under 256 MiB); <file> finalised" (or, if the finish failed, why), so §10.1 shows `recordState` `failed` and `record.failed` raises. A `record.stop` afterwards succeeds |
+
+A volume whose free space cannot be measured is logged, and the take goes on:
+a failed measurement is not a reason to stop recording. The 256 MiB floor is
+about four minutes of the take, room for the finish.
 
 ## 9.4 Streaming
 
@@ -4771,10 +4822,19 @@ Required: `["elementId"]`.
 
 | Command | Payload schema | Preconditions | State transitions | Failure modes |
 |---|---|---|---|---|
-| `record.start` | `{ outputId?: string }` | show running, encoder available | recording active | `E_NO_HARDWARE_ENCODER`, `E_DISK` |
+| `record.start` | `{ outputId?: string }` | show running, encoder available, *the record directory admissible (§9.3.2; v0.4.23 row 6, DRAFT)* | recording active *(v0.4.23 row 6, DRAFT: the commanded belief, `commandedRecordState` `recording`; the operator is shown `starting` until the render node reports its take, §10.1)* | `E_NO_HARDWARE_ENCODER`, `E_DISK` *(v0.4.23: its causes are §9.3.2's)* |
 | `record.stop` | `{}` | recording active | recording stopped | `E_FORBIDDEN_STATE` |
-| `stream.start` | `{ outputId?: string, url?: string }` | show running, encoder available, **a zero-copy chain available**, *the stream not `held` (v0.4.8 row 11; refused by name)* | stream active | `E_NO_HARDWARE_ENCODER`, `E_NETWORK`, **`E_NO_ZEROCOPY`**, **`E_BAD_PAYLOAD`** |
+| `stream.start` | `{ outputId?: string, url?: string }` | show running, encoder available, **a zero-copy chain available**, *the stream not `held` (v0.4.8 row 11; refused by name)* | stream active *(v0.4.23 row 6, DRAFT: the commanded belief, `commandedStreamState` `live`; the operator is shown `starting` until the render node's transport reads `live`, §10.1)* | `E_NO_HARDWARE_ENCODER`, `E_NETWORK`, **`E_NO_ZEROCOPY`**, **`E_BAD_PAYLOAD`** |
 | `stream.stop` | `{}` | stream active *(v0.4.8 row 11: `live` or `held`; from `idle` it is refused, naming the state)* | stream stopped | `E_FORBIDDEN_STATE` |
+
+**Refusals after acceptance (v0.4.23 row 6, DRAFT).** The control plane
+accepts `record.start` and `stream.start` on its own preconditions and forwards
+them; the render node's (the encoder, the chain, the record directory, the
+publish target) are checked when it applies the directive. A render-node
+refusal arrives as `directiveRefused` (§5.9.3) with the token in this table's
+failure column and the render node's words, and the output is shown `failed`
+with them (§10.1). The command's own response was already `ok`: it reported
+acceptance, not the output's outcome.
 
 **`stream.start`'s two added failure modes (normative, new in v0.4.5).**
 
