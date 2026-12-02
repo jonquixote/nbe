@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
@@ -31,9 +31,9 @@ const MEDIAMTX = process.env.NBE_MEDIAMTX_BIN ?? "mediamtx";
 const MTX_CONF = join(REPO, "scripts/mediamtx-first-show.yml");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The record directory's files and sizes (the manifest's absolute temp directory). */
+/** The record directory's files and sizes (the manifest's absolute temp directory; the engine makes it). */
 function takes(dir: string): Map<string, number> {
-  mkdirSync(dir, { recursive: true });
+  if (!existsSync(dir)) return new Map();
   return new Map(readdirSync(dir).map((f) => [f, statSync(join(dir, f)).size]));
 }
 
