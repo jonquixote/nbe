@@ -72,6 +72,12 @@ async function main(): Promise<void> {
   engine.stdout?.on("data", (b: Buffer) => log.push(b.toString()));
   engine.stderr?.on("data", (b: Buffer) => log.push(b.toString()));
   const results: string[] = [];
+  const failures: string[] = [];
+  /** A result line; a false `ok` makes the check exit 1 after printing everything. */
+  const note = (ok: boolean, line: string): void => {
+    results.push(ok ? line : `${line}  <-- FAIL`);
+    if (!ok) failures.push(line);
+  };
   try {
     const deadline = Date.now() + 30_000;
     while (server.wsBridge.renderNodeCount() === 0) {
@@ -126,20 +132,20 @@ async function main(): Promise<void> {
       await applied("preview.set", { itemRef: item });
       await applied("view.take", { transition: "cut" });
       const on = await report((d) => d["viewItem"] === item || state.viewItem === item);
-      results.push(`take ${item}: ${on ? "on air" : "NOT reported"}`);
+      note(on !== null, `take ${item}: ${on ? "on air" : "NOT reported"}`);
     }
     for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) {
       await applied("soundboard.play", { assetId: sound });
       const up = await report((d) => sfx(d) > -40);
-      results.push(`play ${sound}: sfx bus ${up ? `${sfx(up).toFixed(1)} dBFS` : "SILENT"}`);
+      note(up !== null, `play ${sound}: sfx bus ${up ? `${sfx(up).toFixed(1)} dBFS` : "SILENT"}`);
       if (sound !== "bed_news") await new Promise((r) => setTimeout(r, 2500));
     }
     await new Promise((r) => setTimeout(r, 2000));
     const bed = await report((d) => sfx(d) > -40, 2000);
-    results.push(`bed_news after 2 s more: ${bed ? `${sfx(bed).toFixed(1)} dBFS (still playing)` : "silent"}`);
+    note(bed !== null, `bed_news after 2 s more: ${bed ? `${sfx(bed).toFixed(1)} dBFS (still playing)` : "silent"}`);
     await applied("soundboard.stopAll");
     const down = await report((d) => sfx(d) < -60, 4000);
-    results.push(`stopAll: sfx bus ${down ? `${sfx(down).toFixed(1)} dBFS (stopped)` : "STILL PLAYING"}`);
+    note(down !== null, `stopAll: sfx bus ${down ? `${sfx(down).toFixed(1)} dBFS (stopped)` : "STILL PLAYING"}`);
 
     // START REC / STOP REC: a real take in the temp directory, finalised by the stop.
     const before = takes(recordDir);
@@ -147,15 +153,16 @@ async function main(): Promise<void> {
     await sleep(3000);
     const during = takes(recordDir);
     const fresh = [...during.keys()].filter((f) => !before.has(f));
-    results.push(`record.start: ${fresh.length} new take(s) in ${recordDir}${fresh.length ? ` (${fresh.map((f) => `${f} ${during.get(f)} B`).join(", ")})` : ""}`);
+    note(fresh.length === 1, `record.start: ${fresh.length} new take(s) in ${recordDir}${fresh.length ? ` (${fresh.map((f) => `${f} ${during.get(f)} B`).join(", ")})` : ""}`);
     await applied("record.stop");
     await sleep(1000);
     const after = takes(recordDir);
     const grown = fresh.filter((f) => (after.get(f) ?? 0) > 0);
-    results.push(`record.stop: recordState ${state.recordState}; take(s) kept: ${grown.map((f) => `${f} ${after.get(f)} B`).join(", ") || "NONE"}`);
+    note(state.recordState === "idle" && grown.length === 1, `record.stop: recordState ${state.recordState}; take(s) kept: ${grown.map((f) => `${f} ${after.get(f)} B`).join(", ") || "NONE"}`);
     await sleep(1000);
     const settled = takes(recordDir);
-    results.push(`after stop: take ${grown.every((f) => settled.get(f) === after.get(f)) ? "no longer growing" : "STILL GROWING"}`);
+    const still = grown.every((f) => settled.get(f) === after.get(f));
+    note(grown.length > 0 && still, `after stop: take ${still ? "no longer growing" : "STILL GROWING"}`);
 
     // START STREAM / STOP STREAM: a real publish to MediaMTX on loopback, closed by the stop.
     const mark = mtxLog.length;
@@ -163,17 +170,17 @@ async function main(): Promise<void> {
     const pubBy = Date.now() + 10_000;
     while (!mtxLog.slice(mark).join("").includes("is publishing to path 'live/first-show'") && Date.now() < pubBy) await sleep(100);
     const publishing = mtxLog.slice(mark).join("").includes("is publishing to path 'live/first-show'");
-    results.push(`stream.start: streamState ${state.streamState}; MediaMTX ${publishing ? "sees the publish on live/first-show" : "saw NO publish"}`);
+    note(publishing && state.streamState === "live", `stream.start: streamState ${state.streamState}; MediaMTX ${publishing ? "sees the publish on live/first-show" : "saw NO publish"}`);
     await sleep(3000);
     const mark2 = mtxLog.length;
     await applied("stream.stop");
     const closeBy = Date.now() + 10_000;
     const closed = () => /\[RTMP\] \[conn [^\]]+\] closed/.test(mtxLog.slice(mark2).join(""));
     while (!closed() && Date.now() < closeBy) await sleep(100);
-    results.push(`stream.stop: streamState ${state.streamState}; MediaMTX ${closed() ? "saw the publisher close" : "saw NO close"}`);
+    note(closed() && state.streamState === "idle", `stream.stop: streamState ${state.streamState}; MediaMTX ${closed() ? "saw the publisher close" : "saw NO close"}`);
     await applied("show.stop", {});
     const warn = log.join("").split("\n").filter((l) => / (WARN|ERROR) /.test(l) && !l.includes("audio runs silent"));
-    results.push(`engine warnings/errors: ${warn.length}`);
+    note(warn.length === 0, `engine warnings/errors: ${warn.length}`);
     for (const w of warn.slice(0, 10)) results.push(`  ${w.replace(/\x1b\[[0-9;]*m/g, "").slice(0, 200)}`);
     ws.close();
   } finally {
@@ -182,6 +189,7 @@ async function main(): Promise<void> {
     await server.close();
   }
   for (const r of results) console.log(`first-show: ${r}`);
+  if (failures.length > 0) throw new Error(`${failures.length} check(s) failed`);
 }
 
 main().then(
