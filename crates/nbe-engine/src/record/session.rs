@@ -236,7 +236,7 @@ impl RecordSession {
         skipped: Arc<dyn crate::record::CountSkip>,
         initial_sets: Option<(Vec<u8>, Vec<u8>)>,
     ) -> Result<Self, RecordError> {
-        std::fs::create_dir_all(directory).map_err(|e| RecordError::Disk(e.to_string()))?;
+        crate::record::ensure_final_dir(directory)?;
         let params = RecordParams {
             directory: directory.to_path_buf(),
             show: show.to_string(),

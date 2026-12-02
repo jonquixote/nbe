@@ -323,6 +323,44 @@ async fn record_start_refuses_unwritable_target_early_with_e_disk() {
     markers::clear();
 }
 
+// The record directory's rules (the user's ruling of 2026-12-01), at the
+// directive: a missing parent refuses record.start with E_DISK and builds
+// nothing; a present parent gets its final directory made by the admission.
+#[tokio::test]
+async fn record_start_refuses_a_missing_parent_and_creates_only_the_final_dir() {
+    let _serial = SERIAL.lock().await;
+    let (state, handler) = harness();
+    handler
+        .apply(&directive("show.start", 1, serde_json::json!({}), serde_json::json!({})))
+        .await
+        .unwrap();
+    let t = tempfile::tempdir().expect("tempdir must succeed");
+    let missing = t.path().join("typo").join("rec");
+    *state.record_dir.lock().unwrap() = Some(missing.clone());
+    let err = handler
+        .apply(&directive("record.start", 2, serde_json::json!({}), serde_json::json!({})))
+        .await
+        .expect_err("a record directory whose parent is missing must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("E_DISK") && msg.contains("does not exist: create it, or mount its volume"), "got: {msg}");
+    assert!(!t.path().join("typo").exists(), "the engine never builds a parent");
+    assert_eq!(*state.record_state.lock().unwrap(), RecordState::Idle);
+    assert!(state.record_session.lock().unwrap().is_none());
+
+    // The parent present: admission makes the final directory (whatever the
+    // encoder then says, the directory is the admission's).
+    let fine = t.path().join("rec");
+    *state.record_dir.lock().unwrap() = Some(fine.clone());
+    let _ = handler
+        .apply(&directive("record.start", 3, serde_json::json!({}), serde_json::json!({})))
+        .await;
+    assert!(fine.is_dir(), "the final directory was created");
+    let _ = handler
+        .apply(&directive("record.stop", 4, serde_json::json!({}), serde_json::json!({})))
+        .await;
+    markers::clear();
+}
+
 // Item 7: reset record_tap_ms + skipped_record_frames on record.start.
 #[tokio::test]
 async fn record_start_resets_counters() {

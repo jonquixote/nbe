@@ -579,7 +579,7 @@ pub struct RecordingWriter {
 
 impl RecordingWriter {
     pub fn create(params: &RecordParams) -> Result<Self, RecordError> {
-        std::fs::create_dir_all(&params.directory).map_err(disk)?;
+        super::ensure_final_dir(&params.directory)?;
         let path = params.directory.join(super::recording_filename(params));
         let file = File::create(&path).map_err(disk)?;
         // Fail loudly BEFORE any sample is accepted: no AAC means no

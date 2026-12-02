@@ -162,6 +162,91 @@ pub struct RecordParams {
     pub pps: Vec<u8>,
 }
 
+/// The least free space a take may start with, in MiB (the user's ruling of
+/// 2026-12-01: "refuse below a minimum free-space threshold"). About ten
+/// minutes of a 1080p take at the encoder's rates; a take that starts with
+/// less is refused at `record.start`, before any file exists.
+pub const MIN_RECORD_FREE_MIB: f64 = 2048.0;
+
+/// Make the record directory ready for a take, or refuse loudly (the user's
+/// ruling of 2026-12-01): create the final directory only, never its parents;
+/// refuse when the parent is missing or the volume it names is not mounted;
+/// refuse below [`MIN_RECORD_FREE_MIB`]. Returns the free space it measured.
+///
+/// Why never the parents: a path whose parent is missing is a typo or a
+/// volume that is not there, and `create_dir_all` would quietly build it on
+/// the startup disk, where the take fills the system volume instead of the
+/// one the operator meant.
+pub fn prepare_record_dir(dir: &Path) -> Result<f64, RecordError> {
+    prepare_record_dir_in(dir, Path::new("/Volumes"), MIN_RECORD_FREE_MIB)
+}
+
+/// [`prepare_record_dir`] with its volumes root and threshold given (tests).
+pub fn prepare_record_dir_in(dir: &Path, volumes_root: &Path, min_free_mib: f64) -> Result<f64, RecordError> {
+    if let Some(volume) = unmounted_volume(dir, volumes_root) {
+        return Err(RecordError::Disk(format!(
+            "record volume {} is not mounted (it is a plain folder on the startup disk): mount it before recording to {}",
+            volume.display(),
+            dir.display()
+        )));
+    }
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| RecordError::Disk(format!("record directory {} has no parent directory", dir.display())))?;
+    match std::fs::metadata(parent) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            return Err(RecordError::Disk(format!(
+                "record directory's parent {} is not a directory",
+                parent.display()
+            )))
+        }
+        Err(_) => {
+            return Err(RecordError::Disk(format!(
+                "record directory's parent {} does not exist: create it, or mount its volume (the engine creates only the final directory, {})",
+                parent.display(),
+                dir.display()
+            )))
+        }
+    }
+    ensure_final_dir(dir)?;
+    let free = available_space_mib(dir)?;
+    if free < min_free_mib {
+        return Err(RecordError::Disk(format!(
+            "only {free:.0} MiB free for the record directory {}; a take needs at least {min_free_mib:.0} MiB",
+            dir.display()
+        )));
+    }
+    Ok(free)
+}
+
+/// Create `dir` itself when it is missing, never a parent (`create_dir`, not
+/// `create_dir_all`): a missing parent is a refusal, not something to build.
+pub fn ensure_final_dir(dir: &Path) -> Result<(), RecordError> {
+    match std::fs::metadata(dir) {
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => Err(RecordError::Disk(format!("record target is not a directory: {}", dir.display()))),
+        Err(_) => std::fs::create_dir(dir)
+            .map_err(|e| RecordError::Disk(format!("could not create the record directory {}: {e}", dir.display()))),
+    }
+}
+
+/// The volume `dir` names under `volumes_root` (`/Volumes/<name>` on macOS)
+/// when that entry exists but is not a mount: a plain folder on the same
+/// device as `volumes_root` itself, left behind by an unmounted disk. `None`
+/// for a path outside `volumes_root`, a volume entry that does not exist (the
+/// parent check reports that), or a mounted one.
+fn unmounted_volume(dir: &Path, volumes_root: &Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let rest = dir.strip_prefix(volumes_root).ok()?;
+    let name = rest.components().next()?;
+    let volume = volumes_root.join(name);
+    let v = std::fs::metadata(&volume).ok()?;
+    let root = std::fs::metadata(volumes_root).ok()?;
+    (v.dev() == root.dev()).then_some(volume)
+}
+
 /// Free space on the record target's volume, in MiB (SPEC §10.1:
 /// `recordSpaceMib` reports free space; `E_DISK` on an unwritable target).
 ///
@@ -345,6 +430,66 @@ pub fn recording_filename(params: &RecordParams) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The record directory's rules (the user's ruling of 2026-12-01).
+
+    #[test]
+    fn record_dir_creates_the_final_directory_only() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("rec");
+        let free = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0).expect("parent exists: the final directory is made");
+        assert!(dir.is_dir(), "the final directory exists");
+        assert!(free > 0.0);
+        // Again, existing: fine.
+        prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0).unwrap();
+    }
+
+    #[test]
+    fn record_dir_refuses_a_missing_parent_and_builds_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("typo").join("rec");
+        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0).unwrap_err().to_string();
+        assert!(err.starts_with("E_DISK: record directory's parent "), "{err}");
+        assert!(err.contains("does not exist: create it, or mount its volume"), "{err}");
+        assert!(!t.path().join("typo").exists(), "no parent is ever created");
+        // The session's own creation is final-only too.
+        assert!(ensure_final_dir(&dir).is_err());
+        assert!(!t.path().join("typo").exists());
+    }
+
+    #[test]
+    fn record_dir_refuses_a_volume_that_is_a_plain_folder() {
+        // A stale /Volumes/<name>: a folder on the same device as the volumes
+        // root, which is what an unmounted disk leaves behind.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("ShowDisk")).unwrap();
+        let dir = root.path().join("ShowDisk").join("rec");
+        let err = prepare_record_dir_in(&dir, root.path(), 0.0).unwrap_err().to_string();
+        assert!(err.contains("ShowDisk is not mounted (it is a plain folder on the startup disk)"), "{err}");
+        assert!(!dir.exists(), "nothing written to the startup disk");
+        // A volume entry that does not exist is the parent check's to report.
+        let gone = root.path().join("Gone").join("rec");
+        let err = prepare_record_dir_in(&gone, root.path(), 0.0).unwrap_err().to_string();
+        assert!(err.contains("does not exist"), "{err}");
+    }
+
+    #[test]
+    fn record_dir_refuses_below_the_free_space_threshold() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("rec");
+        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), f64::MAX).unwrap_err().to_string();
+        assert!(err.contains("MiB free for the record directory") && err.contains("a take needs at least"), "{err}");
+        assert_eq!(MIN_RECORD_FREE_MIB, 2048.0, "the ruled threshold");
+    }
+
+    #[test]
+    fn record_dir_refuses_a_file_where_the_directory_should_be() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("rec");
+        std::fs::write(&dir, b"x").unwrap();
+        let err = prepare_record_dir_in(&dir, Path::new("/Volumes"), 0.0).unwrap_err().to_string();
+        assert!(err.contains("not a directory"), "{err}");
+    }
 
     #[test]
     fn filename_sanitizes_path_escapes() {

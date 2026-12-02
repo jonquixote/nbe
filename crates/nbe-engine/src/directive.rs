@@ -1030,10 +1030,14 @@ impl DirectiveHandler {
         };
         // Resolution ceiling: the loop records what is on air (VIEW_W/H).
         check_record_resolution(VIEW_W, VIEW_H)?;
-        // Admission: refuse early on an unwritable/full target (E_DISK here,
-        // not mid-take). The session open would refuse a missing path on its
-        // own, but only this probe measures free space before the take owns it.
-        crate::record::available_space_mib(&dir).map_err(finish_err)?;
+        // Admission (the user's ruling of 2026-12-01): the final directory is
+        // created here and only it; a missing parent, an unmounted volume, an
+        // unwritable target or less than MIN_RECORD_FREE_MIB free refuses
+        // (E_DISK), loudly in the log, before the take owns anything.
+        crate::record::prepare_record_dir(&dir).map_err(|e| {
+            tracing::error!(err = %e, dir = %dir.display(), "record.start refused: the record directory");
+            finish_err(e)
+        })?;
         // SPEC §16.14 precondition, wired (no dead variant): probe, no stream.
         if !crate::record::session::encoder_available() {
             return Err(DirectiveError::NoHardwareEncoder(
