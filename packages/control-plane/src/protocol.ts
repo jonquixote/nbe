@@ -758,6 +758,24 @@ export const EngineHelloFrameSchema = z
   .strict();
 export type EngineHelloFrame = z.infer<typeof EngineHelloFrameSchema>;
 
+/**
+ * A directive the engine refused (2026-12-02, the user's ruling: the
+ * refusal's reason goes back, logged and shown in the shell). Mirrored by
+ * `nbe_protocol::EngineFrame::DirectiveRefused`. No `appliedStateVersion`
+ * follows it.
+ */
+export const DirectiveRefusedFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("directiveRefused"),
+    stateVersion: z.number().int().nonnegative(),
+    command: z.string(),
+    code: z.string(),
+    reason: z.string(),
+  })
+  .strict();
+export type DirectiveRefusedFrame = z.infer<typeof DirectiveRefusedFrameSchema>;
+
 export const EngineFrameSchema = z.discriminatedUnion("kind", [
   EngineTelemetryFrameSchema,
   AppliedStateVersionFrameSchema,
@@ -765,6 +783,7 @@ export const EngineFrameSchema = z.discriminatedUnion("kind", [
   ResyncRequestFrameSchema,
   AudioLevelCrossingFrameSchema,
   EngineHelloFrameSchema,
+  DirectiveRefusedFrameSchema,
 ]);
 
 /**

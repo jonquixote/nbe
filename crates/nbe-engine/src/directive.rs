@@ -56,6 +56,57 @@ pub enum DirectiveError {
     Disk(String),
 }
 
+impl DirectiveError {
+    /// The refusal's error token, for `directiveRefused` (2026-12-02). An
+    /// `Invalid` whose message already starts with a token (`E_BAD_PAYLOAD:
+    /// ...`) keeps it; otherwise each variant names its own.
+    pub fn code(&self) -> String {
+        match self {
+            DirectiveError::NoPackage(_) => "E_NO_PACKAGE".into(),
+            DirectiveError::FallbackMissing(_) => "E_FALLBACK_MISSING".into(),
+            DirectiveError::Io(_) => "E_IO".into(),
+            DirectiveError::Invalid(m) => leading_token(m).unwrap_or("E_INVALID").to_string(),
+            DirectiveError::ForbiddenState(_) => "E_FORBIDDEN_STATE".into(),
+            DirectiveError::NoHardwareEncoder(_) => "E_NO_HARDWARE_ENCODER".into(),
+            DirectiveError::Timeout(_) => "E_RECORD_TIMEOUT".into(),
+            DirectiveError::Unsupported(_) => "E_UNSUPPORTED".into(),
+            DirectiveError::Disk(_) => "E_DISK".into(),
+        }
+    }
+
+    /// The refusal's words without its token.
+    pub fn reason(&self) -> String {
+        let full = match self {
+            DirectiveError::NoPackage(m) => format!("no package loaded: {m}"),
+            DirectiveError::FallbackMissing(m) => format!("fallback slate not resident: {m}"),
+            DirectiveError::Io(e) => format!("io: {e}"),
+            DirectiveError::Invalid(m)
+            | DirectiveError::ForbiddenState(m)
+            | DirectiveError::NoHardwareEncoder(m)
+            | DirectiveError::Timeout(m)
+            | DirectiveError::Unsupported(m)
+            | DirectiveError::Disk(m) => m.clone(),
+        };
+        match leading_token(&full) {
+            Some(t) => full[t.len()..]
+                .trim_start_matches(':')
+                .trim_start()
+                .to_string(),
+            None => full,
+        }
+    }
+}
+
+/// `E_SOMETHING` at the start of `m`, followed by `:`.
+fn leading_token(m: &str) -> Option<&str> {
+    let end = m.find(':')?;
+    let t = &m[..end];
+    (t.len() > 2
+        && t.starts_with("E_")
+        && t[2..].chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+    .then_some(t)
+}
+
 /// Tracks the currently playing timed item so a superseding take cancels its
 /// end event. Uses a generation counter: any new take bumps the generation,
 /// and the spawned end-task checks "am I still the current playback?" before

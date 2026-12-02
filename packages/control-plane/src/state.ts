@@ -246,6 +246,27 @@ export class ControlPlaneState {
   recordStart: { version: number; at: number } | null = null;
   /** How long an output may stay STARTING before it is shown FAILED. */
   outputStartTimeoutMs = 10_000;
+  /**
+   * The engine's last `directiveRefused` (2026-12-02): which directive, at
+   * which stateVersion, its token and words, and when it arrived. Shown to
+   * the operator (status, telemetry) and read by the output views below.
+   */
+  engineRefusal: { command: string; stateVersion: number; code: string; reason: string; at: number } | null = null;
+  /** The latest refusal per command, so one command's refusal never hides another's. */
+  readonly engineRefusals = new Map<string, { command: string; stateVersion: number; code: string; reason: string; at: number }>();
+
+  /** Record an engine refusal (the server, on `directiveRefused`). */
+  noteEngineRefusal(r: { command: string; stateVersion: number; code: string; reason: string; at: number }): void {
+    this.engineRefusal = r;
+    this.engineRefusals.set(r.command, r);
+  }
+
+  /** The engine's refusal of this start, if it refused this one. */
+  private refusalOf(command: string, version: number | undefined): string | null {
+    const r = this.engineRefusals.get(command);
+    if (r === undefined || version === undefined || r.stateVersion !== version) return null;
+    return `the engine refused ${command}: ${r.code}: ${r.reason}`;
+  }
 
   /** The stream as an operator is shown it (see `PublicStreamState`). */
   publicStream(now: number = Date.now()): PublicOutput<PublicStreamState> {
@@ -265,6 +286,8 @@ export class ControlPlaneState {
     const start = this.streamStart;
     const applied = start === null || (e.applied !== null && e.applied >= start.version);
     const transport = e.connected ? (e.outputs?.streamTransportState ?? null) : null;
+    const refused = this.refusalOf("stream.start", start?.version);
+    if (refused !== null) return { state: "failed", reason: refused };
     if (applied && transport === "live") {
       if (start !== null) start.seenLive = true;
       return { state: "live", reason: null };
@@ -295,6 +318,8 @@ export class ControlPlaneState {
     const start = this.recordStart;
     const applied = start === null || (e.applied !== null && e.applied >= start.version);
     const take = e.connected ? (e.outputs?.recordTake ?? null) : null;
+    const refused = this.refusalOf("record.start", start?.version);
+    if (refused !== null) return { state: "failed", reason: refused };
     if (applied && take?.state === "failed") return { state: "failed", reason: `the engine's take ended: ${take.reason ?? "no reason given"}` };
     if (applied && take?.state === "recording") return { state: "recording", reason: null };
     if (start === null || now - start.at < this.outputStartTimeoutMs) return { state: "starting", reason: null };
@@ -900,6 +925,7 @@ export class ControlPlaneState {
       streamFailure: this.publicStream().reason,
       commandedRecordState: this.recordState,
       commandedStreamState: this.streamState,
+      engineRefusal: this.engineRefusal === null ? null : { ...this.engineRefusal },
       automationHold: this.automationHold,
       qualityProfile: this.qualityProfile,
       lastError: this.lastError,

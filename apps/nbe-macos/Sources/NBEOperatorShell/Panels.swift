@@ -244,6 +244,8 @@ struct HealthPanel: View {
                 row("degradation rung", t.degradationRung.map(String.init))
                 row("audio device", t.audioDevice.map { "\($0.state) \($0.name ?? "")" })
                 row("record tap", t.recordTapPath)
+                // 2026-12-02: the engine's own words when it refused a directive.
+                row("engine refused", (t.engineRefusal ?? model.status.engineRefusal).map { "\($0.command): \($0.code) \($0.reason)" })
                 Divider()
                 ForEach((t.busPeakDbfs ?? [:]).keys.sorted(), id: \.self) { bus in
                     Meter(bus: bus, dbfs: (t.busPeakDbfs?[bus]).flatMap { $0 })

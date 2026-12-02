@@ -51,6 +51,8 @@ export interface TelemetryTick {
   recordState: string;
   streamFailure: string | null;
   recordFailure: string | null;
+  /** The engine's last refused directive (2026-12-02): command, stateVersion, token, reason, when (ms); null with none. */
+  engineRefusal: { command: string; stateVersion: number; code: string; reason: string; at: number } | null;
   commandedStreamState: string;
   commandedRecordState: string;
   automationHold: boolean;
@@ -207,6 +209,7 @@ export function buildTick(
     previewItem: state.previewItem,
     visibleOverlays: Array.from(state.visibleOverlays),
     ...outputViews(state, now),
+    engineRefusal: state.engineRefusal === null ? null : { ...state.engineRefusal },
     automationHold: state.automationHold,
     // SPEC §10.1.1: the engine's probed (effective) profile wins while its
     // report is fresh; otherwise the manifest's requested profile is the only
