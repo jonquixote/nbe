@@ -17,7 +17,6 @@ enum Indication {
         case .red: .red
         case .gray: .gray
         case .yellow: .yellow
-        case .orange: .orange
         }
     }
 }
@@ -226,7 +225,7 @@ struct OutputsPanel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(s?.uppercased() ?? "—").bold().foregroundStyle(Indication.color(forOutput: s))
             if s == "failed", let failure {
-                Text(failure).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -303,9 +302,10 @@ struct AlertsBanner: View {
                 }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(6)
-                    // Info (the restart note) is news, not a fault: blue, not orange.
-                    .background(a.severity == "critical" ? Color.red : a.severity == "info" ? Color.blue : .orange)
-                    .foregroundStyle(.white)
+                    // Info (the restart note) is news, not a fault: blue. A warning
+                    // is yellow, not orange: amber is the deck's CONFIRM only (2026-12-02).
+                    .background(a.severity == "critical" ? Color.red : a.severity == "info" ? Color.blue : .yellow)
+                    .foregroundStyle(a.severity == "critical" || a.severity == "info" ? .white : .black)
             }
             if let p = model.lastProblem {
                 Text(p).frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -368,7 +368,7 @@ struct RundownPanel: View {
                 }
                 if model.show == nil, model.showNote == nil {
                     Text("Waiting on show.getState (a proposal: SPEC v0.4 §16 has no command that returns the rundown).")
-                        .font(.caption2).foregroundStyle(.orange)
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

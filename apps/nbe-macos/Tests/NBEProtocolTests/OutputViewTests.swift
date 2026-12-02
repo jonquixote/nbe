@@ -11,12 +11,14 @@ final class OutputViewTests: XCTestCase {
         XCTAssertEqual(OperatorView.pick(telemetry: nil, status: "starting"), "starting")
     }
 
-    /// STARTING is grey like LOADING, never the live red; FAILED is orange.
+    /// STARTING is grey like LOADING, never the live red; FAILED is red and
+    /// RECONNECTING yellow (2026-12-02); nothing is orange (amber is the deck's CONFIRM).
     func testStartingIsGreyAndFailedIsOrange() {
         XCTAssertEqual(OutputTint.of("starting"), .gray)
         XCTAssertEqual(OutputTint.of("live"), .red)
         XCTAssertEqual(OutputTint.of("recording"), .red)
-        XCTAssertEqual(OutputTint.of("failed"), .orange)
+        XCTAssertEqual(OutputTint.of("failed"), .red)
+        XCTAssertEqual(OutputTint.of("error"), .red)
         XCTAssertEqual(OutputTint.of("reconnecting"), .yellow)
         XCTAssertEqual(OutputTint.of("idle"), .gray)
     }
