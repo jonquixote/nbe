@@ -42,6 +42,9 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     public var streamFailure: String?
     public var engineRefusal: EngineRefusal?
     public var recordSpaceMib: Double?
+    /// 2026-12-02: rough minutes of take left at the take's rate, before the
+    /// engine's stop floor; nil with no fresh measurement or an older control plane.
+    public var recordMinutesLeft: Int?
     public var masterClockDriftMs: Double?
     public var fallbackActive: Bool?
     public var qualityProfile: String?

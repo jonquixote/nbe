@@ -27,6 +27,8 @@ import { AuditLog } from "./audit.js";
 import { ControlPlaneState } from "./state.js";
 import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
 import { NO_PREFLIGHT } from "./test-preflight.js";
+import { readFileSync } from "node:fs";
+import { RECORD_STOP_FREE_MIB, RECORD_TAKE_BITS_PER_SECOND, RECORD_WARN_FREE_MIB, recordMinutesLeft } from "./alerts.js";
 import { tempDir } from "./test-tmp.js";
 
 const ADMIN = "admin-token";
@@ -128,10 +130,11 @@ async function eventually(check: () => boolean | Promise<boolean>, reads = 300):
 type Take = { state: string; reason: string | null };
 
 /** A fake engine: acks every directive except those in `refuse`, and reports `transport` and `take` every 50 ms. */
-async function engine(refuse: string[] = []): Promise<{ set: (t: { transport?: string; take?: Take }) => void }> {
+async function engine(refuse: string[] = []): Promise<{ set: (t: { transport?: string; take?: Take; spaceMib?: number }) => void }> {
   const ws = await open("render", RENDER);
   let transport = "none";
   let take: Take = { state: "none", reason: null };
+  let spaceMib = 50_000;
   const ack = (sv: unknown) => ws.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: sv }));
   ws.on("message", (buf: Buffer) => {
     const m = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
@@ -153,7 +156,7 @@ async function engine(refuse: string[] = []): Promise<{ set: (t: { transport?: s
         vramUsedMib: 0,
         textureCacheUsedMib: 0,
         streamBufferMs: -1,
-        recordSpaceMib: 0,
+        recordSpaceMib: spaceMib,
         masterClockDriftMs: 0,
         fallbackActive: false,
         degradationRung: 0,
@@ -168,6 +171,7 @@ async function engine(refuse: string[] = []): Promise<{ set: (t: { transport?: s
     set: (t) => {
       if (t.transport !== undefined) transport = t.transport;
       if (t.take !== undefined) take = t.take;
+      if (t.spaceMib !== undefined) spaceMib = t.spaceMib;
     },
   };
 }
@@ -281,6 +285,61 @@ test("no engine connected: the outputs are never shown live; FAILED by the timeo
   o = await out();
   assert.match(String(o.streamFailure), /no engine is connected to publish the stream/);
   assert.match(String(o.recordFailure), /no engine is connected to record/);
+});
+
+// 2026-12-02: space running out mid-take. A second warning under 1 GiB while
+// recording, with the minutes left; the engine stops and finalises the take
+// itself under 256 MiB (its own test, prompt09_feed), and that reason reaches
+// REC's FAILED and record.failed.
+
+test("the low-space lines and the take's rate are the engine's", () => {
+  const thread = readFileSync(join(import.meta.dirname, "../../../crates/nbe-engine/src/record/thread.rs"), "utf8");
+  const aac = readFileSync(join(import.meta.dirname, "../../../crates/nbe-decode/src/aac.rs"), "utf8");
+  const num = (src: string, re: RegExp): number => Number((re.exec(src)?.[1] ?? "NaN").replace(/_/g, ""));
+  assert.equal(num(thread, /pub const RECORD_WARN_FREE_MIB: f64 = ([\d_.]+);/), RECORD_WARN_FREE_MIB);
+  assert.equal(num(thread, /pub const RECORD_STOP_FREE_MIB: f64 = ([\d_.]+);/), RECORD_STOP_FREE_MIB);
+  const video = num(thread, /const RECORD_BITRATE: u32 = ([\d_]+);/);
+  const audio = num(aac, /const ENCODE_BIT_RATE: u32 = ([\d_]+);/);
+  assert.equal(RECORD_TAKE_BITS_PER_SECOND, video + audio);
+  // ~58.6 MiB a minute: 1 GiB is 13 minutes before the stop floor, 2 GiB 30.
+  assert.equal(recordMinutesLeft(1024), 13);
+  assert.equal(recordMinutesLeft(2048), 30);
+  assert.equal(recordMinutesLeft(200), 0);
+});
+
+test("recording with under 1 GiB free raises record.lowSpace with the minutes left; it clears with space back or the take stopped", { skip: NO_PREFLIGHT }, async () => {
+  const e = await engine();
+  e.set({ take: { state: "recording", reason: null }, spaceMib: 5000 });
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "record.start", {}))["status"], "ok");
+  const low = async () => ((await status())["alerts"] as Array<{ id: string; severity: string; reason: string }>).find((a) => a.id === "record.lowSpace");
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(await low(), undefined, "plenty of space: no alert");
+  e.set({ spaceMib: 800 });
+  assert.ok(await eventually(async () => (await low()) !== undefined), "under 1 GiB: the alert");
+  const a = (await low())!;
+  assert.equal(a.severity, "warning");
+  assert.equal(a.reason, "800 MiB free on the record volume, about 9 min at the take's rate; the engine stops and finalises the take itself under 256 MiB");
+  e.set({ spaceMib: 2000 });
+  assert.ok(await eventually(async () => (await low()) === undefined), "space back: cleared");
+  e.set({ spaceMib: 700 });
+  assert.ok(await eventually(async () => (await low()) !== undefined));
+  assert.equal((await send(admin, "record.stop", {}))["status"], "ok");
+  assert.ok(await eventually(async () => (await low()) === undefined), "the take stopped: cleared");
+});
+
+test("the engine's own low-space stop reaches REC's FAILED with its reason", { skip: NO_PREFLIGHT }, async () => {
+  const e = await engine();
+  e.set({ take: { state: "recording", reason: null } });
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "record.start", {}))["status"], "ok");
+  assert.ok(await eventually(async () => (await out()).record === "recording"));
+  const why = "stopped before the disk filled: 200 MiB free on the record volume (a take stops itself under 256 MiB); /rec/take.mp4 finalised";
+  e.set({ take: { state: "failed", reason: why }, spaceMib: 200 });
+  assert.ok(await eventually(async () => (await out()).record === "failed"));
+  assert.equal((await out()).recordFailure, `the engine's take ended: ${why}`);
 });
 
 // 2026-12-02: the engine's refusal reason comes back (directiveRefused), is

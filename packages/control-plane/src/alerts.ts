@@ -62,6 +62,11 @@ export const ALERT = {
   // believes it is recording. Before the engine reported its take, this was
   // invisible until the operator's record.stop.
   recordFailed: { id: "record.failed", auditEvent: "record.failed" },
+  // The user's ruling of 2026-12-02: the second low-space line. Under
+  // RECORD_WARN_FREE_MIB free while recording, a warning; the engine stops and
+  // finalises the take itself under RECORD_STOP_FREE_MIB (record.failed then
+  // carries why).
+  recordLowSpace: { id: "record.lowSpace", auditEvent: "record.lowSpace" },
   // Review4 case C: a control plane that cannot identify the show a running
   // engine holds (restarted with no usable journal, or another package) holds
   // its resync, which would stop that show, until the operator takes control.
@@ -72,6 +77,20 @@ export const ALERT = {
   // adopted show's end (show.stop, show.load, show.unload) clears it.
   controlPlaneRestarted: { id: "controlPlane.restarted", auditEvent: "controlPlane.restarted" },
 } as const;
+
+/** The record volume's two low-space lines and the take's rate, mirrored from
+ * the engine (`record/thread.rs` RECORD_WARN_FREE_MIB / RECORD_STOP_FREE_MIB,
+ * RECORD_BITRATE plus nbe-decode's AAC ENCODE_BIT_RATE); a test reads those. */
+export const RECORD_WARN_FREE_MIB = 1024;
+export const RECORD_STOP_FREE_MIB = 256;
+export const RECORD_TAKE_BITS_PER_SECOND = 8_000_000 + 192_000;
+
+/** Rough minutes of take that fit in `freeMib`, before the engine's stop floor. */
+export function recordMinutesLeft(freeMib: number): number {
+  const usable = Math.max(0, freeMib - RECORD_STOP_FREE_MIB);
+  const mibPerMinute = (RECORD_TAKE_BITS_PER_SECOND / 8 / (1024 * 1024)) * 60;
+  return Math.floor(usable / mibPerMinute);
+}
 
 /** How long a ticker change has to land before the engine's count is read
  * against the control plane's (the user's ruling of 2026-11-17 20:15). */
@@ -583,6 +602,7 @@ export class OperatorSignals {
     this.audio();
     this.tickerOnAir();
     this.recordTake();
+    this.recordSpace();
   }
 
   /**
@@ -655,6 +675,33 @@ export class OperatorSignals {
     }
   }
 
+
+  /**
+   * 2026-12-02: while recording, under RECORD_WARN_FREE_MIB free on the record
+   * volume (the engine's `recordSpaceMib`; 0 means unmeasured, never "full"):
+   * a warning with the minutes left at the take's rate. Clears once the
+   * recording stops or the space is back above the line with a margin.
+   */
+  private recordSpace(): void {
+    const { state, lane } = this.i;
+    if (state.recordState !== "recording") {
+      lane.clear(ALERT.recordLowSpace.id, "the take was stopped");
+      return;
+    }
+    const fresh = this.freshReport();
+    if (fresh === null) return;
+    const free = fresh.frame.recordSpaceMib;
+    if (!(free > 0)) return;
+    if (free < RECORD_WARN_FREE_MIB) {
+      lane.raise(
+        ALERT.recordLowSpace,
+        "warning",
+        `${Math.round(free)} MiB free on the record volume, about ${recordMinutesLeft(free)} min at the take's rate; the engine stops and finalises the take itself under ${RECORD_STOP_FREE_MIB} MiB`,
+      );
+    } else if (free >= RECORD_WARN_FREE_MIB + 64) {
+      lane.clear(ALERT.recordLowSpace.id, `${Math.round(free)} MiB free again`);
+    }
+  }
 
   /** The last report the audio evaluation counted, and its underrun total. */
   private audioSeen: { receivedAt: number; underruns: number } | null = null;

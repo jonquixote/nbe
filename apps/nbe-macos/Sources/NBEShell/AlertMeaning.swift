@@ -61,6 +61,10 @@ public enum AlertMeaning {
             title: "ENGINE SHOW NOT IDENTIFIED",
             meaning: "After a restart, the control plane cannot identify the show the engine is running; it has not touched it, and the picture stays.",
             action: "An admin can adopt it as it runs (show.adopt, force). Loading a show or unloading ends what is on air: wait for a break if you can."),
+        "record.lowSpace": Entry(
+            title: "RECORD VOLUME LOW",
+            meaning: "Under 1 GiB is free where the take is written; the engine stops and finalises the take itself under 256 MiB.",
+            action: "Free space on the record volume, or plan to stop the take; the file is kept either way."),
         "record.failed": Entry(
             title: "RECORDING STOPPED",
             meaning: "The take stopped recording on its own; the file keeps what was written before it stopped.",
