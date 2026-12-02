@@ -375,6 +375,9 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
     [
       "alerts",
       "automationHold",
+      // 2026-12-01: the commanded belief beside the operator's output view.
+      "commandedRecordState",
+      "commandedStreamState",
       "fallbackActive",
       "health",
       "lastError",
@@ -383,15 +386,17 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       "preflightPassed",
       "previewItem",
       "qualityProfile",
+      "recordFailure",
       "recordState",
       "renderNode",
       "showState",
       "stateVersion",
+      "streamFailure",
       "streamState",
       "viewItem",
       "visibleOverlays",
     ],
-    "the pre-existing fields, plus alerts and health",
+    "the pre-existing fields, plus alerts and health, and (2026-12-01) the output failures and commanded states",
   );
   assert.equal(data.lastError, null, "preflight still writes lastError (a pass clears it)");
 });

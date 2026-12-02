@@ -42,8 +42,17 @@ export interface TelemetryTick {
   previewItem: string | null;
   /** On-air overlays (SPEC §7.10); surfaces `overlay.show`/`hide`. */
   visibleOverlays: string[];
+  /** The operator's view (2026-12-01): `starting` until the engine reports the
+   *  stream publishing, then `live`; `failed` (with `streamFailure`) on timeout
+   *  or error; `reconnecting`, `held`, `idle`. The commanded belief is
+   *  `commandedStreamState`. */
   streamState: string;
+  /** Likewise: `starting`, `recording` once the engine reports its take, `failed`, `idle`. */
   recordState: string;
+  streamFailure: string | null;
+  recordFailure: string | null;
+  commandedStreamState: string;
+  commandedRecordState: string;
   automationHold: boolean;
   qualityProfile: string | null;
   // audio (SPEC §8.9, §8.10, new in v0.3.3)
@@ -197,8 +206,7 @@ export function buildTick(
     viewItem: state.viewItem,
     previewItem: state.previewItem,
     visibleOverlays: Array.from(state.visibleOverlays),
-    streamState: state.streamState,
-    recordState: state.recordState,
+    ...outputViews(state, now),
     automationHold: state.automationHold,
     // SPEC §10.1.1: the engine's probed (effective) profile wins while its
     // report is fresh; otherwise the manifest's requested profile is the only
@@ -229,4 +237,18 @@ export function newWorldTelemetry(): WorldTelemetry {
 
 export function ingestEngineFrame(world: WorldTelemetry, frame: EngineTelemetryFrame, now: number): void {
   world.last = { frame, receivedAt: now };
+}
+
+/** The four output fields of a tick: the operator's view and the commanded belief beside it. */
+function outputViews(state: ControlPlaneState, now: number): Pick<TelemetryTick, "streamState" | "recordState" | "streamFailure" | "recordFailure" | "commandedStreamState" | "commandedRecordState"> {
+  const stream = state.publicStream(now);
+  const record = state.publicRecord(now);
+  return {
+    streamState: stream.state,
+    recordState: record.state,
+    streamFailure: stream.reason,
+    recordFailure: record.reason,
+    commandedStreamState: state.streamState,
+    commandedRecordState: state.recordState,
+  };
 }

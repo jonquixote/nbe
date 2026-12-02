@@ -29,6 +29,24 @@ export type ShowState = "UNLOADED" | "LOADED" | "RUNNING" | "STOPPED";
 export type StreamState = "idle" | "live" | "held";
 export type RecordState = "idle" | "recording";
 
+/**
+ * What an operator is shown for the stream (2026-12-01, the user's ruling:
+ * STREAM must not show live until the engine reports it is actually
+ * publishing; STARTING, then LIVE, and FAILED with a reason on timeout or
+ * error, as with LOADING). `streamState` stays the commanded belief that
+ * automation, the journal and adoption read; this is derived from it and the
+ * engine's own report. `reconnecting`: a stream that was live and whose
+ * transport is redialling.
+ */
+export type PublicStreamState = "idle" | "starting" | "live" | "reconnecting" | "failed" | "held";
+/** The record counterpart: RECORDING only once the engine reports its take recording. */
+export type PublicRecordState = "idle" | "starting" | "recording" | "failed";
+/** A public output state and, when FAILED, why. */
+export interface PublicOutput<S extends string> {
+  state: S;
+  reason: string | null;
+}
+
 /** Exhaustiveness: a `switch`'s default that `tsc` refuses unless every case is handled. */
 export function unreachable(x: never): never {
   throw new Error(`unreachable: ${String(x)}`);
@@ -209,7 +227,85 @@ export class ControlPlaneState {
    * connected, and the highest stateVersion one has applied. `null` where no
    * server runs (dispatch-level tests): then nothing is gated on the engine.
    */
-  engineStatus: (() => { connected: boolean; applied: number | null }) | null = null;
+  engineStatus:
+    | (() => {
+        connected: boolean;
+        applied: number | null;
+        /** The engine's latest report while fresh (null when stale or absent): its own view of the outputs. */
+        outputs?: { streamTransportState: string; recordTake: { state: string; reason: string | null } } | null;
+      })
+    | null = null;
+
+  /**
+   * The accepted `stream.start` / `record.start` the public output states
+   * measure from: its stateVersion and when it was accepted. `null` when the
+   * output was not started on this control plane's command path (a restored
+   * journal). `seenLive`: the engine reported this start's stream live once.
+   */
+  streamStart: { version: number; at: number; seenLive: boolean } | null = null;
+  recordStart: { version: number; at: number } | null = null;
+  /** How long an output may stay STARTING before it is shown FAILED. */
+  outputStartTimeoutMs = 10_000;
+
+  /** The stream as an operator is shown it (see `PublicStreamState`). */
+  publicStream(now: number = Date.now()): PublicOutput<PublicStreamState> {
+    switch (this.streamState) {
+      case "idle":
+        return { state: "idle", reason: null };
+      case "held":
+        return { state: "held", reason: null };
+      case "live":
+        break;
+      default:
+        return unreachable(this.streamState);
+    }
+    // No server (dispatch-level use): nothing reports, the belief is all there is.
+    if (this.engineStatus === null) return { state: "live", reason: null };
+    const e = this.engineStatus();
+    const start = this.streamStart;
+    const applied = start === null || (e.applied !== null && e.applied >= start.version);
+    const transport = e.connected ? (e.outputs?.streamTransportState ?? null) : null;
+    if (applied && transport === "live") {
+      if (start !== null) start.seenLive = true;
+      return { state: "live", reason: null };
+    }
+    if (start === null || start.seenLive) return { state: "reconnecting", reason: null };
+    if (now - start.at < this.outputStartTimeoutMs) return { state: "starting", reason: null };
+    const secs = Math.round(this.outputStartTimeoutMs / 1000);
+    const reason = !e.connected
+      ? `no engine is connected to publish the stream (stream.start at stateVersion ${start.version}, ${secs} s ago)`
+      : !applied
+        ? `the engine has not applied stream.start (stateVersion ${start.version}) after ${secs} s; it refused or is stuck (its log says why)`
+        : `the engine applied stream.start but its publisher is not live after ${secs} s (transport: ${transport ?? "no fresh report"})`;
+    return { state: "failed", reason };
+  }
+
+  /** The record as an operator is shown it (see `PublicRecordState`). */
+  publicRecord(now: number = Date.now()): PublicOutput<PublicRecordState> {
+    switch (this.recordState) {
+      case "idle":
+        return { state: "idle", reason: null };
+      case "recording":
+        break;
+      default:
+        return unreachable(this.recordState);
+    }
+    if (this.engineStatus === null) return { state: "recording", reason: null };
+    const e = this.engineStatus();
+    const start = this.recordStart;
+    const applied = start === null || (e.applied !== null && e.applied >= start.version);
+    const take = e.connected ? (e.outputs?.recordTake ?? null) : null;
+    if (applied && take?.state === "failed") return { state: "failed", reason: `the engine's take ended: ${take.reason ?? "no reason given"}` };
+    if (applied && take?.state === "recording") return { state: "recording", reason: null };
+    if (start === null || now - start.at < this.outputStartTimeoutMs) return { state: "starting", reason: null };
+    const secs = Math.round(this.outputStartTimeoutMs / 1000);
+    const reason = !e.connected
+      ? `no engine is connected to record (record.start at stateVersion ${start.version}, ${secs} s ago)`
+      : !applied
+        ? `the engine has not applied record.start (stateVersion ${start.version}) after ${secs} s; it refused or is stuck (its log says why)`
+        : `the engine applied record.start but reports no take recording after ${secs} s (take: ${take?.state ?? "no fresh report"})`;
+    return { state: "failed", reason };
+  }
 
   /**
    * Why `show.start` must wait for the engine, or null (2026-12-01, the
@@ -796,8 +892,14 @@ export class ControlPlaneState {
       previewItem: this.previewItem,
       visibleOverlays: Array.from(this.visibleOverlays),
       fallbackActive: this.fallbackActive,
-      recordState: this.recordState,
-      streamState: this.streamState,
+      // The operator's view (2026-12-01): STARTING until the engine reports
+      // the output, FAILED with a reason; the commanded belief is beside it.
+      recordState: this.publicRecord().state,
+      streamState: this.publicStream().state,
+      recordFailure: this.publicRecord().reason,
+      streamFailure: this.publicStream().reason,
+      commandedRecordState: this.recordState,
+      commandedStreamState: this.streamState,
       automationHold: this.automationHold,
       qualityProfile: this.qualityProfile,
       lastError: this.lastError,

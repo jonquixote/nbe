@@ -1,0 +1,284 @@
+//! STREAM and REC are not shown live until the engine reports it (2026-12-01,
+//! the user's ruling: "STREAM and REC must not show live until the engine
+//! reports it is actually publishing or writing. Use STARTING, then LIVE,
+//! and FAILED with a reason on timeout or error, as with LOADING").
+//!
+//! Before, stream.start set the stream "live" and record.start set the
+//! record "recording" the moment the control plane accepted them, and the
+//! operator's views said so: with nothing listening on the stream's port the
+//! control plane read live for at least 3 s ([local], #264's falsification
+//! run). Now the views derive from the engine's own report: the stream is
+//! LIVE only once the engine has applied stream.start and its transport
+//! reports "live"; the record is RECORDING only once the engine reports its
+//! take recording. Until then STARTING; past the start timeout, FAILED with
+//! the reason. The commanded belief stays beside them (commanded*State).
+//!
+//! The fake engine here acks what it is told to and reports the transport
+//! and the take the test sets.
+
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { WebSocket } from "ws";
+
+import { AuditLog } from "./audit.js";
+import { ControlPlaneState } from "./state.js";
+import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
+import { NO_PREFLIGHT } from "./test-preflight.js";
+import { tempDir } from "./test-tmp.js";
+
+const ADMIN = "admin-token";
+const RENDER = "render-token";
+
+process.env.NBE_PREFLIGHT_TIMEOUT_MS ??= "5000";
+
+let server: ControlPlaneServer;
+let state: ControlPlaneState;
+const sockets: WebSocket[] = [];
+
+function makePackage(): string {
+  const dir = tempDir("nbe-output-start-");
+  mkdirSync(join(dir, "media"), { recursive: true });
+  writeFileSync(join(dir, "media", "fallback.png"), "png");
+  writeFileSync(join(dir, "media", "A1.png"), "png");
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({
+      manifestVersion: "0.3",
+      network: { id: "nbe", name: "Test" },
+      show: {
+        id: "show-1",
+        title: "Test",
+        video: { width: 1920, height: 1080, frameRate: 30, colorSpace: "rec709" },
+        audio: { sampleRate: 48000, loudnessTargetLufs: -16, truePeakDbtp: -1.5 },
+        fallbackAssetId: "fallback",
+      },
+      qualityProfile: "consumer",
+      assets: [
+        { id: "fallback", kind: "image", source: "media/fallback.png" },
+        { id: "A1_clip", kind: "image", source: "media/A1.png" },
+      ],
+      scenes: [{ id: "SCN_A1", elements: [{ id: "main", kind: "clip", z: 1, assetId: "A1_clip" }] }],
+      rundown: { id: "R", items: [{ id: "A1", kind: "sceneRef", sceneRef: "SCN_A1" }] },
+      control: { bindings: [] },
+    }),
+  );
+  return dir;
+}
+
+beforeEach(async () => {
+  state = new ControlPlaneState();
+  server = await createControlPlaneServer({
+    port: 0,
+    auth: { tokens: { [ADMIN]: "admin", [RENDER]: "render" } },
+    audit: new AuditLog(join(tempDir("nbe-output-start-audit-"), "audit.jsonl")),
+    state,
+    persistence: { onDirty: () => {}, flushNow: () => {} },
+    warn: () => {},
+  });
+});
+
+afterEach(async () => {
+  for (const s of sockets.splice(0)) s.close();
+  if (server) await server.close();
+});
+
+async function open(role: "admin" | "render", token: string): Promise<WebSocket> {
+  const ws = new WebSocket(`ws://127.0.0.1:${server.port}/nbe/v0.3`, { headers: { authorization: `Bearer ${token}`, "x-nbe-role": role } });
+  sockets.push(ws);
+  await new Promise<void>((res, rej) => {
+    ws.once("open", () => res());
+    ws.once("error", rej);
+  });
+  return ws;
+}
+
+function send(ws: WebSocket, command: string, payload: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  const id = randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no response to ${command}`)), 15_000);
+    const onMsg = (buf: Buffer) => {
+      const msg = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+      if (msg["requestId"] !== id) return;
+      clearTimeout(timer);
+      ws.off("message", onMsg);
+      resolve(msg);
+    };
+    ws.on("message", onMsg);
+    ws.send(JSON.stringify({ v: "0.3", id, command, payload }));
+  });
+}
+
+async function status(): Promise<Record<string, unknown>> {
+  const res = await fetch(`http://127.0.0.1:${server.port}/nbe/v0.3/status`);
+  return (await res.json()) as Record<string, unknown>;
+}
+
+async function eventually(check: () => boolean | Promise<boolean>, reads = 300): Promise<boolean> {
+  for (let i = 0; i < reads; i++) {
+    if (await check()) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return check();
+}
+
+
+type Take = { state: string; reason: string | null };
+
+/** A fake engine: acks every directive except those in `refuse`, and reports `transport` and `take` every 50 ms. */
+async function engine(refuse: string[] = []): Promise<{ set: (t: { transport?: string; take?: Take }) => void }> {
+  const ws = await open("render", RENDER);
+  let transport = "none";
+  let take: Take = { state: "none", reason: null };
+  const ack = (sv: unknown) => ws.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: sv }));
+  ws.on("message", (buf: Buffer) => {
+    const m = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (m["kind"] !== "directive" || refuse.includes(String(m["command"]))) return;
+    ack(m["stateVersion"]);
+  });
+  ack(state.stateVersion);
+  const report = () =>
+    ws.readyState === WebSocket.OPEN &&
+    ws.send(
+      JSON.stringify({
+        v: "0.3",
+        kind: "engineTelemetry",
+        ts: Date.now(),
+        masterClockFrame: 10,
+        droppedFramesTotal: 0,
+        renderGpuTimeMs: 1,
+        decodeSessions: 0,
+        vramUsedMib: 0,
+        textureCacheUsedMib: 0,
+        streamBufferMs: -1,
+        recordSpaceMib: 0,
+        masterClockDriftMs: 0,
+        fallbackActive: false,
+        degradationRung: 0,
+        streamTransportState: transport,
+        recordTake: take,
+      }),
+    );
+  report();
+  const timer = setInterval(report, 50);
+  ws.on("close", () => clearInterval(timer));
+  return {
+    set: (t) => {
+      if (t.transport !== undefined) transport = t.transport;
+      if (t.take !== undefined) take = t.take;
+    },
+  };
+}
+
+/** A running show, its load applied by whatever engine is connected. */
+async function running(admin: WebSocket): Promise<void> {
+  const load = await send(admin, "show.load", { packagePath: makePackage() });
+  assert.equal(load["status"], "ok", JSON.stringify(load));
+  if (server.wsBridge.renderNodeCount() > 0) assert.ok(await server.awaitApplied(Number(load["stateVersion"]), 3000));
+  assert.equal((await send(admin, "show.start", {}))["status"], "ok");
+}
+
+const out = async (): Promise<{ stream: string; record: string; streamFailure: unknown; recordFailure: unknown; commandedStream: unknown; commandedRecord: unknown }> => {
+  const s = await status();
+  return {
+    stream: String(s["streamState"]),
+    record: String(s["recordState"]),
+    streamFailure: s["streamFailure"],
+    recordFailure: s["recordFailure"],
+    commandedStream: s["commandedStreamState"],
+    commandedRecord: s["commandedRecordState"],
+  };
+};
+
+test("the stream: STARTING while the engine's publisher dials, LIVE once it reports live; the commanded belief beside it", { skip: NO_PREFLIGHT }, async () => {
+  const e = await engine();
+  e.set({ transport: "reconnecting" });
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
+  await new Promise((r) => setTimeout(r, 300)); // applied, and several reports of a publisher still dialling
+  const o = await out();
+  assert.equal(o.stream, "starting", "not live while nothing is publishing");
+  assert.equal(o.commandedStream, "live", "the commanded belief is unchanged");
+  assert.equal(o.streamFailure, null);
+  // The telemetry tick says the same.
+  const ticks: Array<Record<string, unknown>> = [];
+  admin.on("message", (buf: Buffer) => {
+    const m = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (m["kind"] === "telemetry") ticks.push(m["data"] as Record<string, unknown>);
+  });
+  assert.equal((await send(admin, "system.telemetry.subscribe", { intervalMs: 100 }))["status"], "ok");
+  assert.ok(await eventually(() => ticks.some((t) => t["streamState"] === "starting" && t["commandedStreamState"] === "live")), "a tick says starting");
+  e.set({ transport: "live" });
+  assert.ok(await eventually(async () => (await out()).stream === "live"), "LIVE once the engine reports its publisher live");
+  assert.ok(await eventually(() => ticks.some((t) => t["streamState"] === "live" && t["streamFailure"] === null)), "a tick says live");
+  // A live stream whose transport redials is shown reconnecting, not live.
+  e.set({ transport: "reconnecting" });
+  assert.ok(await eventually(async () => (await out()).stream === "reconnecting"));
+  e.set({ transport: "live" });
+  assert.ok(await eventually(async () => (await out()).stream === "live"));
+  assert.equal((await send(admin, "stream.stop", {}))["status"], "ok");
+  assert.equal((await out()).stream, "idle");
+});
+
+test("the stream: FAILED with the reason when the publisher is not live by the start timeout (nothing listening)", { skip: NO_PREFLIGHT }, async () => {
+  state.outputStartTimeoutMs = 400;
+  const e = await engine();
+  e.set({ transport: "reconnecting" });
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
+  assert.equal((await out()).stream, "starting");
+  assert.ok(await eventually(async () => (await out()).stream === "failed"), "FAILED past the timeout");
+  const o = await out();
+  assert.match(String(o.streamFailure), /the engine applied stream\.start but its publisher is not live after 0 s \(transport: reconnecting\)/);
+  // A publisher that connects late is shown live: the view follows the engine.
+  e.set({ transport: "live" });
+  assert.ok(await eventually(async () => (await out()).stream === "live"));
+  assert.equal((await out()).streamFailure, null);
+});
+
+test("the record: STARTING until the engine reports its take recording, then RECORDING; FAILED with the engine's reason when the take ends", { skip: NO_PREFLIGHT }, async () => {
+  const e = await engine();
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "record.start", {}))["status"], "ok");
+  await new Promise((r) => setTimeout(r, 300));
+  let o = await out();
+  assert.equal(o.record, "starting", "not recording while the engine reports no take");
+  assert.equal(o.commandedRecord, "recording");
+  e.set({ take: { state: "recording", reason: null } });
+  assert.ok(await eventually(async () => (await out()).record === "recording"), "RECORDING once the engine reports its take");
+  e.set({ take: { state: "failed", reason: "the encoder refused a frame" } });
+  assert.ok(await eventually(async () => (await out()).record === "failed"));
+  o = await out();
+  assert.equal(o.recordFailure, "the engine's take ended: the encoder refused a frame");
+});
+
+test("the record: an engine that never applies record.start (it refused) is FAILED by the timeout, with why", { skip: NO_PREFLIGHT }, async () => {
+  state.outputStartTimeoutMs = 400;
+  await engine(["record.start"]);
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "record.start", {}))["status"], "ok");
+  assert.equal((await out()).record, "starting");
+  assert.ok(await eventually(async () => (await out()).record === "failed"));
+  assert.match(String((await out()).recordFailure), /the engine has not applied record\.start \(stateVersion \d+\) after 0 s; it refused or is stuck/);
+});
+
+test("no engine connected: the outputs are never shown live; FAILED by the timeout", { skip: NO_PREFLIGHT }, async () => {
+  state.outputStartTimeoutMs = 400;
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
+  assert.equal((await send(admin, "record.start", {}))["status"], "ok");
+  let o = await out();
+  assert.equal(o.stream, "starting");
+  assert.equal(o.record, "starting");
+  assert.ok(await eventually(async () => (await out()).stream === "failed" && (await out()).record === "failed"));
+  o = await out();
+  assert.match(String(o.streamFailure), /no engine is connected to publish the stream/);
+  assert.match(String(o.recordFailure), /no engine is connected to record/);
+});
