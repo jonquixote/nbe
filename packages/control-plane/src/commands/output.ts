@@ -13,7 +13,9 @@ export function outputHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
       if (state.showState !== "RUNNING") throw new CpError("E_FORBIDDEN_STATE", "show is not running");
       if (state.recordState === "recording") throw new CpError("E_FORBIDDEN_STATE", "already recording");
       state.recordState = "recording";
-      return {};
+      // The public record state (STARTING until the engine reports the take)
+      // measures from this command's version and acceptance.
+      return { afterBump: (sv) => (state.recordStart = { version: sv, at: Date.now() }) };
     },
   });
 
@@ -46,7 +48,9 @@ export function outputHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
           return unreachable(state.streamState);
       }
       state.streamState = "live";
-      return {};
+      // The public stream state (STARTING until the engine reports it
+      // publishing) measures from this command's version and acceptance.
+      return { afterBump: (sv) => (state.streamStart = { version: sv, at: Date.now(), seenLive: false }) };
     },
   });
 

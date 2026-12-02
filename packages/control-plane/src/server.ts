@@ -794,7 +794,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   state.engineStatus = () => {
     const nodes = renderSessions();
     const applied = nodes.reduce<number | null>((m, n) => (n.render!.lastApplied === null ? m : Math.max(m ?? -1, n.render!.lastApplied)), null);
-    return { connected: nodes.length > 0, applied };
+    const fresh = world.last !== null && Date.now() - world.last.receivedAt <= ENGINE_TELEMETRY_TTL_MS ? world.last.frame : null;
+    const outputs = fresh === null ? null : { streamTransportState: fresh.streamTransportState ?? "none", recordTake: fresh.recordTake ?? { state: "none", reason: null } };
+    return { connected: nodes.length > 0, applied, outputs };
   };
 
   async function waitForGrace(ms: number, version: number, exact = false): Promise<boolean> {

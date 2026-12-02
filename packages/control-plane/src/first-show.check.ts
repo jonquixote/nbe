@@ -154,6 +154,9 @@ async function main(): Promise<void> {
     // START REC / STOP REC: a real take in the temp directory, finalised by the stop.
     const before = takes(recordDir);
     await applied("record.start");
+    const recShown = Date.now() + 10_000;
+    while (state.publicRecord().state !== "recording" && Date.now() < recShown) await sleep(100);
+    note(state.publicRecord().state === "recording", `record shown: ${state.publicRecord().state} (the engine reports its take)`);
     await sleep(3000);
     const during = takes(recordDir);
     const fresh = [...during.keys()].filter((f) => !before.has(f));
@@ -174,6 +177,9 @@ async function main(): Promise<void> {
     const pubBy = Date.now() + 10_000;
     while (!mtxLog.slice(mark).join("").includes("is publishing to path 'live/first-show'") && Date.now() < pubBy) await sleep(100);
     const publishing = mtxLog.slice(mark).join("").includes("is publishing to path 'live/first-show'");
+    const pubShown = Date.now() + 10_000;
+    while (state.publicStream().state !== "live" && Date.now() < pubShown) await sleep(100);
+    note(state.publicStream().state === "live", `stream shown: ${state.publicStream().state} (the engine reports its publisher live)`);
     note(publishing && state.streamState === "live", `stream.start: streamState ${state.streamState}; MediaMTX ${publishing ? "sees the publish on live/first-show" : "saw NO publish"}`);
     await sleep(3000);
     const mark2 = mtxLog.length;

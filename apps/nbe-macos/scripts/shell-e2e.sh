@@ -24,7 +24,8 @@ export NBE_AUDIT_LOG="$work/audit.jsonl" NBE_STATE_DIR="$work/state" NBE_ALLOW_T
 (cd "$cp_dir" && exec perl -e 'alarm 900; exec @ARGV' npx tsx src/index.ts) > "$work/cp.log" 2>&1 &
 cp_pid=$!
 engine_pid=""
-trap 'kill "$cp_pid" 2>/dev/null || true; [ -n "$engine_pid" ] && kill "$engine_pid" 2>/dev/null || true' EXIT
+rtmp_pid=""
+trap 'kill "$cp_pid" 2>/dev/null || true; [ -n "$engine_pid" ] && kill "$engine_pid" 2>/dev/null || true; [ -n "$rtmp_pid" ] && kill "$rtmp_pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 100); do
   grep -q "listening on" "$work/cp.log" && break
   kill -0 "$cp_pid" 2>/dev/null || { cat "$work/cp.log"; exit 1; }
@@ -40,9 +41,23 @@ if [ -n "${NBE_ENGINE_BIN:-}" ]; then
   mkdir -p "$pkg/media" "$work/record-out"
   cp -R "$repo/tests/fixtures/dress_show/." "$pkg/"
   cp "$repo/tests/fixtures/overlay_show/media/Amiri-Regular.ttf" "$pkg/media/"
-  python3 - "$pkg/manifest.json" "$work/record-out" <<'PY'
+  # The stream's target: an RTMP receiver on loopback that answers the
+  # engine's publisher. Since #267 the shell is shown LIVE only once the
+  # engine reports its publisher live, so AC-16's stream action needs a real
+  # listener (before, rtmp://127.0.0.1:1935 had none and "live" was the
+  # control plane's word alone).
+  (cd "$cp_dir" && exec perl -e 'alarm 900; exec @ARGV' npx tsx src/rtmp-receiver.run.ts "$work/stream.flv") > "$work/rtmp.log" 2>&1 &
+  rtmp_pid=$!
+  for _ in $(seq 1 100); do
+    grep -q "rtmp receiver listening on" "$work/rtmp.log" && break
+    kill -0 "$rtmp_pid" 2>/dev/null || { cat "$work/rtmp.log"; exit 1; }
+    sleep 0.1
+  done
+  rtmp_port=$(sed -n 's/^rtmp receiver listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$work/rtmp.log")
+  [ -n "$rtmp_port" ] || { echo "the RTMP receiver did not come up"; cat "$work/rtmp.log"; exit 1; }
+  python3 - "$pkg/manifest.json" "$work/record-out" "$rtmp_port" <<'PY'
 import json, sys
-path, record = sys.argv[1], sys.argv[2]
+path, record, rtmp_port = sys.argv[1], sys.argv[2], sys.argv[3]
 m = json.load(open(path))
 m["assets"].append({"id": "amiri", "kind": "font", "source": "media/Amiri-Regular.ttf"})
 m.setdefault("templates", []).extend([
@@ -52,7 +67,7 @@ m.setdefault("templates", []).extend([
      "fields": [{"name": "headline", "label": "Headline"}]},
 ])
 m["show"]["outputs"] = {"record": {"directory": record},
-                        "stream": {"protocol": "rtmp", "url": "rtmp://127.0.0.1:1935/live/program"}}
+                        "stream": {"protocol": "rtmp", "url": f"rtmp://127.0.0.1:{rtmp_port}/live/program"}}
 json.dump(m, open(path, "w"))
 PY
   NBE_CP_URL="$NBE_SHELL_E2E_URL" NBE_RENDER_TOKEN="$render" NBE_AUDIO_SINK="${NBE_AUDIO_SINK:-null}" \
@@ -63,4 +78,6 @@ PY
   export NBE_SHELL_E2E_PACKAGE="$pkg"
   filter="LiveControlPlaneTests|AC16LiveTests"
 fi
-cd "$here" && perl -e 'alarm 900; exec @ARGV' swift test --filter "$filter"
+cd "$here" && perl -e 'alarm 900; exec @ARGV' swift test --filter "$filter" && rc=0 || rc=$?
+if [ -n "$rtmp_pid" ]; then kill "$rtmp_pid" 2>/dev/null || true; sleep 0.5; tail -1 "$work/rtmp.log"; fi
+exit "$rc"
