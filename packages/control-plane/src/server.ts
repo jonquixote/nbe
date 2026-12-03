@@ -8,7 +8,7 @@ import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Duplex } from "node:stream";
 
-import { AuditLog, ON_AIR_COMMANDS } from "./audit.js";
+import { AuditLog, ON_AIR_COMMANDS, auditReason } from "./audit.js";
 import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
 import {
   EngineFrameSchema,
@@ -950,6 +950,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         requestId: envelope.id,
         command: envelope.command,
         errorCode: e.code,
+        errorReason: auditReason(e.message, Object.keys(auth.tokens)),
         intentSource: run.intentSource,
         stateVersionBefore: before,
         stateVersionAfter: state.stateVersion,
