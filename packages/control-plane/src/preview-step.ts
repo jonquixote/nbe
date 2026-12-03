@@ -7,14 +7,19 @@
 //! refuses it (E_VERSION_CONFLICT) and the operator presses again. The
 //! control plane stays the only authority on what can be previewed.
 //!
-//! The step (the user's rules of 2026-11-29, decision 5):
-//! - starts from the item in Preview; the View's item is not a starting point;
+//! The step (the user's rules of 2026-11-29, decision 5, amended by the
+//! board session of 2026-12-03):
+//! - starts from the item in Preview;
 //! - `next` takes the first item after it in rundown order that
 //!   `preview.set` accepts (READY or ARMED, SPEC §16), skipping the rest;
-//!   with an empty Preview (or a scene in it, not a rundown item), the first
-//!   such item in the rundown;
-//! - `previous` takes the last such item before it; with an empty Preview it
-//!   does nothing;
+//!   with an empty Preview (or a scene in it, not a rundown item) it starts
+//!   from the item on the View, and with neither, takes the first such item
+//!   in the rundown. A take always empties the Preview, and the item it
+//!   replaced goes back to READY: starting from the rundown's top then sent
+//!   NEXT backwards (A3 on air → A2; the board expected B1). Amended
+//!   2026-12-03; decision 5 had said the View is not a starting point;
+//! - `previous` takes the last such item before the Preview; with an empty
+//!   Preview it does nothing (decision 5, unchanged);
 //! - never wraps: past either end it sends nothing.
 
 export type StepDirection = "next" | "previous";
@@ -48,8 +53,12 @@ export function previewStepTarget(view: StepView, direction: StepDirection): Ste
   const anchor = at >= 0 ? items[at]!.id : null;
   const ok = (i: { state?: string }): boolean => STEPPABLE.has(i.state ?? "");
   if (direction === "next") {
-    for (let k = at + 1; k < items.length; k++) if (ok(items[k]!)) return { itemRef: items[k]!.id };
-    return { none: anchor === null ? "no item can be previewed" : `no item after ${anchor} can be previewed` };
+    // Empty Preview: on from the item on the View, if it is a rundown item.
+    const from = at >= 0 ? at : index(view.viewItem);
+    const fromId = from >= 0 ? items[from]!.id : null;
+    for (let k = from + 1; k < items.length; k++) if (ok(items[k]!)) return { itemRef: items[k]!.id };
+    if (fromId === null) return { none: "no item can be previewed" };
+    return { none: anchor === null ? `no item after ${fromId} (on air) can be previewed` : `no item after ${fromId} can be previewed` };
   }
   if (anchor === null) return { none: "the Preview is empty: previous does nothing" };
   for (let k = at - 1; k >= 0; k--) if (ok(items[k]!)) return { itemRef: items[k]!.id };

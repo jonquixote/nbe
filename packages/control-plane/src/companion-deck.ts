@@ -452,7 +452,7 @@ export async function main(argv: string[], out: (l: string) => void = console.lo
     // with the dialog's default, four new "http" connections).
     if (p.changes.length > 0)
       out(
-        `deck: to apply: Companion > Buttons > Import/Export > Import, the file ${name}.companionconfig (deck build), into page ${s.companionPage}; ` +
+        `deck: to apply: in Companion's left sidebar, Import / Export (below Settings; collapse Settings if it is hidden) > Import, the file ${name}.companionconfig (deck build), into page ${s.companionPage}; ` +
           `under "Import Connections Behavior" pick "Link to" the bridge's connection (the default creates a new one); then deck verify`,
       );
     return 0;

@@ -369,6 +369,17 @@ export interface CompanionBridge {
   close(): Promise<void>;
 }
 
+/**
+ * The control plane's reason for a refusal, for the bridge's result line:
+ * `: <message>` on one line, or nothing when it sent none. The code alone
+ * left the operator guessing at the board (2026-12-03: "refused
+ * code=E_FORBIDDEN_STATE" for an item that had played and was DONE).
+ */
+export function refusalReason(error: { message?: unknown } | null | undefined): string {
+  const m = typeof error?.message === "string" ? error.message.replace(/\s+/g, " ").trim() : "";
+  return m ? `: ${m}` : "";
+}
+
 const HTTP_STATUS: Record<string, number> = {
   BRIDGE_NOT_CONNECTED: 503,
   BRIDGE_TIMEOUT: 504,
@@ -437,7 +448,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
         log(`result ${stamp()} ${label} ${command} ok stateVersion=${r.stateVersion}`);
         return { httpStatus: 200, body: { ok: true, command, intentSource, stateVersion: r.stateVersion, data: r.data ?? {} } };
       }
-      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code}`);
+      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code}${refusalReason(r.error)}`);
       return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: r.stateVersion, error: r.error } };
     } catch (err) {
       const code = err instanceof CpError || err instanceof BridgeError ? err.code : "BRIDGE_INTERNAL";
@@ -458,7 +469,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
     try {
       const read = await link.send({ ...intentToEnvelope(resolveIntent({ action: "show.getState", payload: {} })), intentSource });
       if (read.status !== "ok") {
-        log(`result ${stamp()} ${label} ${command} refused code=${read.error?.code}`);
+        log(`result ${stamp()} ${label} ${command} refused code=${read.error?.code}${refusalReason(read.error)}`);
         return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: read.stateVersion, error: read.error } };
       }
       const target = previewStepTarget((read.data ?? {}) as StepView, direction);
@@ -474,7 +485,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
         log(`result ${stamp()} ${label} ${command} ok stateVersion=${r.stateVersion} itemRef=${target.itemRef}`);
         return { httpStatus: 200, body: { ok: true, command, intentSource, stateVersion: r.stateVersion, data: { ...(r.data ?? {}), itemRef: target.itemRef } } };
       }
-      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code} itemRef=${target.itemRef}`);
+      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code} itemRef=${target.itemRef}${refusalReason(r.error)}`);
       return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: r.stateVersion, error: r.error } };
     } catch (err) {
       const code = err instanceof CpError || err instanceof BridgeError ? err.code : "BRIDGE_INTERNAL";

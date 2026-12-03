@@ -32,13 +32,19 @@ test("previous: the last previewable item before the Preview; no wrap past the s
   assert.ok("none" in previewStepTarget({ previewItem: "A1", viewItem: null, rundown: r }, "previous"));
 });
 
-test("with an empty Preview, next is the first previewable item and previous does nothing, whatever is on the View", () => {
+test("with an empty Preview, next steps on from the item on the View (the first item when nothing is on air); previous does nothing", () => {
   const r = rundown(["A1", "PLAYING"], ["A2", "READY"], ["A3", "READY"]);
   assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: "A1", rundown: r }, "next"), { itemRef: "A2" });
   assert.ok("none" in previewStepTarget({ previewItem: null, viewItem: "A1", rundown: r }, "previous"));
-  // The View is not a starting point: A2 on air, A1 still READY, next is A1 (not A3).
+  // The board, 2026-12-03: A2 on air, A1 back to READY after its take was
+  // replaced. Next steps on from the View to A3, not back to A1.
   const later = rundown(["A1", "READY"], ["A2", "PLAYING"], ["A3", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: "A2", rundown: later }, "next"), { itemRef: "A1" });
+  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: "A2", rundown: later }, "next"), { itemRef: "A3" });
+  assert.deepEqual(
+    previewStepTarget({ previewItem: null, viewItem: "A3", rundown: rundown(["A1", "READY"], ["A2", "READY"], ["A3", "LIVE"]) }, "next"),
+    { none: "no item after A3 (on air) can be previewed" },
+    "the last item on air: nothing after it, and no wrap back to A1",
+  );
   assert.deepEqual(
     previewStepTarget({ previewItem: null, viewItem: "A2", rundown: later }, "previous"),
     { none: "the Preview is empty: previous does nothing" },
@@ -50,7 +56,8 @@ test("with an empty Preview, next is the first previewable item and previous doe
 
 test("a scene armed into the Preview is not a rundown item: the Preview counts as empty", () => {
   const r = rundown(["A1", "READY"], ["A2", "PLAYING"], ["A3", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "A2", rundown: r }, "next"), { itemRef: "A1" });
+  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "A2", rundown: r }, "next"), { itemRef: "A3" });
+  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "SCN_Y", rundown: r }, "next"), { itemRef: "A1" }, "a scene on the View is no starting point either");
   assert.ok("none" in previewStepTarget({ previewItem: "SCN_X", viewItem: "A2", rundown: r }, "previous"));
 });
 
@@ -160,7 +167,7 @@ test("the deck's preview keys step the Preview through the loaded rundown, via t
   assert.equal(state.previewItem, "A1");
   assert.equal(code(await step("preview-prev")), "BRIDGE_NO_ITEM", "no wrap past the start");
 
-  // A1 on air, Preview empty after the take: next is the first previewable item (A2).
+  // A1 on air, Preview empty after the take: next steps on from A1 (A2).
   assert.equal((await send(admin, "view.take", {}))["status"], "ok");
   assert.equal(state.viewItem, "A1");
   assert.equal((await step("preview-next")).httpStatus, 200);
