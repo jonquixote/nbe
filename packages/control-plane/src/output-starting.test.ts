@@ -39,6 +39,8 @@ process.env.NBE_PREFLIGHT_TIMEOUT_MS ??= "5000";
 let server: ControlPlaneServer;
 let state: ControlPlaneState;
 const sockets: WebSocket[] = [];
+let auditPath = "";
+const warnings: string[] = [];
 
 function makePackage(): string {
   const dir = tempDir("nbe-output-start-");
@@ -75,10 +77,10 @@ beforeEach(async () => {
   server = await createControlPlaneServer({
     port: 0,
     auth: { tokens: { [ADMIN]: "admin", [RENDER]: "render" } },
-    audit: new AuditLog(join(tempDir("nbe-output-start-audit-"), "audit.jsonl")),
+    audit: new AuditLog((auditPath = join(tempDir("nbe-output-start-audit-"), "audit.jsonl"))),
     state,
     persistence: { onDirty: () => {}, flushNow: () => {} },
-    warn: () => {},
+    warn: (m: string) => void warnings.push(m),
   });
 });
 
@@ -384,6 +386,37 @@ test("a refused record.start is FAILED at once with the engine's own reason, aud
   // A refusal of another command does not change the record's reason.
   state.noteEngineRefusal({ command: "overlay.show", stateVersion: 999, code: "E_INVALID", reason: "x", at: Date.now() });
   assert.match(String((await out()).recordFailure), /refused record\.start: E_DISK/);
+});
+
+test("an engine refusal that quotes a stream URL reaches no view, audit row or log line with the URL's key", { skip: NO_PREFLIGHT }, async () => {
+  // The engine refuses a malformed publish target naming it in full
+  // (directive.rs, parse_rtmp_url), key included.
+  const KEY = "sk_live_k3y";
+  const engineReason = `stream.start url is not a complete rtmp://host[:port]/app/key publish target (rtmp URL has a bad port: rtmp://live.example:x/app/${KEY})`;
+  const ws = await open("render", RENDER);
+  const ack = (sv: unknown) => ws.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: sv }));
+  ws.on("message", (buf: Buffer) => {
+    const m = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (m["kind"] !== "directive") return;
+    if (m["command"] === "stream.start") {
+      ws.send(JSON.stringify({ v: "0.3", kind: "directiveRefused", stateVersion: m["stateVersion"], command: "stream.start", code: "E_BAD_PAYLOAD", reason: engineReason }));
+      return;
+    }
+    ack(m["stateVersion"]);
+  });
+  ack(state.stateVersion);
+  warnings.length = 0;
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
+  assert.ok(await eventually(async () => (await out()).stream === "failed"));
+  const o = await out();
+  const s = await status();
+  const seen = [String(o.streamFailure), JSON.stringify(s["engineRefusal"]), JSON.stringify(s), readFileSync(auditPath, "utf8"), warnings.join("\n")];
+  for (const text of seen) assert.ok(!text.includes(KEY), `the key leaked: ${text.slice(0, 300)}`);
+  // The reason still says what is wrong and where.
+  assert.match(String(o.streamFailure), /E_BAD_PAYLOAD: stream\.start url is not a complete .*rtmp:\/\/live\.example:x\/<redacted>/);
+  assert.ok(warnings.some((w) => /the engine refused stream\.start .*rtmp:\/\/live\.example:x\/<redacted>/.test(w)), warnings.join("\n"));
 });
 
 test("compatibility: an engine frame kind this control plane does not know leaves the connection and the show alone", { skip: NO_PREFLIGHT }, async () => {

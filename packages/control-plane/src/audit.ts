@@ -10,6 +10,44 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ErrorCode, Role } from "./protocol.js";
 
+/** The longest `errorReason` the audit keeps, in characters. */
+export const AUDIT_REASON_MAX = 240;
+const REDACTED = "<redacted>";
+
+/**
+ * A refusal's message, made safe for the audit: never a token or secret, one
+ * line, bounded. `secrets` are values known to be secret (the server passes
+ * its bearer tokens). Also redacted, whatever `secrets` holds:
+ * - `Bearer <x>`;
+ * - a URL's userinfo, path and query (scheme and host kept): a stream key or a
+ *   WHIP token rides in them;
+ * - `<name>=<value>` or `<name>: <value>` where the name says key, token,
+ *   secret, password or auth;
+ * - any run of 32 or more letters, digits, `_` or `-` (an opaque credential's
+ *   shape; an id that long is rare and loses little).
+ * Control characters become spaces; whitespace collapses. Over
+ * AUDIT_REASON_MAX the text is cut, ending in "…". Null for an empty message.
+ */
+export function auditReason(message: unknown, secrets: Iterable<string> = []): string | null {
+  if (typeof message !== "string") return null;
+  let m = message;
+  for (const sec of secrets) {
+    if (typeof sec === "string" && sec.length >= 4) m = m.split(sec).join(REDACTED);
+  }
+  m = m.replace(/\bBearer\s+\S+/gi, `Bearer ${REDACTED}`);
+  m = m.replace(/\b([a-z][a-z0-9+.-]*):\/\/([^\s/?#]*)([^\s]*)/gi, (_all, scheme: string, authority: string, rest: string) => {
+    const host = authority.includes("@") ? `${REDACTED}@${authority.slice(authority.lastIndexOf("@") + 1)}` : authority;
+    return `${scheme}://${host}${rest && rest !== "/" ? `/${REDACTED}` : rest}`;
+  });
+  m = m.replace(/\b([A-Za-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|auth)[A-Za-z0-9_.-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, (_a, name: string, sep: string) => `${name}${sep}${REDACTED}`);
+  m = m.replace(/[A-Za-z0-9_-]{32,}/g, REDACTED);
+  // eslint-disable-next-line no-control-regex
+  m = m.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
+  if (m === "") return null;
+  if (m.length > AUDIT_REASON_MAX) m = `${m.slice(0, AUDIT_REASON_MAX - 1)}…`;
+  return m;
+}
+
 export interface AuditRecord {
   ts: number;
   /**
@@ -61,6 +99,15 @@ export interface AuditRecord {
   command?: string;
   rawCommand?: string | null; // set when an alias/deprecated name was used
   errorCode?: ErrorCode | null;
+  /**
+   * The refusal's reason next to its code (additive, 2026-12-03 overnight
+   * brief item 4: the board's audit said only E_FORBIDDEN_STATE where the
+   * reason was "item A1 is DONE"). Always through `auditReason`: one line,
+   * at most AUDIT_REASON_MAX characters, with tokens, URLs' paths and
+   * credentials, and key=value secrets redacted. Absent on accepted rows and
+   * on rows written before it existed; readers that do not know it ignore it.
+   */
+  errorReason?: string | null;
   stateVersionBefore?: number;
   stateVersionAfter?: number;
   /**
