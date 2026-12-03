@@ -1499,16 +1499,21 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // 2026-12-02: the engine's refusal, with its reason. Logged (audit)
           // and kept for the operator's views; no version bump (the engine's
           // state did not change, and neither did the command's acceptance).
-          state.noteEngineRefusal({ command: frame.command, stateVersion: frame.stateVersion, code: frame.code, reason: frame.reason, at: Date.now() });
+          // The reason is the engine's words, and they can quote a stream URL
+          // with its key (a malformed publish target is refused naming it):
+          // redacted and bounded once, here, before the status, the shell, the
+          // audit or the log see it (overnight 2026-12-03).
+          const reason = auditReason(frame.reason, Object.keys(auth.tokens)) ?? "";
+          state.noteEngineRefusal({ command: frame.command, stateVersion: frame.stateVersion, code: frame.code, reason, at: Date.now() });
           audit.tryRecord({
             kind: "command",
             command: "engine:refused",
             event: "directive.refused",
-            detail: { command: frame.command, stateVersion: frame.stateVersion, code: frame.code, reason: frame.reason },
+            detail: { command: frame.command, stateVersion: frame.stateVersion, code: frame.code, reason },
             stateVersionBefore: state.stateVersion,
             stateVersionAfter: state.stateVersion,
           });
-          (opts.warn ?? ((m: string) => console.warn(m)))(`the engine refused ${frame.command} (stateVersion ${frame.stateVersion}): ${frame.code}: ${frame.reason}`);
+          (opts.warn ?? ((m: string) => console.warn(m)))(`the engine refused ${frame.command} (stateVersion ${frame.stateVersion}): ${frame.code}: ${reason}`);
         } else if (frame.kind === "appliedStateVersion") {
           // SPEC §5.9.5: the signal show.stop's grace window waits for.
           noteApplied(session, frame.stateVersion);
