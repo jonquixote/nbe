@@ -148,7 +148,7 @@ test("board 12-03 defect 1: NEXT after a take steps on from the item on air, acr
   assert.equal(state.previewItem, null);
 });
 
-test("board 12-03 defect 1: PREV and NEXT from a set Preview; no wrap at either end; PREV on an empty Preview does nothing", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
+test("board 12-03 defect 1: PREV and NEXT from a set Preview; no wrap at either end; PREV with nothing on air and an empty Preview does nothing", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
   const { state, step, take, press } = await board(t);
 
   // Nothing on air, Preview empty: NEXT is the first item; PREV does nothing.
@@ -167,11 +167,74 @@ test("board 12-03 defect 1: PREV and NEXT from a set Preview; no wrap at either 
   assert.equal(await step("preview-next"), "refused BRIDGE_NO_ITEM", "C1 in Preview: no wrap past the end");
   assert.equal(await step("preview-prev"), "B3");
 
-  // B3 taken: Preview empty, PREV still does nothing (decision 5, unchanged).
+  // B3 taken: Preview empty; PREV steps back from the item on air (item 3, overnight brief).
   await take();
   assert.equal(state.viewItem, "B3");
-  assert.equal(await step("preview-prev"), "refused BRIDGE_NO_ITEM");
   assert.equal(state.previewItem, null);
+  assert.equal(await step("preview-prev"), "B2");
+});
+
+test("overnight 12-03 item 3: PREV after a take steps back from the item on air; nothing before A1 on air; round trips across A/B; both ends", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
+  const { state, step, take, press, ended } = await board(t);
+
+  // A1 on air, Preview empty: PREV does nothing (no wrap to C1); NEXT gives A2.
+  assert.equal((await press("item-A1")).httpStatus, 200);
+  await take();
+  assert.equal(await step("preview-prev"), "refused BRIDGE_NO_ITEM", "A1 on air: nothing before it, no wrap");
+  assert.equal(state.previewItem, null, "the refused step changed nothing");
+  assert.equal(await step("preview-next"), "A2");
+  ended("A1");
+
+  // Walk to B1 on air; after the take PREV goes to the item before it (A3),
+  // then NEXT/PREV round trip across the A/B boundary from the Preview.
+  for (const want of ["A3", "B1"]) {
+    if (state.previewItem === null) assert.equal(await step("preview-next"), want);
+    else assert.equal((await press(`item-${want}`)).httpStatus, 200);
+    await take();
+  }
+  assert.equal(state.viewItem, "B1");
+  assert.equal(await step("preview-prev"), "A3", "B1 on air: PREV is the item before it");
+  assert.equal(await step("preview-next"), "B2", "A3 in Preview: NEXT skips B1 (on air, not previewable) to B2");
+  assert.equal(await step("preview-prev"), "A3");
+  assert.equal(await step("preview-prev"), "A2");
+  assert.equal(await step("preview-prev"), "refused BRIDGE_NO_ITEM", "A1 is DONE: nothing previewable before A2, no wrap");
+  assert.equal(state.previewItem, "A2");
+
+  // The far end: C1 on air, Preview empty. NEXT does nothing; PREV gives B3.
+  assert.equal((await press("item-C1")).httpStatus, 200);
+  await take();
+  assert.equal(await step("preview-next"), "refused BRIDGE_NO_ITEM", "C1 on air: nothing after it, no wrap");
+  assert.equal(await step("preview-prev"), "B3");
+});
+
+test("overnight 12-03 item 2: the board's exact sequence before FALLBACK leaves A1 and C1 DONE, every other item READY", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
+  const { state, take, press, ended } = await board(t);
+  const states = (): Record<string, string> => Object.fromEntries(RUNDOWN.map(([id]) => [id, state.itemStateOf(id)]));
+
+  // A1 pick+take; A1's end 5 s later (the board's audit: an engine end 4.96 s after the take).
+  assert.equal((await press("item-A1")).httpStatus, 200);
+  await take();
+  ended("A1");
+  // Three NEXT+take as the board saw them (the old rule): A2, A3, A2. Picked
+  // directly here, so the derivation does not depend on the step rule.
+  for (const id of ["A2", "A3", "A2"]) {
+    assert.equal((await press(`item-${id}`)).httpStatus, 200);
+    await take();
+  }
+  // B1 pick+take; B2 taken 7.8 s later, before B1's 10 s end: no end for B1.
+  assert.equal((await press("item-B1")).httpStatus, 200);
+  await take();
+  assert.equal((await press("item-B2")).httpStatus, 200);
+  await take();
+  // C1 pick+take; its end 5.0 s later.
+  assert.equal((await press("item-C1")).httpStatus, 200);
+  await take();
+  ended("C1");
+  assert.equal((await press("fallback")).httpStatus, 200);
+
+  assert.deepEqual(states(), { A1: "DONE", A2: "READY", A3: "READY", B1: "READY", B2: "READY", B3: "READY", C1: "DONE" });
+  assert.equal(state.viewItem, "C1");
+  assert.equal(state.fallbackActive, true);
 });
 
 test("board 12-03 defect 2: in fallback, a played timed item is refused with its reason on the bridge line; a READY pick and TAKE leave fallback", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {

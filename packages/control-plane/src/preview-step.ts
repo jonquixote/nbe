@@ -19,7 +19,9 @@
 //!   NEXT backwards (A3 on air → A2; the board expected B1). Amended
 //!   2026-12-03; decision 5 had said the View is not a starting point;
 //! - `previous` takes the last such item before the Preview; with an empty
-//!   Preview it does nothing (decision 5, unchanged);
+//!   Preview it steps back from the item on the View, the same starting
+//!   point as `next` (the user's overnight brief of 2026-12-03, item 3; it
+//!   had done nothing); with neither, it does nothing;
 //! - never wraps: past either end it sends nothing.
 
 export type StepDirection = "next" | "previous";
@@ -50,17 +52,19 @@ export function previewStepTarget(view: StepView, direction: StepDirection): Ste
   if (!items || items.length === 0) return { none: "no rundown is loaded" };
   const index = (id: string | null | undefined): number => (id ? items.findIndex((i) => i.id === id) : -1);
   const at = index(view.previewItem);
-  const anchor = at >= 0 ? items[at]!.id : null;
   const ok = (i: { state?: string }): boolean => STEPPABLE.has(i.state ?? "");
+  // Empty Preview (or a scene in it): from the item on the View, if it is a
+  // rundown item. Both directions, the same starting point.
+  const onAir = at < 0;
+  const from = onAir ? index(view.viewItem) : at;
+  const fromId = from >= 0 ? items[from]!.id : null;
+  const where = (id: string): string => (onAir ? `${id} (on air)` : id);
   if (direction === "next") {
-    // Empty Preview: on from the item on the View, if it is a rundown item.
-    const from = at >= 0 ? at : index(view.viewItem);
-    const fromId = from >= 0 ? items[from]!.id : null;
     for (let k = from + 1; k < items.length; k++) if (ok(items[k]!)) return { itemRef: items[k]!.id };
     if (fromId === null) return { none: "no item can be previewed" };
-    return { none: anchor === null ? `no item after ${fromId} (on air) can be previewed` : `no item after ${fromId} can be previewed` };
+    return { none: `no item after ${where(fromId)} can be previewed` };
   }
-  if (anchor === null) return { none: "the Preview is empty: previous does nothing" };
-  for (let k = at - 1; k >= 0; k--) if (ok(items[k]!)) return { itemRef: items[k]!.id };
-  return { none: `no item before ${anchor} can be previewed` };
+  if (fromId === null) return { none: "the Preview is empty and nothing from the rundown is on air: previous does nothing" };
+  for (let k = from - 1; k >= 0; k--) if (ok(items[k]!)) return { itemRef: items[k]!.id };
+  return { none: `no item before ${where(fromId)} can be previewed` };
 }
