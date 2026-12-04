@@ -1,3 +1,4 @@
+import NBEClient
 import NBEProtocol
 import NBEShell
 import SwiftUI
@@ -11,6 +12,8 @@ import SwiftUI
 /// down to 1100 x 720.
 struct BoardWindow: View {
     @ObservedObject var model: ShellModel
+    /// The Preview's thumbnails (GUI PR 6), when NBE_PREVIEW_THUMBS names a port.
+    @StateObject private var preview = PreviewFeed()
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -25,11 +28,11 @@ struct BoardWindow: View {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(alignment: .top, spacing: 14) {
                             BoardBus(title: "PREVIEW", item: pick(model.telemetry.previewItem, model.status.previewItem), tint: .green,
-                                     picture: .off("Preview picture: not wired yet"))
+                                     picture: preview.picture)
                             BoardBus(title: "VIEW", item: pick(model.telemetry.viewItem, model.status.viewItem), tint: .red,
-                                     picture: ProgramMonitor.decide(
+                                     picture: BusPicture(ProgramMonitor.decide(
                                          streamState: pick(model.telemetry.streamState, model.status.streamState),
-                                         url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"]))
+                                         url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"])))
                         }
                         BoardTiles(model: model)
                         BoardMeters(model: model)
@@ -68,7 +71,7 @@ struct BoardBus: View {
     let title: String
     let item: String?
     let tint: Color
-    let picture: ProgramMonitor
+    let picture: BusPicture
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -80,8 +83,10 @@ struct BoardBus: View {
             ZStack {
                 Rectangle().fill(.black)
                 switch picture {
-                case .playing(let url):
+                case .web(let url):
                     WebView(url: url)
+                case .image(let image):
+                    Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
                 case .off(let why):
                     Text(why).font(.caption).foregroundStyle(.gray).multilineTextAlignment(.center).padding()
                 }
@@ -193,4 +198,33 @@ struct BoardRundown: View {
         .padding(.vertical, 3)
         .opacity(item.state == "DONE" ? 0.6 : 1)
     }
+}
+
+/// The Preview's thumbnail feed for the board (GUI PR 6): the engine's
+/// loopback port from `NBE_PREVIEW_THUMBS`; the newest frame as an image.
+@MainActor
+final class PreviewFeed: ObservableObject {
+    @Published private(set) var picture: BusPicture
+    private var client: PreviewThumbsClient?
+    private let port: UInt16?
+
+    init() {
+        port = PreviewThumbsClient.port(fromEnvironment: ProcessInfo.processInfo.environment["NBE_PREVIEW_THUMBS"])
+        picture = .off(PreviewPicture.offText(port: port, status: nil))
+        guard let port, !CommandLine.arguments.contains("--fixture"),
+              !CommandLine.arguments.contains("--snapshot"), !CommandLine.arguments.contains("--snapshot-all") else { return }
+        client = PreviewThumbsClient(
+            port: port,
+            onFrame: { [weak self] frame in
+                guard let image = PreviewPicture.image(frame) else { return }
+                Task { @MainActor in self?.picture = .image(image) }
+            },
+            onStatus: { [weak self] status in
+                guard status != .receiving else { return }
+                Task { @MainActor in self?.picture = .off(PreviewPicture.offText(port: port, status: status)) }
+            })
+        client?.start()
+    }
+
+    deinit { client?.stop() }
 }
