@@ -25,7 +25,9 @@ public struct BoardTile: Equatable, Sendable {
 public enum BoardIndication {
     /// The audio device tile, from the tick's `audioDevice` (SPEC §10.1,
     /// v0.4.8 row 15). "lost" is the 2026-12-04 case: the lid closed, the
-    /// device stopped, and the engine went on silent (U5: no reopen yet).
+    /// device stopped, and the engine went on silent. Since U5 it retries
+    /// the device (250 ms doubling to 4 s); the tile reads "AUDIO" again when
+    /// a tick says `open`.
     public static func audio(_ device: AudioDevice?) -> BoardTile {
         guard let device else {
             return BoardTile(word: "AUDIO —", detail: "no report from the engine", tint: .gray)
@@ -37,7 +39,7 @@ public enum BoardIndication {
         case "lost":
             return BoardTile(
                 word: "AUDIO LOST",
-                detail: "speakers silent\(device.reason.map { ": \($0)" } ?? ""). Record and stream keep the mix. Restart the engine to hear it again.",
+                detail: "speakers silent\(device.reason.map { ": \($0)" } ?? ""). Record and stream keep the mix. The engine retries the device every few seconds; if it does not come back, restart the engine.",
                 tint: .red)
         case "absent":
             return BoardTile(
