@@ -2338,6 +2338,58 @@ jobs:
             echo "FAIL: expected at least 18 tests exercised (ran minus skips), got $exercised"; exit 1
           fi
         timeout-minutes: 5
+      - name: "play the show again, Preview thumbnails ON (GUI PR 5: no added drops)"
+        # Johnny's ruling of 2026-12-04: the board's Preview thumbnails
+        # (`NBE_PREVIEW_THUMBS`, crates/nbe-engine/src/thumbs.rs) are a
+        # local-monitor exception to SPEC §5.8, off by default: the run above
+        # and every soak run without them. This second run turns them on, with
+        # a client draining frames the whole time (they are read back only
+        # while a client is connected), and must pass the same gate: every
+        # test, including each step's "drops nothing" assertion. Both runs'
+        # DRESS-COUNTS are printed side by side for the reader. The engine's
+        # count line proves the readback ran.
+        if: ${{ !cancelled() }}
+        working-directory: packages/control-plane
+        env:
+          DRESS_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          NBE_PREVIEW_THUMBS: "18960"
+        run: |
+          set -u
+          off=$(grep -E "^# DRESS-COUNTS " /tmp/dress.log | head -1 | sed -E 's/^# DRESS-COUNTS //' || true)
+          rm -rf /tmp/dress-off && cp -R ../../target/dress-rehearsal /tmp/dress-off 2>/dev/null || true
+          ( while :; do nc 127.0.0.1 18960 > /dev/null 2>&1 || sleep 0.2; done ) &
+          drain=$!
+          npm run test:rehearsal > /tmp/dress-thumbs.log 2>&1 || echo 'rehearsal (thumbnails on) exited non-zero'
+          kill "$drain" 2>/dev/null || true
+          on=$(grep -E "^# DRESS-COUNTS " /tmp/dress-thumbs.log | head -1 | sed -E 's/^# DRESS-COUNTS //' || true)
+          failed=$(grep -E "^# fail " /tmp/dress-thumbs.log | awk '{print $3}' || true)
+          ran=$(grep -E "^# tests " /tmp/dress-thumbs.log | awk '{print $3}' || true)
+          # Keep both runs' artifacts: thumbnails-on under thumbs-on/.
+          mv ../../target/dress-rehearsal /tmp/dress-on
+          if [ -d /tmp/dress-off ]; then mv /tmp/dress-off ../../target/dress-rehearsal; else mkdir -p ../../target/dress-rehearsal; fi
+          mv /tmp/dress-on ../../target/dress-rehearsal/thumbs-on
+          log=../../target/dress-rehearsal/thumbs-on/engine.log
+          counts=$(sed 's/\x1b\[[0-9;]*m//g' "$log" 2>/dev/null | grep 'preview thumbnails: counts' | tail -1 || true)
+          echo "DRESS-COUNTS thumbnails off: ${off:-<missing>}"
+          echo "DRESS-COUNTS thumbnails on:  ${on:-<missing>}"
+          echo "engine: ${counts:-<no count line>}"
+          grep -E "^not ok " /tmp/dress-thumbs.log || true
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Dress, Preview thumbnails off vs on (GUI PR 5)"
+              echo '```'
+              echo "off: ${off:-missing}"
+              echo "on:  ${on:-missing}"
+              echo "${counts:-no count line}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -z "$on" ]; then echo "FAIL: the thumbnails-on run printed no DRESS-COUNTS"; exit 1; fi
+          if [ "${failed:-1}" != "0" ]; then echo "FAIL: ${failed:-?} failing test(s) with thumbnails on"; exit 1; fi
+          if [ "${ran:-0}" -lt 29 ]; then echo "FAIL: expected at least 29 tests with thumbnails on, got ${ran:-0}"; exit 1; fi
+          sent=$(echo "$counts" | sed -nE 's/.*sent=([0-9]+).*/\1/p')
+          if [ -z "$sent" ] || [ "$sent" -lt 1 ]; then echo "FAIL: the thumbnails-on run sent no frame (the path did not run)"; exit 1; fi
+        timeout-minutes: 8
       - name: "lock waits in the dress (NBE-LOCK, diagnostic, non-failing)"
         if: always()
         continue-on-error: true

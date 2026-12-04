@@ -709,6 +709,9 @@ pub struct RenderLoop {
     live_now: HashMap<String, wgpu::Texture>,
     /// The live sources' generation the upload threads were last synced to.
     live_generation: u64,
+    /// Preview thumbnails for the local board (`thumbs.rs`, GUI PR 5), only
+    /// with `NBE_PREVIEW_THUMBS` set. `None`: off, and nothing below runs.
+    pub thumbs: Option<crate::thumbs::ThumbServer>,
 }
 
 impl RenderLoop {
@@ -817,9 +820,21 @@ impl RenderLoop {
             live_sync: HashMap::new(),
             live_now: HashMap::new(),
             live_generation: u64::MAX,
+            thumbs: None,
         };
         me.sync_package();
         Ok(me)
+    }
+
+    /// Turn the Preview thumbnails on (`NBE_PREVIEW_THUMBS`): listen on
+    /// `127.0.0.1:port` and read the Preview back while a client is
+    /// connected. Returns the port bound.
+    pub fn enable_thumbs(&mut self, port: u16, house_rate: u32) -> std::io::Result<u16> {
+        let server =
+            crate::thumbs::ThumbServer::start(&self.gpu, &self.targets.preview, port, house_rate)?;
+        let bound = server.port();
+        self.thumbs = Some(server);
+        Ok(bound)
     }
 
     /// Upload decoded assets when the package generation changes. Runs at load
@@ -1624,6 +1639,13 @@ impl RenderLoop {
             }
             let preview_cpu = thread_cpu_time();
             let preview = self.render_bus(Bus::Preview, frame, &mut phases.preview);
+            // The board's thumbnail (off unless NBE_PREVIEW_THUMBS): a copy
+            // and a map request, never a wait; inside the Preview's own time.
+            if preview.is_ok() {
+                if let Some(thumbs) = self.thumbs.as_mut() {
+                    thumbs.after_preview(&self.gpu, &self.targets.preview, frame);
+                }
+            }
             phases.cpu.preview = thread_cpu_time().saturating_sub(preview_cpu);
             if let Err(e) = preview {
                 preview_failed = true;

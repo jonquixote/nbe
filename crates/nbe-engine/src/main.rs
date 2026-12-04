@@ -55,6 +55,20 @@ async fn main() -> anyhow::Result<()> {
     // boundaries — not a spin. It renders even while the clock is STOPPED so
     // the operator always has a picture (the fallback slate).
     let mut render = RenderLoop::new(state.clone()).await?;
+    // GUI PR 5: the board's Preview thumbnails, only with the flag (off by
+    // default; the dress and the soak never set it).
+    if let Ok(v) = std::env::var(nbe_engine::thumbs::THUMBS_ENV) {
+        match nbe_engine::thumbs::port_from_env(Some(&v)) {
+            Some(port) => {
+                if let Err(e) = render.enable_thumbs(port, house_rate) {
+                    tracing::error!(error = %e, port, "preview thumbnails could not start; running without them");
+                }
+            }
+            None => {
+                tracing::warn!(value = %v, "NBE_PREVIEW_THUMBS is not a port; preview thumbnails stay off")
+            }
+        }
+    }
     // A test seam for the real binary: `NBE_FORCE_NO_ENCODER=1` makes the
     // encoder probe answer "none", as `record::set_force_no_encoder` does for
     // the crate's tests, so `record.start` and `stream.start` are refused as
