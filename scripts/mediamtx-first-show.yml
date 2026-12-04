@@ -2,6 +2,14 @@
 # engine's RTMP publish on loopback, so STOP STREAM stops something real at
 # the board. Loopback only, every other protocol off, no API, nothing
 # outbound. shows/first_show's outputs.stream.url points here.
+#
+# WebRTC (2026-12-04, Johnny's ruling; GUI PR 2): the read-only board plays
+# the program back over WHEP from http://127.0.0.1:8889/live/first-show/
+# while the stream is live. Loopback only: the HTTP listener and the ICE UDP
+# listener bind 127.0.0.1, no interface address is offered to a client, no
+# STUN or TURN server is asked (nothing outbound). Picture only: no WebRTC
+# audio for the engine's AAC (the 2026-11-12 spike). The listen addresses are
+# held to 127.0.0.1 by `mediamtx-config.test.ts`.
 #   /path/to/mediamtx scripts/mediamtx-first-show.yml
 logLevel: info
 api: false
@@ -13,7 +21,15 @@ rtmp: true
 rtmpAddress: 127.0.0.1:19350
 rtmpEncryption: "no"
 hls: false
-webrtc: false
+webrtc: true
+webrtcAddress: 127.0.0.1:8889
+webrtcEncryption: false
+webrtcAllowOrigins: ["http://127.0.0.1:8889"]
+webrtcLocalUDPAddress: 127.0.0.1:8189
+webrtcLocalTCPAddress: ""
+webrtcIPsFromInterfaces: false
+webrtcAdditionalHosts: [127.0.0.1]
+webrtcICEServers2: []
 srt: false
 moq: false
 paths:

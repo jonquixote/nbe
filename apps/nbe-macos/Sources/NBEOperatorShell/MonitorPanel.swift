@@ -33,7 +33,8 @@ struct MonitorPanel: View {
     }
 }
 
-private struct WebView: NSViewRepresentable {
+/// A web view on one URL (the WHEP reader page). Shared with the board.
+struct WebView: NSViewRepresentable {
     let url: URL
 
     func makeNSView(context: Context) -> WKWebView {
