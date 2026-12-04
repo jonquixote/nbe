@@ -6,11 +6,15 @@ import SwiftUI
 /// The operator shell. Configuration from the environment, so no token is
 /// ever written into the app: `NBE_SHELL_URL` (default
 /// `ws://127.0.0.1:8462/nbe/v0.3`), `NBE_SHELL_TOKEN`, `NBE_SHELL_ROLE`
-/// (default `operator`). `--fixture` draws the spec's example with no
-/// control plane.
+/// (default `operator`; `monitor` with `--board`). `--fixture` draws the
+/// spec's example with no control plane. `--board` is the read-only board
+/// window beside the deck (Johnny's ruling 2026-12-04); with `--snapshot` or
+/// `--snapshot-all` it draws the board instead of the full shell.
 @main
 struct OperatorShellApp: App {
     @StateObject private var model = ShellModel()
+    /// `--board`: read-only, monitor role, the board layout.
+    static let board = CommandLine.arguments.contains("--board")
 
     init() {
         // `--snapshot <path.png>`: render the fixture state to a PNG and exit,
@@ -21,7 +25,7 @@ struct OperatorShellApp: App {
             let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             for state in FixtureState.allCases {
-                Snapshot.write(to: dir.appendingPathComponent("\(state.rawValue).png")) { $0.loadFixture(state: state) }
+                Snapshot.write(to: dir.appendingPathComponent("\(state.rawValue).png"), board: Self.board) { $0.loadFixture(state: state) }
             }
             exit(0)
         }
@@ -31,7 +35,7 @@ struct OperatorShellApp: App {
                 j + 1 < args.count ? Double(args[j + 1]) : nil
             }
             // `--alerts`: the fixture carries three sample alerts.
-            Snapshot.write(to: URL(fileURLWithPath: args[i + 1])) {
+            Snapshot.write(to: URL(fileURLWithPath: args[i + 1]), board: Self.board) {
                 $0.loadFixture(staleSeconds: stale, alerts: args.contains("--alerts"))
             }
             exit(0)
@@ -43,15 +47,18 @@ struct OperatorShellApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("nbe — operator") {
-            ShellWindow(model: model)
-                .frame(minWidth: 1100, minHeight: 720)
-                .task { start() }
+        WindowGroup(Self.board ? "nbe — board (read-only)" : "nbe — operator") {
+            Group {
+                if Self.board { BoardWindow(model: model) } else { ShellWindow(model: model) }
+            }
+            .frame(minWidth: 1100, minHeight: 720)
+            .task { start() }
         }
     }
 
     @MainActor private func start() {
         let env = ProcessInfo.processInfo.environment
+        model.readOnly = Self.board
         if CommandLine.arguments.contains("--fixture") {
             let args = CommandLine.arguments
             // `--state <name>`: one of the fixture's states (FixtureState).
@@ -67,7 +74,7 @@ struct OperatorShellApp: App {
             return
         }
         let url = URL(string: env["NBE_SHELL_URL"] ?? "ws://127.0.0.1:\(defaultPort)\(wsPath)")!
-        let role = Role(rawValue: env["NBE_SHELL_ROLE"] ?? "operator") ?? .operator
+        let role = Role(rawValue: env["NBE_SHELL_ROLE"] ?? (Self.board ? "monitor" : "operator")) ?? (Self.board ? .monitor : .operator)
         model.connect(url: url, token: token, role: role)
     }
 }
@@ -145,12 +152,13 @@ struct ShellWindow: View {
 /// (`cacheDisplay`), so controls draw as they do in a window. No server.
 @MainActor
 enum Snapshot {
-    static func write(to url: URL, configure: (ShellModel) -> Void) {
+    static func write(to url: URL, board: Bool = false, configure: (ShellModel) -> Void) {
         _ = NSApplication.shared
         let model = ShellModel()
+        model.readOnly = board
         configure(model)
-        let size = NSSize(width: 1280, height: 820)
-        let root = ShellWindow(model: model)
+        let size = board ? NSSize(width: 1440, height: 900) : NSSize(width: 1280, height: 820)
+        let root = Group { if board { AnyView(BoardWindow(model: model)) } else { AnyView(ShellWindow(model: model)) } }
             .frame(width: size.width, height: size.height, alignment: .top)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark)

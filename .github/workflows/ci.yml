@@ -2049,10 +2049,10 @@ jobs:
         # release engine attached: AC16LiveTests drives AC-16's ten actions
         # with the same ShellCommand values the buttons send, and checks each
         # in the control plane's state and the engine's own report. Floors:
-        # the unit run's count (ran >= 26, exercised >= 20: main's count on
-        # 2026-11-18; each shell PR that adds tests raises them), and the live
-        # run passes its 6 (AC-16 and the five control-plane tests) with none
-        # skipped.
+        # the unit run's count (ran >= 60, exercised >= 53: the board PR's
+        # count on 2026-12-04; each shell PR that adds tests raises them), and
+        # the live run passes its 7 (AC-16 and the six control-plane tests,
+        # one of them the board's monitor role) with none skipped.
         working-directory: apps/nbe-macos
         env:
           NBE_ENGINE_BIN: ${{ github.workspace }}/target/release/nbe-engine
@@ -2067,14 +2067,14 @@ jobs:
           ran=$(echo "$sum" | awk '{print $2}')
           skipped=$(echo "$sum" | grep -oE "[0-9]+ tests? skipped" | awk '{print $1}'); skipped=${skipped:-0}
           exercised=$((ran - skipped))
-          echo "shell unit: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=44 exercised>=38)"
-          if [ "$ran" -lt 44 ]; then echo "FAIL shell unit: ran $ran < 44"; exit 1; fi
-          if [ "$exercised" -lt 38 ]; then echo "FAIL shell unit: exercised $exercised < 38"; exit 1; fi
+          echo "shell unit: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=60 exercised>=53)"
+          if [ "$ran" -lt 60 ]; then echo "FAIL shell unit: ran $ran < 60"; exit 1; fi
+          if [ "$exercised" -lt 53 ]; then echo "FAIL shell unit: exercised $exercised < 53"; exit 1; fi
           live=$(bash scripts/shell-e2e.sh 2>&1) && rc=0 || rc=$?
           echo "$live" | grep -E "Test Case|Executed|error:" | tail -12 || true
           if [ "$rc" -ne 0 ]; then echo "$live"; echo "FAIL the shell's end to end: exited $rc"; exit "$rc"; fi
           echo "$live" | grep -q "AC16LiveTests testASingleOperatorDoesTheTenThings\]' passed" || { echo "FAIL: AC-16 did not pass (skipped or absent)"; exit 1; }
-          echo "$live" | grep -qE "Executed 6 tests, with 0 failures" || { echo "FAIL: expected the 6 live tests to execute with 0 failures"; exit 1; }
+          echo "$live" | grep -qE "Executed 7 tests, with 0 failures" || { echo "FAIL: expected the 7 live tests to execute with 0 failures"; exit 1; }
         timeout-minutes: 15
       - name: "R32 load capture: after the test steps, every sample"
         if: always()

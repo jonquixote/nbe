@@ -17,7 +17,8 @@ work="$(mktemp -d)"
 op="op-$(uuidgen)"
 admin="admin-$(uuidgen)"
 render="render-$(uuidgen)"
-export NBE_TOKENS="{\"$op\":\"operator\",\"$admin\":\"admin\",\"$render\":\"render\"}"
+monitor="monitor-$(uuidgen)"
+export NBE_TOKENS="{\"$op\":\"operator\",\"$admin\":\"admin\",\"$render\":\"render\",\"$monitor\":\"monitor\"}"
 # The journal is refused under the OS temp directory (review4 step 4); this
 # throwaway control plane keeps it in its mktemp directory on purpose.
 export NBE_AUDIT_LOG="$work/audit.jsonl" NBE_STATE_DIR="$work/state" NBE_ALLOW_TEMP_STATE=1 NBE_PORT="$port"
@@ -33,7 +34,7 @@ for _ in $(seq 1 100); do
 done
 grep -q "listening on" "$work/cp.log" || { echo "the control plane did not come up"; cat "$work/cp.log"; exit 1; }
 export NBE_SHELL_E2E_URL="ws://127.0.0.1:$port/nbe/v0.3"
-export NBE_SHELL_E2E_OPERATOR_TOKEN="$op" NBE_SHELL_E2E_ADMIN_TOKEN="$admin"
+export NBE_SHELL_E2E_OPERATOR_TOKEN="$op" NBE_SHELL_E2E_ADMIN_TOKEN="$admin" NBE_SHELL_E2E_MONITOR_TOKEN="$monitor"
 
 filter="LiveControlPlaneTests"
 if [ -n "${NBE_ENGINE_BIN:-}" ]; then

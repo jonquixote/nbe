@@ -66,6 +66,16 @@ public enum ShellCommand: Equatable, Sendable {
         }
     }
 
+    /// Whether the command only reads (the board's read-only mode may send
+    /// these and nothing else). These are exactly the commands the §16.0
+    /// matrix gives the `monitor` role; a test holds the two lists equal.
+    public var isReadOnly: Bool {
+        switch self {
+        case .getState, .status, .telemetrySubscribe: true
+        default: false
+        }
+    }
+
     public var payload: [String: JSONValue] {
         switch self {
         case .showLoad(let path): ["packagePath": .string(path)]
