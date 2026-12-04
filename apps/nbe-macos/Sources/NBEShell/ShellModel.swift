@@ -41,6 +41,13 @@ public final class ShellModel: ObservableObject {
     /// not sent again until its answer comes (the operator's double press).
     @Published public private(set) var inFlight: Set<String> = []
 
+    /// The board's read-only mode (`--board`, Johnny's ruling 2026-12-04):
+    /// the deck is the only control, so this shell sends nothing that
+    /// changes the show, whatever role its token holds. Checked here, before
+    /// any send; the `monitor` role the board connects with is the server's
+    /// second lock.
+    public var readOnly = false
+
     public let catalog: CommandCatalog?
     private var session: ReconnectingSession?
     public private(set) var role: Role = .operator
@@ -65,6 +72,7 @@ public final class ShellModel: ObservableObject {
     /// Whether this session's role may issue `command` (the §16.0 matrix, as
     /// exported). A button the role may not press is shown disabled, with why.
     public func may(_ command: ShellCommand) -> Bool {
+        if readOnly, !command.isReadOnly { return false }
         if inFlight.contains(command.name) { return false }
         if case .fixture = connection { return !noContact }
         guard case .connected = connection, !noContact else { return false }
@@ -72,6 +80,7 @@ public final class ShellModel: ObservableObject {
     }
 
     public func why(_ command: ShellCommand) -> String {
+        if readOnly, !command.isReadOnly { return "\(command.name): read-only board (the deck is the control)" }
         if inFlight.contains(command.name) { return "\(command.name): pending (sent, no response yet)" }
         guard let desc = catalog?[command.name] else { return "\(command.name): not in the catalog" }
         return "\(command.name) — \(desc.roles.joined(separator: ", ")) (this session: \(role.rawValue))"
@@ -134,6 +143,7 @@ public final class ShellModel: ObservableObject {
 
     /// A press: a costly command waits for its confirmation; any other is sent.
     public func press(_ command: ShellCommand) {
+        if readOnly, !command.isReadOnly { run(command); return }
         if confirmation(for: command) != nil {
             awaitingConfirmation = command
         } else {
@@ -177,10 +187,17 @@ public final class ShellModel: ObservableObject {
         case .failed:
             loadFixture()
             connection = .failed("sample failure: a token over ws:// to a remote host is refused")
+        case .audioLost:
+            loadFixture()
+            telemetry.audioDevice = Fixture.lostDevice
         }
     }
 
     public func run(_ command: ShellCommand) {
+        if readOnly, !command.isReadOnly {
+            note("read-only board: \(command.name) not sent")
+            return
+        }
         note("→ \(command.name) \(command.payload.isEmpty ? "" : String(describing: command.payload))")
         if case .fixture = connection { return }
         guard let session else { return }
@@ -246,6 +263,8 @@ public final class ShellModel: ObservableObject {
 /// The states the fixture can show, one picture each (`--snapshot-all`).
 public enum FixtureState: String, CaseIterable, Sendable {
     case running, alerts, noContact, fallback, lost, connecting, failed
+    /// The engine lost its audio device (2026-12-04, 08:50 PST: the lid closed).
+    case audioLost
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
@@ -276,6 +295,11 @@ public enum Fixture {
         """
         return (try? JSONDecoder().decode(Telemetry.self, from: Data(json.utf8))) ?? Telemetry()
     }
+
+    /// The engine's words on 2026-12-04 at 08:50:05 PST.
+    public static let lostDevice: AudioDevice? = try? JSONDecoder().decode(
+        AudioDevice.self,
+        from: Data(#"{"state":"lost","name":"MacBook Pro Speakers","rateHz":null,"reason":"the device stopped calling back for over 1s"}"#.utf8))
 
     public static let show: ShowStateView = {
         let json = """

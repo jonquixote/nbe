@@ -75,6 +75,32 @@ final class LiveControlPlaneTests: XCTestCase {
         await c.disconnect()
     }
 
+    /// The board's connection (Johnny's ruling 2026-12-04): a `monitor` token
+    /// reads the status, the show and the telemetry; a command that changes
+    /// the show is refused twice: by the client's catalog check, and, sent
+    /// raw past it, by the server (`E_AUTH`).
+    func testAMonitorReadsEverythingAndTheServerRefusesItsCommands() async throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let monitorToken = e["NBE_SHELL_E2E_MONITOR_TOKEN"] else {
+            throw XCTSkip("NBE_SHELL_E2E_MONITOR_TOKEN is unset")
+        }
+        let c = client(monitorToken, .monitor)
+        let hello = try await c.connect()
+        XCTAssertTrue(hello.ok, "system.status: \(hello)")
+        let state = try await c.send(.getState)
+        XCTAssertTrue(state.ok, "\(state)")
+        let sub = try await c.send(.telemetrySubscribe(intervalMs: 100))
+        XCTAssertTrue(sub.ok, "\(sub)")
+        do {
+            _ = try await c.send(.take(transition: .cut, durationFrames: nil))
+            XCTFail("the catalog must refuse view.take for a monitor")
+        } catch ControlPlaneClient.ClientError.refusedByCatalog(_) {}
+        let raw = try await c.send(ShellCommand.take(transition: .cut, durationFrames: nil).envelope())
+        XCTAssertFalse(raw.ok, "\(raw)")
+        XCTAssertEqual(raw.error?.code, "E_AUTH", "\(raw)")
+        await c.disconnect()
+    }
+
     func testABadTokenIsRefusedAtTheHandshake() async throws {
         let c = client("not-a-token", .operator)
         do {
