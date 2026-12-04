@@ -11,7 +11,7 @@ import WebSocket from "ws";
 
 import { AuditLog, type AuditRecord } from "./audit.js";
 import { startCompanionBridge, type PressResult } from "./companion-bridge.js";
-import { previewStepTarget, type StepView } from "./preview-step.js";
+import { formatSkipped, previewStepTarget, type StepView } from "./preview-step.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
 import { tempDir } from "./test-tmp.js";
@@ -21,58 +21,81 @@ const rundown = (...items: Array<[string, string]>): NonNullable<StepView["rundo
 
 test("next: the first previewable item after the Preview, skipping items preview.set refuses", () => {
   const r = rundown(["A1", "READY"], ["A2", "PLAYING"], ["A3", "DONE"], ["A4", "ARMED"], ["A5", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: "A1", viewItem: null, rundown: r }, "next"), { itemRef: "A4" });
-  assert.deepEqual(previewStepTarget({ previewItem: "A4", viewItem: null, rundown: r }, "next"), { itemRef: "A5" });
+  assert.deepEqual(previewStepTarget({ previewItem: "A1", viewItem: null, rundown: r }, "next"), {
+    itemRef: "A4",
+    skipped: [
+      { id: "A2", state: "PLAYING" },
+      { id: "A3", state: "DONE" },
+    ],
+  });
+  assert.deepEqual(previewStepTarget({ previewItem: "A4", viewItem: null, rundown: r }, "next"), { itemRef: "A5", skipped: [] });
   assert.ok("none" in previewStepTarget({ previewItem: "A5", viewItem: null, rundown: r }, "next"), "no wrap past the end");
 });
 
 test("previous: the last previewable item before the Preview; no wrap past the start", () => {
   const r = rundown(["A1", "READY"], ["A2", "PLAYING"], ["A3", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: "A3", viewItem: null, rundown: r }, "previous"), { itemRef: "A1" });
+  assert.deepEqual(previewStepTarget({ previewItem: "A3", viewItem: null, rundown: r }, "previous"), { itemRef: "A1", skipped: [{ id: "A2", state: "PLAYING" }] });
   assert.ok("none" in previewStepTarget({ previewItem: "A1", viewItem: null, rundown: r }, "previous"));
 });
 
 test("with an empty Preview, next and previous both step from the item on the View; with nothing on air, next takes the first item and previous does nothing", () => {
   const r = rundown(["A1", "PLAYING"], ["A2", "READY"], ["A3", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: "A1", rundown: r }, "next"), { itemRef: "A2" });
+  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: "A1", rundown: r }, "next"), { itemRef: "A2", skipped: [] });
   assert.deepEqual(
     previewStepTarget({ previewItem: null, viewItem: "A1", rundown: r }, "previous"),
-    { none: "no item before A1 (on air) can be previewed" },
+    { none: "no item before A1 (on air) can be previewed", skipped: [] },
     "A1 on air: nothing before it, and no wrap to A3",
   );
   // The board, 2026-12-03: A2 on air, A1 back to READY after its take was
   // replaced. Next steps on from the View to A3, not back to A1.
   const later = rundown(["A1", "READY"], ["A2", "PLAYING"], ["A3", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: "A2", rundown: later }, "next"), { itemRef: "A3" });
+  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: "A2", rundown: later }, "next"), { itemRef: "A3", skipped: [] });
   assert.deepEqual(
     previewStepTarget({ previewItem: null, viewItem: "A3", rundown: rundown(["A1", "READY"], ["A2", "READY"], ["A3", "LIVE"]) }, "next"),
-    { none: "no item after A3 (on air) can be previewed" },
+    { none: "no item after A3 (on air) can be previewed", skipped: [] },
     "the last item on air: nothing after it, and no wrap back to A1",
   );
   assert.deepEqual(
     previewStepTarget({ previewItem: null, viewItem: "A2", rundown: later }, "previous"),
-    { itemRef: "A1" },
+    { itemRef: "A1", skipped: [] },
     "A2 on air: previous steps back to the item before it (overnight brief 12-03, item 3)",
   );
   // Previous skips what preview.set refuses, as next does.
   assert.deepEqual(
     previewStepTarget({ previewItem: null, viewItem: "A3", rundown: rundown(["A1", "READY"], ["A2", "DONE"], ["A3", "LIVE"]) }, "previous"),
-    { itemRef: "A1" },
+    { itemRef: "A1", skipped: [{ id: "A2", state: "DONE" }] },
   );
   const idle = rundown(["A1", "READY"], ["A2", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: null, rundown: idle }, "next"), { itemRef: "A1" });
+  assert.deepEqual(previewStepTarget({ previewItem: null, viewItem: null, rundown: idle }, "next"), { itemRef: "A1", skipped: [] });
   assert.deepEqual(
     previewStepTarget({ previewItem: null, viewItem: null, rundown: idle }, "previous"),
-    { none: "the Preview is empty and nothing from the rundown is on air: previous does nothing" },
+    { none: "the Preview is empty and nothing from the rundown is on air: previous does nothing", skipped: [] },
   );
 });
 
 test("a scene armed into the Preview is not a rundown item: the Preview counts as empty", () => {
   const r = rundown(["A1", "READY"], ["A2", "PLAYING"], ["A3", "READY"]);
-  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "A2", rundown: r }, "next"), { itemRef: "A3" });
-  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "SCN_Y", rundown: r }, "next"), { itemRef: "A1" }, "a scene on the View is no starting point either");
-  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "A2", rundown: r }, "previous"), { itemRef: "A1" });
+  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "A2", rundown: r }, "next"), { itemRef: "A3", skipped: [] });
+  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "SCN_Y", rundown: r }, "next"), { itemRef: "A1", skipped: [] }, "a scene on the View is no starting point either");
+  assert.deepEqual(previewStepTarget({ previewItem: "SCN_X", viewItem: "A2", rundown: r }, "previous"), { itemRef: "A1", skipped: [] });
   assert.ok("none" in previewStepTarget({ previewItem: "SCN_X", viewItem: "SCN_Y", rundown: r }, "previous"));
+});
+
+test("the board's skip (2026-12-03): B1 on air is passed over both ways, and the step names it", () => {
+  // A1..C1 as the first show; A3 in Preview, B1 on air (timed, PLAYING).
+  const r = rundown(["A1", "DONE"], ["A2", "READY"], ["A3", "READY"], ["B1", "PLAYING"], ["B2", "READY"], ["B3", "READY"], ["C1", "READY"]);
+  const next = previewStepTarget({ previewItem: "A3", viewItem: "B1", rundown: r }, "next");
+  assert.deepEqual(next, { itemRef: "B2", skipped: [{ id: "B1", state: "PLAYING" }] });
+  const prev = previewStepTarget({ previewItem: "B2", viewItem: "B1", rundown: r }, "previous");
+  assert.deepEqual(prev, { itemRef: "A3", skipped: [{ id: "B1", state: "PLAYING" }] });
+  assert.equal(formatSkipped(next.skipped), "skipped=B1:PLAYING");
+  assert.equal(formatSkipped([]), "");
+  // Past the start with A1 played out: the refusal names what it passed over.
+  assert.deepEqual(previewStepTarget({ previewItem: "A2", viewItem: "B1", rundown: r }, "previous"), {
+    none: "no item before A2 can be previewed",
+    skipped: [{ id: "A1", state: "DONE" }],
+  });
+  assert.equal(formatSkipped([{ id: "A1", state: "DONE" }, { id: "B1", state: "LIVE" }]), "skipped=A1:DONE,B1:LIVE");
 });
 
 test("no show loaded: nothing to step to", () => {

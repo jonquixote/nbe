@@ -47,8 +47,9 @@
 //!        [--package <dir>] [--profile bridge] [--deck <spec.json>]
 //! With --deck, the bridge maps the deck spec's keys and no others
 //! (`deck-spec.ts`); the spec is checked against --package's manifest.
-//! The guard's floor and window come from NBE_BRIDGE_CONFIRM_MIN_MS and
-//! NBE_BRIDGE_CONFIRM_MAX_MS (defaults 400 and 3000).
+//! The guard's floor (a bounce threshold) and window come from
+//! NBE_BRIDGE_CONFIRM_MIN_MS and NBE_BRIDGE_CONFIRM_MAX_MS (defaults 15 and
+//! 3000).
 //! The token file holds the token alone and must not be readable by group or
 //! others (chmod 600).
 
@@ -82,7 +83,7 @@ import {
 } from "./deck-guard.js";
 import { ARMED_PNG, IDLE_PNG } from "./armed-png.js";
 import { readDeckSpec, resolveDeckSpec, specHomeKeys, type ResolvedDeck } from "./deck-spec.js";
-import { PREVIEW_STEP_COMMAND, PREVIEW_STEP_KEYS, previewStepTarget, type StepDirection, type StepView } from "./preview-step.js";
+import { formatSkipped, PREVIEW_STEP_COMMAND, PREVIEW_STEP_KEYS, previewStepTarget, type StepDirection, type StepView } from "./preview-step.js";
 import { intentToEnvelope, profileFromBindings, resolveIntent, type IntentProfile } from "./intent.js";
 import { CpError, DEFAULT_PORT, RoleSchema, WS_PATH, type Role } from "./protocol.js";
 
@@ -347,7 +348,7 @@ export interface BridgeOptions {
   spec?: ResolvedDeck;
   requestTimeoutMs?: number;
   log?: (line: string) => void;
-  /** The guard's floor and window; the defaults are 400 ms and 3 s (`deck-guard.ts`). */
+  /** The guard's floor (a bounce threshold) and window; the defaults are 15 ms and 3 s (`deck-guard.ts`). */
   confirmMinMs?: number;
   confirmMaxMs?: number;
   /** The guard's clocks and timers (tests inject fakes). */
@@ -356,7 +357,7 @@ export interface BridgeOptions {
   afterStepRead?: () => Promise<void>;
 }
 
-export { CONFIRM_MAX_MS, CONFIRM_MIN_MS, GUARDED_COMMANDS } from "./deck-guard.js";
+export { BOUNCE_MS, CONFIRM_MAX_MS, GUARDED_COMMANDS } from "./deck-guard.js";
 
 export interface PressResult {
   httpStatus: number;
@@ -439,7 +440,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
       if (decided.decision === "rejected-too-fast") {
         return {
           httpStatus: 409,
-          body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM_TOO_FAST", message: `${command} not sent: the second press came ${Math.round(decided.sinceArmMs ?? 0)} ms after the first; confirm between ${confirmMinMs} and ${confirmMaxMs} ms` } },
+          body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM_TOO_FAST", message: `${command} not sent: the second press came ${Math.round(decided.sinceArmMs ?? 0)} ms after the first, under the ${confirmMinMs} ms bounce threshold; press again within ${confirmMaxMs} ms of the first` } },
         };
       }
       const envelope = intentToEnvelope(resolved);
@@ -474,18 +475,20 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
       }
       const target = previewStepTarget((read.data ?? {}) as StepView, direction);
       command = "preview.set";
+      const skippedText = formatSkipped(target.skipped);
+      const skippedTail = skippedText ? ` ${skippedText}` : "";
       if ("none" in target) {
-        log(`result ${stamp()} ${label} ${command} not sent code=BRIDGE_NO_ITEM: ${target.none}`);
+        log(`result ${stamp()} ${label} ${command} not sent code=BRIDGE_NO_ITEM: ${target.none}${skippedText ? `; ${skippedText}` : ""}`);
         return { httpStatus: 409, body: { ok: false, command, intentSource, error: { code: "BRIDGE_NO_ITEM", message: `preview ${direction}: ${target.none}` } } };
       }
       await opts.afterStepRead?.();
       const resolved = resolveIntent({ action: "preview.set", payload: { itemRef: target.itemRef } });
       const r = await link.send({ ...intentToEnvelope(resolved, read.stateVersion), intentSource });
       if (r.status === "ok") {
-        log(`result ${stamp()} ${label} ${command} ok stateVersion=${r.stateVersion} itemRef=${target.itemRef}`);
-        return { httpStatus: 200, body: { ok: true, command, intentSource, stateVersion: r.stateVersion, data: { ...(r.data ?? {}), itemRef: target.itemRef } } };
+        log(`result ${stamp()} ${label} ${command} ok stateVersion=${r.stateVersion} itemRef=${target.itemRef}${skippedTail}`);
+        return { httpStatus: 200, body: { ok: true, command, intentSource, stateVersion: r.stateVersion, data: { ...(r.data ?? {}), itemRef: target.itemRef, skipped: target.skipped } } };
       }
-      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code} itemRef=${target.itemRef}${refusalReason(r.error)}`);
+      log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code} itemRef=${target.itemRef}${skippedTail}${refusalReason(r.error)}`);
       return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: r.stateVersion, error: r.error } };
     } catch (err) {
       const code = err instanceof CpError || err instanceof BridgeError ? err.code : "BRIDGE_INTERNAL";
@@ -594,7 +597,7 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   const addr = http.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   log(`companion bridge listening on http://${BRIDGE_HOST}:${port} (profile ${profileId}, ${profile.entries.length} buttons)`);
-  log(`deck guard: ${[...GUARDED_COMMANDS].join(", ")} need a second press of the same key ${confirmMinMs}-${confirmMaxMs} ms after the first`);
+  log(`deck guard: ${[...GUARDED_COMMANDS].join(", ")} need a second press of the same key within ${confirmMaxMs} ms of the first; a second press under ${confirmMinMs} ms is a bounce or double fire and does not confirm`);
   if (opts.spec) log(`deck spec "${opts.spec.name}": ${opts.spec.keys.length} key(s), Companion page ${opts.spec.companionPage}; no other key is mapped`);
   log(
     opts.show

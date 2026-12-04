@@ -207,6 +207,40 @@ test("overnight 12-03 item 3: PREV after a take steps back from the item on air;
   assert.equal(await step("preview-prev"), "B3");
 });
 
+test("board 12-03 item 5: with B1 on air, NEXT from A3 goes to B2 and PREV from B2 to A3; both result lines name the skipped item", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
+  const rig = await board(t);
+  const { state, lines, step, take, press } = rig;
+
+  // B1 on air (timed: PLAYING), A3 in Preview, as at the board.
+  assert.equal((await press("item-B1")).httpStatus, 200);
+  await take();
+  assert.equal(state.viewItem, "B1");
+  assert.equal((await press("item-A3")).httpStatus, 200);
+
+  const at = lines.length;
+  assert.equal(await step("preview-next"), "B2", "B1 is on air: preview.set would refuse it, so the step passes over it");
+  assert.equal(await step("preview-prev"), "A3", "and back over it");
+  const stepLines = lines.slice(at).filter((l) => l.startsWith("result "));
+  assert.equal(stepLines.length, 2, stepLines.join("\n"));
+  assert.match(stepLines[0]!, /^result \S+ 0\/1\/preview-next preview\.set ok stateVersion=\d+ itemRef=B2 skipped=B1:PLAYING$/);
+  assert.match(stepLines[1]!, /^result \S+ 0\/1\/preview-prev preview\.set ok stateVersion=\d+ itemRef=A3 skipped=B1:PLAYING$/);
+
+  // A step that passes nothing over says nothing extra.
+  assert.equal(await step("preview-prev"), "A2");
+  assert.match(lines.at(-1)!, /itemRef=A2$/);
+
+  // At the board B1 was likely played out by then (taken 05:17:34, 10 s
+  // long, NEXT at 05:19:00): on the View but DONE. Skipped the same way.
+  const { ended } = rig;
+  ended("B1");
+  assert.equal(state.viewItem, "B1");
+  assert.equal((await press("item-A3")).httpStatus, 200);
+  assert.equal(await step("preview-next"), "B2");
+  assert.match(lines.at(-1)!, /itemRef=B2 skipped=B1:DONE$/);
+  assert.equal(await step("preview-prev"), "A3");
+  assert.match(lines.at(-1)!, /itemRef=A3 skipped=B1:DONE$/);
+});
+
 test("overnight 12-03 item 2: the board's exact sequence before FALLBACK leaves A1 and C1 DONE, every other item READY", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
   const { state, take, press, ended } = await board(t);
   const states = (): Record<string, string> => Object.fromEntries(RUNDOWN.map(([id]) => [id, state.itemStateOf(id)]));

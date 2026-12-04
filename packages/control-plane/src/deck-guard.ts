@@ -1,22 +1,36 @@
-//! The deck's stop guard and press record (2026-11-29).
+//! The deck's stop guard and press record (2026-11-29; floor replaced by a
+//! bounce threshold 2026-12-03).
 //!
 //! `record.stop` and `stream.stop` from a deck key need a second press of the
 //! same key, at least `confirmMinMs` and at most `confirmMaxMs` after the
 //! first. Every other command sends on its first press; no key is debounced
-//! (a debounce could swallow a real fast press, and nothing yet shows a
-//! double-fire source). `view.fallback` (the slate) stays a single press: it
-//! is the operator's escape hatch (the user's lean, 2026-11-29).
+//! (a debounce could swallow a real fast press). `view.fallback` (the slate)
+//! stays a single press: it is the operator's escape hatch (the user's lean,
+//! 2026-11-29).
 //!
-//! The floor and the window are tunable (bridge options, or the environment
-//! for the CLI) because the right floor is not known yet:
-//! - the unclassified 22:32 event on 2026-11-28 was two triggers about 150 ms
-//!   apart (~/nbe-streamdeck-handoff-2026-11-28, 01);
-//! - the user's own quick taps on 2026-11-28 were 188 and 231 ms apart, each
-//!   one audit row.
-//! So a deliberate fast tap and a double fire are close in time, and the gap
-//! alone may not separate them. The floor stays at 400 ms until real presses
-//! say otherwise. A wrongly confirmed stop costs more than a rejected real one
-//! (one extra press), so the floor errs toward rejecting.
+//! The floor is a bounce / double-fire threshold only, `BOUNCE_MS` (15 ms):
+//! a gap no human hand makes, so only a duplicated event (a switch bounce
+//! that got past the deck's firmware, or Companion delivering one press
+//! twice) is held. The user's ruling after the board session of 2026-12-03:
+//! the old 400 ms floor rejected the operator's ordinary deliberate double
+//! press (120 ms and 180 ms at the XL) and protected against nothing seen at
+//! the board. Why 15:
+//! - contact bounce settles in under ~10 ms, and the deck debounces it before
+//!   Companion sees it;
+//! - a press Companion sends twice reaches the bridge over loopback within a
+//!   few ms of the first;
+//! - a deliberate human double tap is far slower: the board's fastest was
+//!   120 ms, and fast tapping tops out around 60-100 ms between taps of one
+//!   finger;
+//! - the operator suggested about 15 ms; 15 is under half the brief's 30 ms
+//!   ceiling and well over the bounce.
+//! What it gives up: the unclassified 22:32 event of 2026-11-28 (two
+//! triggers about 150 ms apart, ~/nbe-streamdeck-handoff-2026-11-28, 01)
+//! would now confirm a stop. The window still bounds it: two triggers must
+//! land on the same stop key, inside 3 s.
+//!
+//! The floor and the window stay tunable (bridge options, or the environment
+//! for the CLI); the window is unchanged at 3000 ms.
 //!
 //! Every press is recorded with its wall time, key, command, the gap since
 //! the previous press of that key, and the guard's decision. The control
@@ -28,8 +42,12 @@
 
 /** Commands a deck key must press twice to send: they end a take or the stream. */
 export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(["record.stop", "stream.stop"]);
-/** The default floor: a second press sooner than this is not a confirmation. */
-export const CONFIRM_MIN_MS = 400;
+/**
+ * The default floor, a bounce / double-fire threshold: a second press sooner
+ * than this is a duplicated event, not a confirmation (`rejected-too-fast`).
+ * No human double press is this fast.
+ */
+export const BOUNCE_MS = 15;
 /** The default window: a second press later than this arms again instead. */
 export const CONFIRM_MAX_MS = 3000;
 
@@ -39,7 +57,7 @@ export interface GuardTiming {
 }
 
 export const DEFAULT_GUARD_TIMING: Readonly<GuardTiming> = Object.freeze({
-  confirmMinMs: CONFIRM_MIN_MS,
+  confirmMinMs: BOUNCE_MS,
   confirmMaxMs: CONFIRM_MAX_MS,
 });
 
@@ -84,7 +102,8 @@ export function guardTimingFromEnv(
  * - `sent`: not a guarded command; it goes on to the control plane.
  * - `armed`: a guarded key's first press; nothing is sent.
  * - `confirmed`: the second press inside the window; it goes on to send.
- * - `rejected-too-fast`: a second press under the floor; nothing is sent and
+ * - `rejected-too-fast`: a second press under the floor (a bounce or a double
+ *   fire); nothing is sent and
  *   the key stays armed from its first press.
  * - `expired`: an armed key's window closed with no confirmation (a record of
  *   its own, not a press).
