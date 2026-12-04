@@ -343,6 +343,19 @@ A void names its cause from this list, or says it is unproven.
 - **No CI gate that pretends to cover hardware it lacks.** CI's observational
   step names what went unexercised on every run, and its exit 0 is not evidence
   about recording.
+- **The dress job runs; its normative checks do not (2026-12-04).** CI's
+  `dress rehearsal` job runs on GitHub's `macos-15` and gates every push. At
+  `e48afe7` it reported `# tests 31`, `# pass 31`, `# fail 0`, with 8
+  `# SKIP normative:` checks (run 47279475293).
+  - Uncovered by CI: those 8 checks (zero drops, zero underruns, the slate never
+    on air, the clip and sfx buses rising within 3000 ms, no View drops while
+    recording, the read-ahead missing nothing, zero drops from the gate to the
+    end of step 12c), a real audio device (CI runs the null sink), and sleep or
+    device loss.
+  - The soak on the normative machine is the coverage for them. The user
+    schedules it when the board is idle.
+  - An operator note had called this "dress runner unavailable". The runner is
+    available; the reference-hardware checks are not.
 - **No new thresholds.** This protocol moves where the existing §1 claims are
   gated. It does not invent numbers.
 
