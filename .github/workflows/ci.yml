@@ -2101,12 +2101,16 @@ jobs:
   #   (b) HARDWARE CLAIMS GATE ON FAILURE, SKIP LOUDLY ON ABSENCE. The
   #       thresholds — zero View drops, zero underruns, record/sync/kill,
   #       AC-6 — run wherever the capability exists, and where they EXECUTED a
-  #       failure fails. On this runner the capability is absent: macos-14 has
-  #       no hardware H.264 encoder, so those steps skip loudly and the job
-  #       stays green. It is 3 arm64 cores against a 6-core Intel reference
-  #       machine (SPEC 0.3), and DRESS measured 83 then 120 underruns here
-  #       against 0 there, so the thresholds are not measurable on this runner
-  #       even when the encoder is.
+  #       failure fails. The runner is macos-15 (#80): it HAS a hardware
+  #       H.264 encoder, so the record and stream steps execute here, and the
+  #       job runs and gates on every push (at e48afe7: `# tests 31`,
+  #       `# pass 31`, `# fail 0`). What it cannot measure are the zero/rise
+  #       thresholds: it is 3 arm64 cores against a 6-core Intel reference
+  #       machine (SPEC 0.3), and DRESS measured 83 then 120 underruns on such
+  #       a runner against 0 there. Those checks print `# SKIP normative:`
+  #       (8 of them at e48afe7) and the job stays green on the rest.
+  #       (2026-12-04: an operator note called this "dress runner
+  #       unavailable"; the runner is available, the normative checks are not.)
   #   (c) THE SOAK IS THE GATE for everything in (b): weekly on the normative
   #       machine, and REQUIRED before anything called a release.
   #       `scripts/soak.sh`, PASS / FAIL / VOID.
@@ -2168,7 +2172,7 @@ jobs:
   # machine; 9-10 of 12 on the runner. The first half of that rule is what I had
   # written down, and it was not enough.
   #
-  # WHAT THIS GATE PROVES AND WHAT IT CANNOT. The runner is macos-14, which is
+  # WHAT THIS GATE PROVES AND WHAT IT CANNOT. The runner is macos-15, which is
   # arm64; the normative reference machine is Intel with discrete AMD graphics
   # (§0.3). A green run here proves the parts compose and the protocol holds. It
   # does NOT prove the frame budget or any timing threshold on the reference
