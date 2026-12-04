@@ -55,6 +55,20 @@ public enum BoardIndication {
         }
     }
 
+    /// The SOUNDS tile (GUI PR 4): what the soundboard is playing, oldest
+    /// first, each as "asset 12 s / 60 s". Plain when silent; yellow while
+    /// a sound plays (a cue the operator may want to stop), never red.
+    public static func sounds(_ voices: [SoundboardVoice]?) -> BoardTile {
+        guard let voices else {
+            return BoardTile(word: "SOUNDS —", detail: "this control plane does not report sounds", tint: .gray)
+        }
+        if voices.isEmpty {
+            return BoardTile(word: "SOUNDS", detail: "nothing playing", tint: .gray)
+        }
+        let lines = voices.map { "\($0.assetId) \($0.elapsedMs / 1000) s / \($0.durationMs / 1000) s" }
+        return BoardTile(word: "PLAYING \(voices.count)", detail: lines.joined(separator: " · "), tint: .yellow)
+    }
+
     /// A record or stream tile: the state word, and the failure reason or
     /// the space line under it. Tints follow `OutputTint`.
     public static func output(_ label: String, state: String?, failure: String?, extra: String = "") -> BoardTile {

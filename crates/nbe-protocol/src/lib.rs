@@ -855,6 +855,26 @@ pub struct EngineTelemetry {
     /// Live inputs (cameras), one line each; empty when none run.
     #[serde(default)]
     pub live_inputs: Vec<LiveInputLine>,
+    /// The soundboard voices playing now, oldest first; empty when none
+    /// play (SPEC §10.1, the user's ruling of 2026-12-04: "sound playing"
+    /// state for the board). Always emitted (§10.1.1); an empty list is the
+    /// stub. Defaulted on read, so an older engine's tick still parses.
+    #[serde(default)]
+    pub soundboard_voices: Vec<SoundboardVoiceLine>,
+}
+
+/// One soundboard voice playing now: which trigger, which asset, how far in.
+/// (No "stopping" flag: a stop's 10 ms ramp ends the voice inside the block
+/// it lands in, so no tick could ever show one.)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundboardVoiceLine {
+    /// The trigger's playback id (the `soundboard.play` it came from).
+    pub playback_id: u64,
+    pub asset_id: String,
+    /// Milliseconds played, and the asset's length.
+    pub elapsed_ms: u64,
+    pub duration_ms: u64,
 }
 
 /// SPEC §10.5 quality profiles, in ascending capability order.

@@ -305,6 +305,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         audio_limiter_ceiling: state.audio_limiter_ceiling.lock().unwrap().clone(),
         overlay_state: overlay_state(state),
         live_inputs: state.live.lines(),
+        soundboard_voices: state.soundboard_voices.lock().unwrap().clone(),
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),

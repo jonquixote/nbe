@@ -659,6 +659,33 @@ impl AudioGraph {
         self.voices.len()
     }
 
+    /// The voices playing now, oldest first, as the tick reports them (the
+    /// board's "sound playing" state, 2026-12-04). Read off the render.
+    pub fn voice_lines(&self) -> Vec<nbe_protocol::SoundboardVoiceLine> {
+        let ms = |frames: usize| (frames as u64 * 1000) / crate::audio::SAMPLE_RATE as u64;
+        self.voices
+            .iter()
+            .map(|v| nbe_protocol::SoundboardVoiceLine {
+                playback_id: v.playback_id,
+                asset_id: v.asset_id.clone(),
+                elapsed_ms: ms(v.position.min(v.samples.len()) / CHANNELS),
+                duration_ms: ms(v.samples.len() / CHANNELS),
+            })
+            .collect()
+    }
+
+    /// Whether `lines` still names the voices playing now, in order: the
+    /// driver republishes only on a change (or on the meter window's
+    /// boundary, for the elapsed time).
+    pub fn voices_match(&self, lines: &[nbe_protocol::SoundboardVoiceLine]) -> bool {
+        self.voices.len() == lines.len()
+            && self
+                .voices
+                .iter()
+                .zip(lines)
+                .all(|(v, l)| v.playback_id == l.playback_id)
+    }
+
     /// Hand each voice that ended since the last call to `f`, oldest first,
     /// and forget it; return how many ended past `ended`'s room unrecorded.
     /// Called off the render (the driver's publish), so `f` may log.

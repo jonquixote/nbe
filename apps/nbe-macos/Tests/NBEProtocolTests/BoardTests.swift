@@ -122,3 +122,26 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(BoardIndication.audio(model.telemetry.audioDevice).tint, .red)
     }
 }
+
+/// GUI PR 4: the SOUNDS tile from the tick's `soundboardVoices`.
+final class BoardSoundsTests: XCTestCase {
+    private func voices(_ json: String) throws -> [SoundboardVoice] {
+        try JSONDecoder().decode([SoundboardVoice].self, from: Data(json.utf8))
+    }
+
+    func testTheSoundsTileNamesWhatPlaysOldestFirst() throws {
+        let two = try voices(#"[{"playbackId":4,"assetId":"bed_news","elapsedMs":12133,"durationMs":60000},{"playbackId":5,"assetId":"whoosh","elapsedMs":200,"durationMs":1000}]"#)
+        XCTAssertEqual(
+            BoardIndication.sounds(two),
+            BoardTile(word: "PLAYING 2", detail: "bed_news 12 s / 60 s · whoosh 0 s / 1 s", tint: .yellow))
+        XCTAssertEqual(BoardIndication.sounds([]), BoardTile(word: "SOUNDS", detail: "nothing playing", tint: .gray))
+        XCTAssertEqual(BoardIndication.sounds(nil).word, "SOUNDS —", "an older control plane")
+    }
+
+    func testTheTickDecodesTheField() throws {
+        let t = try JSONDecoder().decode(Telemetry.self, from: Data(#"{"soundboardVoices":[{"playbackId":1,"assetId":"stab","elapsedMs":10,"durationMs":400}]}"#.utf8))
+        XCTAssertEqual(t.soundboardVoices?.first?.assetId, "stab")
+        let old = try JSONDecoder().decode(Telemetry.self, from: Data(#"{"showState":"RUNNING"}"#.utf8))
+        XCTAssertNil(old.soundboardVoices)
+    }
+}

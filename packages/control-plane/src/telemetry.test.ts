@@ -371,3 +371,38 @@ test("R34: each subscriber drains its own cursor; a stale engine report gives no
   ingestEngineFrame(world, framePeaks(-3, 100), t0 + 2900);
   assert.deepEqual(buildTick(state, world, t0 + 2900 + ENGINE_TELEMETRY_TTL_MS + 1, a).busPeakDbfs, {});
 });
+
+// ---------------------------------------------------------------------------
+// GUI PR 4 (the user's ruling of 2026-12-04): `soundboardVoices`, the
+// "sound playing" state. Engine-owned: forwarded while the report is fresh,
+// empty with none playing, with no fresh report, or from an older engine.
+// ---------------------------------------------------------------------------
+
+test("soundboardVoices: the engine's list forwarded while fresh; empty when stale or absent; a malformed line refused", () => {
+  const voices = [
+    { playbackId: 4, assetId: "bed_news", elapsedMs: 12133, durationMs: 60000 },
+    { playbackId: 5, assetId: "whoosh", elapsedMs: 200, durationMs: 1000 },
+  ];
+  const parsed = EngineTelemetryFrameSchema.parse({ ...engineFrame(-1), soundboardVoices: voices });
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  const now = 1_000_000;
+  ingestEngineFrame(world, parsed, now);
+  assert.deepEqual(buildTick(state, world, now).soundboardVoices, voices);
+  assert.deepEqual(
+    buildTick(state, world, now + ENGINE_TELEMETRY_TTL_MS + 1).soundboardVoices,
+    [],
+    "no fresh report: the control plane does not claim a sound is playing",
+  );
+  ingestEngineFrame(world, EngineTelemetryFrameSchema.parse(engineFrame(-1)), now);
+  assert.deepEqual(buildTick(state, world, now).soundboardVoices, [], "an older engine without the field");
+  assert.equal(
+    EngineTelemetryFrameSchema.safeParse({ ...engineFrame(-1), soundboardVoices: [{ ...voices[0], extra: 1 }] }).success,
+    false,
+    "strict: an unknown key in a voice line is refused",
+  );
+  assert.equal(
+    EngineTelemetryFrameSchema.safeParse({ ...engineFrame(-1), soundboardVoices: [{ ...voices[0], elapsedMs: -5 }] }).success,
+    false,
+  );
+});

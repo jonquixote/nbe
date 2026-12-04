@@ -250,6 +250,13 @@ fn render_channel_frames_round_trip() {
                 mic_underrun_frames: 960,
                 mic_trimmed_frames: 0,
             }],
+            // GUI PR 4: a voice playing, sampled with values.
+            soundboard_voices: vec![nbe_protocol::SoundboardVoiceLine {
+                playback_id: 4,
+                asset_id: "bed_news".into(),
+                elapsed_ms: 12_133,
+                duration_ms: 60_000,
+            }],
         }),
     });
     round_trip(&PushFrame::StateChange {
@@ -494,6 +501,13 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         },
         overlay_state: nbe_protocol::OverlayStateLine::default(),
         live_inputs: Vec::new(),
+        // GUI PR 4: a second voice, sampled with values.
+        soundboard_voices: vec![nbe_protocol::SoundboardVoiceLine {
+            playback_id: 5,
+            asset_id: "whoosh".into(),
+            elapsed_ms: 200,
+            duration_ms: 1000,
+        }],
     };
     let value = serde_json::to_value(&sample).expect("serializes");
     let ours: BTreeSet<String> = value.as_object().expect("object").keys().cloned().collect();
