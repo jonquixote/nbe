@@ -24,8 +24,12 @@ struct BoardWindow: View {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(alignment: .top, spacing: 14) {
-                            BoardBus(title: "PREVIEW", item: pick(model.telemetry.previewItem, model.status.previewItem), tint: .green)
-                            BoardBus(title: "VIEW", item: pick(model.telemetry.viewItem, model.status.viewItem), tint: .red)
+                            BoardBus(title: "PREVIEW", item: pick(model.telemetry.previewItem, model.status.previewItem), tint: .green,
+                                     picture: .off("Preview picture: not wired yet"))
+                            BoardBus(title: "VIEW", item: pick(model.telemetry.viewItem, model.status.viewItem), tint: .red,
+                                     picture: ProgramMonitor.decide(
+                                         streamState: pick(model.telemetry.streamState, model.status.streamState),
+                                         url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"]))
                         }
                         BoardTiles(model: model)
                         BoardMeters(model: model)
@@ -58,10 +62,13 @@ struct BoardWindow: View {
 }
 
 /// One bus: its name, the item on it in large type, and the picture pane.
+/// The VIEW's picture is the local stream played back over WHEP while it is
+/// live (`ProgramMonitor`); it trails the deck by the stream's delay.
 struct BoardBus: View {
     let title: String
     let item: String?
     let tint: Color
+    let picture: ProgramMonitor
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -72,7 +79,12 @@ struct BoardBus: View {
             }
             ZStack {
                 Rectangle().fill(.black)
-                Text("picture not wired yet").font(.caption).foregroundStyle(.gray)
+                switch picture {
+                case .playing(let url):
+                    WebView(url: url)
+                case .off(let why):
+                    Text(why).font(.caption).foregroundStyle(.gray).multilineTextAlignment(.center).padding()
+                }
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .overlay(RoundedRectangle(cornerRadius: 2).stroke(tint, lineWidth: 3))
