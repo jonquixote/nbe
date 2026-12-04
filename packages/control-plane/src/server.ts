@@ -46,7 +46,7 @@ import {
 } from "./automation.js";
 import type { JournalBody, PersistenceHooks } from "./persistence.js";
 import { indexPackage } from "./package.js";
-import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, type WorldTelemetry } from "./telemetry.js";
+import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, PeakCursor, type WorldTelemetry } from "./telemetry.js";
 import { AlertLane, OperatorSignals } from "./alerts.js";
 import { expireTickerItems, tickerDirectiveItems } from "./commands/ticker.js";
 
@@ -1263,8 +1263,11 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     };
     clients.set(connId, session);
 
+    // R34: this subscriber's bus peaks since its last tick.
+    const peaks = new PeakCursor();
     const startTelemetry = (intervalMs: number): void => {
       if (session.telemetryTimer) clearInterval(session.telemetryTimer);
+      world.peakCursors.add(peaks);
       session.telemetryTimer = setInterval(() => {
         if (session.closed) return;
         if (ws.bufferedAmount > 256 * 1024) return; // backpressure: coalesce
@@ -1276,7 +1279,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           JSON.stringify({
             v: PROTOCOL_VERSION,
             kind: "telemetry",
-            data: { ...buildTick(state, world, Date.now()), deprecationWarnings: mine },
+            data: { ...buildTick(state, world, Date.now(), peaks), deprecationWarnings: mine },
           }),
         );
       }, intervalMs);
@@ -1285,6 +1288,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     const stopTelemetry = (): void => {
       if (session.telemetryTimer) clearInterval(session.telemetryTimer);
       session.telemetryTimer = null;
+      world.peakCursors.delete(peaks);
     };
 
     /**

@@ -150,6 +150,7 @@ export function buildTick(
   state: ControlPlaneState,
   engine: WorldTelemetry,
   now: number,
+  peaks?: PeakCursor,
 ): TelemetryTick {
   const engineFresh = engine.last !== null && now - engine.last.receivedAt <= ENGINE_TELEMETRY_TTL_MS;
   const f = engineFresh ? engine.last!.frame : null;
@@ -221,7 +222,13 @@ export function buildTick(
     qualityProfile: f?.qualityProfile ?? state.qualityProfile,
     audioUnderrunsTotal: f?.audioUnderrunsTotal ?? 0,
     audioDriftMs: f?.audioDriftMs ?? 0,
-    busPeakDbfs: f?.busPeakDbfs ?? {},
+    // R34 (2026-12-04): the loudest of every engine report since this
+    // subscriber's last tick, not the latest report's alone. The engine and
+    // the subscriber each tick about once a second, unsynchronised: when two
+    // engine reports land between two of the subscriber's ticks, the earlier
+    // one's window (a 0.4 s stab) was overwritten before any tick carried it.
+    // With nothing new since, the latest report's peaks again (a meter holds).
+    busPeakDbfs: f === null ? {} : (peaks?.take() ?? f.busPeakDbfs ?? {}),
     engineConnected: engineFresh,
     // SPEC §10.1.2: the operator-signal lane, the same list `statusSnapshot` carries.
     alerts: state.alerts.map((a) => ({ ...a })),
@@ -233,17 +240,46 @@ export function buildTick(
   };
 }
 
-/** Rolling per-connection telemetry state: the last engine report. */
+/** Rolling telemetry state: the last engine report, and each subscriber's
+ *  peak cursor (R34). */
 export interface WorldTelemetry {
   last: EngineReport | null;
+  /** Every telemetry subscriber's cursor; an engine report merges into each. */
+  peakCursors: Set<PeakCursor>;
 }
 
 export function newWorldTelemetry(): WorldTelemetry {
-  return { last: null };
+  return { last: null, peakCursors: new Set() };
 }
 
 export function ingestEngineFrame(world: WorldTelemetry, frame: EngineTelemetryFrame, now: number): void {
   world.last = { frame, receivedAt: now };
+  if (frame.busPeakDbfs) for (const c of world.peakCursors) c.note(frame.busPeakDbfs);
+}
+
+/**
+ * One subscriber's bus peaks since its last tick (R34, the dress's step 6 on
+ * 2026-12-04: the stab played at -20.7 dBFS on the sfx bus and no tick
+ * carried it). Each subscriber drains its own, as with its deprecation
+ * warnings: a shared drain would hand the peak to whichever tick fired first.
+ * Per bus, the loudest report; `take` returns null when nothing arrived since.
+ */
+export class PeakCursor {
+  private merged: Record<string, number> | null = null;
+
+  note(peaks: Record<string, number>): void {
+    const m = this.merged ?? {};
+    for (const [bus, db] of Object.entries(peaks)) {
+      if (!(bus in m) || db > m[bus]!) m[bus] = db;
+    }
+    this.merged = m;
+  }
+
+  take(): Record<string, number> | null {
+    const m = this.merged;
+    this.merged = null;
+    return m;
+  }
 }
 
 /** The four output fields of a tick: the operator's view and the commanded belief beside it. */
