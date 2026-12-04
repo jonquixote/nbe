@@ -2391,8 +2391,13 @@ counted the same way (Section 10.1).
 - **Device loss** (the device reports itself gone, or calls back for no 1 s):
   the tick's `audioDevice` reads `lost`, the engine continues silent on the null
   sink's cadence and never blocks the render loop, and the control plane raises
-  `audio.device`, `E_AUDIO`. **The reopen with backoff is not built**: it is the
-  unbuilt-MUST register's U5, by the user's ruling D8.
+  `audio.device`, `E_AUDIO`. **The reopen with backoff (U5, built 2026-12-04):**
+  a thread off the audio thread tries the default output device again after
+  250 ms, doubling to 4 s between attempts; the audio thread takes a device
+  that opens between two cycles, the tick reads `open` again with its name,
+  the alert clears, and the engine logs `audio device reopened (U5): program
+  audio on air again` with its attempts. Seen on 2026-12-04: a closed lid lost
+  the device, and only an engine restart brought it back.
 
 **An audio fault MUST NOT trigger the video fallback slate.** The Section 10.3
 watchdog exists to keep a broken picture off air; a glitch in the audio graph

@@ -1173,8 +1173,9 @@ jobs:
         # allocation), the slip holding ±1 ms over a simulated 30 minutes at
         # ±12.76 and ±100 ppm (and its control), the slip residual at the
         # copy-out, the rate guard's table, the sink choice and its fallback,
-        # and the driver's underruns, drift, loss and ceiling. Runner-
-        # independent, no device opened: floors equal. Opening a device is
+        # and the driver's underruns, drift, loss and ceiling, and U5's reopen
+        # of a lost device (fake devices; 2026-12-04). Runner-independent, no
+        # device opened: floors equal (27, the U5 PR's count). Opening a device is
         # the normative machine's (`device_audio_hw`).
         run: |
           set -u
@@ -1187,12 +1188,12 @@ jobs:
           skipped=$(echo "$out" | grep -c '^SKIP' || true)
           case "$skipped" in ''|*[!0-9]*) skipped=0 ;; esac
           exercised=$((ran - skipped))
-          echo "device_audio: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=20 exercised>=20)"
-          if [ "$ran" -lt 20 ]; then
-            echo "FAIL device_audio: expected at least 20 tests to run, got $ran"; exit 1
+          echo "device_audio: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=27 exercised>=27)"
+          if [ "$ran" -lt 27 ]; then
+            echo "FAIL device_audio: expected at least 27 tests to run, got $ran"; exit 1
           fi
-          if [ "$exercised" -lt 20 ]; then
-            echo "FAIL device_audio: expected at least 20 tests to actually execute rather than skip, got $exercised"; exit 1
+          if [ "$exercised" -lt 27 ]; then
+            echo "FAIL device_audio: expected at least 27 tests to actually execute rather than skip, got $exercised"; exit 1
           fi
         timeout-minutes: 5
       - name: "R10 load capture: after the floor steps, every sample"

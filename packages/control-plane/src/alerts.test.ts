@@ -680,6 +680,26 @@ test("audio.device: a lost device is critical; unloading the show clears it", as
   r.signals.close();
 });
 
+test("audio.device, U5 (2026-12-04): a lost device the engine reopens clears it while the show runs, the cause naming the device's state", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  await sleep(2);
+  r.reportWith({ audioDevice: device("lost", "MacBook Pro Speakers", "the device stopped calling back for over 1s") });
+  r.signals.evaluate();
+  assert.deepEqual(r.ids(), [ALERT.audioDevice.id]);
+  assert.equal(r.state.alerts[0]!.severity, "critical");
+  await sleep(2);
+  r.reportWith({ audioDevice: device("open", "MacBook Pro Speakers") });
+  r.signals.evaluate();
+  assert.deepEqual(r.ids(), [], "the reopened device clears the alert with the show still running");
+  assert.equal(r.rows.at(-1)!.cause, "the output device reads open");
+  assert.deepEqual(
+    r.rows.filter((x) => x.id === ALERT.audioDevice.id).map((x) => x.edge),
+    ["raised", "cleared"],
+  );
+  r.signals.close();
+});
+
 test("audio.device negative: the configured null sink, or no show loaded, raises nothing (D6: nothing refuses, and CI runs silent on purpose)", async () => {
   const r = rig();
   r.state.showState = "RUNNING";

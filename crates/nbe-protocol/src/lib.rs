@@ -539,7 +539,8 @@ pub const STREAM_BUFFER_NO_SESSION_MS: f64 = -1.0;
 /// - `"absent"`: the engine wanted a device and has none (none found, the open
 ///   failed, or the rate guard refused it), `reason` says which;
 /// - `"lost"`: the device went away mid-run; the engine continues silent
-///   (SPEC §8.10's device loss; the reopen is U5's, unbuilt);
+///   (SPEC §8.10's device loss) and tries to reopen it with backoff (U5);
+///   the state reads `open` again when it does;
 /// - `"none"`: no audio driver has reported. The §10.1.1 stub, never a device
 ///   state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

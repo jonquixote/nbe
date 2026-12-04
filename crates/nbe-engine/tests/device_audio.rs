@@ -16,8 +16,8 @@ use nbe_engine::audio_clock::{
     copy_out, presented_ns, respace, DeviceMarks, Feeder, Mark, SLIP_THRESHOLD_MS,
 };
 use nbe_engine::audio_driver::{
-    open_sink, rate_plan, sink_choice, AudioDriver, AudioSink, DeviceInfo, DeviceIo, RatePlan,
-    SinkChoice,
+    open_sink, rate_plan, reopen_delay, sink_choice, AudioDriver, AudioSink, DeviceInfo, DeviceIo,
+    RatePlan, SinkChoice, REOPEN_MAX_DELAY,
 };
 use nbe_engine::audio_ring::{ring, RingConsumer};
 use nbe_engine::state::EngineState;
@@ -507,7 +507,8 @@ fn the_tick_drift_is_the_devices_presented_skew() {
 }
 
 /// §8.10's device loss: the engine continues silent on the null cadence, the
-/// tick reads `lost`, and nothing blocks (U5's reopen is unbuilt).
+/// tick reads `lost`, and nothing blocks. With no opener (a driver built
+/// without `with_reopen`) nothing reopens.
 #[test]
 fn a_lost_device_falls_back_to_silence_and_says_so() {
     let state = Arc::new(EngineState::new(30));
@@ -524,6 +525,249 @@ fn a_lost_device_falls_back_to_silence_and_says_so() {
     assert_eq!(line.state, "lost");
     assert_eq!(line.name.as_deref(), Some("fake"));
     assert_eq!(driver.cycle(0), BLOCK, "the null cadence renders on");
+    assert!(!driver.reopening(), "no opener: no reopen");
+    assert!(!driver.poll_reopen());
+}
+
+// ------------------------------------------------- U5: the lost device reopens
+
+#[path = "common/capture.rs"]
+mod capture;
+
+/// The fake devices an opener hands out, in order, with their marks kept so a
+/// test can lose one again.
+fn named_fake(name: &str) -> (Box<FakeDevice>, RingConsumer, Arc<DeviceMarks>) {
+    let (mut sink, consumer, marks) = fake_device();
+    sink.io.info.name = name.into();
+    (sink, consumer, marks)
+}
+
+/// An opener that fails `failures` times, then opens a fake named `name`.
+/// It counts its attempts and keeps the opened device's marks.
+#[allow(clippy::type_complexity)]
+fn flaky_opener(
+    failures: u32,
+    name: &'static str,
+) -> (
+    nbe_engine::audio_driver::DeviceOpener,
+    Arc<std::sync::atomic::AtomicU32>,
+    Arc<std::sync::Mutex<Option<(Arc<DeviceMarks>, RingConsumer)>>>,
+) {
+    let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let opened = Arc::new(std::sync::Mutex::new(None));
+    let (a, o) = (attempts.clone(), opened.clone());
+    let opener: nbe_engine::audio_driver::DeviceOpener = Box::new(move |_block| {
+        let n = a.fetch_add(1, Ordering::SeqCst) + 1;
+        if n <= failures {
+            return Err(format!("no output device yet (attempt {n})"));
+        }
+        let (sink, consumer, marks) = named_fake(name);
+        *o.lock().unwrap() = Some((marks, consumer));
+        Ok(sink as Box<dyn AudioSink>)
+    });
+    (opener, attempts, opened)
+}
+
+/// Cycle the silent driver as the audio thread does (poll, then one block)
+/// until a device is back or `limit` passes. Returns how long it took.
+fn cycle_until_reopened(
+    driver: &mut AudioDriver,
+    limit: std::time::Duration,
+) -> Option<std::time::Duration> {
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        if driver.poll_reopen() {
+            return Some(start.elapsed());
+        }
+        driver.cycle(0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    None
+}
+
+/// U5's backoff (SPEC §8.10: "attempt reopen with backoff"): 250 ms doubling
+/// to 4 s, then 4 s each.
+#[test]
+fn the_reopen_backs_off_from_250_ms_to_4_s() {
+    let ms: Vec<u128> = (1..=7).map(|n| reopen_delay(n).as_millis()).collect();
+    assert_eq!(ms, [250, 500, 1000, 2000, 4000, 4000, 4000]);
+    assert_eq!(reopen_delay(u32::MAX), REOPEN_MAX_DELAY);
+}
+
+/// The acceptance case Johnny set (2026-12-04): the device is lost, then it is
+/// back. The tick reads `lost`, then `open` with the new device; the log has
+/// the loss line, then the reopened line with its attempts; the driver is in
+/// device mode again and drives the new device's ring.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_device_comes_back_and_the_tick_and_the_log_say_so() {
+    let ((), log) = capture::captured(async {
+        let state = Arc::new(EngineState::new(30));
+        let (sink, _consumer, marks) = named_fake("first");
+        let (opener, attempts, opened) = flaky_opener(2, "second");
+        let mut driver = AudioDriver::new(state.clone(), sink, 30).with_reopen(opener);
+        // The first device had underruns and callbacks: the new one's counters
+        // start at zero, so the driver's must too (else `short - seen` wraps).
+        marks.short_callbacks.fetch_add(2, Ordering::Relaxed);
+        marks.xruns.fetch_add(1, Ordering::Relaxed);
+        marks.callbacks.fetch_add(40, Ordering::Relaxed);
+        driver.cycle_device();
+        marks.lost.store(true, Ordering::Relaxed);
+        driver.cycle_device();
+        assert!(!driver.is_device(), "lost: the null sink runs");
+        assert!(driver.reopening(), "lost with an opener: the reopen runs");
+        let line = state.audio_device.lock().unwrap().clone();
+        assert_eq!(
+            (line.state.as_str(), line.name.as_deref()),
+            ("lost", Some("first"))
+        );
+
+        // Attempts at 250 ms, +500 ms, +1 s: the third opens.
+        let took = cycle_until_reopened(&mut driver, std::time::Duration::from_secs(6))
+            .expect("the device is back within 6 s");
+        assert!(
+            took >= std::time::Duration::from_millis(1700),
+            "the backoff waited: {took:?}"
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert!(driver.is_device(), "back in device mode");
+        assert!(!driver.reopening());
+        assert_eq!(driver.reopens, 1);
+        let line = state.audio_device.lock().unwrap().clone();
+        assert_eq!(line.state, "open");
+        assert_eq!(line.name.as_deref(), Some("second"));
+        let tick = serde_json::to_value(nbe_engine::telemetry::build_tick(&state)).unwrap();
+        assert_eq!(tick["audioDevice"]["state"], "open");
+        assert_eq!(tick["audioDevice"]["name"], "second");
+
+        // The new device's ring is the one fed (fresh counters, no underflow).
+        driver.cycle_device();
+        let (_m, consumer) = opened
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the opener kept the device");
+        assert!(
+            consumer.fill_frames() > 0,
+            "program audio goes to the reopened device"
+        );
+    })
+    .await;
+    let lost = log.find("audio device lost (E_AUDIO): program audio continues silent");
+    let back = log.find("audio device reopened (U5): program audio on air again");
+    assert!(lost.is_some(), "the loss line:\n{log}");
+    assert!(back.is_some(), "the reopened line:\n{log}");
+    assert!(lost < back, "lost, then reopened:\n{log}");
+    assert!(log.contains("reopening=true"), "{log}");
+    assert!(
+        log.contains("device=second") && log.contains("attempts=3"),
+        "{log}"
+    );
+}
+
+/// SPEC §8.10: "never block the render loop". An open that hangs for 1.5 s
+/// runs on the reopen thread; the audio thread's cycles stay short the whole
+/// time. Dropping the driver stops the thread: no attempt after it.
+#[test]
+fn a_slow_reopen_never_blocks_the_audio_thread_and_stops_with_the_driver() {
+    let state = Arc::new(EngineState::new(30));
+    let (sink, _consumer, marks) = fake_device();
+    let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let a = attempts.clone();
+    let opener: nbe_engine::audio_driver::DeviceOpener = Box::new(move |_| {
+        a.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        Err("the device is still asleep".into())
+    });
+    let mut driver = AudioDriver::new(state.clone(), sink, 30).with_reopen(opener);
+    driver.cycle_device();
+    marks.lost.store(true, Ordering::Relaxed);
+    driver.cycle_device();
+    let start = std::time::Instant::now();
+    let mut worst = std::time::Duration::ZERO;
+    while start.elapsed() < std::time::Duration::from_millis(1200) {
+        let t = std::time::Instant::now();
+        assert!(!driver.poll_reopen());
+        driver.cycle(0);
+        worst = worst.max(t.elapsed());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        attempts.load(Ordering::SeqCst) >= 1,
+        "the first attempt (at 250 ms) is under way"
+    );
+    assert!(
+        worst < std::time::Duration::from_millis(100),
+        "a cycle never waits on the open: worst {worst:?}"
+    );
+    drop(driver);
+    // The open in progress finishes (1.5 s), the thread sees the stop at its
+    // next wait, and tries nothing more.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let after = attempts.load(Ordering::SeqCst);
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        after,
+        "no attempt after the driver is gone"
+    );
+    assert_eq!(after, 1, "only the one attempt that was under way");
+}
+
+/// The audio thread's own loop (`run_blocking`, what the engine runs) takes
+/// the reopened device: lost on one thread, `open` again with no call from
+/// the test.
+#[test]
+fn the_audio_threads_own_loop_reopens_the_device() {
+    let state = Arc::new(EngineState::new(30));
+    let (sink, _consumer, marks) = named_fake("first");
+    let (opener, _attempts, _opened) = flaky_opener(1, "second");
+    let driver = AudioDriver::new(state.clone(), sink, 30).with_reopen(opener);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (st, flag) = (state.clone(), stop.clone());
+    let thread =
+        std::thread::spawn(move || nbe_engine::audio_driver::run_blocking(driver, st, &flag));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    marks.lost.store(true, Ordering::Relaxed);
+    let wait = |want: &str, limit_ms: u64| {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(limit_ms) {
+            let line = state.audio_device.lock().unwrap().clone();
+            if line.state == want {
+                return Some(line);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    };
+    let lost = wait("lost", 2000).expect("the loop sees the loss");
+    assert_eq!(lost.name.as_deref(), Some("first"));
+    // Attempts at 250 ms (fails) and +500 ms (opens).
+    let open = wait("open", 4000).expect("the loop takes the reopened device");
+    assert_eq!(open.name.as_deref(), Some("second"));
+    stop.store(true, Ordering::SeqCst);
+    thread.join().unwrap();
+}
+
+/// A second loss after a reopen reopens again (the lid closed twice).
+#[test]
+fn a_device_lost_twice_is_reopened_twice() {
+    let state = Arc::new(EngineState::new(30));
+    let (sink, _consumer, marks) = named_fake("first");
+    let (opener, attempts, opened) = flaky_opener(0, "again");
+    let mut driver = AudioDriver::new(state.clone(), sink, 30).with_reopen(opener);
+    driver.cycle_device();
+    marks.lost.store(true, Ordering::Relaxed);
+    driver.cycle_device();
+    cycle_until_reopened(&mut driver, std::time::Duration::from_secs(3)).expect("first reopen");
+    let (marks2, _c) = opened.lock().unwrap().take().unwrap();
+    driver.cycle_device();
+    marks2.lost.store(true, Ordering::Relaxed);
+    driver.cycle_device();
+    assert_eq!(state.audio_device.lock().unwrap().state, "lost");
+    cycle_until_reopened(&mut driver, std::time::Duration::from_secs(3)).expect("second reopen");
+    assert_eq!(driver.reopens, 2);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(state.audio_device.lock().unwrap().state, "open");
 }
 
 /// D5's amendment: the ceiling in force reaches the tick, value and source.
