@@ -66,7 +66,8 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(lost.word, "AUDIO LOST")
         XCTAssertEqual(lost.tint, .red)
         XCTAssertTrue(lost.detail.contains("the device stopped calling back for over 1s"), lost.detail)
-        XCTAssertTrue(lost.detail.contains("Restart the engine"), lost.detail)
+        XCTAssertTrue(lost.detail.contains("retries the device"), lost.detail)
+        XCTAssertTrue(lost.detail.contains("restart the engine"), lost.detail)
 
         let open = BoardIndication.audio(try device(#"{"state":"open","name":"MacBook Pro Speakers","rateHz":48000}"#))
         XCTAssertEqual(open, BoardTile(word: "AUDIO", detail: "MacBook Pro Speakers · 48 kHz", tint: .gray))
@@ -93,6 +94,25 @@ final class BoardTests: XCTestCase {
             BoardTile(word: "STREAM IDLE", detail: "", tint: .gray))
         XCTAssertEqual(BoardIndication.output("REC", state: "reconnecting", failure: nil).tint, .yellow)
         XCTAssertEqual(BoardIndication.output("REC", state: nil, failure: nil).word, "REC —")
+    }
+
+    /// U5's acceptance, the shell's half (Johnny's ruling 2026-12-04): the
+    /// engine's ticks say the device was lost, then reopened; the board's
+    /// audio tile goes red, then back to plain, with the new device's name.
+    func testTheAudioTileGoesLostThenBackAsTheTicksSay() throws {
+        let model = ShellModel()
+        model.readOnly = true
+        model.loadFixture()
+        XCTAssertEqual(BoardIndication.audio(model.telemetry.audioDevice).word, "AUDIO", "the fixture's device is open")
+        model.telemetry.audioDevice = try XCTUnwrap(Fixture.lostDevice)
+        let lost = BoardIndication.audio(model.telemetry.audioDevice)
+        XCTAssertEqual(lost.word, "AUDIO LOST")
+        XCTAssertEqual(lost.tint, .red)
+        // The engine's tick after `audio device reopened (U5)`.
+        model.telemetry.audioDevice = try device(#"{"state":"open","name":"MacBook Pro Speakers","rateHz":48000,"reason":null}"#)
+        XCTAssertEqual(
+            BoardIndication.audio(model.telemetry.audioDevice),
+            BoardTile(word: "AUDIO", detail: "MacBook Pro Speakers · 48 kHz", tint: .gray))
     }
 
     func testTheAudioLostFixtureCarriesTheLostDevice() {

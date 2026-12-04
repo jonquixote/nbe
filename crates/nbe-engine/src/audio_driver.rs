@@ -24,8 +24,8 @@ use crate::state::{SharedEngineState, SharedOutgoing};
 use nbe_core::automation::{AudioLevelWatch, CrossingDirection, LEVEL_FLOOR_DBFS};
 use nbe_protocol::EngineFrame;
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The meter window, in milliseconds (SPEC §10.1's telemetry cadence).
@@ -90,6 +90,49 @@ pub const DEVICE_POLL: Duration = Duration::from_millis(4);
 /// A device that has stopped calling back for this long is lost (SPEC
 /// §8.10's device loss), even if it never said so.
 pub const DEVICE_SILENT_LIMIT: Duration = Duration::from_millis(1000);
+
+/// The first wait before reopening a lost device (U5, SPEC §8.10: "attempt
+/// reopen with backoff"). Each failed attempt doubles it, up to
+/// [`REOPEN_MAX_DELAY`].
+pub const REOPEN_FIRST_DELAY: Duration = Duration::from_millis(250);
+
+/// The longest wait between two reopen attempts: a device that comes back
+/// (the lid opened, the interface plugged in) is on air within this.
+pub const REOPEN_MAX_DELAY: Duration = Duration::from_secs(4);
+
+/// The wait before reopen attempt `attempt` (1-based): 250 ms, 500 ms, 1 s,
+/// 2 s, then 4 s each.
+pub fn reopen_delay(attempt: u32) -> Duration {
+    let doublings = attempt.saturating_sub(1).min(8);
+    (REOPEN_FIRST_DELAY * 2u32.pow(doublings)).min(REOPEN_MAX_DELAY)
+}
+
+/// Opens an output device for the reopen (U5): a device sink, or why not.
+/// The engine's opens the default device ([`try_open_device`]); a test hands
+/// in a fake. It runs on the reopen thread, never the audio thread, since an
+/// open can wait on the device's rate switch (D1 a).
+pub type DeviceOpener = Box<dyn FnMut(usize) -> Result<Box<dyn AudioSink>, String> + Send>;
+
+/// A device the reopen thread opened, on its way to the driver.
+struct Reopened {
+    sink: Box<dyn AudioSink>,
+    attempts: u32,
+}
+
+/// The reopen in flight after a loss: the thread's mailbox and its stop flag.
+struct Reopen {
+    rx: mpsc::Receiver<Reopened>,
+    stop: Arc<AtomicBool>,
+    lost_at: Instant,
+}
+
+impl Drop for Reopen {
+    fn drop(&mut self) {
+        // The driver went away, or adopted a device: the thread stops at its
+        // next wait (an open in progress finishes first and is dropped).
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
 
 /// Underruns closer together than this are one episode; only an episode's
 /// first is logged (SPEC §8.10).
@@ -243,6 +286,12 @@ pub struct AudioDriver {
     /// Underrun episodes begun on the device (§8.10: each one's first is
     /// logged).
     pub episodes: u64,
+    /// How to open a device again after a loss (U5); `None`, no reopen.
+    opener: Option<Arc<Mutex<DeviceOpener>>>,
+    /// The reopen in flight, while the device is lost.
+    reopen: Option<Reopen>,
+    /// Devices reopened since this driver started (U5).
+    pub reopens: u64,
 }
 
 /// Whether the wanted tap differs from the attached one (by pointer).
@@ -294,6 +343,138 @@ impl AudioDriver {
             device_skew_ms: None,
             overruns: 0,
             episodes: 0,
+            opener: None,
+            reopen: None,
+            reopens: 0,
+        }
+    }
+
+    /// Reopen a lost device with `opener` (U5, SPEC §8.10). Without this, a
+    /// lost device stays lost and the engine runs silent until it restarts.
+    pub fn with_reopen(mut self, opener: DeviceOpener) -> Self {
+        self.opener = Some(Arc::new(Mutex::new(opener)));
+        self
+    }
+
+    /// Whether a reopen is in flight (the device is lost and the reopen
+    /// thread is trying).
+    pub fn reopening(&self) -> bool {
+        self.reopen.is_some()
+    }
+
+    /// Take a device the reopen thread opened, if one is waiting: program
+    /// audio goes back to it, the tick reads `open` again, and one line says
+    /// so. Called between cycles, never inside one. Returns whether it did.
+    pub fn poll_reopen(&mut self) -> bool {
+        let Some(reopen) = &self.reopen else {
+            return false;
+        };
+        let got = match reopen.rx.try_recv() {
+            Ok(got) => got,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // The thread ended without a device (it could not start, or
+                // its opener panicked): the loss stands, and says so once.
+                tracing::error!(
+                    "audio device reopen stopped (E_AUDIO): program audio stays silent"
+                );
+                self.reopen = None;
+                return false;
+            }
+        };
+        let lost_for = reopen.lost_at.elapsed();
+        self.reopen = None;
+        let mut sink = got.sink;
+        let Some(dev) = sink.device() else {
+            tracing::error!("audio device reopen returned no device; program audio stays silent");
+            return false;
+        };
+        let (name, rate_hz) = (dev.info.name.clone(), dev.info.rate_hz);
+        let block = self.block_frames();
+        self.sink = sink;
+        // A new device: a new clock, new marks and fresh counters.
+        self.feeder = Feeder::new(block);
+        self.seen_short = 0;
+        self.seen_xruns = 0;
+        self.seen_callbacks = 0;
+        self.last_callback_seen = Instant::now();
+        self.last_underrun = None;
+        self.device_skew_ms = None;
+        self.reopens += 1;
+        *self.state.audio_device.lock().unwrap() =
+            nbe_protocol::AudioDeviceLine::open(&name, rate_hz);
+        tracing::info!(
+            device = %name,
+            rate_hz,
+            attempts = got.attempts,
+            lost_for_ms = lost_for.as_millis() as u64,
+            "audio device reopened (U5): program audio on air again"
+        );
+        true
+    }
+
+    /// Start the reopen thread after a loss: wait, try, double the wait,
+    /// until a device opens or the driver stops it. It never touches the
+    /// audio thread; the device it opens waits in a channel for
+    /// [`poll_reopen`](Self::poll_reopen).
+    fn start_reopen(&mut self) {
+        let Some(opener) = self.opener.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let block = self.block_frames();
+        let spawned = std::thread::Builder::new()
+            .name("nbe-audio-reopen".into())
+            .spawn(move || {
+                let mut attempt = 0u32;
+                loop {
+                    attempt += 1;
+                    let mut wait = reopen_delay(attempt);
+                    while !wait.is_zero() {
+                        if flag.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let step = wait.min(Duration::from_millis(50));
+                        std::thread::sleep(step);
+                        wait -= step;
+                    }
+                    if flag.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let opened = (opener.lock().unwrap())(block);
+                    match opened {
+                        Ok(sink) => {
+                            let _ = tx.send(Reopened {
+                                sink,
+                                attempts: attempt,
+                            });
+                            return;
+                        }
+                        Err(e) => {
+                            // The first failure, then one line a minute or so.
+                            if attempt == 1 || attempt.is_multiple_of(15) {
+                                tracing::warn!(
+                                    attempt,
+                                    next_in_ms = reopen_delay(attempt + 1).as_millis() as u64,
+                                    error = %e,
+                                    "audio device reopen failed; trying again"
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => {
+                self.reopen = Some(Reopen {
+                    rx,
+                    stop,
+                    lost_at: Instant::now(),
+                })
+            }
+            Err(e) => tracing::error!(error = %e, "audio device reopen could not start"),
         }
     }
 
@@ -545,16 +726,18 @@ impl AudioDriver {
 
     /// Lose the device: silence from here on, on the null sink's cadence, so
     /// the graph, the taps and the meters keep running (SPEC §8.10: never
-    /// block the render loop; the reopen is U5's, unbuilt).
+    /// block the render loop), and start reopening it with backoff (U5).
     fn fall_back(&mut self, line: nbe_protocol::AudioDeviceLine) {
         tracing::error!(
             reason = line.reason.as_deref().unwrap_or(""),
+            reopening = self.opener.is_some(),
             "audio device lost (E_AUDIO): program audio continues silent"
         );
         *self.state.audio_device.lock().unwrap() = line;
         let block = self.block_frames();
         self.sink = Box::new(NullSink::new(block));
         self.device_skew_ms = None;
+        self.start_reopen();
     }
 
     /// Whether this driver is feeding a device.
@@ -819,6 +1002,21 @@ fn open_device(block_frames: usize) -> (Box<dyn AudioSink>, nbe_protocol::AudioD
     }
 }
 
+/// The engine's reopen (U5): the default output device, as at start, without
+/// the start's error line (the reopen thread logs its own).
+#[cfg(target_os = "macos")]
+pub fn try_open_device(block_frames: usize) -> Result<Box<dyn AudioSink>, String> {
+    use crate::audio_device::{DeviceChoice, DeviceSink};
+    DeviceSink::open(&DeviceChoice::Default, block_frames)
+        .map(|sink| Box::new(sink) as Box<dyn AudioSink>)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn try_open_device(_block_frames: usize) -> Result<Box<dyn AudioSink>, String> {
+    Err("no device sink on this platform (D7)".into())
+}
+
 #[cfg(not(target_os = "macos"))]
 fn open_device(block_frames: usize) -> (Box<dyn AudioSink>, nbe_protocol::AudioDeviceLine) {
     (
@@ -859,6 +1057,11 @@ fn spawn_driver(
         .spawn(move || {
             let sink = open_sink(&choice, block_frames, &state);
             let mut driver = AudioDriver::new(state.clone(), sink, house_rate);
+            // A device engine reopens a lost device (U5); a null or unknown
+            // sink was chosen, so there is nothing to reopen.
+            if choice == SinkChoice::Device {
+                driver = driver.with_reopen(Box::new(try_open_device));
+            }
             if let Some(q) = outgoing {
                 driver = driver.with_events(q);
             }
@@ -928,6 +1131,10 @@ pub fn run_blocking_paced(
             pace.sleep(DEVICE_POLL);
             // If the device is lost, the null cadence resumes from now.
             next = pace.now();
+            continue;
+        }
+        // A lost device reopened (U5): back to device mode on the next turn.
+        if driver.poll_reopen() {
             continue;
         }
         let now = pace.now();

@@ -977,6 +977,11 @@ The next free numbers were R26–R27 (the flake register,
   to lose today; the device build opens one and does not reopen it.
   - *What stands in:* D5's `audio.device` alert, the interim surface.
   - *Owner:* a later device-audio PR, by the user's ruling D8.
+  - *Built 2026-12-04* (Johnny's GUI plan, PR 3): `AudioDriver::with_reopen`;
+    the reopen runs off the audio thread, backs off 250 ms to 4 s, and the
+    driver adopts the device between cycles. Tests: `device_audio.rs`'s U5
+    cases (fake devices). Opening a real device again is the normative
+    machine's (lid close and open at the board).
 
 ## 8. The evidence, by reference
 

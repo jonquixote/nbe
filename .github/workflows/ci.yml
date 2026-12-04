@@ -1173,8 +1173,9 @@ jobs:
         # allocation), the slip holding ±1 ms over a simulated 30 minutes at
         # ±12.76 and ±100 ppm (and its control), the slip residual at the
         # copy-out, the rate guard's table, the sink choice and its fallback,
-        # and the driver's underruns, drift, loss and ceiling. Runner-
-        # independent, no device opened: floors equal. Opening a device is
+        # and the driver's underruns, drift, loss and ceiling, and U5's reopen
+        # of a lost device (fake devices; 2026-12-04). Runner-independent, no
+        # device opened: floors equal (27, the U5 PR's count). Opening a device is
         # the normative machine's (`device_audio_hw`).
         run: |
           set -u
@@ -1187,12 +1188,12 @@ jobs:
           skipped=$(echo "$out" | grep -c '^SKIP' || true)
           case "$skipped" in ''|*[!0-9]*) skipped=0 ;; esac
           exercised=$((ran - skipped))
-          echo "device_audio: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=20 exercised>=20)"
-          if [ "$ran" -lt 20 ]; then
-            echo "FAIL device_audio: expected at least 20 tests to run, got $ran"; exit 1
+          echo "device_audio: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=27 exercised>=27)"
+          if [ "$ran" -lt 27 ]; then
+            echo "FAIL device_audio: expected at least 27 tests to run, got $ran"; exit 1
           fi
-          if [ "$exercised" -lt 20 ]; then
-            echo "FAIL device_audio: expected at least 20 tests to actually execute rather than skip, got $exercised"; exit 1
+          if [ "$exercised" -lt 27 ]; then
+            echo "FAIL device_audio: expected at least 27 tests to actually execute rather than skip, got $exercised"; exit 1
           fi
         timeout-minutes: 5
       - name: "R10 load capture: after the floor steps, every sample"
@@ -2049,8 +2050,8 @@ jobs:
         # release engine attached: AC16LiveTests drives AC-16's ten actions
         # with the same ShellCommand values the buttons send, and checks each
         # in the control plane's state and the engine's own report. Floors:
-        # the unit run's count (ran >= 63, exercised >= 56: the program-picture
-        # PR's count on 2026-12-04; each shell PR that adds tests raises them), and
+        # the unit run's count (ran >= 64, exercised >= 57: the U5 PR's count
+        # on 2026-12-04; each shell PR that adds tests raises them), and
         # the live run passes its 7 (AC-16 and the six control-plane tests,
         # one of them the board's monitor role) with none skipped.
         working-directory: apps/nbe-macos
@@ -2067,9 +2068,9 @@ jobs:
           ran=$(echo "$sum" | awk '{print $2}')
           skipped=$(echo "$sum" | grep -oE "[0-9]+ tests? skipped" | awk '{print $1}'); skipped=${skipped:-0}
           exercised=$((ran - skipped))
-          echo "shell unit: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=63 exercised>=56)"
-          if [ "$ran" -lt 63 ]; then echo "FAIL shell unit: ran $ran < 63"; exit 1; fi
-          if [ "$exercised" -lt 56 ]; then echo "FAIL shell unit: exercised $exercised < 56"; exit 1; fi
+          echo "shell unit: ran=$ran skipped=$skipped exercised=$exercised (floors ran>=64 exercised>=57)"
+          if [ "$ran" -lt 64 ]; then echo "FAIL shell unit: ran $ran < 64"; exit 1; fi
+          if [ "$exercised" -lt 57 ]; then echo "FAIL shell unit: exercised $exercised < 57"; exit 1; fi
           live=$(bash scripts/shell-e2e.sh 2>&1) && rc=0 || rc=$?
           echo "$live" | grep -E "Test Case|Executed|error:" | tail -12 || true
           if [ "$rc" -ne 0 ]; then echo "$live"; echo "FAIL the shell's end to end: exited $rc"; exit "$rc"; fi
