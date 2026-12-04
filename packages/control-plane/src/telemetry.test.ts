@@ -24,6 +24,7 @@ import {
   newWorldTelemetry,
   ENGINE_TELEMETRY_TTL_MS,
   masterClockState,
+  PeakCursor,
   STREAM_BUFFER_NO_SESSION_MS,
 } from "./telemetry.js";
 import { ControlPlaneState } from "./state.js";
@@ -310,4 +311,63 @@ test("the master clock state is the render node's own, UNKNOWN without a fresh r
   assert.equal(masterClockState(state, older, now), "RUNNING", "an engine older than the field: showState, as before");
   state.showState = "STOPPED";
   assert.equal(masterClockState(state, older, now), "STOPPED");
+});
+
+// ---------------------------------------------------------------------------
+// R34 (sighting 2, main's dress at 54c1434, 2026-12-04): the stab played at
+// -20.7 dBFS on the sfx bus and no tick carried it. Two engine reports landed
+// between two of the subscriber's ticks (master frames 179 -> 239 in one
+// tick), and the earlier one, with the stab's window, was overwritten.
+// ---------------------------------------------------------------------------
+
+function framePeaks(sfx: number, frame: number) {
+  return EngineTelemetryFrameSchema.parse({
+    ...engineFrame(-1),
+    masterClockFrame: frame,
+    busPeakDbfs: { master: sfx, sfx },
+  });
+}
+
+test("R34: a peak in an engine report overwritten before the next tick still reaches that tick", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  const cursor = new PeakCursor();
+  world.peakCursors.add(cursor);
+  const t0 = 1_000_000;
+  ingestEngineFrame(world, framePeaks(-120, 179), t0);
+  assert.equal(buildTick(state, world, t0 + 10, cursor).busPeakDbfs["sfx"], -120);
+  // Two reports before the next tick, the stab's first (CI: frames 209, 239).
+  ingestEngineFrame(world, framePeaks(-20.74, 209), t0 + 500);
+  ingestEngineFrame(world, framePeaks(-120, 239), t0 + 990);
+  const tick = buildTick(state, world, t0 + 1010, cursor);
+  assert.equal(tick.busPeakDbfs["sfx"], -20.74, "the loudest report since the last tick");
+  assert.equal(tick.masterClockFrame, 239, "the rest of the tick is the latest report's");
+  // Nothing new since: the meter holds the latest report, as the engine's does.
+  assert.equal(buildTick(state, world, t0 + 2010, cursor).busPeakDbfs["sfx"], -120);
+  // Without the cursor (the old behaviour) the stab is gone: the control.
+  ingestEngineFrame(world, framePeaks(-20.74, 269), t0 + 2500);
+  ingestEngineFrame(world, framePeaks(-120, 299), t0 + 2990);
+  assert.equal(buildTick(state, world, t0 + 3010).busPeakDbfs["sfx"], -120);
+});
+
+test("R34: each subscriber drains its own cursor; a stale engine report gives no peaks", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  const a = new PeakCursor();
+  const b = new PeakCursor();
+  world.peakCursors.add(a);
+  world.peakCursors.add(b);
+  const t0 = 2_000_000;
+  ingestEngineFrame(world, framePeaks(-18, 10), t0);
+  ingestEngineFrame(world, framePeaks(-120, 40), t0 + 900);
+  assert.equal(buildTick(state, world, t0 + 950, a).busPeakDbfs["sfx"], -18);
+  assert.equal(buildTick(state, world, t0 + 960, b).busPeakDbfs["sfx"], -18, "b's tick is not robbed by a's");
+  // An unsubscribed cursor receives nothing.
+  world.peakCursors.delete(b);
+  ingestEngineFrame(world, framePeaks(-6, 70), t0 + 1900);
+  assert.equal(b.take(), null);
+  assert.deepEqual(a.take(), { master: -6, sfx: -6 });
+  // Stale: no fresh report, no peaks claimed (§10.1.1), whatever the cursor holds.
+  ingestEngineFrame(world, framePeaks(-3, 100), t0 + 2900);
+  assert.deepEqual(buildTick(state, world, t0 + 2900 + ENGINE_TELEMETRY_TTL_MS + 1, a).busPeakDbfs, {});
 });
