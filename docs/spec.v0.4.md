@@ -18,6 +18,19 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.23 — **drafted by engineering under the user's ruling of 2026-12-04
+(GUI decision 6: "Sound playing state: yes, as a PR with a spec row");
+ratified by its merge.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **`soundboardVoices` on the tick.** The soundboard voices playing now, oldest first, one line each: `playbackId` (the trigger's), `assetId`, `elapsedMs` and `durationMs`. Empty when none play. No "stopping" flag: a stop's 10 ms ramp (§8.7.1) ends a voice inside the block it lands in, so a stop empties the voice's line on the next tick. Engine-owned and always emitted (the empty list is the stub, §10.1.1); the control plane forwards it while the engine's report is fresh and emits `[]` otherwise, since it must not claim a sound plays that it has not been told of. The engine republishes the list the block a voice starts or ends, and its elapsed times on the meter window's boundary (§10.1's 1 s). Before it, a voice's start and end reached only the engine's log; an operator surface could show the sfx meter and nothing about what was playing. | 10.1 | `soundboard_voices.rs` (5: empty stub, a voice from its first block to its end, the elapsed time on the window boundary, two voices oldest first with stop-all clearing them in one block, an older engine's tick without the field still parsing); `telemetry.test.ts` (forwarded while fresh, `[]` stale or absent, a malformed line refused); the operator shell's board shows them |
+
+Row 1 adds one tick field with an empty default. No command, frame kind,
+manifest field or error code changes; an older control plane refuses the
+field (its engine schema is strict), so the engine and control plane ship
+together, as every tick field has.
+
 v0.4.22 — **drafted by engineering under the user's direction of 2026-11-24
 item 4 (clean feed, third of the three features; "treat clean feed as
 touching the recording path"); ratified by its merge.**
@@ -2826,6 +2839,9 @@ Telemetry fields:
   "busPeakDbfs": { "master": -12.3, "mic": -18.0 },
   "audioDevice": { "state": "open", "name": "MacBook Pro Speakers", "rateHz": 48000, "reason": null },
   "audioLimiterCeiling": { "dbtp": -1.5, "source": "show" },
+  "soundboardVoices": [
+    { "playbackId": 4, "assetId": "bed_news", "elapsedMs": 12133, "durationMs": 60000 }
+  ],
   "recordTapPath": "zeroCopy",
   "recordTapReason": "Table",
   "alerts": [],
@@ -2853,6 +2869,14 @@ operator can see which bus is hot without opening a meter bridge.
   the control plane stubs `audioDevice` as `"none"` and emits
   `audioLimiterCeiling` as `null`, because it must not claim a ceiling it has
   not been told (§10.1.1).
+
+**What the soundboard is playing (normative, new in v0.4.23 row 1).**
+`soundboardVoices` lists the voices playing now, oldest first: `playbackId`,
+`assetId`, and `elapsedMs` of `durationMs`. A voice is on the list from the
+block it starts to the block it ends (a stop ends it within one block);
+`elapsedMs` refreshes at least once a second. Engine-owned and always
+emitted, `[]` when none play; with no fresh engine report the control plane
+emits `[]` (§10.1.1).
 
 **The watchdog's counters (normative, new in v0.4.7).** `watchdogTripsTotal`
 is §10.3's fault counter: the watchdog's trips since the engine started, one per

@@ -18,6 +18,14 @@ public struct AudioDevice: Decodable, Equatable, Sendable {
     public let reason: String?
 }
 
+/// One soundboard voice playing now (SPEC v0.4.23 row 1, GUI PR 4).
+public struct SoundboardVoice: Decodable, Equatable, Sendable {
+    public let playbackId: Int
+    public let assetId: String
+    public let elapsedMs: Int
+    public let durationMs: Int
+}
+
 /// The §10.1 telemetry tick. Every field is optional: the shell shows what
 /// arrives and says what did not, and a field added to the tick never breaks
 /// it (unknown keys are ignored).
@@ -65,6 +73,9 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// Per-bus peak, dBFS; a bus with no signal may read null.
     public var busPeakDbfs: [String: Double?]?
     public var audioDevice: AudioDevice?
+    /// The soundboard voices playing now, oldest first (v0.4.23 row 1); nil
+    /// from an older control plane.
+    public var soundboardVoices: [SoundboardVoice]?
     public var recordTapPath: String?
     public var alerts: [Alert]?
     /// What the engine itself has on air above the program (#102's

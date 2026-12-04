@@ -4,7 +4,7 @@
 //! threshold — a stale report means stub values plus `engineConnected: false`.
 //! Field shape is always complete: consumers never see a missing field.
 
-import type { EngineTelemetryFrame, LiveInputLine, OverlayStateLine } from "./protocol.js";
+import type { EngineTelemetryFrame, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
 import type { ControlPlaneState, ShowState } from "./state.js";
 import { recordMinutesLeft, type Alert } from "./alerts.js";
 
@@ -102,6 +102,10 @@ export interface TelemetryTick {
   engineOverlayState: OverlayStateLine | null;
   /** PR C: the engine's live inputs (cameras); empty with no fresh engine report. */
   liveInputs: LiveInputLine[];
+  /** GUI PR 4 (2026-12-04): the soundboard voices the engine reports playing,
+   *  oldest first; empty with none playing or no fresh engine report (the
+   *  control plane does not claim a sound plays that it has not been told of). */
+  soundboardVoices: SoundboardVoiceLine[];
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -210,6 +214,7 @@ export function buildTick(
     audioLimiterCeiling: f?.audioLimiterCeiling ?? null,
     engineOverlayState: f?.overlayState ?? null,
     liveInputs: f?.liveInputs ?? [],
+    soundboardVoices: f?.soundboardVoices ?? [],
     viewItem: state.viewItem,
     previewItem: state.previewItem,
     visibleOverlays: Array.from(state.visibleOverlays),

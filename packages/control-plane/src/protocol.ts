@@ -437,6 +437,18 @@ export const RecordTakeLineSchema = z
   })
   .strict();
 
+// The board's "sound playing" state (the user's ruling of 2026-12-04, GUI
+// PR 4): one soundboard voice playing now.
+export const SoundboardVoiceLineSchema = z
+  .object({
+    playbackId: z.number().int().nonnegative(),
+    assetId: z.string(),
+    elapsedMs: z.number().int().nonnegative(),
+    durationMs: z.number().int().nonnegative(),
+  })
+  .strict();
+export type SoundboardVoiceLine = z.infer<typeof SoundboardVoiceLineSchema>;
+
 export const AudioDeviceLineSchema = z
   .object({
     state: z.string(),
@@ -573,6 +585,9 @@ export const EngineTelemetryFrameSchema = z
     // PR C: the live inputs (cameras), one line each. Optional for the same
     // tolerance of an older engine build.
     liveInputs: z.array(LiveInputLineSchema).optional(),
+    // GUI PR 4 (2026-12-04): the soundboard voices playing now, oldest
+    // first; empty when none play. Optional for the same tolerance.
+    soundboardVoices: z.array(SoundboardVoiceLineSchema).optional(),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;

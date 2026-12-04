@@ -113,6 +113,7 @@ struct BoardTiles: View {
                     failure: t.streamFailure ?? s.streamFailure,
                     extra: t.streamBufferMs.map { "buffer \(Int($0)) ms" } ?? ""))
                 tile(BoardIndication.audio(t.audioDevice))
+                tile(BoardIndication.sounds(t.soundboardVoices))
             }
             Text(healthLine(t))
                 .font(.callout.monospacedDigit())

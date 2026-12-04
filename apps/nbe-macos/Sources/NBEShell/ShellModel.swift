@@ -291,7 +291,9 @@ public enum Fixture {
          "watchdogClearsTotal":0,"readAheadMissesTotal":0,"automationHold":false,"audioUnderrunsTotal":0,
          "audioDriftMs":0.4,"busPeakDbfs":{"master":-12.3,"mic":-18.0},
          "audioDevice":{"state":"open","name":"MacBook Pro Speakers","rateHz":48000,"reason":null},
-         "recordTapPath":"zeroCopy","alerts":\(alerts)}
+         "recordTapPath":"zeroCopy",
+         "soundboardVoices":[{"playbackId":4,"assetId":"bed_news","elapsedMs":12133,"durationMs":60000}],
+         "alerts":\(alerts)}
         """
         return (try? JSONDecoder().decode(Telemetry.self, from: Data(json.utf8))) ?? Telemetry()
     }

@@ -800,6 +800,16 @@ impl AudioDriver {
                 "soundboard voices ended past the voice line's room; not logged"
             );
         }
+        // The board's "sound playing" state (2026-12-04): republished at once
+        // when a voice starts or ends, and on the meter window's boundary for
+        // the elapsed time.
+        let window_ends = self.window_blocks + 1 >= self.blocks_per_window;
+        {
+            let mut voices = self.state.soundboard_voices.lock().unwrap();
+            if window_ends || !self.graph.voices_match(&voices) {
+                *voices = self.graph.voice_lines();
+            }
+        }
         for (bus, peak) in block_peaks {
             let slot = self.window_peaks.entry(bus).or_insert(f64::NEG_INFINITY);
             if peak > *slot {
