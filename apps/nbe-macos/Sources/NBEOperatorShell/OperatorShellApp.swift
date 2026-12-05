@@ -15,6 +15,19 @@ struct OperatorShellApp: App {
     @StateObject private var model = ShellModel()
     /// `--board`: read-only, monitor role, the board layout.
     static let board = CommandLine.arguments.contains("--board")
+    @AppStorage(BoardSettings.rundown) private var showRundown = true
+    @AppStorage(BoardSettings.outputs) private var showOutputs = true
+    @AppStorage(BoardSettings.sounds) private var showSounds = true
+    @AppStorage(BoardSettings.health) private var showHealth = true
+    @AppStorage(BoardSettings.previewEqual) private var previewEqual = false
+
+    /// `--size WxH`: the snapshot's size (the board's default is 1440x900).
+    static var snapshotSize: NSSize? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--size"), i + 1 < args.count else { return nil }
+        let parts = args[i + 1].split(separator: "x").compactMap { Double($0) }
+        return parts.count == 2 ? NSSize(width: parts[0], height: parts[1]) : nil
+    }
 
     init() {
         // `--snapshot <path.png>`: render the fixture state to a PNG and exit,
@@ -53,6 +66,20 @@ struct OperatorShellApp: App {
             }
             .frame(minWidth: 1100, minHeight: 720)
             .task { start() }
+        }
+        .commands {
+            // The board's customisation: which panels show, and the Preview's
+            // size. Kept between runs. Window size is the window's own.
+            if Self.board {
+                CommandMenu("Board") {
+                    Toggle("Rundown", isOn: $showRundown).keyboardShortcut("1")
+                    Toggle("Outputs", isOn: $showOutputs).keyboardShortcut("2")
+                    Toggle("Sounds", isOn: $showSounds).keyboardShortcut("3")
+                    Toggle("Health", isOn: $showHealth).keyboardShortcut("4")
+                    Divider()
+                    Toggle("Preview as large as the View", isOn: $previewEqual).keyboardShortcut("e")
+                }
+            }
         }
     }
 
@@ -157,7 +184,7 @@ enum Snapshot {
         let model = ShellModel()
         model.readOnly = board
         configure(model)
-        let size = board ? NSSize(width: 1440, height: 900) : NSSize(width: 1280, height: 820)
+        let size = board ? (OperatorShellApp.snapshotSize ?? NSSize(width: 1440, height: 900)) : NSSize(width: 1280, height: 820)
         let root = Group { if board { AnyView(BoardWindow(model: model)) } else { AnyView(ShellWindow(model: model)) } }
             .frame(width: size.width, height: size.height, alignment: .top)
             .background(Color(nsColor: .windowBackgroundColor))
