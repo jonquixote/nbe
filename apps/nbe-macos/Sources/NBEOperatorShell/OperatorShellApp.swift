@@ -83,6 +83,15 @@ struct OperatorShellApp: App {
                     Picker("Status banner", selection: $bannerPreset) {
                         ForEach(BannerPreset.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
                     }
+                    Menu("Sizes") {
+                        ForEach(BoardSettings.sizes, id: \.self) { component in
+                            SizePicker(component: component)
+                        }
+                        Divider()
+                        Button("Reset sizes to medium") {
+                            for c in BoardSettings.sizes { UserDefaults.standard.set(BoardSize.medium.rawValue, forKey: BoardSettings.size(c)) }
+                        }
+                    }
                 }
             }
         }
@@ -211,6 +220,23 @@ enum Snapshot {
         do { try png.write(to: url) } catch {
             FileHandle.standardError.write(Data("snapshot: \(error)\n".utf8))
             exit(1)
+        }
+    }
+}
+
+/// One component's size class in the Board menu (board v2 PR 5).
+struct SizePicker: View {
+    let component: String
+    @AppStorage private var size: String
+
+    init(component: String) {
+        self.component = component
+        _size = AppStorage(wrappedValue: BoardSize.medium.rawValue, BoardSettings.size(component))
+    }
+
+    var body: some View {
+        Picker(component.capitalized, selection: $size) {
+            ForEach(BoardSize.allCases) { Text($0.title).tag($0.rawValue) }
         }
     }
 }
