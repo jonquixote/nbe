@@ -210,7 +210,7 @@ public struct BoardLayout: Equatable, Sendable {
     /// The two panes with their labels, top to bottom.
     public var picturesHeight: Double { 2 * Self.label + viewHeight + Self.gap + previewHeight }
 
-    public static func compute(width: Double, height: Double, bannerHeight: Double = 0, previewEqual: Bool = false) -> BoardLayout {
+    public static func compute(width: Double, height: Double, bannerHeight: Double = 0, previewEqual: Bool = false, header: Double = BoardLayout.header) -> BoardLayout {
         let share = previewEqual ? 1.0 : previewShare
         let available = height - header - bannerHeight - 2 * margin
         let byHeight = (available - 2 * label - gap) / (9.0 / 16.0 * (1 + share))

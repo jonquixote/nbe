@@ -36,6 +36,9 @@ enum BoardSettings {
     static let health = "board.panel.health"
     static let previewEqual = "board.previewEqual"
     static let bannerPreset = "board.banner.preset"
+    /// Each component's size class (board v2 PR 5), by component.
+    static let sizes = ["banner", "rundown", "outputs", "sounds", "health"]
+    static func size(_ component: String) -> String { "board.size.\(component)" }
 }
 
 /// The house rate the board's clocks count in (the first show's).
@@ -43,6 +46,18 @@ let boardRate = 30
 
 /// Fixture runs (`--fixture`, `--snapshot`) draw test cards in the panes.
 let boardFixture = CommandLine.arguments.contains { ["--fixture", "--snapshot", "--snapshot-all"].contains($0) }
+
+private struct BoardSizeKey: EnvironmentKey {
+    static let defaultValue = BoardSize.medium
+}
+
+extension EnvironmentValues {
+    /// The component's size class (board v2 PR 5).
+    var boardSize: BoardSize {
+        get { self[BoardSizeKey.self] }
+        set { self[BoardSizeKey.self] = newValue }
+    }
+}
 
 struct BoardWindow: View {
     @ObservedObject var model: ShellModel
@@ -56,6 +71,13 @@ struct BoardWindow: View {
     @AppStorage(BoardSettings.health) private var showHealth = true
     @AppStorage(BoardSettings.previewEqual) private var previewEqual = false
     @AppStorage(BoardSettings.bannerPreset) private var bannerPreset = BannerPreset.rehearsal.rawValue
+    @AppStorage(BoardSettings.size("banner")) private var bannerSize = BoardSize.medium.rawValue
+    @AppStorage(BoardSettings.size("rundown")) private var rundownSize = BoardSize.medium.rawValue
+    @AppStorage(BoardSettings.size("outputs")) private var outputsSize = BoardSize.medium.rawValue
+    @AppStorage(BoardSettings.size("sounds")) private var soundsSize = BoardSize.medium.rawValue
+    @AppStorage(BoardSettings.size("health")) private var healthSize = BoardSize.medium.rawValue
+
+    private func sized(_ raw: String) -> BoardSize { BoardSize(rawValue: raw) ?? .medium }
 
     var body: some View {
         GeometryReader { geo in
@@ -63,12 +85,14 @@ struct BoardWindow: View {
             let banners = BoardBanners.of(status: model.status, telemetry: model.telemetry, fallback: fallback, armed: boardFixture ? model.fixtureArmed : armed.keys)
             let bannerHeight = banners.isEmpty ? 0.0 : Double(banners.count) * 52 + 8
             let layout = BoardLayout.compute(
-                width: geo.size.width, height: geo.size.height, bannerHeight: bannerHeight, previewEqual: previewEqual)
+                width: geo.size.width, height: geo.size.height, bannerHeight: bannerHeight, previewEqual: previewEqual,
+                header: sized(bannerSize).bannerHeight)
             ZStack(alignment: .top) {
                 Color(BoardPalette.background).ignoresSafeArea()
                 VStack(spacing: 0) {
                     StatusBanner(model: model, preset: BannerPreset(rawValue: bannerPreset) ?? .rehearsal)
-                        .frame(height: BoardLayout.header)
+                        .environment(\.boardSize, sized(bannerSize))
+                        .frame(height: sized(bannerSize).bannerHeight)
                     if !banners.isEmpty {
                         VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
                             .padding(.horizontal, BoardLayout.margin).padding(.top, 4)
@@ -142,14 +166,15 @@ struct BoardWindow: View {
 
     @ViewBuilder private func rail(_ layout: BoardLayout) -> some View {
         let info = VStack(alignment: .leading, spacing: BoardLayout.gap) {
-            if showOutputs { OutputsSection(model: model) }
-            if showSounds { SoundsSection(voices: model.telemetry.soundboardVoices) }
-            if showHealth { HealthSection(model: model) }
+            if showOutputs { OutputsSection(model: model).environment(\.boardSize, sized(outputsSize)) }
+            if showSounds { SoundsSection(voices: model.telemetry.soundboardVoices).environment(\.boardSize, sized(soundsSize)) }
+            if showHealth { HealthSection(model: model).environment(\.boardSize, sized(healthSize)) }
         }
         if layout.railColumns == 2 {
             HStack(alignment: .top, spacing: BoardLayout.gap) {
                 if showRundown {
                     RundownSection(model: model, viewItem: viewItem, previewItem: previewItem)
+                        .environment(\.boardSize, sized(rundownSize))
                         .frame(width: (layout.railWidth - BoardLayout.gap) / 2)
                 }
                 info.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -158,7 +183,7 @@ struct BoardWindow: View {
         } else {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: BoardLayout.gap) {
-                    if showRundown { RundownSection(model: model, viewItem: viewItem, previewItem: previewItem) }
+                    if showRundown { RundownSection(model: model, viewItem: viewItem, previewItem: previewItem).environment(\.boardSize, sized(rundownSize)) }
                     info
                 }
             }
@@ -173,6 +198,7 @@ struct BoardWindow: View {
 /// and the show clock, ticking; the rest, a row of large icon tiles, each in
 /// its state's color with its second cue (`BoardStateTable`).
 struct StatusBanner: View {
+    @Environment(\.boardSize) private var size
     @ObservedObject var model: ShellModel
     let preset: BannerPreset
 
@@ -185,7 +211,7 @@ struct StatusBanner: View {
                 HStack(spacing: 10) {
                     StateMark(role: status.role, size: 14)
                     Text(status.word)
-                        .font(.system(size: 26, weight: .heavy)).tracking(1.0)
+                        .font(.system(size: size.pt(26), weight: .heavy)).tracking(1.0)
                         .foregroundStyle(Color.ink(status.role))
                 }
                 TimelineView(.periodic(from: .now, by: 1.0 / Double(boardRate))) { context in
@@ -194,10 +220,10 @@ struct StatusBanner: View {
                         frame: model.telemetry.masterClockFrame, receivedAt: model.telemetryAt, now: context.date,
                         rate: boardRate, running: running)
                     Text(BoardTime.timecode(frame: frame, rate: boardRate))
-                        .font(.system(size: 22, weight: .semibold, design: .monospaced)).monospacedDigit()
+                        .font(.system(size: size.pt(22), weight: .semibold, design: .monospaced)).monospacedDigit()
                         .foregroundStyle(Color.ink(.neutral))
                 }
-                Text("\(connection) · READ-ONLY").font(.system(size: 11, weight: .semibold)).foregroundStyle(connectionInk)
+                Text("\(connection) · READ-ONLY").font(.system(size: size.pt(11), weight: .semibold)).foregroundStyle(connectionInk)
             }
             .frame(minWidth: 230, alignment: .leading)
             GeometryReader { g in
@@ -264,6 +290,7 @@ struct StateMark: View {
 /// badge for a warning, a fault or a start in progress); off items are dim.
 /// The name and detail are in the tooltip and the accessibility label.
 struct StatusIcon: View {
+    @Environment(\.boardSize) private var size
     let tile: BannerTile
     var width: Double = 72
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -272,11 +299,11 @@ struct StatusIcon: View {
         let ink = tile.lit ? Color.ink(tile.role) : Color.ink(.neutral).opacity(0.35)
         VStack(spacing: 5) {
             Image(systemName: BannerTiles.glyph(tile))
-                .font(.system(size: 30, weight: .semibold))
-                .frame(width: 44, height: 36)
+                .font(.system(size: size.pt(30), weight: .semibold))
+                .frame(width: size.pt(44), height: size.pt(36))
                 .overlay(alignment: .topTrailing) { badge.offset(x: 8, y: -4) }
             Text(tile.caption)
-                .font(.system(size: 11, weight: .heavy)).tracking(0.8)
+                .font(.system(size: size.pt(11), weight: .heavy)).tracking(0.8)
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
         .foregroundStyle(ink)
@@ -289,11 +316,11 @@ struct StatusIcon: View {
     @ViewBuilder private var badge: some View {
         switch tile.role {
         case .warning:
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.ink(.warning))
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: size.pt(13), weight: .bold)).foregroundStyle(Color.ink(.warning))
         case .fault:
-            Image(systemName: "xmark.octagon.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.ink(.fault))
+            Image(systemName: "xmark.octagon.fill").font(.system(size: size.pt(13), weight: .bold)).foregroundStyle(Color.ink(.fault))
         case .preparing:
-            if reduceMotion { Text("…").font(.system(size: 13, weight: .heavy)) } else { ProgressView().controlSize(.mini) }
+            if reduceMotion { Text("…").font(.system(size: size.pt(13), weight: .heavy)) } else { ProgressView().controlSize(.mini) }
         default:
             EmptyView()
         }
@@ -433,12 +460,13 @@ struct FixtureCard: View {
 // MARK: - Rail sections
 
 struct BoardSection<Content: View>: View {
+    @Environment(\.boardSize) private var size
     let title: String
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 12, weight: .heavy)).tracking(1.6).foregroundStyle(Color(BoardPalette.label))
+            Text(title).font(.system(size: size.pt(12), weight: .heavy)).tracking(1.6).foregroundStyle(Color(BoardPalette.label))
             content
         }
         .padding(12)
@@ -451,6 +479,7 @@ struct BoardSection<Content: View>: View {
 /// The rundown, read-only: each item's role in words and colour, the View's
 /// and the Preview's rows tinted.
 struct RundownSection: View {
+    @Environment(\.boardSize) private var size
     @ObservedObject var model: ShellModel
     let viewItem: String?
     let previewItem: String?
@@ -459,9 +488,9 @@ struct RundownSection: View {
     var body: some View {
         BoardSection(title: "RUNDOWN") {
             if let items = model.show?.rundown?.items, !items.isEmpty {
-                VStack(spacing: 4) { ForEach(items) { row($0) } }
+                VStack(spacing: 4) { ForEach(size.rundown(items, viewItem: viewItem, previewItem: previewItem)) { row($0) } }
             } else {
-                Text(model.showNote ?? "No show loaded").font(.system(size: 15)).foregroundStyle(Color(BoardPalette.label))
+                Text(model.showNote ?? "No show loaded").font(.system(size: size.pt(15))).foregroundStyle(Color(BoardPalette.label))
             }
         }
     }
@@ -470,16 +499,16 @@ struct RundownSection: View {
         let r = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
         let tinted = r.role == .onAir || r.role == .next || r.role == .fallback
         return HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 2).fill(Color.ink(r.role)).frame(width: 5, height: 30)
+            RoundedRectangle(cornerRadius: 2).fill(Color.ink(r.role)).frame(width: 5, height: size.pt(30))
             Text(item.id)
-                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                .font(.system(size: size.pt(22), weight: .bold, design: .monospaced))
                 .foregroundStyle(Color.ink(r.role == .done ? .done : .neutral))
-            Text(meta(item)).font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+            Text(meta(item)).font(.system(size: size.pt(13))).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
             Spacer(minLength: 4)
-            Text(r.word).font(.system(size: 14, weight: .heavy)).tracking(1.0).foregroundStyle(Color.ink(r.role))
+            Text(r.word).font(.system(size: size.pt(14), weight: .heavy)).tracking(1.0).foregroundStyle(Color.ink(r.role))
         }
         .padding(.horizontal, 8)
-        .frame(height: 42)
+        .frame(height: size.pt(42))
         .background(tinted ? Color.fill(r.role).opacity(0.32) : .clear, in: .rect(cornerRadius: 6))
     }
 
@@ -491,6 +520,7 @@ struct RundownSection: View {
 
 /// REC and STREAM: a solid red block while on, as the deck's stop keys are red.
 struct OutputsSection: View {
+    @Environment(\.boardSize) private var size
     @ObservedObject var model: ShellModel
 
     var body: some View {
@@ -509,10 +539,10 @@ struct OutputsSection: View {
         let o = OutputRole.of(state)
         let solid = o.role == .onAir
         return VStack(alignment: .leading, spacing: 2) {
-            Text(name).font(.system(size: 20, weight: .heavy)).lineLimit(1)
-            Text(o.word).font(.system(size: 14, weight: .heavy)).tracking(1.0).lineLimit(1).minimumScaleFactor(0.7)
+            Text(name).font(.system(size: size.pt(20), weight: .heavy)).lineLimit(1)
+            Text(o.word).font(.system(size: size.pt(14), weight: .heavy)).tracking(1.0).lineLimit(1).minimumScaleFactor(0.7)
             Text(state == "failed" ? (failure ?? "") : extra)
-                .font(.system(size: 12)).lineLimit(2).opacity(0.85)
+                .font(.system(size: size.pt(12))).lineLimit(2).opacity(0.85)
         }
         .foregroundStyle(solid ? Color.white : o.role == .neutral || o.role == .done ? Color(BoardPalette.label) : .ink(o.role))
         .padding(10)
@@ -524,6 +554,7 @@ struct OutputsSection: View {
 
 /// What the soundboard plays, each with how far in it is.
 struct SoundsSection: View {
+    @Environment(\.boardSize) private var size
     let voices: [SoundboardVoice]?
 
     var body: some View {
@@ -533,10 +564,10 @@ struct SoundsSection: View {
                     ForEach(voices, id: \.playbackId) { v in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
-                                Text(v.assetId).font(.system(size: 16, weight: .semibold, design: .monospaced))
+                                Text(v.assetId).font(.system(size: size.pt(16), weight: .semibold, design: .monospaced))
                                 Spacer()
                                 Text("\(BoardTime.clock(v.elapsedMs / 1000)) / \(BoardTime.clock(v.durationMs / 1000))")
-                                    .font(.system(size: 14, design: .monospaced)).monospacedDigit()
+                                    .font(.system(size: size.pt(14), design: .monospaced)).monospacedDigit()
                                     .foregroundStyle(Color(BoardPalette.label))
                             }
                             GeometryReader { g in
@@ -553,7 +584,7 @@ struct SoundsSection: View {
                 }
             } else {
                 Text(voices == nil ? "Not reported" : "Nothing playing")
-                    .font(.system(size: 15)).foregroundStyle(Color(BoardPalette.label))
+                    .font(.system(size: size.pt(15))).foregroundStyle(Color(BoardPalette.label))
             }
         }
     }
@@ -583,6 +614,7 @@ final class MachineLoad: ObservableObject {
 /// active scene, every source, and the meters. Each load row says what it
 /// measures.
 struct HealthSection: View {
+    @Environment(\.boardSize) private var size
     @ObservedObject var model: ShellModel
     @StateObject private var machine = MachineLoad()
 
@@ -592,8 +624,8 @@ struct HealthSection: View {
         let audioRole: BoardRole = audio.tint == .red ? .fault : audio.tint == .yellow ? .warning : .neutral
         BoardSection(title: "HEALTH") {
             HStack(alignment: .firstTextBaseline) {
-                Text(audio.word).font(.system(size: 15, weight: .heavy)).foregroundStyle(Color.ink(audioRole))
-                Text(audioRole == .neutral ? audio.detail : "").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+                Text(audio.word).font(.system(size: size.pt(15), weight: .heavy)).foregroundStyle(Color.ink(audioRole))
+                Text(audioRole == .neutral ? audio.detail : "").font(.system(size: size.pt(13))).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
             }
             HStack(spacing: 16) {
                 count("DROPPED", t.droppedFramesTotal)
@@ -607,31 +639,31 @@ struct HealthSection: View {
                 load(BoardHealth.disk(t))
                 load(BoardHealth.network(t))
             }
-            if let scene = BoardHealth.activeScene(status: model.status, show: model.show) {
+            if let scene = BoardHealth.activeScene(status: model.status, show: model.show), size.showsDetail {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("SCENE").font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
-                    Text(scene).font(.system(size: 15, weight: .bold)).foregroundStyle(Color.ink(.onAir)).lineLimit(1)
+                    Text("SCENE").font(.system(size: size.pt(10), weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
+                    Text(scene).font(.system(size: size.pt(15), weight: .bold)).foregroundStyle(Color.ink(.onAir)).lineLimit(1)
                 }
             }
-            VStack(alignment: .leading, spacing: 3) {
+            if size.showsDetail { VStack(alignment: .leading, spacing: 3) {
                 ForEach(BoardHealth.sources(status: model.status, telemetry: t)) { s in
                     HStack(spacing: 8) {
                         Image(systemName: s.role == .muted ? mutedSymbol(s.symbol) : s.symbol)
                             .frame(width: 18)
-                        Text(s.label).font(.system(size: 12, weight: .heavy)).lineLimit(1)
+                        Text(s.label).font(.system(size: size.pt(12), weight: .heavy)).lineLimit(1)
                         Spacer(minLength: 4)
-                        Text(s.value).font(.system(size: 12)).lineLimit(1)
+                        Text(s.value).font(.system(size: size.pt(12))).lineLimit(1)
                     }
                     .foregroundStyle(Color.ink(s.role))
                 }
-            }
-            let peaks = t.busPeakDbfs ?? [:]
+            } }
+            let peaks = size.showsDetail ? (t.busPeakDbfs ?? [:]) : [:]
             VStack(spacing: 4) {
                 ForEach(BoardHealth.meters.filter { peaks[$0.bus] != nil }, id: \.bus) { m in
                     BoardMeter(bus: m.label, dbfs: peaks[m.bus].flatMap { $0 })
                 }
             }
-            .font(.system(size: 12, design: .monospaced))
+            .font(.system(size: size.pt(12), design: .monospaced))
             .foregroundStyle(Color(BoardPalette.label))
         }
     }
@@ -639,9 +671,9 @@ struct HealthSection: View {
     private func load(_ l: BoardHealth.Load) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(l.label).font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
-                    .frame(width: 78, alignment: .leading)
-                Text(l.value).font(.system(size: 13, weight: .bold, design: .monospaced)).monospacedDigit()
+                Text(l.label).font(.system(size: size.pt(10), weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
+                    .frame(width: size.pt(86), alignment: .leading)
+                Text(l.value).font(.system(size: size.pt(13), weight: .bold, design: .monospaced)).monospacedDigit()
                     .foregroundStyle(Color.ink(l.role)).lineLimit(1).fixedSize()
             }
             if let f = l.fraction {
@@ -653,7 +685,7 @@ struct HealthSection: View {
                 }
                 .frame(height: 6)
             }
-            Text(l.means).font(.system(size: 10)).foregroundStyle(Color(BoardPalette.label))
+            if size.showsDetail { Text(l.means).font(.system(size: size.pt(10))).foregroundStyle(Color(BoardPalette.label)) }
         }
     }
 
@@ -661,9 +693,9 @@ struct HealthSection: View {
         let n = value ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             Text(value.map(String.init) ?? "—")
-                .font(.system(size: 20, weight: .bold, design: .monospaced)).monospacedDigit()
+                .font(.system(size: size.pt(20), weight: .bold, design: .monospaced)).monospacedDigit()
                 .foregroundStyle(n > 0 ? Color.ink(.warning) : Color.ink(.neutral))
-            Text(label).font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
+            Text(label).font(.system(size: size.pt(10), weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
         }
     }
 }
@@ -672,13 +704,14 @@ struct HealthSection: View {
 /// within 6 dB of full scale, red within 1 dB (`MeterRole`). Green is the
 /// deck's TAKE, so a meter never uses it.
 struct BoardMeter: View {
+    @Environment(\.boardSize) private var size
     let bus: String
     let dbfs: Double?
 
     var body: some View {
         let role = MeterRole.of(dbfs)
         HStack(spacing: 8) {
-            Text(bus).frame(width: 56, alignment: .leading)
+            Text(bus).frame(width: size.pt(64), alignment: .leading)
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.08))
@@ -686,7 +719,7 @@ struct BoardMeter: View {
                 }
             }
             .frame(height: 8)
-            Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: 48, alignment: .trailing)
+            Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: size.pt(54), alignment: .trailing)
         }
     }
 }
