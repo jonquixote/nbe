@@ -103,7 +103,10 @@ mod tests {
         let other_spun = other.join().unwrap();
         let mine = thread_cpu_time() - c0;
         let process = process_cpu_time() - p0;
-        assert!(other_spun > Duration::from_millis(20), "the other thread barely ran: {other_spun:?}");
+        assert!(
+            other_spun > Duration::from_millis(20),
+            "the other thread barely ran: {other_spun:?}"
+        );
         assert!(
             process >= mine + other_spun - Duration::from_millis(5),
             "process {process:?} < mine {mine:?} + the other thread's {other_spun:?}"
