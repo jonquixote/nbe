@@ -945,6 +945,11 @@ pub struct ShowStateItem {
     /// failed on air and is held, the View keeping its last frame; `null`
     /// otherwise. Additive: an older reader ignores it.
     pub held_failure: Option<String>,
+    /// The scene the item plays, by its id; `null` for an item without one
+    /// (SPEC v0.4.25 row 1, board v2). Defaulted on read: an older control
+    /// plane's item has none.
+    #[serde(default)]
+    pub scene_ref: Option<String>,
 }
 
 /// Item lifecycle events only the engine can observe (SPEC 5.9.3). Without

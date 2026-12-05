@@ -1109,6 +1109,7 @@ fn rust_and_typescript_agree_on_the_show_state_item_fields() {
         auto_follow: false,
         state: "READY".into(),
         held_failure: None,
+        scene_ref: None,
     })
     .unwrap();
     let ours: BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();
