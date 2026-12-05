@@ -21,6 +21,9 @@ struct OperatorShellApp: App {
     @AppStorage(BoardSettings.health) private var showHealth = true
     @AppStorage(BoardSettings.previewEqual) private var previewEqual = false
     @AppStorage(BoardSettings.bannerPreset) private var bannerPreset = BannerPreset.rehearsal.rawValue
+    @AppStorage(BoardSettings.layoutMode) private var layoutMode = "auto"
+    @AppStorage(BoardSettings.layoutLocked) private var layoutLocked = true
+    @AppStorage(BoardSettings.layoutEditing) private var layoutEditing = false
 
     /// `--size WxH`: the snapshot's size (the board's default is 1440x900).
     static var snapshotSize: NSSize? {
@@ -83,6 +86,15 @@ struct OperatorShellApp: App {
                     Picker("Status banner", selection: $bannerPreset) {
                         ForEach(BannerPreset.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
                     }
+                    Divider()
+                    Picker("Layout", selection: $layoutMode) {
+                        Text("Automatic").tag("auto")
+                        Text("Grid").tag("grid")
+                    }
+                    Toggle("Lock layout", isOn: $layoutLocked)
+                    Button(layoutEditing ? "Stop editing layout" : "Edit layout") { layoutEditing.toggle() }
+                        .keyboardShortcut("l")
+                        .disabled(layoutMode != "grid" || !LayoutLock.canEdit(locked: layoutLocked))
                     Menu("Sizes") {
                         ForEach(BoardSettings.sizes, id: \.self) { component in
                             SizePicker(component: component)

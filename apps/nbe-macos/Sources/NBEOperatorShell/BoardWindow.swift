@@ -39,6 +39,13 @@ enum BoardSettings {
     /// Each component's size class (board v2 PR 5), by component.
     static let sizes = ["banner", "rundown", "outputs", "sounds", "health"]
     static func size(_ component: String) -> String { "board.size.\(component)" }
+    /// The layout (board v2 PR 6): "auto" (the fluid layout) or "grid".
+    static let layoutMode = "board.layout.mode"
+    /// The grid, as JSON (`BoardGrid`).
+    static let layoutGrid = "board.layout.grid"
+    /// Locked by default: nothing moves until the operator unlocks.
+    static let layoutLocked = "board.layout.locked"
+    static let layoutEditing = "board.layout.editing"
 }
 
 /// The house rate the board's clocks count in (the first show's).
@@ -79,6 +86,24 @@ struct BoardWindow: View {
 
     private func sized(_ raw: String) -> BoardSize { BoardSize(rawValue: raw) ?? .medium }
 
+    @AppStorage(BoardSettings.layoutMode) private var layoutMode = "auto"
+    @AppStorage(BoardSettings.layoutGrid) private var gridJSON = ""
+    @AppStorage(BoardSettings.layoutLocked) private var locked = true
+    @AppStorage(BoardSettings.layoutEditing) private var editing = false
+    @State private var confirmUnlock = false
+
+    private var grid: BoardGrid {
+        get { (try? JSONDecoder().decode(BoardGrid.self, from: Data(gridJSON.utf8))) ?? .standard }
+    }
+
+    private func save(_ g: BoardGrid) {
+        gridJSON = (try? String(decoding: JSONEncoder().encode(g), as: UTF8.self)) ?? ""
+    }
+
+    private var showStateNow: String? {
+        OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let fallback = model.status.fallbackActive == true || model.telemetry.fallbackActive == true
@@ -97,16 +122,21 @@ struct BoardWindow: View {
                         VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
                             .padding(.horizontal, BoardLayout.margin).padding(.top, 4)
                     }
-                    HStack(alignment: .top, spacing: BoardLayout.gap) {
-                        VStack(alignment: .leading, spacing: BoardLayout.gap) {
-                            viewPane(width: layout.viewWidth, fallback: fallback)
-                            previewPane(width: layout.previewWidth)
+                    if layoutMode == "grid" {
+                        gridBoard(fallback: fallback)
+                            .padding(BoardLayout.margin)
+                    } else {
+                        HStack(alignment: .top, spacing: BoardLayout.gap) {
+                            VStack(alignment: .leading, spacing: BoardLayout.gap) {
+                                viewPane(width: layout.viewWidth, fallback: fallback)
+                                previewPane(width: layout.previewWidth)
+                            }
+                            .frame(width: layout.viewWidth, alignment: .leading)
+                            rail(layout)
                         }
-                        .frame(width: layout.viewWidth, alignment: .leading)
-                        rail(layout)
+                        .padding(BoardLayout.margin)
+                        Spacer(minLength: 0)
                     }
-                    .padding(BoardLayout.margin)
-                    Spacer(minLength: 0)
                 }
                 .saturation(model.noContact ? 0 : 1)
                 .opacity(model.noContact ? 0.5 : 1)
@@ -128,6 +158,19 @@ struct BoardWindow: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        // The lock (board v2 PR 6): editing ends when the layout locks;
+        // unlocking during a RUNNING show asks first.
+        .onAppear { if !boardFixture { editing = false } }
+        .onChange(of: locked) { _, nowLocked in
+            if nowLocked { editing = false; return }
+            if LayoutLock.unlockNeedsConfirmation(showState: showStateNow) { confirmUnlock = true }
+        }
+        .alert("Unlock the layout during a running show?", isPresented: $confirmUnlock) {
+            Button("Unlock", role: .destructive) {}
+            Button("Keep locked", role: .cancel) { locked = true }
+        } message: {
+            Text("Panels can then be moved and resized while you are on air. The show itself is not affected.")
+        }
     }
 
     // MARK: - The pictures
@@ -160,6 +203,59 @@ struct BoardWindow: View {
             role: .next, tag: "NEXT", item: previewItem, clock: length,
             empty: "Nothing in Preview: pick an item on the deck",
             picture: boardFixture ? .off("") : preview.picture, width: width, prominent: false)
+    }
+
+    // MARK: - The grid (board v2 PR 6)
+
+    /// Every panel at its grid cell. In edit mode each panel shows its
+    /// outline, moves by dragging and resizes by its corner, by whole cells.
+    @ViewBuilder private func gridBoard(fallback: Bool) -> some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height, gap = BoardLayout.gap
+            let current = grid
+            ZStack(alignment: .topLeading) {
+                ForEach(current.cells.filter { visible($0.id) }) { c in
+                    if let f = current.frame(c.id, width: w, height: h, gap: gap) {
+                        panel(c.id, width: f.w, height: f.h, fallback: fallback)
+                            .frame(width: f.w, height: f.h, alignment: .topLeading)
+                            .clipped()
+                            .overlay { if editing { GridEditHandle(id: c.id, width: w, height: h, grid: current, onChange: save) } }
+                            .offset(x: f.x, y: f.y)
+                    }
+                }
+                if editing {
+                    GridEditBar(onReset: { save(.standard) }, onDone: { editing = false })
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+            }
+        }
+    }
+
+    private func visible(_ id: String) -> Bool {
+        switch id {
+        case "rundown": showRundown
+        case "outputs": showOutputs
+        case "sounds": showSounds
+        case "health": showHealth
+        default: true
+        }
+    }
+
+    @ViewBuilder private func panel(_ id: String, width: Double, height: Double, fallback: Bool) -> some View {
+        // A picture fits its 16:9 and its label inside the cell.
+        let picture = max(120, min(width, (height - 2 * BoardLayout.label) * 16 / 9))
+        switch id {
+        case "view": viewPane(width: picture, fallback: fallback)
+        case "preview": previewPane(width: picture)
+        case "rundown":
+            ScrollView(.vertical, showsIndicators: false) {
+                RundownSection(model: model, viewItem: viewItem, previewItem: previewItem).environment(\.boardSize, sized(rundownSize))
+            }
+        case "outputs": ScrollView(.vertical, showsIndicators: false) { OutputsSection(model: model).environment(\.boardSize, sized(outputsSize)) }
+        case "sounds": ScrollView(.vertical, showsIndicators: false) { SoundsSection(voices: model.telemetry.soundboardVoices).environment(\.boardSize, sized(soundsSize)) }
+        case "health": ScrollView(.vertical, showsIndicators: false) { HealthSection(model: model).environment(\.boardSize, sized(healthSize)) }
+        default: EmptyView()
+        }
     }
 
     // MARK: - The rail
@@ -361,6 +457,78 @@ struct EdgeRingsView: View {
         case .preparing: StrokeStyle(lineWidth: width, dash: [12, 8], dashPhase: phase)
         default: StrokeStyle(lineWidth: width)
         }
+    }
+}
+
+/// A panel's edit outline (board v2 PR 6): drag the panel to move it, its
+/// corner to resize it; both snap to whole cells, shown as a ghost while
+/// dragging and applied on release.
+struct GridEditHandle: View {
+    let id: String
+    let width: Double
+    let height: Double
+    let grid: BoardGrid
+    let onChange: (BoardGrid) -> Void
+    @State private var drag: CGSize = .zero
+    @State private var resizing = false
+
+    var body: some View {
+        let snap = BoardGrid.cells(dx: drag.width, dy: drag.height, width: width, height: height, gap: BoardLayout.gap)
+        let cw = (width + BoardLayout.gap) / Double(BoardGrid.columns)
+        let ch = (height + BoardLayout.gap) / Double(BoardGrid.rows)
+        ZStack(alignment: .bottomTrailing) {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.white.opacity(0.06))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.ink(.neutral), style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
+                .overlay {
+                    Text(id.uppercased()).font(.system(size: 16, weight: .heavy)).tracking(1.6)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.black.opacity(0.7), in: .rect(cornerRadius: 6))
+                }
+                .offset(resizing ? .zero : CGSize(width: Double(snap.dc) * cw, height: Double(snap.dr) * ch))
+                .gesture(DragGesture()
+                    .onChanged { drag = $0.translation; resizing = false }
+                    .onEnded { _ in
+                        var g = grid
+                        if let c = g.cell(id) { g.move(id, col: c.col + snap.dc, row: c.row + snap.dr) }
+                        drag = .zero
+                        onChange(g)
+                    })
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 14, weight: .bold))
+                .padding(8).background(Color.ink(.neutral), in: .circle).foregroundStyle(Color.black)
+                .padding(6)
+                .gesture(DragGesture()
+                    .onChanged { drag = $0.translation; resizing = true }
+                    .onEnded { _ in
+                        var g = grid
+                        if let c = g.cell(id) { g.resize(id, w: c.w + snap.dc, h: c.h + snap.dr) }
+                        drag = .zero
+                        resizing = false
+                        onChange(g)
+                    })
+        }
+        .accessibilityLabel("\(id) panel, editing")
+    }
+}
+
+/// The bar shown while the layout is being edited.
+struct GridEditBar: View {
+    let onReset: () -> Void
+    let onDone: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("EDITING LAYOUT").font(.system(size: 13, weight: .heavy)).tracking(1.2)
+            Text("Drag a panel to move it, its corner to resize. Everything snaps to the grid.")
+                .font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+            Spacer(minLength: 8)
+            Button("Reset to standard", action: onReset)
+            Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+        }
+        .padding(.horizontal, 16).frame(height: 48)
+        .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(BoardPalette.rule)))
     }
 }
 
@@ -674,7 +842,7 @@ struct HealthSection: View {
                 Text(l.label).font(.system(size: size.pt(10), weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
                     .frame(width: size.pt(86), alignment: .leading)
                 Text(l.value).font(.system(size: size.pt(13), weight: .bold, design: .monospaced)).monospacedDigit()
-                    .foregroundStyle(Color.ink(l.role)).lineLimit(1).fixedSize()
+                    .foregroundStyle(Color.ink(l.role)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             }
             if let f = l.fraction {
                 GeometryReader { g in
