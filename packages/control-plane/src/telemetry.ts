@@ -106,6 +106,11 @@ export interface TelemetryTick {
    *  oldest first; empty with none playing or no fresh engine report (the
    *  control plane does not claim a sound plays that it has not been told of). */
   soundboardVoices: SoundboardVoiceLine[];
+  /** Board v2 (2026-12-04): when REC and STREAM went live as the operator
+   *  sees them, ms since the epoch; null while not live. Control-plane owned
+   *  (it moves on the engine's reports, without a state version). */
+  recordLiveSince: number | null;
+  streamLiveSince: number | null;
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -215,6 +220,7 @@ export function buildTick(
     engineOverlayState: f?.overlayState ?? null,
     liveInputs: f?.liveInputs ?? [],
     soundboardVoices: f?.soundboardVoices ?? [],
+    ...liveSince(state, now),
     viewItem: state.viewItem,
     previewItem: state.previewItem,
     visibleOverlays: Array.from(state.visibleOverlays),
@@ -299,4 +305,10 @@ function outputViews(state: ControlPlaneState, now: number): Pick<TelemetryTick,
     commandedStreamState: state.streamState,
     commandedRecordState: state.recordState,
   };
+}
+
+/** The outputs' live-since clocks, brought up to date for this tick. */
+function liveSince(state: ControlPlaneState, now: number): Pick<TelemetryTick, "recordLiveSince" | "streamLiveSince"> {
+  state.noteOutputs(now);
+  return { recordLiveSince: state.recordLiveSinceMs, streamLiveSince: state.streamLiveSinceMs };
 }

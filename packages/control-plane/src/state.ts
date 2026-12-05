@@ -87,6 +87,10 @@ export interface PackageItem {
 export interface PackageElement {
   id: string;
   kind: string;
+  /** A camera element's live source (`camera:<id>` on the engine's lines). */
+  cameraId?: string | undefined;
+  /** A guest element's live source (`guest:<id>`). */
+  guestId?: string | undefined;
 }
 
 export interface PackageInfo {
@@ -205,6 +209,11 @@ export class ControlPlaneState {
    * between bounded and unbounded error.
    */
   viewItemStartFrame: number | null = null;
+  /** Board v2 (2026-12-04): when REC and STREAM went live as the operator
+   *  sees them (the engine reported the take recording, the publisher live),
+   *  ms since the epoch; null while not live. Kept by `noteOutputs`. */
+  recordLiveSinceMs: number | null = null;
+  streamLiveSinceMs: number | null = null;
   /**
    * Wall-clock time (`Date.now()`) of the take that put `viewItem` on air: the
    * control plane's own apply point. A resync computes the timed item's
@@ -533,6 +542,8 @@ export class ControlPlaneState {
               kind: i.kind,
               durationFrames: i.durationFrames ?? null,
               autoFollow: i.autoFollow ?? false,
+              // Board v2: the scene the item plays, by its id.
+              sceneRef: i.sceneRef ?? null,
               state: this.itemStateOf(i.id),
               // The engine's words for a clip that failed on air and is held
               // (the View keeps its last frame); null otherwise.
@@ -899,6 +910,36 @@ export class ControlPlaneState {
    * last error. `renderNode` is supplied by the caller because the engine
    * report lives in the telemetry cache, not in this object.
    */
+  /**
+   * The live sources an item puts on air (board v2): a live item's own
+   * source, and every camera and guest element of its scene, as the engine
+   * names them on its `liveInputs` lines (`camera:<id>`, `guest:<id>`).
+   */
+  sourcesOf(itemId: string | null): string[] {
+    if (itemId === null || !this.pkg) return [];
+    const item = this.pkg.items.get(itemId);
+    if (!item) return [];
+    const out = new Set<string>();
+    if (item.sourceId) out.add(item.sourceId);
+    const scene = item.sceneRef ? this.pkg.scenes.get(item.sceneRef) : undefined;
+    for (const el of scene?.elements ?? []) {
+      if (el.cameraId) out.add(`camera:${el.cameraId}`);
+      if (el.guestId) out.add(`guest:${el.guestId}`);
+    }
+    return [...out];
+  }
+
+  /** Board v2: start or clear the outputs' live-since clocks from the
+   *  operator's view of them. Idempotent; the tick calls it. */
+  noteOutputs(now: number = Date.now()): void {
+    const rec = this.publicRecord(now).state === "recording";
+    const live = this.publicStream(now).state === "live";
+    if (rec && this.recordLiveSinceMs === null) this.recordLiveSinceMs = now;
+    if (!rec) this.recordLiveSinceMs = null;
+    if (live && this.streamLiveSinceMs === null) this.streamLiveSinceMs = now;
+    if (!live) this.streamLiveSinceMs = null;
+  }
+
   statusSnapshot(
     renderNode: { connected: boolean; clockState: string; lastAppliedStateVersion: number | null } = {
       connected: false,
@@ -914,7 +955,16 @@ export class ControlPlaneState {
       renderNode,
       stateVersion: this.stateVersion,
       viewItem: this.viewItem,
+      // SPEC §5.9.4's start frame, for an operator surface's on-air clock
+      // (board v2; the render node's resync already carried it).
+      viewItemStartFrame: this.viewItem === null ? null : this.viewItemStartFrame,
       previewItem: this.previewItem,
+      // Board v2: the live sources on the View and in the Preview, and the
+      // buses' and guests' mutes (an open mic in the View's scene is on air).
+      viewSources: this.sourcesOf(this.viewItem),
+      previewSources: this.sourcesOf(this.previewItem),
+      audioBuses: Object.fromEntries([...this.audioBuses].map(([bus, b]) => [bus, { muted: b.muted, gainDb: b.gainDb ?? null }])),
+      guests: [...this.guests.values()].map((g) => ({ guestId: g.guestId, displayName: g.displayName ?? null, muted: g.muted })),
       visibleOverlays: Array.from(this.visibleOverlays),
       fallbackActive: this.fallbackActive,
       // The operator's view (2026-12-01): STARTING until the engine reports

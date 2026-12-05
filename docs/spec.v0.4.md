@@ -18,6 +18,17 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.25 — **drafted by engineering under the operator's board v2 notes of
+2026-12-04 (the status banner: on air vs connected vs muted, take timers);
+ratified by its merge.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **What an operator surface needs to tell on air from connected and muted.** The status snapshot gains: `viewItemStartFrame` (§5.9.4's start frame, already on the render node's resync, now on the client snapshot for an on-air clock); `viewSources` and `previewSources` (the live sources each bus's item puts on air: a live item's own `sourceId`, and every camera and guest element of its scene, named as the engine's `liveInputs` lines name them, `camera:<id>`, `guest:<id>`); `audioBuses` (each bus set so far: `muted`, `gainDb` or null); `guests` (each guest: `guestId`, `displayName` or null, `muted`). `show.getState`'s items gain `sceneRef` (or null). The tick gains `recordLiveSince` and `streamLiveSince`: when the output went live as the operator sees it (the engine reported the take recording, the publisher live), ms since the epoch, null while not live; control-plane owned. | 5.4.1, 10.1, 16.1 | `board-v2-fields.test.ts` (4: sources of a scene, a live item, a slate; the snapshot's fields; `sceneRef`; the live-since clocks set, held, cleared and restarted); `alerts-server.test.ts`'s pinned key list |
+
+Row 1 adds fields only. No command, frame kind, manifest field or error code
+changes, and no engine change.
+
 v0.4.24 — **drafted by engineering under the user's ruling of 2026-12-04
 (GUI decision 2: "a local-monitor-only exception to §5.8 for path c (low-rate
 thumbnails) as an interim, behind a flag, off by default in dress and soak
