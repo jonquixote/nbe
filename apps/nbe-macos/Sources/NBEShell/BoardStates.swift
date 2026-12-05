@@ -80,8 +80,23 @@ public enum ShowStatus {
 }
 
 /// The banner's tiles.
-public enum BannerTileKind: String, CaseIterable, Sendable {
+public enum BannerTileKind: String, CaseIterable, Codable, Sendable {
     case rec, stream, sfx, clip, hostMic, guests, cameras, disk, network
+
+    /// The item's name where the operator picks items.
+    public var title: String {
+        switch self {
+        case .rec: "Recording"
+        case .stream: "Stream"
+        case .sfx: "Sound effects"
+        case .clip: "Clip audio"
+        case .hostMic: "Host mic"
+        case .guests: "Guests"
+        case .cameras: "Cameras"
+        case .disk: "Disk (when low)"
+        case .network: "Network (when unwell)"
+        }
+    }
 }
 
 /// One banner item: an icon and a one-word caption, colored by its role.
@@ -129,20 +144,55 @@ public func mutedSymbol(_ symbol: String) -> String {
 /// are the bars, always on.
 public enum BannerPreset: String, CaseIterable, Sendable {
     case rehearsal, show, minimal
+    /// The operator's own items and icons (board v2 PR 7).
+    case custom
 
     public var title: String {
         switch self {
         case .rehearsal: "Rehearsal (everything)"
         case .show: "Show"
         case .minimal: "Minimal"
+        case .custom: "Custom (Board Layouts window)"
         }
     }
 
+    /// The fixed presets' items; custom's come from its saved choices.
     public var kinds: [BannerTileKind] {
         switch self {
-        case .rehearsal: BannerTileKind.allCases
+        case .rehearsal, .custom: BannerTileKind.allCases
         case .show: [.rec, .stream, .hostMic, .guests, .cameras, .sfx, .clip, .disk]
         case .minimal: [.rec, .stream, .hostMic, .guests]
+        }
+    }
+}
+
+/// One banner item the operator chose, and its icon (nil: the default).
+public struct BannerChoice: Codable, Equatable, Sendable, Identifiable {
+    public var kind: BannerTileKind
+    public var icon: String?
+    public var id: String { kind.rawValue }
+
+    public init(kind: BannerTileKind, icon: String? = nil) {
+        self.kind = kind
+        self.icon = icon
+    }
+}
+
+/// The icons an item may use (board v2 PR 7). Each has a filled form for on
+/// air (`BannerTiles.filled`), so the second cue survives the choice; the
+/// first is the default.
+public enum BannerIcons {
+    public static func options(_ kind: BannerTileKind) -> [String] {
+        switch kind {
+        case .rec: ["record.circle", "circle.circle"]
+        case .stream: ["antenna.radiowaves.left.and.right.circle", "network"]
+        case .sfx: ["speaker.wave.2", "speaker.wave.3", "bell"]
+        case .clip: ["film", "play.rectangle", "tv"]
+        case .hostMic: ["mic", "mic.circle", "person.crop.circle"]
+        case .guests: ["person.wave.2", "mic.circle", "person.crop.circle"]
+        case .cameras: ["video", "video.circle", "camera"]
+        case .disk: ["internaldrive"]
+        case .network: ["network"]
         }
     }
 }
@@ -213,7 +263,25 @@ public enum BannerTiles {
         "video": "video.fill",
         "internaldrive": "internaldrive.fill",
         "network": "network",
+        "circle.circle": "circle.circle.fill",
+        "speaker.wave.3": "speaker.wave.3.fill",
+        "bell": "bell.fill",
+        "play.rectangle": "play.rectangle.fill",
+        "tv": "tv.fill",
+        "person.crop.circle": "person.crop.circle.fill",
+        "video.circle": "video.circle.fill",
+        "camera": "camera.fill",
     ]
+
+    /// The banner's items with the operator's icons: an item whose kind has
+    /// a chosen icon (from its catalog) draws that icon instead.
+    public static func compute(_ choices: [BannerChoice], status: StatusSnapshot, telemetry t: Telemetry, now: Date = Date()) -> [BannerTile] {
+        let icons = Dictionary(choices.compactMap { c in c.icon.map { (c.kind, $0) } }, uniquingKeysWith: { a, _ in a })
+        return compute(choices.map(\.kind), status: status, telemetry: t, now: now).map { tile in
+            guard let icon = icons[tile.kind], BannerIcons.options(tile.kind).contains(icon) else { return tile }
+            return BannerTile(id: tile.id, kind: tile.kind, symbol: icon, label: tile.label, value: tile.value, role: tile.role, caption: tile.caption, lit: tile.lit)
+        }
+    }
 
     /// An idle output with a show loaded and the engine reporting. Not
     /// "ready": nothing has proven it can start until the encoder probe

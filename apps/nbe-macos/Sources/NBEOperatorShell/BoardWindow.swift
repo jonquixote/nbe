@@ -27,26 +27,6 @@ extension Color {
     static func ink(_ role: BoardRole) -> Color { Color(BoardPalette.ink(role)) }
 }
 
-/// The board's settings, kept between runs (the Board menu).
-enum BoardSettings {
-    static let rundown = "board.panel.rundown"
-    /// v2: off by default (REC and STREAM are in the banner).
-    static let outputs = "board.panel.outputs.v2"
-    static let sounds = "board.panel.sounds"
-    static let health = "board.panel.health"
-    static let previewEqual = "board.previewEqual"
-    static let bannerPreset = "board.banner.preset"
-    /// Each component's size class (board v2 PR 5), by component.
-    static let sizes = ["banner", "rundown", "outputs", "sounds", "health"]
-    static func size(_ component: String) -> String { "board.size.\(component)" }
-    /// The layout (board v2 PR 6): "auto" (the fluid layout) or "grid".
-    static let layoutMode = "board.layout.mode"
-    /// The grid, as JSON (`BoardGrid`).
-    static let layoutGrid = "board.layout.grid"
-    /// Locked by default: nothing moves until the operator unlocks.
-    static let layoutLocked = "board.layout.locked"
-    static let layoutEditing = "board.layout.editing"
-}
 
 /// The house rate the board's clocks count in (the first show's).
 let boardRate = 30
@@ -297,11 +277,20 @@ struct StatusBanner: View {
     @Environment(\.boardSize) private var size
     @ObservedObject var model: ShellModel
     let preset: BannerPreset
+    @AppStorage(BoardSettings.bannerCustom) private var customJSON = ""
+
+    /// The operator's own items (board v2 PR 7); every item when none saved.
+    private var customChoices: [BannerChoice] {
+        let saved = (try? JSONDecoder().decode([BannerChoice].self, from: Data(customJSON.utf8))) ?? []
+        return saved.isEmpty ? BannerTileKind.allCases.map { BannerChoice(kind: $0) } : saved
+    }
 
     var body: some View {
         let showState = OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)
         let status = ShowStatus.of(showState)
-        let tiles = BannerTiles.compute(preset.kinds, status: model.status, telemetry: model.telemetry)
+        let tiles = preset == .custom
+            ? BannerTiles.compute(customChoices, status: model.status, telemetry: model.telemetry)
+            : BannerTiles.compute(preset.kinds, status: model.status, telemetry: model.telemetry)
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
