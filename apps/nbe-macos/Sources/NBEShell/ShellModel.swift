@@ -23,6 +23,9 @@ public final class ShellModel: ObservableObject {
     @Published public var connection: Connection = .disconnected
     @Published public var status = StatusSnapshot()
     @Published public var telemetry = Telemetry()
+    /// When the newest telemetry tick arrived (the board's clock ticks on
+    /// from it between ticks).
+    @Published public var telemetryAt: Date?
     /// From `show.getState` (finding 1's proposal); nil until it answers.
     @Published public var show: ShowStateView?
     @Published public var showNote: String?
@@ -250,6 +253,7 @@ public final class ShellModel: ObservableObject {
         case .telemetry(let t):
             contact.received(tickTs: t.data.ts, at: Date())
             telemetry = t.data
+            telemetryAt = Date()
         case .itemStatus:
             // v0.4.21 row 1: an item the render node ended, or found MISSING
             // or in ERROR, sends no stateChange; this frame is the only word.
@@ -296,10 +300,14 @@ public enum Fixture {
          "streamTransportState":"live","recordState":"recording","recordSpaceMib":512000,"masterClockDriftMs":0.2,
          "fallbackActive":false,"qualityProfile":"consumer","degradationRung":0,"watchdogTripsTotal":0,
          "watchdogClearsTotal":0,"readAheadMissesTotal":0,"automationHold":false,"audioUnderrunsTotal":0,
-         "audioDriftMs":0.4,"busPeakDbfs":{"master":-12.3,"mic":-18.0},
+         "audioDriftMs":0.4,"busPeakDbfs":{"master":-12.3,"mic":-18.0,"sfx":-24.0,"clip":-120},
          "audioDevice":{"state":"open","name":"MacBook Pro Speakers","rateHz":48000,"reason":null},
          "recordTapPath":"zeroCopy",
          "soundboardVoices":[{"playbackId":4,"assetId":"bed_news","elapsedMs":12133,"durationMs":60000}],
+         "engineConnected":true,
+         "liveInputs":[{"source":"camera:main","framesIn":900,"skips":0,"ageMs":20,"mic":false,"micUnderrunFrames":0},
+                       {"source":"guest:g1","framesIn":880,"skips":2,"ageMs":40,"mic":true,"micUnderrunFrames":0},
+                       {"source":"guest:g2","framesIn":120,"skips":40,"ageMs":3200,"mic":true,"micUnderrunFrames":480}],
          "alerts":\(alerts)}
         """
         return (try? JSONDecoder().decode(Telemetry.self, from: Data(json.utf8))) ?? Telemetry()

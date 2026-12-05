@@ -16,10 +16,11 @@ struct OperatorShellApp: App {
     /// `--board`: read-only, monitor role, the board layout.
     static let board = CommandLine.arguments.contains("--board")
     @AppStorage(BoardSettings.rundown) private var showRundown = true
-    @AppStorage(BoardSettings.outputs) private var showOutputs = true
+    @AppStorage(BoardSettings.outputs) private var showOutputs = false
     @AppStorage(BoardSettings.sounds) private var showSounds = true
     @AppStorage(BoardSettings.health) private var showHealth = true
     @AppStorage(BoardSettings.previewEqual) private var previewEqual = false
+    @AppStorage(BoardSettings.bannerPreset) private var bannerPreset = BannerPreset.rehearsal.rawValue
 
     /// `--size WxH`: the snapshot's size (the board's default is 1440x900).
     static var snapshotSize: NSSize? {
@@ -78,6 +79,10 @@ struct OperatorShellApp: App {
                     Toggle("Health", isOn: $showHealth).keyboardShortcut("4")
                     Divider()
                     Toggle("Preview as large as the View", isOn: $previewEqual).keyboardShortcut("e")
+                    Divider()
+                    Picker("Status banner", selection: $bannerPreset) {
+                        ForEach(BannerPreset.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                    }
                 }
             }
         }

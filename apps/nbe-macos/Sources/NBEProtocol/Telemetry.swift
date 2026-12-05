@@ -26,6 +26,17 @@ public struct SoundboardVoice: Decodable, Equatable, Sendable {
     public let durationMs: Int
 }
 
+/// One live input (a camera, or a guest over WHIP), as the engine reports
+/// it (`liveInputs`, PR C): how fresh its picture is and whether it has a mic.
+public struct LiveInput: Decodable, Equatable, Sendable {
+    public let source: String
+    public let framesIn: Int?
+    public let skips: Int?
+    public let ageMs: Double?
+    public let mic: Bool?
+    public let micUnderrunFrames: Int?
+}
+
 /// The §10.1 telemetry tick. Every field is optional: the shell shows what
 /// arrives and says what did not, and a field added to the tick never breaks
 /// it (unknown keys are ignored).
@@ -76,6 +87,10 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// The soundboard voices playing now, oldest first (v0.4.23 row 1); nil
     /// from an older control plane.
     public var soundboardVoices: [SoundboardVoice]?
+    /// The live inputs (cameras, guests), one line each.
+    public var liveInputs: [LiveInput]?
+    /// Whether the control plane holds a fresh engine report.
+    public var engineConnected: Bool?
     public var recordTapPath: String?
     public var alerts: [Alert]?
     /// What the engine itself has on air above the program (#102's
