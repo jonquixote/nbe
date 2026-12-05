@@ -861,6 +861,31 @@ pub struct EngineTelemetry {
     /// stub. Defaulted on read, so an older engine's tick still parses.
     #[serde(default)]
     pub soundboard_voices: Vec<SoundboardVoiceLine>,
+    /// The engine process's CPU over the last tick window, percent of one
+    /// core (every thread summed, so 200 is two cores busy). SPEC v0.4.26
+    /// row 1, for the operator's health panel. Always emitted (§10.1.1);
+    /// `NO_MEASUREMENT` (-1) on the first tick, before a window exists, and
+    /// on read from an older engine.
+    #[serde(default = "no_measurement")]
+    pub engine_cpu_percent: f64,
+    /// Each frame's timed work (the draw, the record handoff, the stream's
+    /// send) over the frames since the last tick, in ms: the slowest, and the
+    /// mean. Against the frame budget (1000 / house rate), how close the
+    /// engine runs to dropping. Wall time, not GPU occupancy. -1 with no
+    /// frame in the window.
+    #[serde(default = "no_measurement")]
+    pub frame_work_ms_max: f64,
+    #[serde(default = "no_measurement")]
+    pub frame_work_ms_mean: f64,
+}
+
+/// "No measurement exists" for a measured §10.1 field (v0.4.26): the
+/// `streamBufferMs` sentinel's value and meaning, distinguishable from an
+/// honest 0.
+pub const NO_MEASUREMENT: f64 = -1.0;
+
+fn no_measurement() -> f64 {
+    NO_MEASUREMENT
 }
 
 /// One soundboard voice playing now: which trigger, which asset, how far in.
