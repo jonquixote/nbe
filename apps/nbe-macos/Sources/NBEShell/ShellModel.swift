@@ -37,6 +37,8 @@ public final class ShellModel: ObservableObject {
     /// The next reconnect attempt while lost (build step 3), for the curtain.
     @Published public var retryAttempt: Int?
     @Published public var log: [String] = []
+    /// The deck's armed stops in a fixture run (`FixtureState.armed`).
+    @Published public var fixtureArmed: [ArmedKey] = []
     /// Commands sent and not yet answered, by name: each is pending, and is
     /// not sent again until its answer comes (the operator's double press).
     @Published public private(set) var inFlight: Set<String> = []
@@ -190,6 +192,9 @@ public final class ShellModel: ObservableObject {
         case .audioLost:
             loadFixture()
             telemetry.audioDevice = Fixture.lostDevice
+        case .armed:
+            loadFixture()
+            fixtureArmed = [ArmedKey(key: "0/1/rec-stop", command: "record.stop", armedAtMs: 0, remainingMs: 2400)]
         }
     }
 
@@ -265,6 +270,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case running, alerts, noContact, fallback, lost, connecting, failed
     /// The engine lost its audio device (2026-12-04, 08:50 PST: the lid closed).
     case audioLost
+    /// STOP REC armed on the deck, waiting for its second press.
+    case armed
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
