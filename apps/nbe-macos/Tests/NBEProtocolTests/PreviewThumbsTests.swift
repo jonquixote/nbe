@@ -1,0 +1,95 @@
+import CoreGraphics
+import Foundation
+import Network
+import XCTest
+
+@testable import NBEClient
+@testable import NBEShell
+
+/// The board's Preview picture (GUI PR 6): the engine's thumbnail stream
+/// (`thumbs.rs`) parsed, drawn, and read live from a loopback port.
+final class PreviewThumbsTests: XCTestCase {
+    private func header(w: UInt32, h: UInt32, seq: UInt64, frame: UInt64, magic: String = "NBEPVW01") -> Data {
+        var d = Data(magic.utf8)
+        withUnsafeBytes(of: w.littleEndian) { d.append(contentsOf: $0) }
+        withUnsafeBytes(of: h.littleEndian) { d.append(contentsOf: $0) }
+        withUnsafeBytes(of: seq.littleEndian) { d.append(contentsOf: $0) }
+        withUnsafeBytes(of: frame.littleEndian) { d.append(contentsOf: $0) }
+        return d
+    }
+
+    func testTheHeaderParsesAsTheEngineWritesIt() {
+        let h = ThumbHeader.parse(header(w: 960, h: 540, seq: 7, frame: 42))
+        XCTAssertEqual(h, ThumbHeader(width: 960, height: 540, seq: 7, masterFrame: 42))
+        XCTAssertEqual(h?.pixelBytes, 960 * 540 * 4)
+        XCTAssertNil(ThumbHeader.parse(header(w: 960, h: 540, seq: 1, frame: 1, magic: "NBEPVW02")), "wrong magic")
+        XCTAssertNil(ThumbHeader.parse(header(w: 960, h: 540, seq: 1, frame: 1).dropLast()), "short")
+        XCTAssertNil(ThumbHeader.parse(header(w: 0, h: 540, seq: 1, frame: 1)), "no width")
+        XCTAssertNil(ThumbHeader.parse(header(w: 100_000, h: 540, seq: 1, frame: 1)), "no Preview is that wide")
+    }
+
+    func testThePortComesFromTheEnvironmentOrIsOff() {
+        XCTAssertEqual(PreviewThumbsClient.port(fromEnvironment: "18960"), 18960)
+        XCTAssertNil(PreviewThumbsClient.port(fromEnvironment: nil))
+        XCTAssertNil(PreviewThumbsClient.port(fromEnvironment: "0"))
+        XCTAssertNil(PreviewThumbsClient.port(fromEnvironment: "on"))
+        XCTAssertTrue(PreviewPicture.offText(port: nil, status: nil).contains("NBE_PREVIEW_THUMBS"))
+        XCTAssertTrue(PreviewPicture.offText(port: 18960, status: .waiting("x")).contains("waiting"))
+    }
+
+    /// A 2x1 frame, red then green, draws as those two pixels.
+    func testAFrameBecomesTheImageOfItsPixels() throws {
+        let rgba = Data([255, 0, 0, 255, 0, 255, 0, 255])
+        let frame = ThumbFrame(header: ThumbHeader(width: 2, height: 1, seq: 1, masterFrame: 0), rgba: rgba)
+        let image = try XCTUnwrap(PreviewPicture.image(frame))
+        XCTAssertEqual(image.width, 2)
+        XCTAssertEqual(image.height, 1)
+        var out = [UInt8](repeating: 0, count: 8)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &out, width: 2, height: 1, bitsPerComponent: 8, bytesPerRow: 8,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 2, height: 1))
+        XCTAssertEqual(Array(out[0..<3]), [255, 0, 0])
+        XCTAssertEqual(Array(out[4..<7]), [0, 255, 0])
+        XCTAssertNil(PreviewPicture.image(ThumbFrame(header: frame.header, rgba: rgba.dropLast())), "short pixels: no image")
+    }
+
+    /// Live: a loopback listener sends two frames the engine's way; the
+    /// client receives both, in order, whole.
+    func testTheClientReadsFramesFromALoopbackPort() throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let pixels = Data((0..<(4 * 3 * 4)).map { UInt8($0) })
+        listener.newConnectionHandler = { [header] conn in
+            conn.start(queue: .global())
+            var payload = Data()
+            payload.append(header(4, 3, 1, 60)); payload.append(pixels)
+            payload.append(header(4, 3, 2, 66)); payload.append(pixels)
+            conn.send(content: payload, completion: .idempotent)
+        }
+        let ready = expectation(description: "listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        listener.start(queue: .global())
+        wait(for: [ready], timeout: 5)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let got = expectation(description: "two frames")
+        got.expectedFulfillmentCount = 2
+        let lock = NSLock()
+        var frames: [ThumbFrame] = []
+        let client = try XCTUnwrap(PreviewThumbsClient(port: port, onFrame: { f in
+            lock.lock(); frames.append(f); lock.unlock()
+            got.fulfill()
+        }))
+        client.start()
+        wait(for: [got], timeout: 10)
+        client.stop()
+        listener.cancel()
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(frames.map(\.header.seq), [1, 2])
+        XCTAssertEqual(frames.map(\.header.masterFrame), [60, 66])
+        XCTAssertEqual(frames.first?.rgba, pixels)
+    }
+
+    private func header(_ w: UInt32, _ h: UInt32, _ seq: UInt64, _ frame: UInt64) -> Data {
+        header(w: w, h: h, seq: seq, frame: frame)
+    }
+}
