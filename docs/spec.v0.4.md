@@ -18,6 +18,16 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.26 — **drafted by engineering under the operator's board v2 notes of
+2026-12-04 (the health panel: CPU and GPU, "say what each measures");
+ratified by its merge.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The engine's load on the tick.** Three engine-owned §10.1 fields, always emitted (§10.1.1). `engineCpuPercent`: the engine process's CPU time over the wall time since the previous tick (`CLOCK_PROCESS_CPUTIME_ID`, every thread summed), percent of one core, so 200 is two cores busy. `frameWorkMsMax` and `frameWorkMsMean`: each frame's timed work (the draw, the record handoff, the stream's send) over the frames since the previous tick, the slowest and the mean, in ms; read against the frame budget, 1000 / house rate. This is wall time on the render thread, **not** GPU occupancy. `renderGpuTimeMs` stays as it is: a stub the engine sends as 0.0, which this row does not change. For all three, `-1` means no measurement exists (the first tick, before a window exists; a window with no frame; an older engine, defaulted on read; a stale engine report on the control plane's tick), the `streamBufferMs` sentinel's meaning; never a fabricated 0. The render thread records with atomics only, so it never waits on the tick. | 10.1, 10.1.1 | `telemetry.rs` `load_tests` (2: the frame-work window, taken and restarted; CPU over wall, first tick, two cores, a failed clock read); `thread_time.rs` (the process clock counts every thread); `mirror.rs` (both sides' keys); `board-v2-fields.test.ts` (passthrough, -1 without a fresh report) |
+
+Row 1 adds fields only: no command, frame kind or error code changes.
+
 v0.4.25 — **drafted by engineering under the operator's board v2 notes of
 2026-12-04 (the status banner: on air vs connected vs muted, take timers);
 ratified by its merge.**

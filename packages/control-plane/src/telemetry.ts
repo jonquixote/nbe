@@ -111,6 +111,11 @@ export interface TelemetryTick {
    *  (it moves on the engine's reports, without a state version). */
   recordLiveSince: number | null;
   streamLiveSince: number | null;
+  /** SPEC v0.4.26 row 1: the engine's load, engine-owned. -1 with no
+   *  measurement or no fresh engine report (not fabricated as 0). */
+  engineCpuPercent: number;
+  frameWorkMsMax: number;
+  frameWorkMsMean: number;
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -220,6 +225,9 @@ export function buildTick(
     engineOverlayState: f?.overlayState ?? null,
     liveInputs: f?.liveInputs ?? [],
     soundboardVoices: f?.soundboardVoices ?? [],
+    engineCpuPercent: f?.engineCpuPercent ?? -1,
+    frameWorkMsMax: f?.frameWorkMsMax ?? -1,
+    frameWorkMsMean: f?.frameWorkMsMean ?? -1,
     ...liveSince(state, now),
     viewItem: state.viewItem,
     previewItem: state.previewItem,

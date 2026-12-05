@@ -1195,6 +1195,10 @@ interface GateCounts {
   decodeSessions: unknown;
   /** The gate tick's `engineConnected`: whether the engine's report was fresh. */
   engineConnected: unknown;
+  /** SPEC v0.4.26: the gate tick's load fields, as sent. */
+  frameWorkMsMax: unknown;
+  frameWorkMsMean: unknown;
+  engineCpuPercent: unknown;
 }
 let gateSnapshot: GateCounts | null = null;
 /** How many ticks the gate read: item 10's second reading counts from there. */
@@ -1260,6 +1264,9 @@ function gate(): GateCounts {
     qualityProfile: last["qualityProfile"],
     decodeSessions: last["decodeSessions"],
     engineConnected: last["engineConnected"],
+    frameWorkMsMax: last["frameWorkMsMax"],
+    frameWorkMsMean: last["frameWorkMsMean"],
+    engineCpuPercent: last["engineCpuPercent"],
   };
   return gateSnapshot;
 }
@@ -1294,6 +1301,22 @@ test("[RI-1] gate: a decode session is held (functional, every machine)", () => 
     typeof decodeSessions === "number" && decodeSessions >= 1,
     `a show playing real clips must hold a decode session, saw ${JSON.stringify(decodeSessions)}`,
   );
+});
+
+test("[board v2] gate: the engine's load is measured (functional, every machine; SPEC v0.4.26)", () => {
+  // The render loop records each frame's work (tick.rs, note_frame_work) and
+  // the tick reads the process CPU clock: on a fresh report of a running show
+  // both are measurements, not the -1 sentinel. A render loop that stopped
+  // recording reads -1 here. Logged for the trend; not yet gated on value.
+  const { frameWorkMsMax, frameWorkMsMean, engineCpuPercent, engineConnected } = gate();
+  console.log(`[board v2] load: frameWorkMsMax=${String(frameWorkMsMax)} frameWorkMsMean=${String(frameWorkMsMean)} engineCpuPercent=${String(engineCpuPercent)}`);
+  assert.equal(engineConnected, true, "the gate tick must carry a fresh engine report");
+  assert.ok(typeof frameWorkMsMax === "number" && frameWorkMsMax > 0, `frameWorkMsMax must be measured, saw ${JSON.stringify(frameWorkMsMax)}`);
+  assert.ok(
+    typeof frameWorkMsMean === "number" && frameWorkMsMean > 0 && frameWorkMsMean <= frameWorkMsMax,
+    `frameWorkMsMean must be measured and at most the max, saw ${JSON.stringify(frameWorkMsMean)} (max ${JSON.stringify(frameWorkMsMax)})`,
+  );
+  assert.ok(typeof engineCpuPercent === "number" && engineCpuPercent >= 0, `engineCpuPercent must be measured, saw ${JSON.stringify(engineCpuPercent)}`);
 });
 
 test("[RI-1] gate: every fallback tick lies inside a watchdog episode (functional, every machine)", () => {

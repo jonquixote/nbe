@@ -588,6 +588,13 @@ export const EngineTelemetryFrameSchema = z
     // GUI PR 4 (2026-12-04): the soundboard voices playing now, oldest
     // first; empty when none play. Optional for the same tolerance.
     soundboardVoices: z.array(SoundboardVoiceLineSchema).optional(),
+    // Board v2 (SPEC v0.4.26 row 1): the engine's load. CPU percent of one
+    // core over the tick window; each frame's work, slowest and mean, ms.
+    // -1 is "no measurement" (first tick, no frame). Defaulted to -1 for an
+    // older engine build.
+    engineCpuPercent: z.number().default(-1),
+    frameWorkMsMax: z.number().default(-1),
+    frameWorkMsMean: z.number().default(-1),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;
