@@ -93,6 +93,12 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// epoch; nil while not (SPEC v0.4.25 row 1).
     public var recordLiveSince: Double?
     public var streamLiveSince: Double?
+    /// The engine's load (SPEC v0.4.26 row 1): CPU percent of one core over
+    /// the tick window; each frame's work, slowest and mean, ms. -1 (or nil
+    /// from an older control plane) is no measurement.
+    public var engineCpuPercent: Double?
+    public var frameWorkMsMax: Double?
+    public var frameWorkMsMean: Double?
     /// Whether the control plane holds a fresh engine report.
     public var engineConnected: Bool?
     public var recordTapPath: String?

@@ -165,8 +165,13 @@ public enum BannerTiles {
     }
 
     public static func compute(_ kinds: [BannerTileKind], status: StatusSnapshot, telemetry t: Telemetry, now: Date = Date()) -> [BannerTile] {
-        kinds.flatMap { tiles($0, status, t, now) }
+        all(kinds, status: status, telemetry: t, now: now)
             .filter { !([.disk, .network].contains($0.kind) && $0.role == .neutral) }
+    }
+
+    /// Every item of `kinds`, quiet ones included (the health panel's rows).
+    public static func all(_ kinds: [BannerTileKind], status: StatusSnapshot, telemetry t: Telemetry, now: Date = Date()) -> [BannerTile] {
+        kinds.flatMap { tiles($0, status, t, now) }
     }
 
     /// How long an output has been live, from its live-since clock.
