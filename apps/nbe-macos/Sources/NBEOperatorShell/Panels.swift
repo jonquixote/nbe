@@ -304,9 +304,10 @@ struct AlertsBanner: View {
                 }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(6)
-                    // Info (the restart note) is news, not a fault: blue. A warning
-                    // is yellow, not orange: amber is the deck's CONFIRM only (2026-12-02).
-                    .background(a.severity == "critical" ? Color.red : a.severity == "info" ? Color.blue : .yellow)
+                    // Info (the restart note) is news, not a fault: grey (blue is the
+                    // deck's FALLBACK, 2026-12-04). A warning is yellow, not orange:
+                    // amber is the deck's CONFIRM only (2026-12-02).
+                    .background(a.severity == "critical" ? Color.red : a.severity == "info" ? Color.gray : .yellow)
                     .foregroundStyle(a.severity == "critical" || a.severity == "info" ? .white : .black)
             }
             if let p = model.lastProblem {
@@ -346,7 +347,8 @@ struct NoContactCurtain: View {
 struct FallbackCurtain: View {
     var body: some View {
         ZStack {
-            Color.red.opacity(0.85)
+            // The deck's FALLBACK blue (decision 2, 2026-11-29), not red.
+            Color(red: 0x1F / 255, green: 0x4E / 255, blue: 0x9B / 255).opacity(0.9)
             Text("FALLBACK ON AIR").font(.system(size: 64, weight: .black)).foregroundStyle(.white)
         }
         .ignoresSafeArea()

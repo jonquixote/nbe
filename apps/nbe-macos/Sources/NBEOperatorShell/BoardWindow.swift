@@ -3,202 +3,496 @@ import NBEProtocol
 import NBEShell
 import SwiftUI
 
-/// The board (`--board`, Johnny's ruling 2026-12-04): a read-only window for
-/// a laptop display beside the Stream Deck XL. The deck is the only control;
-/// this shows what the deck did. No button here sends anything, and the model
-/// refuses any command that is not a read (`ShellModel.readOnly`).
-///
-/// Laid out for 1440 x 900 points (a 15-inch MacBook Pro's default), usable
-/// down to 1100 x 720.
+// The board (`--board`): a read-only window beside the Stream Deck XL. The
+// deck is the only control; this shows what the deck did. No control here
+// sends anything (`ShellModel.readOnly`), and it connects as `monitor`.
+//
+// The design (2026-12-04): at a glance, what is on air, what is next, and
+// whether anything is wrong.
+// - The View leads: the largest picture the window allows, its item and its
+//   clock in large type. The Preview stacks under it (16:9 pictures stack
+//   better than they sit side by side on a landscape screen).
+// - The rail to the right: the rundown, then outputs, sounds and health.
+// - Alerts break through as bars across the top; the fallback and NO CONTACT
+//   cover the window.
+// - Colour carries meaning, the deck's meanings only (`BoardRole`): red on
+//   air, green next, blue fallback, amber armed, yellow warning, grey the rest.
+
+extension Color {
+    init(_ c: BoardRGB) {
+        self.init(.sRGB, red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255, opacity: 1)
+    }
+
+    static func fill(_ role: BoardRole) -> Color { Color(BoardPalette.fill(role)) }
+    static func ink(_ role: BoardRole) -> Color { Color(BoardPalette.ink(role)) }
+}
+
+/// The board's settings, kept between runs (the Board menu).
+enum BoardSettings {
+    static let rundown = "board.panel.rundown"
+    static let outputs = "board.panel.outputs"
+    static let sounds = "board.panel.sounds"
+    static let health = "board.panel.health"
+    static let previewEqual = "board.previewEqual"
+}
+
+/// The house rate the board's clocks count in (the first show's).
+let boardRate = 30
+
+/// Fixture runs (`--fixture`, `--snapshot`) draw test cards in the panes.
+let boardFixture = CommandLine.arguments.contains { ["--fixture", "--snapshot", "--snapshot-all"].contains($0) }
+
 struct BoardWindow: View {
     @ObservedObject var model: ShellModel
     /// The Preview's thumbnails (GUI PR 6), when NBE_PREVIEW_THUMBS names a port.
     @StateObject private var preview = PreviewFeed()
+    @AppStorage(BoardSettings.rundown) private var showRundown = true
+    @AppStorage(BoardSettings.outputs) private var showOutputs = true
+    @AppStorage(BoardSettings.sounds) private var showSounds = true
+    @AppStorage(BoardSettings.health) private var showHealth = true
+    @AppStorage(BoardSettings.previewEqual) private var previewEqual = false
 
     var body: some View {
-        ZStack(alignment: .top) {
-            VStack(spacing: 0) {
-                HStack {
-                    HeaderBar(model: model)
-                    Text("READ-ONLY BOARD").font(.caption.bold()).foregroundStyle(.secondary).padding(.trailing, 10)
-                }
-                AlertsBanner(model: model)
-                Divider()
-                HStack(alignment: .top, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .top, spacing: 14) {
-                            BoardBus(title: "PREVIEW", item: pick(model.telemetry.previewItem, model.status.previewItem), tint: .green,
-                                     picture: preview.picture)
-                            BoardBus(title: "VIEW", item: pick(model.telemetry.viewItem, model.status.viewItem), tint: .red,
-                                     picture: BusPicture(ProgramMonitor.decide(
-                                         streamState: pick(model.telemetry.streamState, model.status.streamState),
-                                         url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"])))
-                        }
-                        BoardTiles(model: model)
-                        BoardMeters(model: model)
+        GeometryReader { geo in
+            let fallback = model.status.fallbackActive == true || model.telemetry.fallbackActive == true
+            let banners = BoardBanners.of(status: model.status, telemetry: model.telemetry, fallback: fallback)
+            let bannerHeight = banners.isEmpty ? 0.0 : Double(banners.count) * 52 + 8
+            let layout = BoardLayout.compute(
+                width: geo.size.width, height: geo.size.height, bannerHeight: bannerHeight, previewEqual: previewEqual)
+            ZStack(alignment: .top) {
+                Color(BoardPalette.background).ignoresSafeArea()
+                VStack(spacing: 0) {
+                    BoardHeader(model: model).frame(height: BoardLayout.header)
+                    if !banners.isEmpty {
+                        VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
+                            .padding(.horizontal, BoardLayout.margin).padding(.top, 4)
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    BoardRundown(model: model).frame(width: 400)
+                    HStack(alignment: .top, spacing: BoardLayout.gap) {
+                        VStack(alignment: .leading, spacing: BoardLayout.gap) {
+                            viewPane(width: layout.viewWidth, fallback: fallback)
+                            previewPane(width: layout.previewWidth)
+                        }
+                        .frame(width: layout.viewWidth, alignment: .leading)
+                        rail(layout)
+                    }
+                    .padding(BoardLayout.margin)
+                    Spacer(minLength: 0)
                 }
-                .padding(14)
-                Spacer(minLength: 0)
-            }
-            .saturation(model.noContact ? 0 : 1)
-            .opacity(model.noContact ? 0.55 : 1)
-            Button("Reconnect now") { model.retryNow() }
-                .keyboardShortcut("r", modifiers: [])
-                .opacity(0)
-                .frame(width: 0, height: 0)
-            if model.noContact {
-                NoContactCurtain(seconds: model.contactAgeSeconds, retryAttempt: model.retryAttempt)
-            } else if model.status.fallbackActive == true || model.telemetry.fallbackActive == true {
-                FallbackCurtain()
+                .saturation(model.noContact ? 0 : 1)
+                .opacity(model.noContact ? 0.5 : 1)
+                Button("Reconnect now") { model.retryNow() }
+                    .keyboardShortcut("r", modifiers: [])
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                // The fallback frames the whole window in the deck's FALLBACK
+                // blue (a full-window warning, §10.8) and leaves everything
+                // readable: what is next is what the operator needs to leave it.
+                if fallback && !model.noContact {
+                    RoundedRectangle(cornerRadius: 0).stroke(Color.fill(.fallback), lineWidth: 10)
+                        .ignoresSafeArea().allowsHitTesting(false)
+                }
+                if model.noContact {
+                    NoContactCurtain(seconds: model.contactAgeSeconds, retryAttempt: model.retryAttempt)
+                }
             }
         }
+        .environment(\.colorScheme, .dark)
     }
 
-    /// The tick first (it moves without a stateChange), the snapshot before
-    /// the first tick.
-    private func pick(_ telemetry: String?, _ status: String?) -> String? {
-        OperatorView.pick(telemetry: telemetry, status: status)
+    // MARK: - The pictures
+
+    private var viewItem: String? { OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem) }
+    private var previewItem: String? { OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem) }
+
+    private func item(_ id: String?) -> ShowStateView.Item? {
+        guard let id else { return nil }
+        return model.show?.rundown?.items.first { $0.id == id }
+    }
+
+    private func viewPane(width: Double, fallback: Bool) -> some View {
+        let clock = BoardTime.onAir(
+            masterFrame: model.telemetry.masterClockFrame, startFrame: model.status.viewItemStartFrame,
+            durationFrames: item(viewItem)?.durationFrames, rate: boardRate)
+        let picture: BusPicture = boardFixture
+            ? .off("") : BusPicture(ProgramMonitor.decide(
+                streamState: OperatorView.pick(telemetry: model.telemetry.streamState, status: model.status.streamState),
+                url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"]))
+        return BusPane(
+            role: fallback ? .fallback : .onAir, tag: fallback ? "FALLBACK" : "ON AIR",
+            item: fallback ? "slate" : viewItem, clock: fallback ? nil : clock,
+            empty: "Nothing on air", picture: picture, width: width, prominent: true)
+    }
+
+    private func previewPane(width: Double) -> some View {
+        let length = item(previewItem)?.durationFrames.map { "\(BoardTime.clock(($0 + boardRate - 1) / boardRate)) clip" }
+        return BusPane(
+            role: .next, tag: "NEXT", item: previewItem, clock: length,
+            empty: "Nothing in Preview: pick an item on the deck",
+            picture: boardFixture ? .off("") : preview.picture, width: width, prominent: false)
+    }
+
+    // MARK: - The rail
+
+    @ViewBuilder private func rail(_ layout: BoardLayout) -> some View {
+        let info = VStack(alignment: .leading, spacing: BoardLayout.gap) {
+            if showOutputs { OutputsSection(model: model) }
+            if showSounds { SoundsSection(voices: model.telemetry.soundboardVoices) }
+            if showHealth { HealthSection(model: model) }
+        }
+        if layout.railColumns == 2 {
+            HStack(alignment: .top, spacing: BoardLayout.gap) {
+                if showRundown {
+                    RundownSection(model: model, viewItem: viewItem, previewItem: previewItem)
+                        .frame(width: (layout.railWidth - BoardLayout.gap) / 2)
+                }
+                info.frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .frame(width: layout.railWidth, alignment: .topLeading)
+        } else {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: BoardLayout.gap) {
+                    if showRundown { RundownSection(model: model, viewItem: viewItem, previewItem: previewItem) }
+                    info
+                }
+            }
+            .frame(width: layout.railWidth, alignment: .topLeading)
+        }
     }
 }
 
-/// One bus: its name, the item on it in large type, and the picture pane.
-/// The VIEW's picture is the local stream played back over WHEP while it is
-/// live (`ProgramMonitor`); it trails the deck by the stream's delay.
-struct BoardBus: View {
-    let title: String
+// MARK: - Header
+
+struct BoardHeader: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let showState = OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)
+        let fault = showState == "ERROR"
+        HStack(spacing: 18) {
+            Text(showState ?? "—")
+                .font(.system(size: 17, weight: .heavy)).tracking(1.2)
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .background(Color.fill(fault ? .fault : .neutral), in: Capsule())
+                .overlay(Capsule().stroke(Color(BoardPalette.rule)))
+                .foregroundStyle(Color.ink(fault ? .fault : .neutral))
+            Text(BoardTime.timecode(frame: model.telemetry.masterClockFrame, rate: boardRate))
+                .font(.system(size: 26, weight: .semibold, design: .monospaced)).monospacedDigit()
+                .foregroundStyle(Color.ink(.neutral))
+            Spacer()
+            Text(connection).font(.system(size: 13, weight: .medium)).foregroundStyle(connectionInk)
+            Text("READ-ONLY").font(.system(size: 12, weight: .heavy)).tracking(1.5)
+                .foregroundStyle(Color(BoardPalette.label))
+        }
+        .padding(.horizontal, BoardLayout.margin + 4)
+        .background(Color(BoardPalette.panel))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1) }
+    }
+
+    private var connection: String {
+        switch model.connection {
+        case .disconnected: "disconnected"
+        case .connecting: "connecting…"
+        case .connected(let role): "connected as \(role.rawValue)"
+        case .lost(let since): "LOST CONTACT since \(since.formatted(date: .omitted, time: .standard))"
+        case .failed(let why): "failed: \(why)"
+        case .fixture: "fixture (no control plane)"
+        }
+    }
+
+    private var connectionInk: Color {
+        switch model.connection {
+        case .lost, .failed: .ink(.fault)
+        default: Color(BoardPalette.label)
+        }
+    }
+}
+
+struct BannerBar: View {
+    let banner: BoardBanner
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(banner.title).font(.system(size: 20, weight: .heavy)).tracking(0.8)
+            Text(banner.detail).font(.system(size: 15, weight: .medium)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(banner.role == .warning ? Color.black : .white)
+        .padding(.horizontal, 16)
+        .frame(height: 48)
+        .background(banner.role == .warning ? Color.ink(.warning) : .fill(banner.role), in: .rect(cornerRadius: 8))
+    }
+}
+
+// MARK: - A bus
+
+/// One bus: its tag (ON AIR / NEXT, in its role's colour), the item in large
+/// type, its clock, and the picture framed in the role's colour.
+struct BusPane: View {
+    let role: BoardRole
+    let tag: String
     let item: String?
-    let tint: Color
+    let clock: String?
+    let empty: String
     let picture: BusPicture
+    let width: Double
+    let prominent: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.headline.bold()).foregroundStyle(tint)
-                Spacer()
-                Text(item ?? "—").font(.system(size: 34, weight: .heavy, design: .monospaced))
+            HStack(alignment: .center, spacing: 12) {
+                Text(tag)
+                    .font(.system(size: prominent ? 16 : 14, weight: .heavy)).tracking(1.5)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.fill(role), in: Capsule())
+                    .foregroundStyle(.white)
+                Text(item ?? "—")
+                    .font(.system(size: prominent ? 30 : 24, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color.ink(item == nil ? .done : .neutral))
+                Spacer(minLength: 8)
+                if let clock {
+                    Text(clock)
+                        .font(.system(size: prominent ? 26 : 18, weight: .semibold, design: .monospaced)).monospacedDigit()
+                        .foregroundStyle(Color.ink(role))
+                }
             }
+            .frame(height: BoardLayout.label - 6)
             ZStack {
-                Rectangle().fill(.black)
-                switch picture {
-                case .web(let url):
-                    WebView(url: url)
-                case .image(let image):
-                    Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
-                case .off(let why):
-                    Text(why).font(.caption).foregroundStyle(.gray).multilineTextAlignment(.center).padding()
-                }
-            }
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .overlay(RoundedRectangle(cornerRadius: 2).stroke(tint, lineWidth: 3))
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
-
-/// REC, STREAM and AUDIO as big tiles, then the health counts in one line.
-struct BoardTiles: View {
-    @ObservedObject var model: ShellModel
-
-    var body: some View {
-        let t = model.telemetry
-        let s = model.status
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
-                tile(BoardIndication.output(
-                    "REC",
-                    state: OperatorView.pick(telemetry: t.recordState, status: s.recordState),
-                    failure: t.recordFailure ?? s.recordFailure,
-                    extra: RecordSpaceText.line(freeMib: t.recordSpaceMib, minutesLeft: t.recordMinutesLeft)))
-                tile(BoardIndication.output(
-                    "STREAM",
-                    state: OperatorView.pick(telemetry: t.streamState, status: s.streamState),
-                    failure: t.streamFailure ?? s.streamFailure,
-                    extra: t.streamBufferMs.map { "buffer \(Int($0)) ms" } ?? ""))
-                tile(BoardIndication.audio(t.audioDevice))
-                tile(BoardIndication.sounds(t.soundboardVoices))
-            }
-            Text(healthLine(t))
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func healthLine(_ t: Telemetry) -> String {
-        func n(_ v: Int?) -> String { v.map(String.init) ?? "—" }
-        return "dropped frames \(n(t.droppedFramesTotal)) · underruns \(n(t.audioUnderrunsTotal)) · watchdog trips \(n(t.watchdogTripsTotal)) · rung \(n(t.degradationRung))"
-    }
-
-    private func tile(_ tile: BoardTile) -> some View {
-        let c: Color = switch tile.tint {
-        case .red: .red
-        case .yellow: .yellow
-        case .gray: .gray
-        }
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(tile.word).font(.title2.bold()).foregroundStyle(c)
-            Text(tile.detail).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, minHeight: 78, alignment: .topLeading)
-        .background(c.opacity(0.15), in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.opacity(0.6), lineWidth: 1))
-    }
-}
-
-/// The bus meters the tick carries (master, sfx, ...).
-struct BoardMeters: View {
-    @ObservedObject var model: ShellModel
-
-    var body: some View {
-        let peaks = model.telemetry.busPeakDbfs ?? [:]
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(peaks.keys.sorted(), id: \.self) { bus in
-                Meter(bus: bus, dbfs: (peaks[bus]).flatMap { $0 })
-            }
-        }
-        .font(.callout.monospacedDigit())
-    }
-}
-
-/// The rundown, read-only: each item's §17.1 state in words and colour. No
-/// tap does anything here (the deck picks and takes).
-struct BoardRundown: View {
-    @ObservedObject var model: ShellModel
-
-    var body: some View {
-        GroupBox("Rundown") {
-            VStack(alignment: .leading, spacing: 2) {
-                if let items = model.show?.rundown?.items, !items.isEmpty {
-                    ForEach(items) { item in row(item) }
+                Rectangle().fill(Color.black)
+                if boardFixture {
+                    FixtureCard(item: item, role: role)
                 } else {
-                    Text(model.showNote ?? "no package loaded").font(.caption).foregroundStyle(.secondary)
+                    switch picture {
+                    case .web(let url):
+                        WebView(url: url)
+                    case .image(let image):
+                        Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                    case .off(let why):
+                        Text(item == nil ? empty : why)
+                            .font(.system(size: 14)).foregroundStyle(Color(BoardPalette.label))
+                            .multilineTextAlignment(.center).padding()
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: width, height: width * 9 / 16)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.ink(role), lineWidth: prominent ? 4 : 3))
+        }
+        .frame(width: width)
+    }
+}
+
+/// What the panes draw in a fixture run: a test card naming the item.
+struct FixtureCard: View {
+    let item: String?
+    let role: BoardRole
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(BoardRGB(0x2B3A55)), Color(BoardRGB(0x101622))], startPoint: .topLeading, endPoint: .bottomTrailing)
+            HStack(spacing: 0) {
+                ForEach([0xC0C0C0, 0xC0C000, 0x00C0C0, 0x00C000, 0xC000C0, 0xC00000, 0x0000C0], id: \.self) {
+                    Rectangle().fill(Color(BoardRGB($0))).opacity(0.22)
+                }
+            }
+            Text(item.map { "\($0) · test card" } ?? "")
+                .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.75))
+        }
+    }
+}
+
+// MARK: - Rail sections
+
+struct BoardSection<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 12, weight: .heavy)).tracking(1.6).foregroundStyle(Color(BoardPalette.label))
+            content
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(BoardPalette.rule)))
+    }
+}
+
+/// The rundown, read-only: each item's role in words and colour, the View's
+/// and the Preview's rows tinted.
+struct RundownSection: View {
+    @ObservedObject var model: ShellModel
+    let viewItem: String?
+    let previewItem: String?
+    var fallback: Bool { model.status.fallbackActive == true || model.telemetry.fallbackActive == true }
+
+    var body: some View {
+        BoardSection(title: "RUNDOWN") {
+            if let items = model.show?.rundown?.items, !items.isEmpty {
+                VStack(spacing: 4) { ForEach(items) { row($0) } }
+            } else {
+                Text(model.showNote ?? "No show loaded").font(.system(size: 15)).foregroundStyle(Color(BoardPalette.label))
+            }
         }
     }
 
     private func row(_ item: ShowStateView.Item) -> some View {
-        let c = RundownPanel.color(item.state)
-        let onView = item.id == OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
-        let onPreview = item.id == OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
+        let r = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
+        let tinted = r.role == .onAir || r.role == .next || r.role == .fallback
         return HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 3).fill(c).frame(width: 12, height: 28)
-            Text(item.id).font(.title3.monospaced().bold())
-            if let f = item.durationFrames { Text("\(f) fr").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-            if onView { Text("VIEW").font(.caption.bold()).foregroundStyle(.red) }
-            if onPreview { Text("PVW").font(.caption.bold()).foregroundStyle(.green) }
-            Spacer()
-            Text(item.stateLabel).font(.headline).foregroundStyle(c)
+            RoundedRectangle(cornerRadius: 2).fill(Color.ink(r.role)).frame(width: 5, height: 30)
+            Text(item.id)
+                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                .foregroundStyle(Color.ink(r.role == .done ? .done : .neutral))
+            Text(meta(item)).font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(r.word).font(.system(size: 14, weight: .heavy)).tracking(1.0).foregroundStyle(Color.ink(r.role))
         }
-        .padding(.vertical, 3)
-        .opacity(item.state == "DONE" ? 0.6 : 1)
+        .padding(.horizontal, 8)
+        .frame(height: 42)
+        .background(tinted ? Color.fill(r.role).opacity(0.32) : .clear, in: .rect(cornerRadius: 6))
+    }
+
+    private func meta(_ item: ShowStateView.Item) -> String {
+        let length = item.durationFrames.map { BoardTime.clock(($0 + boardRate - 1) / boardRate) }
+        return [item.kind, length].compactMap { $0 }.joined(separator: " · ")
     }
 }
+
+/// REC and STREAM: a solid red block while on, as the deck's stop keys are red.
+struct OutputsSection: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let t = model.telemetry, s = model.status
+        BoardSection(title: "OUTPUTS") {
+            HStack(spacing: 10) {
+                block("REC", OperatorView.pick(telemetry: t.recordState, status: s.recordState), t.recordFailure ?? s.recordFailure,
+                      RecordSpaceText.line(freeMib: t.recordSpaceMib, minutesLeft: t.recordMinutesLeft))
+                block("STREAM", OperatorView.pick(telemetry: t.streamState, status: s.streamState), t.streamFailure ?? s.streamFailure,
+                      t.streamBufferMs.flatMap { $0 >= 0 ? "buffer \(Int($0)) ms" : nil } ?? "")
+            }
+        }
+    }
+
+    private func block(_ name: String, _ state: String?, _ failure: String?, _ extra: String) -> some View {
+        let o = OutputRole.of(state)
+        let solid = o.role == .onAir
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(name).font(.system(size: 20, weight: .heavy)).lineLimit(1)
+            Text(o.word).font(.system(size: 14, weight: .heavy)).tracking(1.0).lineLimit(1).minimumScaleFactor(0.7)
+            Text(state == "failed" ? (failure ?? "") : extra)
+                .font(.system(size: 12)).lineLimit(2).opacity(0.85)
+        }
+        .foregroundStyle(solid ? Color.white : o.role == .neutral || o.role == .done ? Color(BoardPalette.label) : .ink(o.role))
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
+        .background(solid ? Color.fill(.onAir) : Color.black.opacity(0.25), in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(solid ? Color.clear : Color.ink(o.role).opacity(o.role == .neutral ? 0.25 : 0.8), lineWidth: 1.5))
+    }
+}
+
+/// What the soundboard plays, each with how far in it is.
+struct SoundsSection: View {
+    let voices: [SoundboardVoice]?
+
+    var body: some View {
+        BoardSection(title: "SOUNDS") {
+            if let voices, !voices.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(voices, id: \.playbackId) { v in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(v.assetId).font(.system(size: 16, weight: .semibold, design: .monospaced))
+                                Spacer()
+                                Text("\(BoardTime.clock(v.elapsedMs / 1000)) / \(BoardTime.clock(v.durationMs / 1000))")
+                                    .font(.system(size: 14, design: .monospaced)).monospacedDigit()
+                                    .foregroundStyle(Color(BoardPalette.label))
+                            }
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.white.opacity(0.08))
+                                    Capsule().fill(Color.ink(.neutral).opacity(0.7))
+                                        .frame(width: g.size.width * min(1, Double(v.elapsedMs) / Double(max(1, v.durationMs))))
+                                }
+                            }
+                            .frame(height: 5)
+                        }
+                        .foregroundStyle(Color.ink(.neutral))
+                    }
+                }
+            } else {
+                Text(voices == nil ? "Not reported" : "Nothing playing")
+                    .font(.system(size: 15)).foregroundStyle(Color(BoardPalette.label))
+            }
+        }
+    }
+}
+
+/// The audio device, the counts, the meters.
+struct HealthSection: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let t = model.telemetry
+        let audio = BoardIndication.audio(t.audioDevice)
+        let audioRole: BoardRole = audio.tint == .red ? .fault : audio.tint == .yellow ? .warning : .neutral
+        BoardSection(title: "HEALTH") {
+            HStack(alignment: .firstTextBaseline) {
+                Text(audio.word).font(.system(size: 15, weight: .heavy)).foregroundStyle(Color.ink(audioRole))
+                Text(audioRole == .neutral ? audio.detail : "").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+            }
+            HStack(spacing: 16) {
+                count("DROPPED", t.droppedFramesTotal)
+                count("UNDERRUNS", t.audioUnderrunsTotal)
+                count("WATCHDOG", t.watchdogTripsTotal)
+            }
+            let peaks = t.busPeakDbfs ?? [:]
+            VStack(spacing: 4) {
+                ForEach(peaks.keys.sorted().filter { ["master", "sfx", "clip", "mic"].contains($0) }, id: \.self) { bus in
+                    BoardMeter(bus: bus, dbfs: peaks[bus].flatMap { $0 })
+                }
+            }
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(Color(BoardPalette.label))
+        }
+    }
+
+    private func count(_ label: String, _ value: Int?) -> some View {
+        let n = value ?? 0
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(value.map(String.init) ?? "—")
+                .font(.system(size: 20, weight: .bold, design: .monospaced)).monospacedDigit()
+                .foregroundStyle(n > 0 ? Color.ink(.warning) : Color.ink(.neutral))
+            Text(label).font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
+        }
+    }
+}
+
+/// A bus meter in the board's colours: neutral at working levels, yellow
+/// within 6 dB of full scale, red within 1 dB (`MeterRole`). Green is the
+/// deck's TAKE, so a meter never uses it.
+struct BoardMeter: View {
+    let bus: String
+    let dbfs: Double?
+
+    var body: some View {
+        let role = MeterRole.of(dbfs)
+        HStack(spacing: 8) {
+            Text(bus).frame(width: 56, alignment: .leading)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08))
+                    Capsule().fill(Color.ink(role)).frame(width: g.size.width * MeterRole.fraction(dbfs))
+                }
+            }
+            .frame(height: 8)
+            Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: 48, alignment: .trailing)
+        }
+    }
+}
+
+// MARK: - The Preview feed
 
 /// The Preview's thumbnail feed for the board (GUI PR 6): the engine's
 /// loopback port from `NBE_PREVIEW_THUMBS`; the newest frame as an image.
@@ -211,8 +505,7 @@ final class PreviewFeed: ObservableObject {
     init() {
         port = PreviewThumbsClient.port(fromEnvironment: ProcessInfo.processInfo.environment["NBE_PREVIEW_THUMBS"])
         picture = .off(PreviewPicture.offText(port: port, status: nil))
-        guard let port, !CommandLine.arguments.contains("--fixture"),
-              !CommandLine.arguments.contains("--snapshot"), !CommandLine.arguments.contains("--snapshot-all") else { return }
+        guard let port, !boardFixture else { return }
         client = PreviewThumbsClient(
             port: port,
             onFrame: { [weak self] frame in

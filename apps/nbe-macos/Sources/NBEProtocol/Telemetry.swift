@@ -106,6 +106,9 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public var masterClockState: String?
     public var stateVersion: Int?
     public var viewItem: String?
+    /// SPEC §5.9.4: the master frame the View's item went on air at (the
+    /// board's on-air clock).
+    public var viewItemStartFrame: Int?
     public var previewItem: String?
     public var visibleOverlays: [String]?
     public var fallbackActive: Bool?
@@ -145,7 +148,7 @@ private struct EncodableSnapshot: Encodable {
     let s: StatusSnapshot
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
-        case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, previewItem,
+        case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, viewItemStartFrame, previewItem,
              visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, engineRefusal, automationHold, qualityProfile, lastError, alerts
     }
     func encode(to encoder: Encoder) throws {
@@ -156,6 +159,7 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.masterClockState, forKey: .masterClockState)
         try c.encodeIfPresent(s.stateVersion, forKey: .stateVersion)
         try c.encodeIfPresent(s.viewItem, forKey: .viewItem)
+        try c.encodeIfPresent(s.viewItemStartFrame, forKey: .viewItemStartFrame)
         try c.encodeIfPresent(s.previewItem, forKey: .previewItem)
         try c.encodeIfPresent(s.visibleOverlays, forKey: .visibleOverlays)
         try c.encodeIfPresent(s.fallbackActive, forKey: .fallbackActive)

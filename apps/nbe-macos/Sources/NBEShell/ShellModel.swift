@@ -319,7 +319,7 @@ public enum Fixture {
     public static let status: StatusSnapshot = {
         let json = """
         {"showState":"RUNNING","package":{"path":"/shows/dress"},"preflightPassed":true,"masterClockState":"RUNNING",
-         "stateVersion":413,"viewItem":"B2","previewItem":"B3","visibleOverlays":["lt1"],"fallbackActive":false,
+         "stateVersion":413,"viewItem":"B2","viewItemStartFrame":53640,"previewItem":"B3","visibleOverlays":["lt1"],"fallbackActive":false,
          "recordState":"recording","streamState":"live","automationHold":false,"qualityProfile":"consumer",
          "lastError":null,"alerts":[]}
         """
