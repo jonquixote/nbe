@@ -383,6 +383,9 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
     Object.keys(data).sort(),
     [
       "alerts",
+      // 2026-12-04, board v2: the buses' and guests' mutes, the live sources
+      // on each bus, the View's start frame.
+      "audioBuses",
       "automationHold",
       // 2026-12-01: the commanded belief beside the operator's output view.
       "commandedRecordState",
@@ -390,12 +393,14 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       // 2026-12-02: the engine's last refused directive, with its reason.
       "engineRefusal",
       "fallbackActive",
+      "guests",
       "health",
       "lastError",
       "masterClockState",
       "package",
       "preflightPassed",
       "previewItem",
+      "previewSources",
       "qualityProfile",
       "recordFailure",
       "recordState",
@@ -405,6 +410,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       "streamFailure",
       "streamState",
       "viewItem",
+      "viewItemStartFrame",
+      "viewSources",
       "visibleOverlays",
     ],
     "the pre-existing fields, plus alerts and health, and (2026-12-01) the output failures and commanded states",
