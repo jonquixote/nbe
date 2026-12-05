@@ -1,4 +1,5 @@
 import Foundation
+import NBEClient
 import NBEProtocol
 
 // The board's design system (GUI design PR, 2026-12-04). Pure values, so the
@@ -119,8 +120,16 @@ public enum BoardBanners {
     /// then warnings, then news), and a lost audio device even before a show
     /// is loaded (the control plane raises `audio.device` only with one).
     /// The fallback and NO CONTACT are full-screen curtains, not banners.
-    public static func of(status: StatusSnapshot, telemetry: Telemetry, fallback: Bool = false) -> [BoardBanner] {
+    public static func of(status: StatusSnapshot, telemetry: Telemetry, fallback: Bool = false, armed: [ArmedKey] = []) -> [BoardBanner] {
         var out: [BoardBanner] = []
+        // A stop armed on the deck, first: the operator is in the middle of
+        // it, and the window closes in seconds (the deck's amber CONFIRM).
+        for a in armed {
+            let name = stopName(a.command)
+            out.append(BoardBanner(
+                id: "armed.\(a.key)", role: .armed, title: "\(name) ARMED",
+                detail: "Press \(name) again within \(String(format: "%.1f", max(0, a.remainingMs) / 1000)) s to confirm. One press alone sends nothing."))
+        }
         if fallback {
             out.append(BoardBanner(
                 id: "fallback", role: .fallback, title: "FALLBACK ON AIR",
@@ -140,6 +149,15 @@ public enum BoardBanners {
                 at: fallback ? 1 : 0)
         }
         return out
+    }
+}
+
+/// The deck's name for a guarded command.
+public func stopName(_ command: String) -> String {
+    switch command {
+    case "record.stop": "STOP REC"
+    case "stream.stop": "STOP STREAM"
+    default: command.uppercased()
     }
 }
 

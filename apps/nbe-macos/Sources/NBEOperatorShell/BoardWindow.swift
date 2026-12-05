@@ -46,6 +46,8 @@ struct BoardWindow: View {
     @ObservedObject var model: ShellModel
     /// The Preview's thumbnails (GUI PR 6), when NBE_PREVIEW_THUMBS names a port.
     @StateObject private var preview = PreviewFeed()
+    /// The deck's armed stops, from the bridge (`GET /armed`).
+    @StateObject private var armed = ArmedFeed()
     @AppStorage(BoardSettings.rundown) private var showRundown = true
     @AppStorage(BoardSettings.outputs) private var showOutputs = true
     @AppStorage(BoardSettings.sounds) private var showSounds = true
@@ -55,7 +57,7 @@ struct BoardWindow: View {
     var body: some View {
         GeometryReader { geo in
             let fallback = model.status.fallbackActive == true || model.telemetry.fallbackActive == true
-            let banners = BoardBanners.of(status: model.status, telemetry: model.telemetry, fallback: fallback)
+            let banners = BoardBanners.of(status: model.status, telemetry: model.telemetry, fallback: fallback, armed: boardFixture ? model.fixtureArmed : armed.keys)
             let bannerHeight = banners.isEmpty ? 0.0 : Double(banners.count) * 52 + 8
             let layout = BoardLayout.compute(
                 width: geo.size.width, height: geo.size.height, bannerHeight: bannerHeight, previewEqual: previewEqual)
@@ -216,7 +218,7 @@ struct BannerBar: View {
             Text(banner.detail).font(.system(size: 15, weight: .medium)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
         }
-        .foregroundStyle(banner.role == .warning ? Color.black : .white)
+        .foregroundStyle(banner.role == .warning || banner.role == .armed ? Color.black : .white)
         .padding(.horizontal, 16)
         .frame(height: 48)
         .background(banner.role == .warning ? Color.ink(.warning) : .fill(banner.role), in: .rect(cornerRadius: 8))
@@ -490,6 +492,27 @@ struct BoardMeter: View {
             Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: 48, alignment: .trailing)
         }
     }
+}
+
+// MARK: - The deck's armed stops
+
+/// The stops armed on the deck, polled from the bridge four times a second
+/// (`NBE_BRIDGE_ARMED_URL`, default http://127.0.0.1:8470/armed). Empty while
+/// no bridge answers. A fixture run shows `FixtureState.armed`'s.
+@MainActor
+final class ArmedFeed: ObservableObject {
+    @Published var keys: [ArmedKey] = []
+    private var poller: ArmedPoller?
+
+    init() {
+        guard !boardFixture else { return }
+        poller = ArmedPoller(url: ProcessInfo.processInfo.environment["NBE_BRIDGE_ARMED_URL"]) { [weak self] answer in
+            Task { @MainActor in self?.keys = answer ?? [] }
+        }
+        poller?.start()
+    }
+
+    deinit { poller?.stop() }
 }
 
 // MARK: - The Preview feed
