@@ -89,6 +89,10 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     public var soundboardVoices: [SoundboardVoice]?
     /// The live inputs (cameras, guests), one line each.
     public var liveInputs: [LiveInput]?
+    /// When REC and STREAM went live as the operator sees them, ms since the
+    /// epoch; nil while not (SPEC v0.4.25 row 1).
+    public var recordLiveSince: Double?
+    public var streamLiveSince: Double?
     /// Whether the control plane holds a fresh engine report.
     public var engineConnected: Bool?
     public var recordTapPath: String?
@@ -114,6 +118,17 @@ public struct EngineOverlayState: Decodable, Equatable, Sendable {
 /// keys a `stateChange` carries; `state.ts`'s `statusSnapshot`).
 public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public struct Package: Decodable, Equatable, Sendable { public let path: String }
+    /// A bus's mute and gain (SPEC v0.4.25 row 1).
+    public struct Bus: Codable, Equatable, Sendable {
+        public let muted: Bool
+        public let gainDb: Double?
+    }
+    /// A guest's mute.
+    public struct Guest: Codable, Equatable, Sendable {
+        public let guestId: String
+        public let displayName: String?
+        public let muted: Bool
+    }
 
     public var showState: String?
     public var package: Package?
@@ -125,6 +140,11 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     /// board's on-air clock).
     public var viewItemStartFrame: Int?
     public var previewItem: String?
+    /// The live sources each bus's item puts on air (`camera:<id>`, `guest:<id>`).
+    public var viewSources: [String]?
+    public var previewSources: [String]?
+    public var audioBuses: [String: Bus]?
+    public var guests: [Guest]?
     public var visibleOverlays: [String]?
     public var fallbackActive: Bool?
     public var recordState: String?
@@ -164,6 +184,7 @@ private struct EncodableSnapshot: Encodable {
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
         case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, viewItemStartFrame, previewItem,
+             viewSources, previewSources, audioBuses, guests,
              visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, engineRefusal, automationHold, qualityProfile, lastError, alerts
     }
     func encode(to encoder: Encoder) throws {
@@ -176,6 +197,10 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.viewItem, forKey: .viewItem)
         try c.encodeIfPresent(s.viewItemStartFrame, forKey: .viewItemStartFrame)
         try c.encodeIfPresent(s.previewItem, forKey: .previewItem)
+        try c.encodeIfPresent(s.viewSources, forKey: .viewSources)
+        try c.encodeIfPresent(s.previewSources, forKey: .previewSources)
+        try c.encodeIfPresent(s.audioBuses, forKey: .audioBuses)
+        try c.encodeIfPresent(s.guests, forKey: .guests)
         try c.encodeIfPresent(s.visibleOverlays, forKey: .visibleOverlays)
         try c.encodeIfPresent(s.fallbackActive, forKey: .fallbackActive)
         try c.encodeIfPresent(s.recordState, forKey: .recordState)

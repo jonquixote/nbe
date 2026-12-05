@@ -164,11 +164,26 @@ public enum BannerTiles {
         return max(minWidth, min(maxWidth, w.rounded(.down)))
     }
 
-    /// The banner's items. Disk and network show only when they need
-    /// attention: a quiet "fine" icon is clutter.
-    public static func compute(_ kinds: [BannerTileKind], status: StatusSnapshot, telemetry t: Telemetry) -> [BannerTile] {
-        kinds.flatMap { tiles($0, status, t) }
+    public static func compute(_ kinds: [BannerTileKind], status: StatusSnapshot, telemetry t: Telemetry, now: Date = Date()) -> [BannerTile] {
+        kinds.flatMap { tiles($0, status, t, now) }
             .filter { !([.disk, .network].contains($0.kind) && $0.role == .neutral) }
+    }
+
+    /// How long an output has been live, from its live-since clock.
+    public static func liveFor(_ since: Double?, now: Date) -> String? {
+        guard let since else { return nil }
+        return BoardTime.clock(max(0, Int(now.timeIntervalSince1970 - since / 1000)))
+    }
+
+    /// A live source's role: muted (gray, slashed) wins; then on air when it
+    /// is in the View's scene, next when in the Preview's; ready when fresh;
+    /// a warning when its picture is stale.
+    public static func sourceRole(_ source: String, fresh: Bool, muted: Bool, status: StatusSnapshot) -> (BoardRole, String) {
+        if muted { return (.muted, "muted") }
+        if !fresh { return (.warning, "stale") }
+        if status.viewSources?.contains(source) == true { return (.onAir, "on air") }
+        if status.previewSources?.contains(source) == true { return (.next, "next") }
+        return (.ready, "connected")
     }
 
     /// The icon for an item's role: filled on air (the second cue beside
@@ -217,7 +232,7 @@ public enum BannerTiles {
         }
     }
 
-    private static func tiles(_ kind: BannerTileKind, _ s: StatusSnapshot, _ t: Telemetry) -> [BannerTile] {
+    private static func tiles(_ kind: BannerTileKind, _ s: StatusSnapshot, _ t: Telemetry, _ now: Date) -> [BannerTile] {
         let show = OperatorView.pick(telemetry: t.showState, status: s.showState)
         let peaks = t.busPeakDbfs ?? [:]
         func peak(_ bus: String) -> Double? { peaks[bus].flatMap { $0 } }
@@ -225,10 +240,17 @@ public enum BannerTiles {
         switch kind {
         case .rec:
             let (role, word) = output(OperatorView.pick(telemetry: t.recordState, status: s.recordState), showState: show, engineConnected: t.engineConnected)
-            return [BannerTile(id: "rec", kind: kind, symbol: "record.circle", label: "REC", value: word, role: role, lit: role != .neutral || word == configured)]
+            let since = role == .onAir ? liveFor(t.recordLiveSince, now: now) : nil
+            return [BannerTile(
+                id: "rec", kind: kind, symbol: "record.circle", label: "REC", value: since.map { "\(word) \($0)" } ?? word, role: role,
+                caption: since.map { "REC \($0)" }, lit: role != .neutral || word == configured)]
         case .stream:
             let (role, word) = output(OperatorView.pick(telemetry: t.streamState, status: s.streamState), showState: show, engineConnected: t.engineConnected)
-            return [BannerTile(id: "stream", kind: kind, symbol: "antenna.radiowaves.left.and.right.circle", label: "STREAM", value: word, role: role, lit: role != .neutral || word == configured)]
+            let since = role == .onAir ? liveFor(t.streamLiveSince, now: now) : nil
+            return [BannerTile(
+                id: "stream", kind: kind, symbol: "antenna.radiowaves.left.and.right.circle", label: "STREAM",
+                value: since.map { "\(word) \($0)" } ?? word, role: role,
+                caption: since.map { "LIVE \($0)" }, lit: role != .neutral || word == configured)]
         case .sfx:
             let playing = t.soundboardVoices ?? []
             return [BannerTile(
@@ -239,22 +261,39 @@ public enum BannerTiles {
             let db = peak("clip")
             return [BannerTile(id: "clip", kind: kind, symbol: "film", label: "CLIP", value: level(db), role: (db ?? -120) > -60 ? .onAir : .neutral)]
         case .hostMic:
-            // Mute and "in the scene" come with the control plane's fields
-            // (board v2 PR 2); until then, audible on the program is on air.
+            // The host mic is the program's mic bus. Muted: gray, slashed. Open:
+            // on air (an open mic is live whatever it hears). With a control
+            // plane too old to report mutes, audible on the program is on air.
             let db = peak("mic")
+            if let bus = s.audioBuses?["mic"] {
+                return [BannerTile(
+                    id: "hostMic", kind: kind, symbol: "mic", label: "HOST",
+                    value: bus.muted ? "muted" : "open · \(level(db))", role: bus.muted ? .muted : .onAir)]
+            }
+            if s.audioBuses != nil {
+                return [BannerTile(id: "hostMic", kind: kind, symbol: "mic", label: "HOST", value: "open · \(level(db))", role: .onAir)]
+            }
             return [BannerTile(id: "hostMic", kind: kind, symbol: "mic", label: "HOST", value: level(db), role: (db ?? -120) > -60 ? .onAir : .neutral)]
         case .guests:
-            let guests = (t.liveInputs ?? []).filter { $0.source.hasPrefix("guest:") }
-            if guests.isEmpty {
+            let lines = (t.liveInputs ?? []).filter { $0.source.hasPrefix("guest:") }
+            // Every guest the control plane knows, connected or not, then any
+            // live line it does not (an older control plane).
+            var ids = (s.guests ?? []).map(\.guestId)
+            for l in lines { let id = String(l.source.dropFirst("guest:".count)); if !ids.contains(id) { ids.append(id) } }
+            if ids.isEmpty {
                 return [BannerTile(id: "guests", kind: kind, symbol: "person.wave.2", label: "GUESTS", value: "none", role: .neutral)]
             }
-            return guests.map { g in
-                let id = String(g.source.dropFirst("guest:".count))
+            return ids.map { id in
+                let g = lines.first { $0.source == "guest:\(id)" }
+                let known = s.guests?.first { $0.guestId == id }
+                let name = known?.displayName?.uppercased() ?? "GUEST \(id.uppercased())"
+                guard let g else {
+                    return BannerTile(id: "guest.\(id)", kind: kind, symbol: "person.wave.2", label: name, value: "not connected", role: .neutral)
+                }
                 let fresh = (g.ageMs ?? .infinity) < freshMs
-                return BannerTile(
-                    id: "guest.\(id)", kind: kind, symbol: g.mic == true ? "mic.circle" : "person.wave.2",
-                    label: "GUEST \(id.uppercased())", value: fresh ? "connected" : "stale \(Int((g.ageMs ?? 0) / 1000)) s",
-                    role: fresh ? .ready : .warning)
+                var (role, word) = sourceRole("guest:\(id)", fresh: fresh, muted: known?.muted == true, status: s)
+                if role == .warning { word = "stale \(Int((g.ageMs ?? 0) / 1000)) s" }
+                return BannerTile(id: "guest.\(id)", kind: kind, symbol: g.mic == true ? "mic.circle" : "person.wave.2", label: name, value: word, role: role)
             }
         case .cameras:
             let cams = (t.liveInputs ?? []).filter { !$0.source.hasPrefix("guest:") }
@@ -264,9 +303,9 @@ public enum BannerTiles {
             return cams.map { c in
                 let name = c.source.split(separator: ":").last.map(String.init) ?? c.source
                 let fresh = (c.ageMs ?? .infinity) < freshMs
-                return BannerTile(
-                    id: "cam.\(c.source)", kind: kind, symbol: "video", label: name.uppercased(),
-                    value: fresh ? "connected" : "stale \(Int((c.ageMs ?? 0) / 1000)) s", role: fresh ? .ready : .warning)
+                var (role, word) = sourceRole(c.source, fresh: fresh, muted: false, status: s)
+                if role == .warning { word = "stale \(Int((c.ageMs ?? 0) / 1000)) s" }
+                return BannerTile(id: "cam.\(c.source)", kind: kind, symbol: "video", label: name.uppercased(), value: word, role: role)
             }
         case .disk:
             let mib = t.recordSpaceMib ?? 0
