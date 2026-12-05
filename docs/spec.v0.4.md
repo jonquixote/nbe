@@ -18,6 +18,19 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.24 — **drafted by engineering under the user's ruling of 2026-12-04
+(GUI decision 2: "a local-monitor-only exception to §5.8 for path c (low-rate
+thumbnails) as an interim, behind a flag, off by default in dress and soak
+runs ... with its limits and an expiry condition (replaced when b lands)");
+ratified by its merge.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The local-monitor exception to §5.8.** On the engine's machine, behind `NBE_PREVIEW_THUMBS=<port>` (off by default), the engine reads the Preview (never the View) back at most 5 times a second and serves it on `127.0.0.1` to the local board, only while a client is connected, adding no device poll (the map completes inside the render thread's own per-frame submit). The dress's gating run and every soak leave it off; CI runs the dress again with it on and a client draining frames, gated the same. Expires when the IOSurface-over-XPC path lands. | 5.8 | `thumbs.rs` (loopback bind, header); `preview_thumbs.rs` (off by default; no client, no readback; a client gets the Preview's own pixels; every 6th frame at 30 fps; busy buffers skip and never wait; the client's departure stops readbacks); CI's thumbnails-on dress |
+
+Row 1 adds an engine flag and a loopback port. No command, frame kind,
+telemetry field, manifest field or error code changes.
+
 v0.4.23 — **drafted by engineering under the user's ruling of 2026-12-04
 (GUI decision 6: "Sound playing state: yes, as a PR with a spec row");
 ratified by its merge.**
@@ -1274,6 +1287,22 @@ Typed id fields are deliberately not references: a command that names a `sceneId
 The anchor drives. A producer or second operator MAY join remotely.
 
 The View is a served endpoint: any authorized client watches it over WHEP (Section 9.6) with hardware decode, in a browser or on a phone. Virtual-camera patterns are forbidden: the engine MUST NOT do GPU-readback detours to make the View visible to a remote operator.
+
+**The local-monitor exception (v0.4.24 row 1, interim).** On the engine's own
+machine only, the engine MAY read the **Preview** back for the local board:
+- at most 5 frames a second, 960×540 RGBA8, never the View;
+- served on `127.0.0.1` only, with no token (read-only pixels on loopback);
+- only while the operator sets `NBE_PREVIEW_THUMBS=<port>`, and only while a
+  client is connected (no client, no readback);
+- with no device poll of its own: the map completes inside the render
+  thread's own per-frame submit, never a second poller (#225, R42), and no
+  frame-start poll is added.
+
+It is off by default. The dress rehearsal's gating run and every soak run
+leave it off; CI runs the dress a second time with it on, and that run must
+pass the same gate. **Expiry:** this exception ends, and `NBE_PREVIEW_THUMBS`
+is removed, when the IOSurface-over-XPC path carries the Preview to the local
+shell with no readback (the board's path b).
 
 Guest onboarding is one link, no install, browser capture — obs.ninja-class UX — with the mix-minus return and TURN vending built in (Sections 8.6, 9.6).
 

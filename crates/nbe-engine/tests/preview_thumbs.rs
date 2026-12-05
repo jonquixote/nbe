@@ -1,0 +1,202 @@
+//! The board's Preview thumbnails (GUI PR 5, `thumbs.rs`): off without the
+//! flag; with it, nothing is read back until a client connects; a client
+//! receives the Preview's own pixels; the render thread never waits; a busy
+//! pair of staging buffers skips a frame rather than queueing one.
+
+use nbe_engine::render::RenderLoop;
+use nbe_engine::state::EngineState;
+use nbe_engine::thumbs::{every_nth, port_from_env, HEADER_LEN, MAGIC};
+use std::io::Read;
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+async fn render() -> Option<RenderLoop> {
+    let state = Arc::new(EngineState::new(30));
+    match RenderLoop::new(state).await {
+        Ok(r) => Some(r),
+        Err(_) => {
+            eprintln!("SKIP: no wgpu adapter on this machine");
+            None
+        }
+    }
+}
+
+#[test]
+fn the_flag_reads_a_port_and_the_rate_is_five_a_second() {
+    assert_eq!(port_from_env(None), None);
+    assert_eq!(port_from_env(Some("18960")), Some(18960));
+    assert_eq!(port_from_env(Some(" 0 ")), Some(0));
+    assert_eq!(port_from_env(Some("on")), None);
+    assert_eq!(port_from_env(Some("70000")), None);
+    assert_eq!(every_nth(30), 6);
+    assert_eq!(every_nth(25), 5);
+    assert_eq!(every_nth(60), 12);
+    assert_eq!(every_nth(1), 1);
+}
+
+#[tokio::test]
+async fn off_by_default() {
+    let Some(r) = render().await else { return };
+    assert!(r.thumbs.is_none(), "no flag, no thumbnails");
+}
+
+/// Frames until `done`, each one a real `render_frame` (whose frame-start
+/// poll fires the map callbacks), at most `limit`.
+fn frames_until(
+    r: &mut RenderLoop,
+    start: u64,
+    limit: u64,
+    mut done: impl FnMut(&RenderLoop) -> bool,
+) -> u64 {
+    let mut f = start;
+    while f < start + limit && !done(r) {
+        r.render_frame(f, None);
+        std::thread::sleep(Duration::from_millis(5));
+        f += 1;
+    }
+    f
+}
+
+#[tokio::test]
+async fn a_client_gets_the_previews_own_pixels_and_nothing_is_read_back_without_one() {
+    let Some(mut r) = render().await else { return };
+    let port = r.enable_thumbs(0, 30).expect("binds");
+    // No client: due frames read nothing back.
+    let next = frames_until(&mut r, 0, 24, |_| false);
+    let c = r.thumbs.as_ref().unwrap().counts();
+    assert_eq!(
+        (c.taken, c.clients),
+        (0, 0),
+        "no client, no readback: {c:?}"
+    );
+
+    // The client reads on its own thread, as a real one does: the server's
+    // 2 MB write fills the socket's buffer, and a reader that waits for the
+    // render loop deadlocks it (CI's smaller buffers showed it, #285).
+    let client = TcpStream::connect(("127.0.0.1", port)).expect("loopback connect");
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let control = client.try_clone().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<([u8; HEADER_LEN], Vec<u8>)>();
+    let reader = std::thread::spawn(move || {
+        let mut c = client;
+        let mut first = true;
+        loop {
+            let mut h = [0u8; HEADER_LEN];
+            if c.read_exact(&mut h).is_err() {
+                break;
+            }
+            let w = u32::from_le_bytes(h[8..12].try_into().unwrap()) as usize;
+            let ht = u32::from_le_bytes(h[12..16].try_into().unwrap()) as usize;
+            let mut px = vec![0u8; w * ht * 4];
+            if c.read_exact(&mut px).is_err() {
+                break;
+            }
+            if first {
+                let _ = tx.send((h, px));
+                first = false;
+            }
+        }
+    });
+    let start = Instant::now();
+    while r.thumbs.as_ref().unwrap().counts().clients == 0
+        && start.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Render until the client holds a whole frame.
+    let mut got = None;
+    let next = frames_until(&mut r, next, 240, |_| {
+        if got.is_none() {
+            got = rx.try_recv().ok();
+        }
+        got.is_some()
+    });
+    let (header, pixels) = got.expect("a whole frame within 240 frames");
+    assert_eq!(&header[0..8], MAGIC);
+    let w = u32::from_le_bytes(header[8..12].try_into().unwrap());
+    let h = u32::from_le_bytes(header[12..16].try_into().unwrap());
+    let seq = u64::from_le_bytes(header[16..24].try_into().unwrap());
+    let master = u64::from_le_bytes(header[24..32].try_into().unwrap());
+    assert_eq!((w, h), (960, 540));
+    assert!(seq >= 1);
+    assert_eq!(master % 6, 0, "taken on a due frame: {master}");
+    assert_eq!(pixels.len(), (w * h * 4) as usize);
+    // The same Preview, read back the old way: the static scene draws the
+    // same picture every frame.
+    let reference = r.gpu.readback_rgba(&r.targets.preview).await;
+    assert_eq!(pixels.len(), reference.len());
+    assert!(pixels == reference, "the client's bytes are the Preview's");
+
+    // The rate: about one readback per six frames while the client stays.
+    let before = r.thumbs.as_ref().unwrap().counts().taken;
+    let after_frames = frames_until(&mut r, next, 60, |_| false);
+    let taken = r.thumbs.as_ref().unwrap().counts().taken - before;
+    assert!(
+        (8..=11).contains(&taken),
+        "60 frames, every 6th: {taken} readbacks"
+    );
+
+    // The client leaves: readbacks stop.
+    let _ = control.shutdown(std::net::Shutdown::Both);
+    reader.join().unwrap();
+    let start = Instant::now();
+    let mut f = after_frames;
+    while r.thumbs.as_ref().unwrap().counts().clients > 0
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        r.render_frame(f, None);
+        std::thread::sleep(Duration::from_millis(5));
+        f += 1;
+    }
+    assert_eq!(
+        r.thumbs.as_ref().unwrap().counts().clients,
+        0,
+        "the client's departure is noticed"
+    );
+    let settled = r.thumbs.as_ref().unwrap().counts().taken;
+    frames_until(&mut r, f, 30, |_| false);
+    assert_eq!(
+        r.thumbs.as_ref().unwrap().counts().taken,
+        settled,
+        "no client, no more readbacks"
+    );
+}
+
+/// Due frames with both staging buffers possibly busy (no `render_frame`
+/// between them, so no frame-start poll collects them): each due frame is
+/// either taken or skipped, never queued, and the render thread never waits.
+/// Frame 0 (inside `render_frame`) and 6, 12, 18 are due; 19 is not.
+#[tokio::test]
+async fn busy_buffers_skip_a_due_frame_and_the_render_thread_never_waits() {
+    let Some(mut r) = render().await else { return };
+    let port = r.enable_thumbs(0, 30).expect("binds");
+    let _client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let start = Instant::now();
+    while r.thumbs.as_ref().unwrap().counts().clients == 0
+        && start.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.render_frame(0, None);
+    let (gpu, preview) = (&r.gpu, &r.targets.preview);
+    let thumbs = r.thumbs.as_mut().unwrap();
+    let t = Instant::now();
+    for f in [6, 12, 18, 19] {
+        thumbs.after_preview(gpu, preview, f);
+    }
+    let spent = t.elapsed();
+    let c = thumbs.counts();
+    assert_eq!(
+        c.taken + c.skipped,
+        4,
+        "four due frames, each taken or skipped: {c:?}"
+    );
+    assert!(c.taken >= 2, "two buffers: {c:?}");
+    assert!(
+        spent < Duration::from_millis(250),
+        "the render thread never waited: {spent:?}"
+    );
+}

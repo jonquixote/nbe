@@ -36,6 +36,7 @@ pub mod state;
 pub mod telemetry;
 pub mod text;
 pub mod text_prep;
+pub mod thumbs;
 pub mod tick;
 pub mod video;
 pub mod watchdog;
