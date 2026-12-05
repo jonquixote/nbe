@@ -109,6 +109,17 @@ pub struct EngineState {
     /// SPEC §10.3's fault counter: watchdog trips (Prompt 11 WU8). On the
     /// §10.1 tick as `watchdogTripsTotal`.
     pub watchdog_trips_total: AtomicU64,
+    /// Each frame's timed work since the last telemetry tick (SPEC v0.4.26
+    /// row 1): sum and max in microseconds, and the count. The render thread
+    /// adds with plain atomics (it never waits on the tick); the tick takes
+    /// them with `swap(0)`. A frame landing between the three swaps skews one
+    /// window's mean by one frame, never loses the frame from the max.
+    pub frame_work_sum_us: AtomicU64,
+    pub frame_work_max_us: AtomicU64,
+    pub frame_work_count: AtomicU64,
+    /// The process CPU clock and the wall clock at the last tick, for
+    /// `engineCpuPercent`'s window. Only the tick touches it.
+    pub cpu_sample: Mutex<Option<(std::time::Instant, std::time::Duration)>>,
     /// Watchdog recoveries — a tripped slate cleared after the on-time run
     /// (WU8). On the tick as `watchdogClearsTotal`; trips − clears is 1 while
     /// the watchdog holds the slate.
@@ -424,6 +435,10 @@ impl EngineState {
             fallback: Mutex::new(None),
             fallback_sources: AtomicU8::new(0),
             watchdog_trips_total: AtomicU64::new(0),
+            frame_work_sum_us: AtomicU64::new(0),
+            frame_work_max_us: AtomicU64::new(0),
+            frame_work_count: AtomicU64::new(0),
+            cpu_sample: Mutex::new(None),
             watchdog_clears_total: AtomicU64::new(0),
             read_ahead_misses_total: AtomicU64::new(0),
             started_at: Instant::now(),
@@ -579,6 +594,14 @@ impl EngineState {
     }
 
     /// The fallback slate is on the View: some source holds it.
+    /// One frame's timed work (the render loop, every tick it runs).
+    pub fn note_frame_work(&self, work: std::time::Duration) {
+        let us = u64::try_from(work.as_micros()).unwrap_or(u64::MAX);
+        self.frame_work_sum_us.fetch_add(us, Ordering::Relaxed);
+        self.frame_work_max_us.fetch_max(us, Ordering::Relaxed);
+        self.frame_work_count.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn fallback_active(&self) -> bool {
         self.fallback_sources.load(Ordering::SeqCst) != 0
     }

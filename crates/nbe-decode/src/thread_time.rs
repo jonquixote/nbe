@@ -29,9 +29,27 @@ pub fn thread_cpu_time() -> Duration {
     Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
 }
 
+/// CPU time the whole process has run so far, every thread summed
+/// (`CLOCK_PROCESS_CPUTIME_ID`): the engine's load on the machine, for
+/// `engineCpuPercent` (SPEC v0.4.26 row 1). `Duration::ZERO` if the clock
+/// cannot be read.
+pub fn process_cpu_time() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: as `thread_cpu_time`: one `timespec` written through a valid
+    // pointer to a local.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+    if rc != 0 {
+        return Duration::ZERO;
+    }
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::thread_cpu_time;
+    use super::{process_cpu_time, thread_cpu_time};
     use std::time::{Duration, Instant};
 
     /// Sleeping costs wall time and almost no CPU; spinning costs both. A
@@ -58,6 +76,40 @@ mod tests {
         assert!(
             spun > Duration::from_millis(20),
             "60 ms of spinning counted only {spun:?} of CPU"
+        );
+    }
+
+    /// The process clock counts every thread: two threads spinning 60 ms
+    /// each count well over what the calling thread alone did. A process
+    /// clock that read the thread clock, or nothing, fails.
+    #[test]
+    fn the_process_clock_counts_every_thread() {
+        fn spin(d: Duration) {
+            let t0 = Instant::now();
+            let mut x = 0u64;
+            while t0.elapsed() < d {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+            }
+            std::hint::black_box(x);
+        }
+        let p0 = process_cpu_time();
+        let c0 = thread_cpu_time();
+        let other = std::thread::spawn(|| {
+            let c = thread_cpu_time();
+            spin(Duration::from_millis(60));
+            thread_cpu_time() - c
+        });
+        spin(Duration::from_millis(60));
+        let other_spun = other.join().unwrap();
+        let mine = thread_cpu_time() - c0;
+        let process = process_cpu_time() - p0;
+        assert!(
+            other_spun > Duration::from_millis(20),
+            "the other thread barely ran: {other_spun:?}"
+        );
+        assert!(
+            process >= mine + other_spun - Duration::from_millis(5),
+            "process {process:?} < mine {mine:?} + the other thread's {other_spun:?}"
         );
     }
 }

@@ -131,6 +131,40 @@ pub fn bus_peaks_for_tick(state: &EngineState) -> std::collections::BTreeMap<Str
     }
 }
 
+/// `frameWorkMsMax` and `frameWorkMsMean` for one tick (SPEC v0.4.26 row 1):
+/// the frames' work since the previous tick, taken (the tick is the one
+/// consumer, as for `bus_peaks_for_tick`). No frame since: -1 for both.
+pub fn frame_work_for_tick(state: &EngineState) -> (f64, f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let count = state.frame_work_count.swap(0, Relaxed);
+    let sum = state.frame_work_sum_us.swap(0, Relaxed);
+    let max = state.frame_work_max_us.swap(0, Relaxed);
+    if count == 0 {
+        return (nbe_protocol::NO_MEASUREMENT, nbe_protocol::NO_MEASUREMENT);
+    }
+    (max as f64 / 1000.0, sum as f64 / count as f64 / 1000.0)
+}
+
+/// `engineCpuPercent` for one tick: the process CPU clock's advance over the
+/// wall clock's since the previous tick, as percent of one core. The first
+/// tick only takes the sample: -1. Takes `now` and the CPU clock as
+/// arguments so a test can drive the window.
+pub fn engine_cpu_percent(
+    state: &EngineState,
+    now: std::time::Instant,
+    cpu: std::time::Duration,
+) -> f64 {
+    let mut sample = state.cpu_sample.lock().unwrap();
+    let prev = sample.replace((now, cpu));
+    match prev {
+        Some((t0, c0)) if now > t0 => {
+            let wall = (now - t0).as_secs_f64();
+            (cpu.saturating_sub(c0).as_secs_f64() / wall * 100.0 * 10.0).round() / 10.0
+        }
+        _ => nbe_protocol::NO_MEASUREMENT,
+    }
+}
+
 /// The take's line: `"none"` with no take running, `"failed"` with the reason
 /// once its record thread has ended without a stop, else `"recording"`.
 ///
@@ -224,6 +258,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // distinguishable from closed.
     let stream_transport_state = transport_token(state, transport);
     let record_take = record_take_line(state);
+    let (frame_work_ms_max, frame_work_ms_mean) = frame_work_for_tick(state);
     let frame = EngineTelemetry {
         master_clock_frame: state.master_frame().unwrap_or(0),
         // SPEC §11.4, §10.1 (v0.4.15 row 1): the clock's own state, so a
@@ -306,6 +341,13 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         overlay_state: overlay_state(state),
         live_inputs: state.live.lines(),
         soundboard_voices: state.soundboard_voices.lock().unwrap().clone(),
+        engine_cpu_percent: engine_cpu_percent(
+            state,
+            std::time::Instant::now(),
+            nbe_decode::thread_time::process_cpu_time(),
+        ),
+        frame_work_ms_max,
+        frame_work_ms_mean,
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),
@@ -346,4 +388,71 @@ fn overlay_state(state: &EngineState) -> nbe_protocol::OverlayStateLine {
 
 pub fn build_tick(state: &EngineState) -> EngineFrame {
     build_tick_for_dir(state, None)
+}
+
+#[cfg(test)]
+mod load_tests {
+    //! SPEC v0.4.26 row 1: the health panel's load fields.
+    use super::{engine_cpu_percent, frame_work_for_tick};
+    use crate::state::EngineState;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn frame_work_is_the_window_since_the_last_tick_then_empty() {
+        let s = EngineState::new(30);
+        assert_eq!(
+            frame_work_for_tick(&s),
+            (-1.0, -1.0),
+            "no frame yet: no measurement"
+        );
+        for ms in [4, 6, 20, 2] {
+            s.note_frame_work(Duration::from_millis(ms));
+        }
+        assert_eq!(
+            frame_work_for_tick(&s),
+            (20.0, 8.0),
+            "max 20 ms, mean (4+6+20+2)/4"
+        );
+        assert_eq!(
+            frame_work_for_tick(&s),
+            (-1.0, -1.0),
+            "the tick took the window"
+        );
+        s.note_frame_work(Duration::from_micros(3_500));
+        assert_eq!(
+            frame_work_for_tick(&s),
+            (3.5, 3.5),
+            "a new window starts from zero, max included"
+        );
+    }
+
+    #[test]
+    fn engine_cpu_is_the_process_clock_over_the_wall_since_the_last_tick() {
+        let s = EngineState::new(30);
+        let t0 = Instant::now();
+        assert_eq!(
+            engine_cpu_percent(&s, t0, Duration::from_millis(500)),
+            -1.0,
+            "the first tick only samples"
+        );
+        // One second of wall, 250 ms of CPU: a quarter of one core.
+        assert_eq!(
+            engine_cpu_percent(&s, t0 + Duration::from_secs(1), Duration::from_millis(750)),
+            25.0
+        );
+        // Two cores busy for half a second: 200 %.
+        assert_eq!(
+            engine_cpu_percent(
+                &s,
+                t0 + Duration::from_millis(1500),
+                Duration::from_millis(1750)
+            ),
+            200.0
+        );
+        // A clock read that failed (ZERO) never goes negative.
+        assert_eq!(
+            engine_cpu_percent(&s, t0 + Duration::from_secs(2), Duration::ZERO),
+            0.0
+        );
+    }
 }
