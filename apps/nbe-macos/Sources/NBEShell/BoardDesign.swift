@@ -24,9 +24,9 @@ public enum BoardRole: Equatable, Sendable, CaseIterable {
     /// Ready to go: connected and unmuted but not on air; an output that can
     /// start (the deck's TAKE green: "go").
     case ready
-    /// Muted: grey with a slash, never red (a muted mic is not on air).
+    /// Muted: gray with a slash, never red (a muted mic is not on air).
     case muted
-    /// Started, not yet live: no colour of its own, a spinner.
+    /// Started, not yet live: no color of its own, a spinner.
     case preparing
     /// Everything else (the deck's grey).
     case neutral

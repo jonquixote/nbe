@@ -2,11 +2,11 @@ import Foundation
 import NBEProtocol
 
 // Board v2 (2026-12-04, the operator's design notes): one table of states,
-// each with a colour (`BoardPalette`) and a second cue that is not colour,
+// each with a color (`BoardPalette`) and a second cue that is not color,
 // and the status banner's tiles built from it.
 
-/// The cue that carries a state without colour: what the icon does, and the
-/// word under it. Every role has one, so the board reads in greyscale.
+/// The cue that carries a state without color: what the icon does, and the
+/// word under it. Every role has one, so the board reads in grayscale.
 public enum BoardCue: Equatable, Sendable {
     /// A solid tile and a ● dot: on air.
     case filled
@@ -64,7 +64,7 @@ public enum BoardStateTable {
     }
 }
 
-/// The show's status at the left of the banner: its word, coloured.
+/// The show's status at the left of the banner: its word, colored.
 public enum ShowStatus {
     public static func of(_ showState: String?) -> (role: BoardRole, word: String) {
         switch showState {
@@ -84,14 +84,44 @@ public enum BannerTileKind: String, CaseIterable, Sendable {
     case rec, stream, sfx, clip, hostMic, guests, cameras, disk, network
 }
 
-/// One tile: an SF Symbol, a short label, a value line, and its role.
+/// One banner item: an icon and a one-word caption, colored by its role.
+/// The name and the detail (`label`, `value`) go to the tooltip and the
+/// accessibility label, not onto the banner: the banner is icons first.
 public struct BannerTile: Equatable, Sendable, Identifiable {
     public let id: String
     public let kind: BannerTileKind
+    /// The outline SF Symbol; `BannerTiles.glyph` picks the filled or
+    /// slashed form for the role.
     public let symbol: String
     public let label: String
     public let value: String
     public let role: BoardRole
+    /// The short text under the icon (the label unless set).
+    public var caption: String
+    /// Drawn at full strength. Off items (nothing connected, nothing
+    /// playing) are dimmed; a configured output that is idle is not.
+    public var lit: Bool
+
+    public init(id: String, kind: BannerTileKind, symbol: String, label: String, value: String, role: BoardRole, caption: String? = nil, lit: Bool? = nil) {
+        self.id = id
+        self.kind = kind
+        self.symbol = symbol
+        self.label = label
+        self.value = value
+        self.role = role
+        self.caption = caption ?? label
+        self.lit = lit ?? (role != .neutral)
+    }
+}
+
+/// The slashed symbol for a muted item: every icon an item can mute has a
+/// real slashed form here (SF Symbols has no slash for every icon).
+public func mutedSymbol(_ symbol: String) -> String {
+    switch symbol {
+    case "video": "video.slash"
+    case "speaker.wave.2": "speaker.slash"
+    default: "mic.slash"
+    }
 }
 
 /// The banner's sets (the operator picks one in the Board menu; picking and
@@ -120,25 +150,59 @@ public enum BannerPreset: String, CaseIterable, Sendable {
 public enum BannerTiles {
     /// A live input is fresh when its newest picture is younger than this.
     public static let freshMs = 500.0
-    /// A tile's width bounds: every tile shows; none grows past readable.
-    public static let minWidth = 92.0
-    public static let maxWidth = 150.0
+    /// An item's width bounds: every item shows; the captions stay readable.
+    public static let minWidth = 56.0
+    public static let maxWidth = 84.0
+    /// The space between items.
+    public static let gap = 14.0
 
-    /// The width each of `count` tiles gets in `available` points, so the
+    /// The width each of `count` items gets in `available` points, so the
     /// whole row shows at once (an at-a-glance banner never scrolls).
-    public static func tileWidth(available: Double, count: Int, gap: Double = 8) -> Double {
+    public static func tileWidth(available: Double, count: Int, gap: Double = BannerTiles.gap) -> Double {
         guard count > 0 else { return maxWidth }
         let w = (available - gap * Double(count - 1)) / Double(count)
         return max(minWidth, min(maxWidth, w.rounded(.down)))
     }
 
+    /// The banner's items. Disk and network show only when they need
+    /// attention: a quiet "fine" icon is clutter.
     public static func compute(_ kinds: [BannerTileKind], status: StatusSnapshot, telemetry t: Telemetry) -> [BannerTile] {
         kinds.flatMap { tiles($0, status, t) }
+            .filter { !([.disk, .network].contains($0.kind) && $0.role == .neutral) }
     }
 
+    /// The icon for an item's role: filled on air (the second cue beside
+    /// red), slashed when muted, the outline otherwise.
+    public static func glyph(_ tile: BannerTile) -> String {
+        switch tile.role {
+        case .muted: return mutedSymbol(tile.symbol)
+        case .onAir: return filled[tile.symbol] ?? tile.symbol
+        default: return tile.symbol
+        }
+    }
+
+    /// Every outline symbol an item uses, and its filled form.
+    public static let filled: [String: String] = [
+        "record.circle": "record.circle.fill",
+        "antenna.radiowaves.left.and.right.circle": "antenna.radiowaves.left.and.right.circle.fill",
+        "speaker.wave.2": "speaker.wave.2.fill",
+        "film": "film.fill",
+        "mic": "mic.fill",
+        "mic.circle": "mic.circle.fill",
+        "person.wave.2": "person.wave.2.fill",
+        "video": "video.fill",
+        "internaldrive": "internaldrive.fill",
+        "network": "network",
+    ]
+
+    /// An idle output with a show loaded and the engine reporting. Not
+    /// "ready": nothing has proven it can start until the encoder probe
+    /// exists (the operator's ruling of 2026-12-05).
+    public static let configured = "configured"
+
     /// An output (REC or STREAM): on air while on, preparing while starting,
-    /// a fault when failed, ready when it could start (a show loaded and the
-    /// engine reporting), off otherwise.
+    /// a fault when failed; "configured" (gray, lit, never green) when a show
+    /// is loaded and the engine reports, off otherwise.
     public static func output(_ state: String?, showState: String?, engineConnected: Bool?) -> (BoardRole, String) {
         switch state {
         case "recording": return (.onAir, "RECORDING")
@@ -149,7 +213,7 @@ public enum BannerTiles {
         case "failed", "error": return (.fault, "FAILED")
         default:
             let loaded = ["READY", "LOADED", "RUNNING"].contains(showState ?? "")
-            return loaded && engineConnected != false ? (.ready, "READY") : (.neutral, "OFF")
+            return loaded && engineConnected != false ? (.neutral, configured) : (.neutral, "OFF")
         }
     }
 
@@ -161,10 +225,10 @@ public enum BannerTiles {
         switch kind {
         case .rec:
             let (role, word) = output(OperatorView.pick(telemetry: t.recordState, status: s.recordState), showState: show, engineConnected: t.engineConnected)
-            return [BannerTile(id: "rec", kind: kind, symbol: "record.circle", label: "REC", value: word, role: role)]
+            return [BannerTile(id: "rec", kind: kind, symbol: "record.circle", label: "REC", value: word, role: role, lit: role != .neutral || word == configured)]
         case .stream:
             let (role, word) = output(OperatorView.pick(telemetry: t.streamState, status: s.streamState), showState: show, engineConnected: t.engineConnected)
-            return [BannerTile(id: "stream", kind: kind, symbol: "dot.radiowaves.left.and.right", label: "STREAM", value: word, role: role)]
+            return [BannerTile(id: "stream", kind: kind, symbol: "antenna.radiowaves.left.and.right.circle", label: "STREAM", value: word, role: role, lit: role != .neutral || word == configured)]
         case .sfx:
             let playing = t.soundboardVoices ?? []
             return [BannerTile(
@@ -173,12 +237,12 @@ public enum BannerTiles {
                 role: playing.isEmpty ? .neutral : .onAir)]
         case .clip:
             let db = peak("clip")
-            return [BannerTile(id: "clip", kind: kind, symbol: "film", label: "CLIP AUDIO", value: level(db), role: (db ?? -120) > -60 ? .onAir : .neutral)]
+            return [BannerTile(id: "clip", kind: kind, symbol: "film", label: "CLIP", value: level(db), role: (db ?? -120) > -60 ? .onAir : .neutral)]
         case .hostMic:
             // Mute and "in the scene" come with the control plane's fields
             // (board v2 PR 2); until then, audible on the program is on air.
             let db = peak("mic")
-            return [BannerTile(id: "hostMic", kind: kind, symbol: "mic", label: "HOST MIC", value: level(db), role: (db ?? -120) > -60 ? .onAir : .neutral)]
+            return [BannerTile(id: "hostMic", kind: kind, symbol: "mic", label: "HOST", value: level(db), role: (db ?? -120) > -60 ? .onAir : .neutral)]
         case .guests:
             let guests = (t.liveInputs ?? []).filter { $0.source.hasPrefix("guest:") }
             if guests.isEmpty {
@@ -235,7 +299,7 @@ extension BoardTime {
     }
 }
 
-/// Colour vision (the colour-blind check): sRGB to linear, relative
+/// Color vision (the color-blind check): sRGB to linear, relative
 /// luminance, and Machado 2009's simulation matrices at full severity.
 public enum BoardVision {
     public enum Deficiency: CaseIterable, Sendable { case protanopia, deuteranopia, tritanopia }
@@ -249,7 +313,7 @@ public enum BoardVision {
         0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
     }
 
-    /// WCAG contrast ratio of two colours.
+    /// WCAG contrast ratio of two colors.
     public static func contrast(_ a: BoardRGB, _ b: BoardRGB) -> Double {
         let (la, lb) = (luminance(a), luminance(b))
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)

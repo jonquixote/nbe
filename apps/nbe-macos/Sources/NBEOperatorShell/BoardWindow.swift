@@ -168,9 +168,9 @@ struct BoardWindow: View {
 
 // MARK: - The status banner
 
-/// The top banner (board v2): at the left, the show's status in its colour
+/// The top banner (board v2): at the left, the show's status in its color
 /// and the show clock, ticking; the rest, a row of large icon tiles, each in
-/// its state's colour with its second cue (`BoardStateTable`).
+/// its state's color with its second cue (`BoardStateTable`).
 struct StatusBanner: View {
     @ObservedObject var model: ShellModel
     let preset: BannerPreset
@@ -201,7 +201,7 @@ struct StatusBanner: View {
             .frame(minWidth: 230, alignment: .leading)
             GeometryReader { g in
                 let w = BannerTiles.tileWidth(available: g.size.width, count: tiles.count)
-                HStack(spacing: 8) { ForEach(tiles) { StatusTile(tile: $0, width: w) } }
+                HStack(spacing: BannerTiles.gap) { ForEach(tiles) { StatusIcon(tile: $0, width: w) } }
                     .frame(maxHeight: .infinity, alignment: .center)
             }
         }
@@ -230,7 +230,7 @@ struct StatusBanner: View {
     }
 }
 
-/// A state's mark without colour alone: a filled dot (on air), a ring
+/// A state's mark without color alone: a filled dot (on air), a ring
 /// (ready), a spinner (preparing), a slash (muted), ▲ (warning), ⛔ (fault).
 struct StateMark: View {
     let role: BoardRole
@@ -256,33 +256,46 @@ struct StateMark: View {
 }
 
 /// One banner tile: a large icon, the label, the value, in the state's
-/// colour: solid while on air; outlined when ready, warning or faulted;
-/// plain otherwise. Its mark carries the state without colour.
-struct StatusTile: View {
+/// color: solid while on air; outlined when ready, warning or faulted;
+/// plain otherwise. Its mark carries the state without color.
+/// One banner item: a large icon and a one-word caption, no box. The icon
+/// carries the second cue (filled on air, outline ready, slashed muted, a
+/// badge for a warning, a fault or a start in progress); off items are dim.
+/// The name and detail are in the tooltip and the accessibility label.
+struct StatusIcon: View {
     let tile: BannerTile
-    var width: Double = 128
+    var width: Double = 72
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let cue = BoardStateTable.cue(tile.role)
-        let solid = cue == .filled
-        let ink = solid ? Color.white : Color.ink(tile.role)
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Image(systemName: tile.role == .muted ? "\(tile.symbol).slash" : tile.symbol)
-                    .font(.system(size: 22, weight: .semibold))
-                Spacer(minLength: 4)
-                StateMark(role: tile.role, size: 11)
-            }
-            Text(tile.label).font(.system(size: 12, weight: .heavy)).tracking(1.0).lineLimit(1).minimumScaleFactor(0.75)
-            Text(tile.value).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75).opacity(0.85)
+        let ink = tile.lit ? Color.ink(tile.role) : Color.ink(.neutral).opacity(0.35)
+        VStack(spacing: 5) {
+            Image(systemName: BannerTiles.glyph(tile))
+                .font(.system(size: 30, weight: .semibold))
+                .frame(width: 44, height: 36)
+                .overlay(alignment: .topTrailing) { badge.offset(x: 8, y: -4) }
+            Text(tile.caption)
+                .font(.system(size: 11, weight: .heavy)).tracking(0.8)
+                .lineLimit(1).minimumScaleFactor(0.7)
         }
         .foregroundStyle(ink)
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .frame(width: width, height: 82, alignment: .topLeading)
-        .background(solid ? Color.fill(tile.role) : Color.black.opacity(0.25), in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(
-            solid ? Color.clear : Color.ink(tile.role).opacity(tile.role == .neutral || tile.role == .done ? 0.2 : 0.85),
-            style: StrokeStyle(lineWidth: 1.5, dash: tile.role == .preparing ? [5, 4] : [])))
+        .frame(width: width)
+        .help("\(tile.label): \(tile.value)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(tile.label), \(tile.value)")
+    }
+
+    @ViewBuilder private var badge: some View {
+        switch tile.role {
+        case .warning:
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.ink(.warning))
+        case .fault:
+            Image(systemName: "xmark.octagon.fill").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.ink(.fault))
+        case .preparing:
+            if reduceMotion { Text("…").font(.system(size: 13, weight: .heavy)) } else { ProgressView().controlSize(.mini) }
+        default:
+            EmptyView()
+        }
     }
 }
 

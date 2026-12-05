@@ -1,18 +1,19 @@
+import AppKit
 import Foundation
 import NBEProtocol
 import XCTest
 
 @testable import NBEShell
 
-/// Board v2's state table, its colour-blind check, and the status banner.
+/// Board v2's state table, its color-blind check, and the status banner.
 final class BoardStatesTests: XCTestCase {
-    /// Every state has a second cue that is not colour, and no two states
-    /// share both their cue and their word: the board reads in greyscale.
+    /// Every state has a second cue that is not color, and no two states
+    /// share both their cue and their word: the board reads in grayscale.
     func testEveryStateHasItsOwnSecondCue() {
         let pairs = BoardRole.allCases.map { "\(BoardStateTable.cue($0))/\(BoardStateTable.word($0))" }
         XCTAssertEqual(Set(pairs).count, BoardRole.allCases.count, pairs.description)
         // The resolutions the operator asked for: muted is never red; preparing
-        // has no colour of its own; amber means armed only.
+        // has no color of its own; amber means armed only.
         XCTAssertEqual(BoardStateTable.cue(.muted), .slash)
         XCTAssertNotEqual(BoardPalette.ink(.muted), BoardPalette.ink(.onAir))
         XCTAssertEqual(BoardPalette.fill(.preparing), BoardPalette.fill(.neutral))
@@ -34,12 +35,12 @@ final class BoardStatesTests: XCTestCase {
         }
     }
 
-    /// The colour-blind check (Machado 2009, full severity). For the pairs the
+    /// The color-blind check (Machado 2009, full severity). For the pairs the
     /// board puts side by side, either the simulated lightness differs by 15 %
     /// or the second cues differ. The deck's own red and green fills fail on
-    /// colour alone for a deuteranope (0.092 against 0.091 luminance): the
+    /// color alone for a deuteranope (0.092 against 0.091 luminance): the
     /// board's inks are told apart by lightness, and the words always carry it.
-    func testTheColourBlindCheck() {
+    func testTheColorBlindCheck() {
         let pairs: [(BoardRole, BoardRole)] = [
             (.onAir, .next), (.onAir, .ready), (.armed, .warning), (.fault, .warning),
             (.fallback, .neutral), (.ready, .neutral), (.muted, .neutral), (.onAir, .fault),
@@ -86,7 +87,14 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(BannerTiles.output("starting", showState: "RUNNING", engineConnected: true).0, .preparing)
         XCTAssertEqual(BannerTiles.output("failed", showState: "RUNNING", engineConnected: true).0, .fault)
         XCTAssertEqual(BannerTiles.output("reconnecting", showState: "RUNNING", engineConnected: true).0, .warning)
-        XCTAssertEqual(BannerTiles.output("idle", showState: "READY", engineConnected: true).0, .ready, "could start")
+        // Idle with a show loaded: "configured", gray and lit, never green
+        // READY until the encoder probe proves it can start (2026-12-05).
+        XCTAssertEqual(BannerTiles.output("idle", showState: "READY", engineConnected: true).0, .neutral)
+        XCTAssertEqual(BannerTiles.output("idle", showState: "READY", engineConnected: true).1, BannerTiles.configured)
+        let idle = try telemetry(#"{"recordState":"idle","streamState":"idle","engineConnected":true,"showState":"READY"}"#)
+        XCTAssertEqual(tile(.rec, idle).first?.lit, true, "configured is lit")
+        XCTAssertEqual(tile(.rec, Telemetry(), show: "UNLOADED").first?.lit, false, "no show: off, dim")
+        XCTAssertNotEqual(tile(.rec, idle).first?.role, .ready)
         XCTAssertEqual(BannerTiles.output("idle", showState: "UNLOADED", engineConnected: true).0, .neutral)
         XCTAssertEqual(BannerTiles.output("idle", showState: "READY", engineConnected: false).0, .neutral, "no engine: not ready")
         let t = try telemetry(#"{"recordState":"recording","streamState":"starting","engineConnected":true}"#)
@@ -120,6 +128,12 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(tile(.sfx, t).first?.value, "whoosh")
         XCTAssertEqual(tile(.sfx, t).first?.role, .onAir)
         XCTAssertEqual(tile(.disk, t).first?.role, .warning, "under 1 GiB")
+        // Fine disk and network are not on the banner: a quiet icon is clutter.
+        var fine = t
+        fine.recordSpaceMib = 500_000
+        fine.streamTransportState = "live"
+        XCTAssertTrue(tile(.disk, fine).isEmpty)
+        XCTAssertTrue(tile(.network, fine).isEmpty)
         XCTAssertEqual(tile(.network, t).first?.role, .warning)
         var low = t
         low.recordSpaceMib = 200
@@ -133,12 +147,28 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertLessThan(BannerPreset.minimal.kinds.count, BannerPreset.show.kinds.count)
     }
 
-    /// The whole row shows at once: tiles narrow to fit, within bounds.
+    /// The whole row shows at once: items narrow to fit, within bounds.
     func testTheTilesFitTheBanner() {
-        XCTAssertEqual(BannerTiles.tileWidth(available: 1100, count: 11), 92)
+        XCTAssertEqual(BannerTiles.tileWidth(available: 600, count: 11), BannerTiles.minWidth)
         XCTAssertEqual(BannerTiles.tileWidth(available: 2000, count: 4), BannerTiles.maxWidth)
-        let w = BannerTiles.tileWidth(available: 1180, count: 11)
-        XCTAssertLessThanOrEqual(w * 11 + 8 * 10, 1180)
+        let w = BannerTiles.tileWidth(available: 900, count: 11)
+        XCTAssertLessThanOrEqual(w * 11 + BannerTiles.gap * 10, 900)
+    }
+
+    /// The icon carries the second cue: filled on air, slashed muted, the
+    /// outline otherwise; every symbol, in every form, exists.
+    func testTheGlyphs() {
+        let on = BannerTile(id: "m", kind: .hostMic, symbol: "mic", label: "HOST", value: "", role: .onAir)
+        XCTAssertEqual(BannerTiles.glyph(on), "mic.fill")
+        let muted = BannerTile(id: "m", kind: .hostMic, symbol: "mic", label: "HOST", value: "", role: .muted)
+        XCTAssertEqual(BannerTiles.glyph(muted), "mic.slash")
+        let ready = BannerTile(id: "c", kind: .cameras, symbol: "video", label: "MAIN", value: "", role: .ready)
+        XCTAssertEqual(BannerTiles.glyph(ready), "video")
+        for (outline, filled) in BannerTiles.filled {
+            for s in [outline, filled, mutedSymbol(outline)] {
+                XCTAssertNotNil(NSImage(systemSymbolName: s, accessibilityDescription: nil), s)
+            }
+        }
     }
 
     /// The ticker: the clock runs between ticks while RUNNING, at most 2 s on.
