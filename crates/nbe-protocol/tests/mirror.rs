@@ -257,6 +257,10 @@ fn render_channel_frames_round_trip() {
                 elapsed_ms: 12_133,
                 duration_ms: 60_000,
             }],
+            // Board v2 (v0.4.26): the load fields, sampled with values.
+            engine_cpu_percent: 37.5,
+            frame_work_ms_max: 11.25,
+            frame_work_ms_mean: 4.5,
         }),
     });
     round_trip(&PushFrame::StateChange {
@@ -508,6 +512,9 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
             elapsed_ms: 200,
             duration_ms: 1000,
         }],
+        engine_cpu_percent: nbe_protocol::NO_MEASUREMENT,
+        frame_work_ms_max: nbe_protocol::NO_MEASUREMENT,
+        frame_work_ms_mean: nbe_protocol::NO_MEASUREMENT,
     };
     let value = serde_json::to_value(&sample).expect("serializes");
     let ours: BTreeSet<String> = value.as_object().expect("object").keys().cloned().collect();

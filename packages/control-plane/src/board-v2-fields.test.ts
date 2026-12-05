@@ -103,3 +103,18 @@ test("recordLiveSince and streamLiveSince: set when the output goes live, held w
   state.recordState = "recording";
   assert.equal(buildTick(state, world, 12_000).recordLiveSince, 12_000, "a new take starts its own clock");
 });
+
+test("v0.4.26: the engine's load passes through from a fresh report, -1 without one (never a fabricated 0)", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  const none = buildTick(state, world, 1000);
+  assert.deepEqual([none.engineCpuPercent, none.frameWorkMsMax, none.frameWorkMsMean], [-1, -1, -1], "no engine report");
+  world.last = {
+    receivedAt: 1000,
+    frame: { engineCpuPercent: 37.5, frameWorkMsMax: 11.25, frameWorkMsMean: 4.5 },
+  } as unknown as NonNullable<typeof world.last>;
+  const fresh = buildTick(state, world, 1500);
+  assert.deepEqual([fresh.engineCpuPercent, fresh.frameWorkMsMax, fresh.frameWorkMsMean], [37.5, 11.25, 4.5]);
+  const stale = buildTick(state, world, 1000 + 2001);
+  assert.equal(stale.engineCpuPercent, -1, "a stale report is no measurement");
+});
