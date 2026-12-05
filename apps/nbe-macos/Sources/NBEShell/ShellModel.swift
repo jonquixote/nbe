@@ -170,6 +170,10 @@ public final class ShellModel: ObservableObject {
         connection = .fixture
         status = Fixture.status
         telemetry = alerts ? Fixture.telemetryWithAlerts : Fixture.telemetry
+        // The take clocks, relative to now: REC 1:23 in, STREAM 4:05.
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        telemetry.recordLiveSince = nowMs - 83_000
+        telemetry.streamLiveSince = nowMs - 245_000
         show = Fixture.show
     }
 
@@ -334,7 +338,11 @@ public enum Fixture {
     public static let status: StatusSnapshot = {
         let json = """
         {"showState":"RUNNING","package":{"path":"/shows/dress"},"preflightPassed":true,"masterClockState":"RUNNING",
-         "stateVersion":413,"viewItem":"B2","viewItemStartFrame":53640,"previewItem":"B3","visibleOverlays":["lt1"],"fallbackActive":false,
+         "stateVersion":413,"viewItem":"B2","viewItemStartFrame":53640,"previewItem":"B3",
+         "viewSources":["camera:main","guest:g1"],"previewSources":[],
+         "audioBuses":{"mic":{"muted":false,"gainDb":null}},
+         "guests":[{"guestId":"g1","displayName":"Ana","muted":false},{"guestId":"g2","displayName":"Ben","muted":true},
+                   {"guestId":"g3","displayName":"Cy","muted":false}],"visibleOverlays":["lt1"],"fallbackActive":false,
          "recordState":"recording","streamState":"live","automationHold":false,"qualityProfile":"consumer",
          "lastError":null,"alerts":[]}
         """
