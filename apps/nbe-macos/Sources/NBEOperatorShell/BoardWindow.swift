@@ -30,10 +30,12 @@ extension Color {
 /// The board's settings, kept between runs (the Board menu).
 enum BoardSettings {
     static let rundown = "board.panel.rundown"
-    static let outputs = "board.panel.outputs"
+    /// v2: off by default (REC and STREAM are in the banner).
+    static let outputs = "board.panel.outputs.v2"
     static let sounds = "board.panel.sounds"
     static let health = "board.panel.health"
     static let previewEqual = "board.previewEqual"
+    static let bannerPreset = "board.banner.preset"
 }
 
 /// The house rate the board's clocks count in (the first show's).
@@ -49,10 +51,11 @@ struct BoardWindow: View {
     /// The deck's armed stops, from the bridge (`GET /armed`).
     @StateObject private var armed = ArmedFeed()
     @AppStorage(BoardSettings.rundown) private var showRundown = true
-    @AppStorage(BoardSettings.outputs) private var showOutputs = true
+    @AppStorage(BoardSettings.outputs) private var showOutputs = false
     @AppStorage(BoardSettings.sounds) private var showSounds = true
     @AppStorage(BoardSettings.health) private var showHealth = true
     @AppStorage(BoardSettings.previewEqual) private var previewEqual = false
+    @AppStorage(BoardSettings.bannerPreset) private var bannerPreset = BannerPreset.rehearsal.rawValue
 
     var body: some View {
         GeometryReader { geo in
@@ -64,7 +67,8 @@ struct BoardWindow: View {
             ZStack(alignment: .top) {
                 Color(BoardPalette.background).ignoresSafeArea()
                 VStack(spacing: 0) {
-                    BoardHeader(model: model).frame(height: BoardLayout.header)
+                    StatusBanner(model: model, preset: BannerPreset(rawValue: bannerPreset) ?? .rehearsal)
+                        .frame(height: BoardLayout.header)
                     if !banners.isEmpty {
                         VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
                             .padding(.horizontal, BoardLayout.margin).padding(.top, 4)
@@ -162,30 +166,47 @@ struct BoardWindow: View {
     }
 }
 
-// MARK: - Header
+// MARK: - The status banner
 
-struct BoardHeader: View {
+/// The top banner (board v2): at the left, the show's status in its colour
+/// and the show clock, ticking; the rest, a row of large icon tiles, each in
+/// its state's colour with its second cue (`BoardStateTable`).
+struct StatusBanner: View {
     @ObservedObject var model: ShellModel
+    let preset: BannerPreset
 
     var body: some View {
         let showState = OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)
-        let fault = showState == "ERROR"
-        HStack(spacing: 18) {
-            Text(showState ?? "—")
-                .font(.system(size: 17, weight: .heavy)).tracking(1.2)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(Color.fill(fault ? .fault : .neutral), in: Capsule())
-                .overlay(Capsule().stroke(Color(BoardPalette.rule)))
-                .foregroundStyle(Color.ink(fault ? .fault : .neutral))
-            Text(BoardTime.timecode(frame: model.telemetry.masterClockFrame, rate: boardRate))
-                .font(.system(size: 26, weight: .semibold, design: .monospaced)).monospacedDigit()
-                .foregroundStyle(Color.ink(.neutral))
-            Spacer()
-            Text(connection).font(.system(size: 13, weight: .medium)).foregroundStyle(connectionInk)
-            Text("READ-ONLY").font(.system(size: 12, weight: .heavy)).tracking(1.5)
-                .foregroundStyle(Color(BoardPalette.label))
+        let status = ShowStatus.of(showState)
+        let tiles = BannerTiles.compute(preset.kinds, status: model.status, telemetry: model.telemetry)
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    StateMark(role: status.role, size: 14)
+                    Text(status.word)
+                        .font(.system(size: 26, weight: .heavy)).tracking(1.0)
+                        .foregroundStyle(Color.ink(status.role))
+                }
+                TimelineView(.periodic(from: .now, by: 1.0 / Double(boardRate))) { context in
+                    let running = (model.telemetry.masterClockState ?? model.status.masterClockState) == "RUNNING"
+                    let frame = BoardTime.liveFrame(
+                        frame: model.telemetry.masterClockFrame, receivedAt: model.telemetryAt, now: context.date,
+                        rate: boardRate, running: running)
+                    Text(BoardTime.timecode(frame: frame, rate: boardRate))
+                        .font(.system(size: 22, weight: .semibold, design: .monospaced)).monospacedDigit()
+                        .foregroundStyle(Color.ink(.neutral))
+                }
+                Text("\(connection) · READ-ONLY").font(.system(size: 11, weight: .semibold)).foregroundStyle(connectionInk)
+            }
+            .frame(minWidth: 230, alignment: .leading)
+            GeometryReader { g in
+                let w = BannerTiles.tileWidth(available: g.size.width, count: tiles.count)
+                HStack(spacing: 8) { ForEach(tiles) { StatusTile(tile: $0, width: w) } }
+                    .frame(maxHeight: .infinity, alignment: .center)
+            }
         }
         .padding(.horizontal, BoardLayout.margin + 4)
+        .padding(.vertical, 8)
         .background(Color(BoardPalette.panel))
         .overlay(alignment: .bottom) { Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1) }
     }
@@ -197,7 +218,7 @@ struct BoardHeader: View {
         case .connected(let role): "connected as \(role.rawValue)"
         case .lost(let since): "LOST CONTACT since \(since.formatted(date: .omitted, time: .standard))"
         case .failed(let why): "failed: \(why)"
-        case .fixture: "fixture (no control plane)"
+        case .fixture: "fixture"
         }
     }
 
@@ -206,6 +227,62 @@ struct BoardHeader: View {
         case .lost, .failed: .ink(.fault)
         default: Color(BoardPalette.label)
         }
+    }
+}
+
+/// A state's mark without colour alone: a filled dot (on air), a ring
+/// (ready), a spinner (preparing), a slash (muted), ▲ (warning), ⛔ (fault).
+struct StateMark: View {
+    let role: BoardRole
+    var size: Double = 12
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let ink = Color.ink(role)
+        switch BoardStateTable.cue(role) {
+        case .filled: Circle().fill(ink).frame(width: size, height: size)
+        case .outline: Circle().stroke(ink, lineWidth: 2.5).frame(width: size, height: size)
+        case .spinner:
+            if reduceMotion { Text("…").font(.system(size: size * 1.2, weight: .heavy)).foregroundStyle(ink) }
+            else { ProgressView().controlSize(.small).frame(width: size, height: size) }
+        case .slash: Image(systemName: "slash.circle").font(.system(size: size, weight: .bold)).foregroundStyle(ink)
+        case .triangle: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: size, weight: .bold)).foregroundStyle(ink)
+        case .octagon: Image(systemName: "exclamationmark.octagon.fill").font(.system(size: size, weight: .bold)).foregroundStyle(ink)
+        case .pulse: Circle().fill(ink).frame(width: size, height: size).opacity(0.85)
+        case .frame: RoundedRectangle(cornerRadius: 2).stroke(ink, lineWidth: 2.5).frame(width: size, height: size)
+        case .hollow, .dimmed: Circle().stroke(ink.opacity(0.5), lineWidth: 1.5).frame(width: size, height: size)
+        }
+    }
+}
+
+/// One banner tile: a large icon, the label, the value, in the state's
+/// colour: solid while on air; outlined when ready, warning or faulted;
+/// plain otherwise. Its mark carries the state without colour.
+struct StatusTile: View {
+    let tile: BannerTile
+    var width: Double = 128
+
+    var body: some View {
+        let cue = BoardStateTable.cue(tile.role)
+        let solid = cue == .filled
+        let ink = solid ? Color.white : Color.ink(tile.role)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: tile.role == .muted ? "\(tile.symbol).slash" : tile.symbol)
+                    .font(.system(size: 22, weight: .semibold))
+                Spacer(minLength: 4)
+                StateMark(role: tile.role, size: 11)
+            }
+            Text(tile.label).font(.system(size: 12, weight: .heavy)).tracking(1.0).lineLimit(1).minimumScaleFactor(0.75)
+            Text(tile.value).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75).opacity(0.85)
+        }
+        .foregroundStyle(ink)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .frame(width: width, height: 82, alignment: .topLeading)
+        .background(solid ? Color.fill(tile.role) : Color.black.opacity(0.25), in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+            solid ? Color.clear : Color.ink(tile.role).opacity(tile.role == .neutral || tile.role == .done ? 0.2 : 0.85),
+            style: StrokeStyle(lineWidth: 1.5, dash: tile.role == .preparing ? [5, 4] : [])))
     }
 }
 

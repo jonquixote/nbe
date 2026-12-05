@@ -33,12 +33,14 @@ final class BoardDesignTests: XCTestCase {
         XCTAssertEqual(value(BoardPalette.fill(.armed)), 0xFFB000, "CONFIRM amber")
     }
 
-    /// Green means next and nothing else: no other role's ink is green-led.
-    func testOnlyNextIsGreen() {
+    /// Green means "ready to go" and nothing else (board v2's table: the
+    /// Preview, NEXT, and a source or output that could go on air, READY;
+    /// the deck's TAKE): no other role's ink is green-led.
+    func testOnlyReadyToGoIsGreen() {
         for role in BoardRole.allCases {
             let c = BoardPalette.ink(role)
             let greenLed = c.g > c.r + 40 && c.g > c.b + 40
-            XCTAssertEqual(greenLed, role == .next, "\(role): \(c)")
+            XCTAssertEqual(greenLed, role == .next || role == .ready, "\(role): \(c)")
         }
         XCTAssertNotEqual(BoardPalette.ink(.onAir), BoardPalette.ink(.next))
         XCTAssertNotEqual(BoardPalette.ink(.fallback), BoardPalette.ink(.onAir))
@@ -118,7 +120,9 @@ final class BoardDesignTests: XCTestCase {
             XCTAssertGreaterThan(l.railWidth, 300, "\(w)x\(h): room for the rundown")
         }
         let laptop = BoardLayout.compute(width: 1440, height: 900)
-        XCTAssertGreaterThanOrEqual(laptop.viewWidth, 700, "a large program picture on the laptop")
+        // Board v2's status banner takes 104 pt (was 56): the View gives up a
+        // little width for the at-a-glance row (692 at 1440x900).
+        XCTAssertGreaterThanOrEqual(laptop.viewWidth, 680, "a large program picture on the laptop")
         XCTAssertEqual(laptop.railColumns, 2)
         XCTAssertEqual(BoardLayout.compute(width: 1100, height: 720).railColumns, 1)
         // Equal Preview: both pictures the same, still fitting.

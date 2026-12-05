@@ -21,6 +21,13 @@ public enum BoardRole: Equatable, Sendable, CaseIterable {
     case warning
     /// Wrong now: a failed output, a lost device, a missing item, a critical alert.
     case fault
+    /// Ready to go: connected and unmuted but not on air; an output that can
+    /// start (the deck's TAKE green: "go").
+    case ready
+    /// Muted: grey with a slash, never red (a muted mic is not on air).
+    case muted
+    /// Started, not yet live: no colour of its own, a spinner.
+    case preparing
     /// Everything else (the deck's grey).
     case neutral
     /// Over: a played item.
@@ -38,11 +45,11 @@ public enum BoardPalette {
     public static func fill(_ role: BoardRole) -> BoardRGB {
         switch role {
         case .onAir, .fault: BoardRGB(0xB00000)   // COLOUR.guarded
-        case .next: BoardRGB(0x006400)            // COLOUR.take
+        case .next, .ready: BoardRGB(0x006400)    // COLOUR.take
         case .fallback: BoardRGB(0x1F4E9B)        // COLOUR.fallback
         case .armed: BoardRGB(0xFFB000)           // ARMED_RGB
         case .warning: BoardRGB(0x6B5600)
-        case .neutral, .done: BoardRGB(0x202020)  // COLOUR.normal
+        case .neutral, .done, .muted, .preparing: BoardRGB(0x202020)  // COLOUR.normal
         }
     }
 
@@ -51,11 +58,12 @@ public enum BoardPalette {
     public static func ink(_ role: BoardRole) -> BoardRGB {
         switch role {
         case .onAir, .fault: BoardRGB(0xFF5C5C)
-        case .next: BoardRGB(0x4ED36A)
+        case .next, .ready: BoardRGB(0x4ED36A)
         case .fallback: BoardRGB(0x7FA6F2)
         case .armed: BoardRGB(0xFFB000)
         case .warning: BoardRGB(0xF2C94C)
-        case .neutral: BoardRGB(0xE6E6E6)
+        case .neutral, .preparing: BoardRGB(0xE6E6E6)
+        case .muted: BoardRGB(0xA0A3A8)
         case .done: BoardRGB(0x6E7075)
         }
     }
@@ -179,7 +187,8 @@ public struct BoardPanels: Equatable, Sendable {
 /// it (16:9 pictures stack better than they sit side by side on a landscape
 /// screen); the rail to the right takes the rest, in two columns when wide.
 public struct BoardLayout: Equatable, Sendable {
-    public static let header = 56.0
+    /// The status banner: the show's status and clock, and the tiles.
+    public static let header = 104.0
     public static let margin = 16.0
     public static let gap = 14.0
     /// A pane's label row above its picture.
