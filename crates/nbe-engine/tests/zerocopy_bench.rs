@@ -207,11 +207,18 @@ fn zero_copy_at_4k() {
     assert!(load <= LOAD_CEILING, "VOID: load {load:.2} over ceiling");
 
     let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .expect("an adapter");
+    // The engine's own GPU setting (NBE_GPU, SPEC v0.4.27), so the 4K run
+    // measures the GPU it says it does. Before this it asked for
+    // HighPerformance and ran on the discrete GPU whatever the setting
+    // (found 2026-12-05: a "UHD" 4K run was a Radeon run).
+    let (setting, _) = nbe_engine::gpu::GpuSetting::from_env();
+    let adapters = pollster::block_on(inst.enumerate_adapters(wgpu::Backends::all()));
+    let kinds: Vec<_> = adapters.iter().map(|a| a.get_info().device_type).collect();
+    let adapter = match setting.choose(&kinds) {
+        Some(i) => adapters.into_iter().nth(i).expect("chosen from this list"),
+        None => pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("an adapter"),
+    };
     println!("adapter: {}", adapter.get_info().name);
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
