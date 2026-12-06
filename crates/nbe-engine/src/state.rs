@@ -250,6 +250,9 @@ pub struct EngineState {
     /// The soundboard voices playing now, as the audio driver last published
     /// them (the tick's `soundboardVoices`).
     pub soundboard_voices: Mutex<Vec<nbe_protocol::SoundboardVoiceLine>>,
+    /// The GPU the render loop opened (SPEC v0.4.27 row 1); its setting
+    /// alone until then.
+    pub gpu_line: Mutex<nbe_protocol::GpuLine>,
     /// The master limiter's ceiling in force, value and source (D5's
     /// amendment), written by the audio driver when `show.load`'s ceiling
     /// reaches the graph.
@@ -483,6 +486,10 @@ impl EngineState {
             bus_peaks_unread: Mutex::new(std::collections::BTreeMap::new()),
             audio_device: Mutex::new(nbe_protocol::AudioDeviceLine::none()),
             soundboard_voices: Mutex::new(Vec::new()),
+            gpu_line: Mutex::new({
+                let (s, src) = crate::gpu::GpuSetting::from_env();
+                nbe_protocol::GpuLine::none(s.as_str(), src)
+            }),
             audio_limiter_ceiling: Mutex::new(nbe_protocol::LimiterCeilingLine {
                 dbtp: crate::limiter::DEFAULT_CEILING_DBTP,
                 source: "default".into(),

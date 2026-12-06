@@ -261,6 +261,12 @@ fn render_channel_frames_round_trip() {
             engine_cpu_percent: 37.5,
             frame_work_ms_max: 11.25,
             frame_work_ms_mean: 4.5,
+            gpu: Some(nbe_protocol::GpuLine {
+                setting: "discrete".into(),
+                source: "default".into(),
+                adapter: "AMD Radeon Pro 555X".into(),
+                kind: "discrete".into(),
+            }),
         }),
     });
     round_trip(&PushFrame::StateChange {
@@ -515,6 +521,7 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         engine_cpu_percent: nbe_protocol::NO_MEASUREMENT,
         frame_work_ms_max: nbe_protocol::NO_MEASUREMENT,
         frame_work_ms_mean: nbe_protocol::NO_MEASUREMENT,
+        gpu: Some(nbe_protocol::GpuLine::none("discrete", "default")),
     };
     let value = serde_json::to_value(&sample).expect("serializes");
     let ours: BTreeSet<String> = value.as_object().expect("object").keys().cloned().collect();

@@ -118,3 +118,13 @@ test("v0.4.26: the engine's load passes through from a fresh report, -1 without 
   const stale = buildTick(state, world, 1000 + 2001);
   assert.equal(stale.engineCpuPercent, -1, "a stale report is no measurement");
 });
+
+test("v0.4.27: the engine's GPU line passes through from a fresh report, null without one", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  assert.equal(buildTick(state, world, 1000).gpu, null);
+  const gpu = { setting: "discrete", source: "default", adapter: "AMD Radeon Pro 555X", kind: "discrete" };
+  world.last = { receivedAt: 1000, frame: { gpu } } as unknown as NonNullable<typeof world.last>;
+  assert.deepEqual(buildTick(state, world, 1500).gpu, gpu);
+  assert.equal(buildTick(state, world, 1000 + 2001).gpu, null, "a stale report is no GPU line");
+});

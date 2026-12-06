@@ -348,6 +348,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         ),
         frame_work_ms_max,
         frame_work_ms_mean,
+        gpu: Some(state.gpu_line.lock().unwrap().clone()),
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),
@@ -424,6 +425,30 @@ mod load_tests {
             (3.5, 3.5),
             "a new window starts from zero, max included"
         );
+    }
+
+    /// SPEC v0.4.27 row 1: the GPU line is on every tick; before the render
+    /// loop opens a device it carries the setting alone.
+    #[test]
+    fn the_gpu_line_is_on_every_tick() {
+        let s = EngineState::new(30);
+        let nbe_protocol::EngineFrame::EngineTelemetry { fields, .. } = super::build_tick(&s)
+        else {
+            panic!("a tick")
+        };
+        let gpu = fields.gpu.expect("always emitted");
+        assert_eq!((gpu.adapter.as_str(), gpu.kind.as_str()), ("none", "none"));
+        *s.gpu_line.lock().unwrap() = nbe_protocol::GpuLine {
+            setting: "integrated".into(),
+            source: "NBE_GPU".into(),
+            adapter: "Intel(R) UHD Graphics 630".into(),
+            kind: "integrated".into(),
+        };
+        let nbe_protocol::EngineFrame::EngineTelemetry { fields, .. } = super::build_tick(&s)
+        else {
+            panic!("a tick")
+        };
+        assert_eq!(fields.gpu.unwrap().adapter, "Intel(R) UHD Graphics 630");
     }
 
     #[test]

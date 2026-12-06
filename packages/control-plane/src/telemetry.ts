@@ -4,7 +4,7 @@
 //! threshold — a stale report means stub values plus `engineConnected: false`.
 //! Field shape is always complete: consumers never see a missing field.
 
-import type { EngineTelemetryFrame, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
+import type { EngineTelemetryFrame, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
 import type { ControlPlaneState, ShowState } from "./state.js";
 import { recordMinutesLeft, type Alert } from "./alerts.js";
 
@@ -116,6 +116,9 @@ export interface TelemetryTick {
   engineCpuPercent: number;
   frameWorkMsMax: number;
   frameWorkMsMean: number;
+  /** SPEC v0.4.27 row 1: the GPU the engine renders on; null with no fresh
+   *  engine report. */
+  gpu: GpuLine | null;
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -228,6 +231,7 @@ export function buildTick(
     engineCpuPercent: f?.engineCpuPercent ?? -1,
     frameWorkMsMax: f?.frameWorkMsMax ?? -1,
     frameWorkMsMean: f?.frameWorkMsMean ?? -1,
+    gpu: f?.gpu ?? null,
     ...liveSince(state, now),
     viewItem: state.viewItem,
     previewItem: state.previewItem,

@@ -18,6 +18,18 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.27 — **drafted by engineering under the operator's GPU ruling of
+2026-12-05 (an explicit GPU setting, reported in telemetry; discrete stays the
+default until an A/B dress and a soak say integrated is safe); ratified by its
+merge.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **Which GPU the engine renders on, chosen and reported.** `NBE_GPU=discrete\|integrated\|auto` picks the adapter by its kind from wgpu's list (discrete: the first discrete GPU; integrated: the first integrated; auto: wgpu's own default). If the asked-for kind is absent, the first adapter is used and reported as what it is. Precedence: `NBE_GPU`; else wgpu's `WGPU_POWER_PREF` (`low` integrated, `high` discrete, R31's measurement switch, kept); else **discrete**, the default. An unrecognized `NBE_GPU` is logged as an error and the default used. The tick gains `gpu`: `setting`, `source` (`NBE_GPU`, `WGPU_POWER_PREF`, `default`), `adapter` (the name; `none` before the render loop opens a device), `kind` (`discrete`, `integrated`, `virtual`, `cpu`, `other`; `none` before). Engine-owned, always emitted; the control plane passes it through, null with no fresh engine report. The engine's `gpu adapter selected` log line gains `setting` and `source`. | 10.1, 10.1.1 | `gpu.rs` `setting_tests` (2: the setting's precedence and refusal; the adapter picked by kind, not order, with fallbacks); `telemetry.rs` (the line on every tick, setting alone before the device); `mirror.rs`; `board-v2-fields.test.ts` (passthrough, null without a fresh report) |
+
+Row 1 changes no default: an engine started without `NBE_GPU` renders on the
+discrete GPU as before. Field additions only otherwise.
+
 v0.4.26 — **drafted by engineering under the operator's board v2 notes of
 2026-12-04 (the health panel: CPU and GPU, "say what each measures");
 ratified by its merge.**
