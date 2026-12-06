@@ -53,8 +53,9 @@ check() {
   local name=$1 kase=$2 extra=$3 want=$4 must=$5 mustnt=$6 args=${7---stub} out="$WORK/$1"
   local log="$out.log" rc left
   # shellcheck disable=SC2086 # $extra is a list of NAME=value words; $args is empty or --stub
-  env SOAK_FFPROBE="$GOODPROBE" SOAK_HARNESS="$STUB" SOAK_STUB_CASE="$kase" SOAK_OUT="$out" SOAK_ADMIT=1000 SOAK_KEEP=1000 $extra \
-    perl -e 'alarm 180; exec @ARGV' bash "$SCRIPT" $args > "$log" 2>&1
+  # Run from $WORK, so a case's relative SOAK_OUT lands there.
+  (cd "$WORK" && env SOAK_FFPROBE="$GOODPROBE" SOAK_HARNESS="$STUB" SOAK_STUB_CASE="$kase" SOAK_OUT="$out" SOAK_ADMIT=1000 SOAK_KEEP=1000 $extra \
+    perl -e 'alarm 180; exec @ARGV' bash "$SCRIPT" $args) > "$log" 2>&1
   rc=$?
   left="$(engines)"
   # shellcheck disable=SC2086 # one word per pid
@@ -80,6 +81,8 @@ check ffprobe-crash   pass "SOAK_SHOWS=1 SOAK_FFPROBE=$CRASHPROBE"   2 "STUB VOI
 check ffprobe-empty   pass "SOAK_SHOWS=1 SOAK_FFPROBE=$EMPTYPROBE"   2 "STUB VOID: ffprobe at $EMPTYPROBE read no duration" "show-1"
 check ffprobe-missing pass "SOAK_SHOWS=1 SOAK_FFPROBE=$WORK/none"    2 "STUB VOID: no runnable ffprobe at $WORK/none" "show-1"
 check ffprobe-relative pass "SOAK_SHOWS=1 SOAK_FFPROBE=ffprobe"      2 "STUB VOID: SOAK_FFPROBE must be an absolute path" "show-1"
+# A relative SOAK_OUT (2026-12-06) is taken from where the soak started.
+check out-relative    pass "SOAK_SHOWS=1 SOAK_OUT=rel-out"           0 "STUB SHORT SOAK: === artifacts: $(cd "$WORK" && pwd)/rel-out" "FINDING" "--stub --short"
 check short    short    "SOAK_SHOWS=1"                     1 "record video 1798 s against a 1800 s span"          ""
 check null     null     "SOAK_SHOWS=20"                    1 "stream video: no duration (ffprobe read none)"      ""
 check crash    crash    "SOAK_SHOWS=2"                     1 "FINDING at show 1: no result in a kept window"      "void twice"

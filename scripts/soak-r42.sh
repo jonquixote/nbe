@@ -80,6 +80,10 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Spotlight skips a folder whose name ends in .noindex, so nothing the soak
 # writes is indexed while it runs (the user's "Spotlight excluded").
 OUT="${SOAK_OUT:-$REPO/target/soak-r42.noindex/$(date -u +%Y%m%dT%H%M%SZ)}"
+# A relative SOAK_OUT is taken from where the soak was started. Each show runs
+# from packages/control-plane, so a relative path there named another folder,
+# and every show read "no result in a kept window" (2026-12-06).
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 BIN="$REPO/target/release/nbe-engine"
 PREFLIGHT_BIN="$REPO/target/release/nbe-preflight"
 cd "$REPO" || { echo "VOID: cannot cd to $REPO" >&2; exit 2; }
