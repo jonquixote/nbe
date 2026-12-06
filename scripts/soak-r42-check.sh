@@ -109,6 +109,13 @@ done
     ps_line "$n" 0.5; done; ps_line yes 90.0; } > "$WORK/ps-quiet"
 check idx-under-sum pass "SOAK_SHOWS=20 SOAK_STUB_PS=$WORK/ps-quiet" 0 "indexers' CPU: 4% (mds_stores 0.5%, mdworker 0.5%, mediaanalysisd 0.5%, photoanalysisd 0.5%, knowledgeconstructiond 0.5%, intelligenceplatformd 0.5%, siriknowledged 0.5%, knowledge-agent 0.5%)" "VOID"
 
+# --short (2026-12-06): 3 shows by default, every line labeled, every show
+# kept or the run voids; never the closure soak's 600-minute rule.
+check short-mode-pass pass "" 0 "STUB SHORT SOAK: PASS (3 shows x 30 min; a short soak, not R42's closure soak)" "show-4" "--stub --short"
+check short-mode-not-all-kept pass "SOAK_STUB_LOADS=0,0,0,5000,0,5000,0,0" 2 "STUB SHORT SOAK: VOID: only 2 of 3 shows kept (a short soak keeps every show)" "PASS" "--stub --short"
+check short-mode-finding short "" 1 "STUB SHORT SOAK: FAIL" "PASS" "--short --stub"
+check bad-arg pass "" 2 "usage: scripts/soak-r42.sh [--stub] [--short]" "STUB" "--long"
+
 echo "soak-r42-check: $ok of $((ok + bad)) as expected"
 if [ "$bad" = 0 ]; then rm -rf "$WORK"; exit 0; fi
 echo "soak-r42-check: outputs kept in $WORK"

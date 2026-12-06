@@ -43,13 +43,21 @@
 set -uo pipefail
 
 STUB_RUN=0
-case "$#:${1:-}" in
-  0:) : ;;
-  1:--stub) STUB_RUN=1 ;;
-  *) echo "usage: scripts/soak-r42.sh [--stub]" >&2; exit 2 ;;
-esac
+# --short (the operator's request of 2026-12-06, before the GPU soaks): a
+# short soak, 3 shows by default (SOAK_SHOWS), every one of which must be
+# kept; every line says SHORT SOAK, and it is never R42's closure soak (that
+# is 600 show-minutes). Everything else is the soak's: admission, the keep
+# rule, findings, power, strays, the sampler.
+SHORT=0
+for arg in "$@"; do
+  case "$arg" in
+    --stub) STUB_RUN=1 ;;
+    --short) SHORT=1 ;;
+    *) echo "usage: scripts/soak-r42.sh [--stub] [--short]" >&2; exit 2 ;;
+  esac
+done
 
-SHOWS="${SOAK_SHOWS:-20}"
+if [ "$SHORT" = 1 ]; then SHOWS="${SOAK_SHOWS:-3}"; else SHOWS="${SOAK_SHOWS:-20}"; fi
 MINUTES="${SOAK_MINUTES:-30}"
 # What each show's take records (SPEC §9.3.1): program, or the clean feed.
 RECORD_SOURCE="${SOAK_RECORD_SOURCE:-program}"
@@ -67,6 +75,7 @@ if [ "$STUB_RUN" = 1 ]; then
 else
   STUB=""
 fi
+[ "$SHORT" = 1 ] && STUB="${STUB}SHORT SOAK: "
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Spotlight skips a folder whose name ends in .noindex, so nothing the soak
 # writes is indexed while it runs (the user's "Spotlight excluded").
@@ -331,5 +340,9 @@ say "=== kept $kept of $SHOWS shows, $((kept * MINUTES)) show-minutes; findings 
 [ -s "$OUT/power-events.txt" ] && void "a sleep or battery event in the window${POWER:+ (in $POWER)}"
 [ -n "$NOT_ADMITTED" ] && void "$NOT_ADMITTED"
 [ "$stray" = 1 ] && void "an nbe-engine outlived a show"
+if [ "$SHORT" = 1 ]; then
+  [ "$kept" -eq "$SHOWS" ] || void "only $kept of $SHOWS shows kept (a short soak keeps every show)"
+  say "PASS ($SHOWS shows x $MINUTES min; a short soak, not R42's closure soak)"; exit 0
+fi
 [ $((kept * MINUTES)) -ge 600 ] || void "only $((kept * MINUTES)) show-minutes kept"
 say "PASS"; exit 0
