@@ -219,6 +219,7 @@ run_show() { # tag
     sleep 15; waited=$((waited + 15))
   done
   local s; s="$(date +%H:%M:%S)"
+  local s_ms; s_ms="$(($(date +%s) * 1000))"
   if [ "$STUB_RUN" = 1 ]; then
     run_group "$ALARM_S" "$HARNESS" --out "$o" --minutes "$MINUTES" > "$o/run.out" 2>&1
   else
@@ -226,6 +227,7 @@ run_show() { # tag
       run_group "$ALARM_S" node --import tsx src/r42-soak.measure.ts --out "$o" --minutes "$MINUTES" --record-source "$RECORD_SOURCE" > "$o/run.out" 2>&1)
   fi
   local rc=$? e; e="$(load1)"
+  sysmon_show "$tag" "$s_ms" "$(($(date +%s) * 1000))"
   local v=KEPT; awk -v a="$a" -v e="$e" -v c="$ADMIT" -v k="$KEEP" 'BEGIN {exit !(a < c && e < k)}' || v=VOID
   if [ ! -f "$o/result.json" ]; then
     printf '%s\t%s\t%s\t%s\tno result (rc %s)\n' "$tag" "$v" "$a" "$e" "$rc" >> "$TABLE"
@@ -278,6 +280,27 @@ power_events() { # show number
   pmset -g log | tail -n +"$((PM_START + 1))" | awk '$4 == "Sleep" || tolower($0) ~ /using batt/'
 }
 caffeinate -i -s -w $$ &
+# The machine's GPU, thermal and power state, once a second for the whole run
+# (the operator's request of 2026-12-06): $OUT/sysmon.jsonl, and a summary per
+# show in the log. Read-only (tools/sysmon/sysmon.c); not in a stub run.
+say "GPU setting: NBE_GPU=${NBE_GPU:-unset, the engine default: discrete}"
+SYSMON_PID=""
+if [ "$STUB_RUN" != 1 ]; then
+  SYSMON_BIN="$REPO/target/nbe-sysmon"
+  if [ ! -x "$SYSMON_BIN" ] || [ "$REPO/tools/sysmon/sysmon.c" -nt "$SYSMON_BIN" ]; then
+    clang -O2 -framework IOKit -framework CoreFoundation "$REPO/tools/sysmon/sysmon.c" -o "$SYSMON_BIN" 2>>"$LOG" || say "sysmon: clang failed; no sysmon in this run"
+  fi
+  if [ -x "$SYSMON_BIN" ]; then
+    "$SYSMON_BIN" --interval-ms 1000 --out "$OUT/sysmon.jsonl" &
+    SYSMON_PID=$!
+    trap '[ -n "$SYSMON_PID" ] && kill "$SYSMON_PID" 2>/dev/null' EXIT
+    say "sysmon: sampling once a second into $OUT/sysmon.jsonl (pid $SYSMON_PID)"
+  fi
+fi
+sysmon_show() { # tag startMs endMs
+  [ -n "$SYSMON_PID" ] || return 0
+  say "$1 sysmon: $(cd packages/control-plane && node --import tsx src/sysmon.ts summarize "$OUT/sysmon.jsonl" "$2" "$3" 2>&1)"
+}
 POWER=""
 for i in $(seq 1 "$SHOWS"); do
   run_show "show-$i"; r=$?; strays "show-$i"

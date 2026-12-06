@@ -31,6 +31,7 @@ import { tempDir } from "./test-tmp.js";
 import { loadComplete, residency } from "./load-residency.js";
 import { R20_FRAMES, R20_ITEM, r20Classify } from "./r20-counter.js";
 import { ENGINE_TELEMETRY_TTL_MS } from "./telemetry.js";
+import { startSysmon, summarizeFile, type SysmonRun } from "./sysmon.js";
 import {
   R21_LINE,
   R33_LINE,
@@ -382,7 +383,21 @@ async function untilTelemetry(
   );
 }
 
+/** The machine's GPU, thermal and power state, sampled once a second for the
+ *  whole dress (the operator's request of 2026-12-06): `sysmon.jsonl` beside
+ *  the engine log, and a `# SYSMON` summary line at the end. */
+let sysmon: SysmonRun | null = null;
+const SYSMON_FILE = resolve(import.meta.dirname, "../../../target/dress-rehearsal/sysmon.jsonl");
+
 before(async () => {
+  {
+    mkdirSync(dirname(SYSMON_FILE), { recursive: true });
+    writeFileSync(SYSMON_FILE, "");
+    const s = startSysmon(SYSMON_FILE);
+    if ("run" in s) sysmon = s.run;
+    else console.log(`# SYSMON unavailable: ${s.unavailable}`);
+    console.log(`# GPU-SETTING NBE_GPU=${process.env["NBE_GPU"] ?? "(unset: the engine's default, discrete)"}`);
+  }
   assert.ok(
     existsSync(ENGINE_BIN),
     `the engine binary must be built before the dress rehearsal: ${ENGINE_BIN}\n` +
@@ -541,6 +556,14 @@ before(async () => {
 });
 
 after(async () => {
+  if (sysmon) {
+    await sysmon.stop();
+    try {
+      console.log(`# SYSMON ${JSON.stringify(summarizeFile(sysmon.file))}`);
+    } catch (e) {
+      console.log(`# SYSMON unreadable: ${String(e)}`);
+    }
+  }
   // Failure artifacts, per the charter: a real-time gate that fails without
   // evidence costs a re-run to learn anything. Written unconditionally and
   // cheap; CI uploads the directory.
