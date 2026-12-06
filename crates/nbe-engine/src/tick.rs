@@ -890,8 +890,7 @@ pub async fn run_loop(
             first_draw_line(&report, cadence.last_tick);
         }
         cadence.ticked(report.total);
-        // SPEC v0.4.26 row 1: the tick's frame-work window (atomics only).
-        state.note_frame_work(report.total);
+        // EXPERIMENT (do not merge): #291's render-loop change reverted.
         if !on_tick(&report) {
             cadence.end(state);
             return;
