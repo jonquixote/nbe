@@ -298,7 +298,11 @@ caffeinate -i -s -w $$ &
 # show in the log. Read-only (tools/sysmon/sysmon.c); not in a stub run.
 say "GPU setting: NBE_GPU=${NBE_GPU:-unset, the engine default: discrete}"
 SYSMON_PID=""
-if [ "$STUB_RUN" != 1 ]; then
+# NBE_SYSMON=0 runs with no sampler process at all, as the dress does (the
+# operator's A/B of 2026-12-06: do the integrated drops need our SMC reads?).
+if [ "${NBE_SYSMON:-}" = 0 ]; then
+  say "sysmon: off (NBE_SYSMON=0); no sampler process in this run"
+elif [ "$STUB_RUN" != 1 ]; then
   SYSMON_BIN="$REPO/target/nbe-sysmon"
   if [ ! -x "$SYSMON_BIN" ] || [ "$REPO/tools/sysmon/sysmon.c" -nt "$SYSMON_BIN" ]; then
     clang -O2 -framework IOKit -framework CoreFoundation "$REPO/tools/sysmon/sysmon.c" -o "$SYSMON_BIN" 2>>"$LOG" || say "sysmon: clang failed; no sysmon in this run"
