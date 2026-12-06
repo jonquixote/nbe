@@ -877,6 +877,10 @@ pub struct EngineTelemetry {
     pub frame_work_ms_max: f64,
     #[serde(default = "no_measurement")]
     pub frame_work_ms_mean: f64,
+    /// The GPU the engine renders on (SPEC v0.4.27 row 1). Always emitted;
+    /// `None` only on read from an older engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<GpuLine>,
 }
 
 /// "No measurement exists" for a measured §10.1 field (v0.4.26): the
@@ -900,6 +904,38 @@ pub struct SoundboardVoiceLine {
     /// Milliseconds played, and the asset's length.
     pub elapsed_ms: u64,
     pub duration_ms: u64,
+}
+
+/// The GPU the engine renders on (SPEC v0.4.27 row 1, the GPU investigation
+/// of 2026-12-05): the operator's setting and what it got. On a dual-GPU Mac
+/// the two can differ only when the asked-for kind is absent (then `kind`
+/// says what was used instead).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuLine {
+    /// `"discrete"`, `"integrated"` or `"auto"` (wgpu's own default).
+    pub setting: String,
+    /// Where the setting came from: `"NBE_GPU"`, `"WGPU_POWER_PREF"`, or
+    /// `"default"` (an unrecognized `NBE_GPU` also reads `"default"`, and
+    /// the engine logs the value it refused).
+    pub source: String,
+    /// The adapter's name; `"none"` before the GPU is up.
+    pub adapter: String,
+    /// `"discrete"`, `"integrated"`, `"virtual"`, `"cpu"`, `"other"`;
+    /// `"none"` before the GPU is up.
+    pub kind: String,
+}
+
+impl GpuLine {
+    /// Before the render loop has opened a device.
+    pub fn none(setting: &str, source: &str) -> Self {
+        Self {
+            setting: setting.into(),
+            source: source.into(),
+            adapter: "none".into(),
+            kind: "none".into(),
+        }
+    }
 }
 
 /// SPEC §10.5 quality profiles, in ascending capability order.

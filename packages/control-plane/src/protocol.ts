@@ -491,6 +491,17 @@ export const LiveInputLineSchema = z
   .strict();
 export type LiveInputLine = z.infer<typeof LiveInputLineSchema>;
 
+/** SPEC v0.4.27 row 1: the engine's GPU line. */
+export const GpuLineSchema = z
+  .object({
+    setting: z.string(),
+    source: z.string(),
+    adapter: z.string(),
+    kind: z.string(),
+  })
+  .strict();
+export type GpuLine = z.infer<typeof GpuLineSchema>;
+
 export const EngineTelemetryFrameSchema = z
   .object({
     v: z.literal(PROTOCOL_VERSION),
@@ -595,6 +606,9 @@ export const EngineTelemetryFrameSchema = z
     engineCpuPercent: z.number().default(-1),
     frameWorkMsMax: z.number().default(-1),
     frameWorkMsMean: z.number().default(-1),
+    // SPEC v0.4.27 row 1: the GPU the engine renders on, and its setting.
+    // Optional for an older engine build.
+    gpu: GpuLineSchema.optional(),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;

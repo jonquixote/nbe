@@ -7,12 +7,100 @@
 use nbe_protocol::QualityProfile;
 use wgpu::{Adapter, Device, Queue};
 
+/// Which GPU the engine renders on (SPEC v0.4.27 row 1, the operator's
+/// approval of 2026-12-05): `NBE_GPU=discrete|integrated|auto`. Discrete is
+/// the default until an A/B dress and a soak say integrated is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuSetting {
+    Discrete,
+    Integrated,
+    /// wgpu's own default preference (on the reference machine: the discrete).
+    Auto,
+}
+
+impl GpuSetting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Discrete => "discrete",
+            Self::Integrated => "integrated",
+            Self::Auto => "auto",
+        }
+    }
+
+    fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "discrete" => Some(Self::Discrete),
+            "integrated" => Some(Self::Integrated),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    /// The setting and its source, from `NBE_GPU`, else wgpu's
+    /// `WGPU_POWER_PREF` (`low` integrated, `high` discrete: R31's
+    /// measurement switch, kept), else the default. An unrecognized
+    /// `NBE_GPU` is refused loudly and the default used.
+    pub fn resolve(nbe_gpu: Option<&str>, wgpu_power_pref: Option<&str>) -> (Self, &'static str) {
+        if let Some(v) = nbe_gpu {
+            match Self::parse(v) {
+                Some(s) => return (s, "NBE_GPU"),
+                None => tracing::error!(
+                    value = v,
+                    "NBE_GPU must be discrete, integrated or auto; using the default (discrete)"
+                ),
+            }
+        } else if let Some(v) = wgpu_power_pref {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "low" => return (Self::Integrated, "WGPU_POWER_PREF"),
+                "high" => return (Self::Discrete, "WGPU_POWER_PREF"),
+                _ => {}
+            }
+        }
+        (Self::Discrete, "default")
+    }
+
+    pub fn from_env() -> (Self, &'static str) {
+        Self::resolve(
+            std::env::var("NBE_GPU").ok().as_deref(),
+            std::env::var("WGPU_POWER_PREF").ok().as_deref(),
+        )
+    }
+
+    /// The adapter to use among `kinds` (in wgpu's enumeration order): the
+    /// first of the asked-for kind; failing that, the first adapter at all
+    /// (reported as what it is). `Auto` returns `None`: wgpu decides.
+    pub fn choose(self, kinds: &[wgpu::DeviceType]) -> Option<usize> {
+        let want = match self {
+            Self::Discrete => wgpu::DeviceType::DiscreteGpu,
+            Self::Integrated => wgpu::DeviceType::IntegratedGpu,
+            Self::Auto => return None,
+        };
+        kinds
+            .iter()
+            .position(|k| *k == want)
+            .or(if kinds.is_empty() { None } else { Some(0) })
+    }
+}
+
+/// A device type as the GPU line says it.
+pub fn kind_word(t: wgpu::DeviceType) -> &'static str {
+    match t {
+        wgpu::DeviceType::DiscreteGpu => "discrete",
+        wgpu::DeviceType::IntegratedGpu => "integrated",
+        wgpu::DeviceType::VirtualGpu => "virtual",
+        wgpu::DeviceType::Cpu => "cpu",
+        wgpu::DeviceType::Other => "other",
+    }
+}
+
 /// One wgpu context: device + queue + probe result.
 pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     pub quality: QualityProfile,
     pub adapter_name: String,
+    /// What the engine reports as its GPU (SPEC v0.4.27 row 1).
+    pub line: nbe_protocol::GpuLine,
 }
 
 impl Gpu {
@@ -39,14 +127,21 @@ impl Gpu {
         // measurement only: R31's falsification runs the probe on both GPUs of
         // the reference machine. Unset, as in production, it is
         // `HighPerformance`; the adapter chosen is logged below either way.
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::from_env()
-                    .unwrap_or(wgpu::PowerPreference::HighPerformance),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("no wgpu adapter available: {e}"))?;
+        //
+        // v0.4.27: the operator's setting (`GpuSetting`) picks the adapter by
+        // its kind from wgpu's list, rather than through a power preference:
+        // "integrated" means the integrated GPU, not whatever a heuristic
+        // prefers. `auto` keeps wgpu's own choice.
+        let (setting, source) = GpuSetting::from_env();
+        let adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
+        let kinds: Vec<_> = adapters.iter().map(|a| a.get_info().device_type).collect();
+        let adapter = match setting.choose(&kinds) {
+            Some(i) => adapters.into_iter().nth(i).expect("chosen from this list"),
+            None => instance
+                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .await
+                .map_err(|e| anyhow::anyhow!("no wgpu adapter available: {e}"))?,
+        };
         let info = adapter.get_info();
         let name = info.name.clone();
 
@@ -58,9 +153,17 @@ impl Gpu {
             adapter = %name,
             backend = ?info.backend,
             device_type = ?info.device_type,
+            setting = setting.as_str(),
+            source,
             quality = ?probed,
             "gpu adapter selected"
         );
+        let line = nbe_protocol::GpuLine {
+            setting: setting.as_str().into(),
+            source: source.into(),
+            adapter: name.clone(),
+            kind: kind_word(info.device_type).into(),
+        };
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
@@ -70,6 +173,7 @@ impl Gpu {
             queue,
             quality: probed,
             adapter_name: name,
+            line,
         })
     }
 
@@ -477,4 +581,71 @@ fn probe_quality(adapter: &Adapter) -> QualityProfile {
 /// Align a row's byte count to wgpu.row-stride requirements.
 pub fn aligned_bytes_per_row(bytes: u32) -> u32 {
     bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+}
+
+#[cfg(test)]
+mod setting_tests {
+    //! SPEC v0.4.27 row 1: the GPU setting and the adapter it picks.
+    use super::GpuSetting;
+    use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu};
+
+    #[test]
+    fn the_setting_comes_from_nbe_gpu_then_wgpu_power_pref_then_the_default() {
+        assert_eq!(
+            GpuSetting::resolve(None, None),
+            (GpuSetting::Discrete, "default")
+        );
+        assert_eq!(
+            GpuSetting::resolve(Some("integrated"), None),
+            (GpuSetting::Integrated, "NBE_GPU")
+        );
+        assert_eq!(
+            GpuSetting::resolve(Some(" Auto "), Some("low")),
+            (GpuSetting::Auto, "NBE_GPU"),
+            "NBE_GPU wins"
+        );
+        assert_eq!(
+            GpuSetting::resolve(None, Some("low")),
+            (GpuSetting::Integrated, "WGPU_POWER_PREF")
+        );
+        assert_eq!(
+            GpuSetting::resolve(None, Some("high")),
+            (GpuSetting::Discrete, "WGPU_POWER_PREF")
+        );
+        assert_eq!(
+            GpuSetting::resolve(Some("radeon"), Some("low")),
+            (GpuSetting::Discrete, "default"),
+            "an unknown NBE_GPU is refused, not passed to WGPU_POWER_PREF"
+        );
+        assert_eq!(
+            GpuSetting::resolve(None, Some("none")),
+            (GpuSetting::Discrete, "default")
+        );
+    }
+
+    #[test]
+    fn the_adapter_is_picked_by_its_kind_not_by_its_order() {
+        // The reference machine lists the discrete GPU first; the order is wgpu's.
+        assert_eq!(
+            GpuSetting::Discrete.choose(&[DiscreteGpu, IntegratedGpu]),
+            Some(0)
+        );
+        assert_eq!(
+            GpuSetting::Integrated.choose(&[DiscreteGpu, IntegratedGpu]),
+            Some(1)
+        );
+        assert_eq!(
+            GpuSetting::Integrated.choose(&[IntegratedGpu, DiscreteGpu]),
+            Some(0)
+        );
+        assert_eq!(
+            GpuSetting::Discrete.choose(&[IntegratedGpu, DiscreteGpu]),
+            Some(1)
+        );
+        // The asked-for kind is absent (a CI VM): the first adapter, reported as what it is.
+        assert_eq!(GpuSetting::Discrete.choose(&[Cpu]), Some(0));
+        assert_eq!(GpuSetting::Integrated.choose(&[]), None);
+        // Auto: wgpu decides.
+        assert_eq!(GpuSetting::Auto.choose(&[DiscreteGpu, IntegratedGpu]), None);
+    }
 }

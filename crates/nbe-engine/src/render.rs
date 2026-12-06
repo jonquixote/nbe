@@ -717,6 +717,8 @@ pub struct RenderLoop {
 impl RenderLoop {
     pub async fn new(state: Arc<EngineState>) -> anyhow::Result<Self> {
         let gpu = Gpu::init().await?;
+        // SPEC v0.4.27 row 1: which GPU, on the tick.
+        *state.gpu_line.lock().unwrap() = gpu.line.clone();
         // The probe result is published here, in production, so telemetry
         // reports it because the engine put it there. Publishing (not
         // assigning) means a re-probe after device loss re-applies the
