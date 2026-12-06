@@ -521,9 +521,42 @@ struct SoundsSection: View {
     }
 }
 
-/// The audio device, the counts, the meters.
+/// The whole Mac's CPU, sampled once a second for the health panel. A
+/// fixture run shows a fixed 22 %.
+@MainActor
+final class MachineLoad: ObservableObject {
+    @Published var percent: Double?
+    /// Every GPU's busy %, sampled with the CPU (the engine's GPU is picked
+    /// out by the tick's GPU line).
+    @Published var gpus: [GpuBusy.Reading] = []
+    private let cpu = MachineCPU()
+    private var timer: Timer?
+
+    init() {
+        guard !boardFixture else {
+            percent = 22
+            gpus = [GpuBusy.Reading(accelerator: "AMDRadeonX4000_AMDBaffinGraphicsAccelerator", percent: 31), GpuBusy.Reading(accelerator: "IntelAccelerator", percent: 6)]
+            return
+        }
+        _ = cpu.sample()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.percent = self?.cpu.sample() ?? self?.percent
+                self?.gpus = GpuBusy.read()
+            }
+        }
+    }
+
+    deinit { timer?.invalidate() }
+}
+
+/// Board v2's health panel: the audio device and its counts, the load (the
+/// engine's frame work against the budget, its CPU, the whole Mac's), the
+/// active scene, every source, and the meters. Each load row says what it
+/// measures.
 struct HealthSection: View {
     @ObservedObject var model: ShellModel
+    @StateObject private var machine = MachineLoad()
 
     var body: some View {
         let t = model.telemetry
@@ -539,14 +572,61 @@ struct HealthSection: View {
                 count("UNDERRUNS", t.audioUnderrunsTotal)
                 count("WATCHDOG", t.watchdogTripsTotal)
             }
+            VStack(alignment: .leading, spacing: 6) {
+                load(BoardHealth.frameWork(t, rate: Double(boardRate)))
+                load(BoardHealth.engineCPU(t))
+                load(BoardHealth.machineCPU(machine.percent))
+                load(BoardHealth.gpu(t, busy: machine.gpus))
+                load(BoardHealth.disk(t))
+                load(BoardHealth.network(t))
+            }
+            if let scene = BoardHealth.activeScene(status: model.status, show: model.show) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("SCENE").font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
+                    Text(scene).font(.system(size: 15, weight: .bold)).foregroundStyle(Color.ink(.onAir)).lineLimit(1)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(BoardHealth.sources(status: model.status, telemetry: t)) { s in
+                    HStack(spacing: 8) {
+                        Image(systemName: s.role == .muted ? mutedSymbol(s.symbol) : s.symbol)
+                            .frame(width: 18)
+                        Text(s.label).font(.system(size: 12, weight: .heavy)).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(s.value).font(.system(size: 12)).lineLimit(1)
+                    }
+                    .foregroundStyle(Color.ink(s.role))
+                }
+            }
             let peaks = t.busPeakDbfs ?? [:]
             VStack(spacing: 4) {
-                ForEach(peaks.keys.sorted().filter { ["master", "sfx", "clip", "mic"].contains($0) }, id: \.self) { bus in
-                    BoardMeter(bus: bus, dbfs: peaks[bus].flatMap { $0 })
+                ForEach(BoardHealth.meters.filter { peaks[$0.bus] != nil }, id: \.bus) { m in
+                    BoardMeter(bus: m.label, dbfs: peaks[m.bus].flatMap { $0 })
                 }
             }
             .font(.system(size: 12, design: .monospaced))
             .foregroundStyle(Color(BoardPalette.label))
+        }
+    }
+
+    private func load(_ l: BoardHealth.Load) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(l.label).font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
+                    .frame(width: 78, alignment: .leading)
+                Text(l.value).font(.system(size: 13, weight: .bold, design: .monospaced)).monospacedDigit()
+                    .foregroundStyle(Color.ink(l.role)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+            }
+            if let f = l.fraction {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.08))
+                        Capsule().fill(Color.ink(l.role)).frame(width: g.size.width * f)
+                    }
+                }
+                .frame(height: 6)
+            }
+            Text(l.means).font(.system(size: 10)).foregroundStyle(Color(BoardPalette.label))
         }
     }
 

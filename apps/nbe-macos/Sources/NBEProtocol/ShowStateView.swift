@@ -14,6 +14,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// The engine's words for a clip that failed on air and is held (the
         /// View keeps its last frame); nil otherwise.
         public let heldFailure: String?
+        /// The scene the item plays (SPEC v0.4.25 row 1); nil without one or
+        /// from an older control plane.
+        public var sceneRef: String?
 
         /// The state as the rundown draws it: a held failure carries its
         /// words, which begin "held:" (the engine's HELD_DETAIL_PREFIX).

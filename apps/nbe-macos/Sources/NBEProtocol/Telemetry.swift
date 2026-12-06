@@ -93,6 +93,14 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// epoch; nil while not (SPEC v0.4.25 row 1).
     public var recordLiveSince: Double?
     public var streamLiveSince: Double?
+    /// The engine's load (SPEC v0.4.26 row 1): CPU percent of one core over
+    /// the tick window; each frame's work, slowest and mean, ms. -1 (or nil
+    /// from an older control plane) is no measurement.
+    public var engineCpuPercent: Double?
+    /// The GPU the engine renders on (SPEC v0.4.27 row 1).
+    public var gpu: GpuLine?
+    public var frameWorkMsMax: Double?
+    public var frameWorkMsMean: Double?
     /// Whether the control plane holds a fresh engine report.
     public var engineConnected: Bool?
     public var recordTapPath: String?
@@ -241,4 +249,13 @@ public struct EngineRefusal: Codable, Equatable, Sendable {
 public struct RecordTake: Codable, Equatable, Sendable {
     public var state: String
     public var reason: String?
+}
+
+/// The engine's GPU line (SPEC v0.4.27 row 1): the setting and what it got.
+public struct GpuLine: Codable, Equatable, Sendable {
+    public let setting: String
+    public let source: String
+    public let adapter: String
+    /// discrete, integrated, virtual, cpu, other; none before the GPU is up.
+    public let kind: String
 }
