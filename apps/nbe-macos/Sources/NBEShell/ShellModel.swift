@@ -300,7 +300,8 @@ public enum Fixture {
     static func telemetry(alerts: String) -> Telemetry {
         let json = """
         {"ts":1768000000000,"showState":"RUNNING","masterClockFrame":54000,"viewItem":"B2","previewItem":"B3",
-         "droppedFramesTotal":0,"renderGpuTimeMs":4.7,"engineCpuPercent":41,"frameWorkMsMax":14.2,"frameWorkMsMean":6.3,"decodeSessions":4,"streamState":"live","streamBufferMs":210,
+         "droppedFramesTotal":0,"renderGpuTimeMs":4.7,"engineCpuPercent":41,"frameWorkMsMax":14.2,"frameWorkMsMean":6.3,
+         "gpu":{"setting":"discrete","source":"default","adapter":"AMD Radeon Pro 555X","kind":"discrete"},"decodeSessions":4,"streamState":"live","streamBufferMs":210,
          "streamTransportState":"live","recordState":"recording","recordSpaceMib":512000,"masterClockDriftMs":0.2,
          "fallbackActive":false,"qualityProfile":"consumer","degradationRung":0,"watchdogTripsTotal":0,
          "watchdogClearsTotal":0,"readAheadMissesTotal":0,"automationHold":false,"audioUnderrunsTotal":0,

@@ -526,14 +526,24 @@ struct SoundsSection: View {
 @MainActor
 final class MachineLoad: ObservableObject {
     @Published var percent: Double?
+    /// Every GPU's busy %, sampled with the CPU (the engine's GPU is picked
+    /// out by the tick's GPU line).
+    @Published var gpus: [GpuBusy.Reading] = []
     private let cpu = MachineCPU()
     private var timer: Timer?
 
     init() {
-        guard !boardFixture else { percent = 22; return }
+        guard !boardFixture else {
+            percent = 22
+            gpus = [GpuBusy.Reading(accelerator: "AMDRadeonX4000_AMDBaffinGraphicsAccelerator", percent: 31), GpuBusy.Reading(accelerator: "IntelAccelerator", percent: 6)]
+            return
+        }
         _ = cpu.sample()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.percent = self?.cpu.sample() ?? self?.percent }
+            Task { @MainActor in
+                self?.percent = self?.cpu.sample() ?? self?.percent
+                self?.gpus = GpuBusy.read()
+            }
         }
     }
 
@@ -566,6 +576,7 @@ struct HealthSection: View {
                 load(BoardHealth.frameWork(t, rate: Double(boardRate)))
                 load(BoardHealth.engineCPU(t))
                 load(BoardHealth.machineCPU(machine.percent))
+                load(BoardHealth.gpu(t, busy: machine.gpus))
                 load(BoardHealth.disk(t))
                 load(BoardHealth.network(t))
             }
@@ -604,7 +615,7 @@ struct HealthSection: View {
                 Text(l.label).font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
                     .frame(width: 78, alignment: .leading)
                 Text(l.value).font(.system(size: 13, weight: .bold, design: .monospaced)).monospacedDigit()
-                    .foregroundStyle(Color.ink(l.role)).lineLimit(1).fixedSize()
+                    .foregroundStyle(Color.ink(l.role)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             }
             if let f = l.fraction {
                 GeometryReader { g in

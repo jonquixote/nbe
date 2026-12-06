@@ -15,7 +15,7 @@ final class BoardHealthTests: XCTestCase {
         // 30 fps: 33.3 ms. Worst 14.2: neutral; 26: warning (>= 75 %); 40: fault.
         let ok = BoardHealth.frameWork(try telemetry(#"{"frameWorkMsMax":14.2,"frameWorkMsMean":6.3}"#), rate: 30)
         XCTAssertEqual(ok.role, .neutral)
-        XCTAssertEqual(ok.value, "6.3 avg · 14.2 worst / 33.3 ms")
+        XCTAssertEqual(ok.value, "6.3 avg · 14.2 max / 33.3 ms")
         XCTAssertEqual(ok.fraction ?? 0, 14.2 / (1000.0 / 30), accuracy: 1e-9)
         XCTAssertEqual(BoardHealth.frameWork(try telemetry(#"{"frameWorkMsMax":26,"frameWorkMsMean":6}"#), rate: 30).role, .warning)
         let over = BoardHealth.frameWork(try telemetry(#"{"frameWorkMsMax":40,"frameWorkMsMean":6}"#), rate: 30)
@@ -82,5 +82,38 @@ final class BoardHealthTests: XCTestCase {
         let t = try telemetry(#"{"liveInputs":[{"source":"camera:main","ageMs":10}]}"#)
         XCTAssertEqual(BoardHealth.sources(status: s, telemetry: t), BannerTiles.compute([.hostMic, .guests, .cameras], status: s, telemetry: t))
         XCTAssertEqual(BoardHealth.sources(status: s, telemetry: t).map(\.role), [.muted, .neutral, .onAir])
+    }
+
+    /// The GPU row (SPEC v0.4.27, the 2026-12-05 ruling): the engine's GPU by
+    /// name and kind, and that GPU's busy %, labeled for what it measures.
+    func testTheGpuRowNamesTheEnginesGpuAndItsBusyPercent() throws {
+        let busy = [
+            GpuBusy.Reading(accelerator: "AMDRadeonX4000_AMDBaffinGraphicsAccelerator", percent: 9),
+            GpuBusy.Reading(accelerator: "AMDRadeonX4000_AMDBaffinGraphicsAccelerator", percent: 31),
+            GpuBusy.Reading(accelerator: "IntelAccelerator", percent: 6),
+        ]
+        let discrete = try telemetry(#"{"gpu":{"setting":"discrete","source":"default","adapter":"AMD Radeon Pro 555X","kind":"discrete"}}"#)
+        let row = BoardHealth.gpu(discrete, busy: busy)
+        XCTAssertEqual(row.value, "Radeon Pro 555X · 31 % busy", "the discrete GPU's highest entry")
+        XCTAssertTrue(row.means.hasPrefix("discrete GPU"), "the kind is said")
+        XCTAssertTrue(row.means.contains("all apps"), "busy % is the whole GPU, not the engine's share")
+        XCTAssertFalse(row.means.contains("frame"), "not a per-frame time")
+        let integrated = try telemetry(#"{"gpu":{"setting":"integrated","source":"NBE_GPU","adapter":"Intel(R) UHD Graphics 630","kind":"integrated"}}"#)
+        XCTAssertEqual(BoardHealth.gpu(integrated, busy: busy).value, "UHD Graphics 630 · 6 % busy")
+        XCTAssertTrue(BoardHealth.gpu(integrated, busy: busy).means.hasPrefix("integrated GPU"))
+        XCTAssertEqual(BoardHealth.gpu(try telemetry("{}"), busy: busy).value, "not reported")
+        let starting = try telemetry(#"{"gpu":{"setting":"discrete","source":"default","adapter":"none","kind":"none"}}"#)
+        XCTAssertEqual(BoardHealth.gpu(starting, busy: busy).value, "not reported", "before the GPU is up")
+        XCTAssertEqual(BoardHealth.gpu(discrete, busy: [GpuBusy.Reading(accelerator: "AMDRadeonX4000", percent: 90)]).role, .warning)
+        XCTAssertEqual(BoardHealth.gpu(discrete, busy: []).value, "Radeon Pro 555X", "no reading: no number")
+    }
+
+    /// The IORegistry read works without permission; every reading is a
+    /// percentage. (A CI VM may have no accelerator: then none.)
+    func testTheLiveGpuBusyReadIsAPercentage() {
+        for r in GpuBusy.read() {
+            XCTAssertTrue((0...100).contains(r.percent), "\(r.accelerator) \(r.percent)")
+            XCTAssertFalse(r.accelerator.isEmpty)
+        }
     }
 }

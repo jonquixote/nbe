@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit
 import NBEProtocol
 
 /// Board v2's health panel (PR 3b): what the engine and the machine are
@@ -36,7 +37,7 @@ public enum BoardHealth {
         let mean = measured(t.frameWorkMsMean)
         let f = worst / budget
         let role: BoardRole = f >= frameFault ? .fault : f >= frameWarn ? .warning : .neutral
-        let value = (mean.map { String(format: "%.1f avg · ", $0) } ?? "") + String(format: "%.1f worst / %.1f ms", worst, budget)
+        let value = (mean.map { String(format: "%.1f avg · ", $0) } ?? "") + String(format: "%.1f max / %.1f ms", worst, budget)
         return Load(label: "FRAME", value: value, means: "render thread wall time, not GPU", fraction: min(f, 1), role: role)
     }
 
@@ -70,6 +71,22 @@ public enum BoardHealth {
     public static func network(_ t: Telemetry) -> Load {
         let n = BannerTiles.all([.network], status: StatusSnapshot(), telemetry: t).first
         return Load(label: "NETWORK", value: n?.value ?? "—", means: "stream transport", fraction: nil, role: n?.role ?? .neutral)
+    }
+
+    /// The engine's GPU and how busy it is (the 2026-12-05 ruling: label
+    /// each tile for what it measures on the selected GPU). Busy % is the
+    /// whole GPU, every app on it, from the IORegistry; it works on both
+    /// GPUs. Yellow from 85 %.
+    public static func gpu(_ t: Telemetry, busy: [GpuBusy.Reading]) -> Load {
+        guard let g = t.gpu, g.adapter != "none" else {
+            return Load(label: "GPU", value: "not reported", means: "the engine's GPU, busy % across all apps", fraction: nil, role: .neutral)
+        }
+        let name = g.adapter.replacingOccurrences(of: "AMD ", with: "").replacingOccurrences(of: "Intel(R) ", with: "")
+        let pct = GpuBusy.percent(kind: g.kind, in: busy)
+        let value = name + (pct.map { String(format: " · %.0f %% busy", $0) } ?? "")
+        return Load(
+            label: "GPU", value: value, means: "\(g.kind) GPU; busy %: the whole GPU, all apps (IORegistry)",
+            fraction: pct.map { min($0 / 100, 1) }, role: (pct ?? 0) >= 85 ? .warning : .neutral)
     }
 
     /// The scene the View plays: its `sceneRef`, else the item's own id.
@@ -130,5 +147,58 @@ public final class MachineCPU: @unchecked Sendable {
         let user = UInt64(info.cpu_ticks.0), system = UInt64(info.cpu_ticks.1)
         let idle = UInt64(info.cpu_ticks.2), nice = UInt64(info.cpu_ticks.3)
         return (user + system + nice, user + system + idle + nice)
+    }
+}
+
+/// Whole-GPU busy %, per GPU, from the IORegistry (IOAccelerator's
+/// PerformanceStatistics "Device Utilization %"): no root, no permission;
+/// the board runs on the engine's Mac. The GPU investigation of 2026-12-05
+/// matched these to Metal's devices (the accelerator's registry id is the
+/// MTLDevice's registryID).
+public enum GpuBusy {
+    public struct Reading: Equatable, Sendable {
+        /// The accelerator's class, e.g. IntelAccelerator,
+        /// AMDRadeonX4000_AMDBaffinGraphicsAccelerator.
+        public let accelerator: String
+        public let percent: Double
+
+        public init(accelerator: String, percent: Double) {
+            self.accelerator = accelerator
+            self.percent = percent
+        }
+    }
+
+    /// The busy % of the engine's GPU, by its kind: integrated is Intel's
+    /// accelerator, discrete the other vendors'. Several entries for one GPU:
+    /// the highest.
+    public static func percent(kind: String, in readings: [Reading]) -> Double? {
+        let intel = { (r: Reading) in r.accelerator.localizedCaseInsensitiveContains("Intel") }
+        let mine: [Reading]
+        switch kind {
+        case "integrated": mine = readings.filter(intel)
+        case "discrete": mine = readings.filter { !intel($0) }
+        default: return nil
+        }
+        return mine.map(\.percent).max()
+    }
+
+    /// Every accelerator's reading now.
+    public static func read() -> [Reading] {
+        var out: [Reading] = []
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator) == KERN_SUCCESS else { return out }
+        defer { IOObjectRelease(iterator) }
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            defer { IOObjectRelease(service); service = IOIteratorNext(iterator) }
+            var name = [CChar](repeating: 0, count: 128)
+            IOObjectGetClass(service, &name)
+            guard let stats = IORegistryEntryCreateCFProperty(service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String: Any],
+                let pct = (stats["Device Utilization %"] as? NSNumber)?.doubleValue
+            else { continue }
+            out.append(Reading(accelerator: String(cString: name), percent: pct))
+        }
+        return out
     }
 }
