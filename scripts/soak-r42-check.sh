@@ -117,6 +117,7 @@ check idx-under-sum pass "SOAK_SHOWS=20 SOAK_STUB_PS=$WORK/ps-quiet" 0 "indexers
 check short-mode-pass pass "" 0 "STUB SHORT SOAK: PASS (3 shows x 30 min; a short soak, not R42's closure soak)" "show-4" "--stub --short"
 check short-mode-not-all-kept pass "SOAK_STUB_LOADS=0,0,0,5000,0,5000,0,0" 2 "STUB SHORT SOAK: VOID: only 2 of 3 shows kept (a short soak keeps every show)" "PASS" "--stub --short"
 check short-mode-finding short "" 1 "STUB SHORT SOAK: FAIL" "PASS" "--short --stub"
+check sysmon-off pass "SOAK_SHOWS=1 NBE_SYSMON=0" 0 "STUB SHORT SOAK: sysmon: off (NBE_SYSMON=0); no sampler process in this run" "FINDING" "--stub --short"
 check bad-arg pass "" 2 "usage: scripts/soak-r42.sh [--stub] [--short]" "STUB" "--long"
 
 echo "soak-r42-check: $ok of $((ok + bad)) as expected"
