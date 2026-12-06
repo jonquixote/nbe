@@ -90,11 +90,12 @@ struct BoardWindow: View {
                     .keyboardShortcut("r", modifiers: [])
                     .opacity(0)
                     .frame(width: 0, height: 0)
-                // The fallback frames the whole window in the deck's FALLBACK
-                // blue (a full-window warning, §10.8) and leaves everything
-                // readable: what is next is what the operator needs to leave it.
-                if fallback && !model.noContact {
-                    RoundedRectangle(cornerRadius: 0).stroke(Color.fill(.fallback), lineWidth: 10)
+                // The edge (board v2 PR 4): two rings. Outside, the window's
+                // state (the fallback's FALLBACK blue, §10.8, or a fault);
+                // inside, the outputs' (on air, starting). Everything stays
+                // readable: what is next is what the operator needs.
+                if !model.noContact {
+                    EdgeRingsView(rings: BoardEdge.rings(status: model.status, telemetry: model.telemetry, fallback: fallback))
                         .ignoresSafeArea().allowsHitTesting(false)
                 }
                 if model.noContact {
@@ -295,6 +296,43 @@ struct StatusIcon: View {
             if reduceMotion { Text("…").font(.system(size: 13, weight: .heavy)) } else { ProgressView().controlSize(.mini) }
         default:
             EmptyView()
+        }
+    }
+}
+
+/// The window's two rings (`EdgeRings`). Each carries a second cue beside
+/// its color: the fallback and on air are solid, a fault is long dashes, a
+/// start in progress short dashes that march (still under Reduce Motion).
+struct EdgeRingsView: View {
+    let rings: EdgeRings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase = 0.0
+
+    static let outerWidth = 8.0
+    static let innerWidth = 5.0
+    static let innerInset = 8.0
+
+    var body: some View {
+        ZStack {
+            if let outer = rings.outer {
+                Rectangle().strokeBorder(outer == .fault ? Color.ink(.fault) : Color.fill(outer), style: style(outer, width: Self.outerWidth))
+            }
+            if let inner = rings.inner {
+                Rectangle().strokeBorder(inner == .preparing ? Color.ink(.preparing).opacity(0.8) : Color.ink(inner), style: style(inner, width: Self.innerWidth))
+                    .padding(rings.outer == nil ? 0 : Self.innerInset)
+            }
+        }
+        .onAppear {
+            guard !reduceMotion, rings.inner == .preparing else { return }
+            withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { phase = -20 }
+        }
+    }
+
+    private func style(_ role: BoardRole, width: Double) -> StrokeStyle {
+        switch role {
+        case .fault: StrokeStyle(lineWidth: width, dash: [28, 12])
+        case .preparing: StrokeStyle(lineWidth: width, dash: [12, 8], dashPhase: phase)
+        default: StrokeStyle(lineWidth: width)
         }
     }
 }
