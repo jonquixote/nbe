@@ -37,6 +37,11 @@ struct OperatorShellApp: App {
         // `--snapshot <path.png>`: render the fixture state to a PNG and exit,
         // with no window and no control plane (a look at the layout).
         let args = CommandLine.arguments
+        // `--snapshot-layouts <path.png>`: the Board Layouts window (PR 7).
+        if let i = args.firstIndex(of: "--snapshot-layouts"), i + 1 < args.count {
+            Snapshot.render(BoardLayoutsWindow(), size: NSSize(width: 860, height: 600), to: URL(fileURLWithPath: args[i + 1]))
+            exit(0)
+        }
         // `--snapshot-all <dir>`: every fixture state, one PNG each, for review.
         if let i = args.firstIndex(of: "--snapshot-all"), i + 1 < args.count {
             let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
@@ -95,6 +100,7 @@ struct OperatorShellApp: App {
                     Button(layoutEditing ? "Stop editing layout" : "Edit layout") { layoutEditing.toggle() }
                         .keyboardShortcut("l")
                         .disabled(layoutMode != "grid" || !LayoutLock.canEdit(locked: layoutLocked))
+                    OpenLayoutsButton()
                     Menu("Sizes") {
                         ForEach(BoardSettings.sizes, id: \.self) { component in
                             SizePicker(component: component)
@@ -107,6 +113,9 @@ struct OperatorShellApp: App {
                 }
             }
         }
+        // Board v2 PR 7: the presets, the saved layouts, the banner's items.
+        Window("Board Layouts", id: "board-layouts") { BoardLayoutsWindow() }
+            .defaultSize(width: 820, height: 560)
     }
 
     @MainActor private func start() {
@@ -212,6 +221,13 @@ enum Snapshot {
         configure(model)
         let size = board ? (OperatorShellApp.snapshotSize ?? NSSize(width: 1440, height: 900)) : NSSize(width: 1280, height: 820)
         let root = Group { if board { AnyView(BoardWindow(model: model)) } else { AnyView(ShellWindow(model: model)) } }
+        render(root, size: size, to: url)
+    }
+
+    /// Any view to a PNG (`--snapshot-layouts`: the Board Layouts window).
+    static func render<V: View>(_ view: V, size: NSSize, to url: URL) {
+        _ = NSApplication.shared
+        let root = view
             .frame(width: size.width, height: size.height, alignment: .top)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark)
@@ -250,5 +266,15 @@ struct SizePicker: View {
         Picker(component.capitalized, selection: $size) {
             ForEach(BoardSize.allCases) { Text($0.title).tag($0.rawValue) }
         }
+    }
+}
+
+/// Board > Board Layouts… (board v2 PR 7).
+struct OpenLayoutsButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Board Layouts…") { openWindow(id: "board-layouts") }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
     }
 }

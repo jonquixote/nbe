@@ -5,7 +5,7 @@ import NBEProtocol
 /// operator's "like a CSS framework"). One scale for the type, and what each
 /// size shows: small drops the explanations and trims to what matters now,
 /// medium is the board as designed, large is the same at reading distance.
-public enum BoardSize: String, CaseIterable, Sendable, Identifiable {
+public enum BoardSize: String, CaseIterable, Codable, Sendable, Identifiable {
     case small, medium, large
 
     public var id: String { rawValue }
