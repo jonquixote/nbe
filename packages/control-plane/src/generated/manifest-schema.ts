@@ -124,6 +124,18 @@ export interface AudioSpec {
   loudnessTargetLufs: number;
   truePeakDbtp: number;
   defaultLanguage?: string;
+  compressor?: CompressorSpec;
+}
+/**
+ * The master compressor (SPEC §8.2 #1, U6): a preset, default gentle, with any parameter overridden. off is a bypass and ignores the overrides.
+ */
+export interface CompressorSpec {
+  preset?: "gentle" | "medium" | "strong" | "off";
+  thresholdDbfs?: number;
+  ratio?: number;
+  kneeDb?: number;
+  attackMs?: number;
+  releaseMs?: number;
 }
 export interface TransitionDefaults {
   defaultTake?: "cut" | "mix";

@@ -143,6 +143,16 @@ pub fn program_true_peak_for_tick(state: &EngineState) -> f64 {
     slot.1
 }
 
+/// `masterCompressorGrDb` for one tick (U6): the most gain reduction of
+/// every block since the previous tick, taken; held with no block since.
+pub fn compressor_reduction_for_tick(state: &EngineState) -> f64 {
+    let mut slot = state.compressor_reduction.lock().unwrap();
+    if let Some(gr) = slot.0.take() {
+        slot.1 = gr;
+    }
+    slot.1
+}
+
 /// `frameWorkMsMax` and `frameWorkMsMean` for one tick (SPEC v0.4.26 row 1):
 /// the frames' work since the previous tick, taken (the tick is the one
 /// consumer, as for `bus_peaks_for_tick`). No frame since: -1 for both.
@@ -366,6 +376,8 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         program_short_term_lufs: loudness.short_term_lufs,
         program_integrated_lufs: loudness.integrated_lufs,
         program_true_peak_dbtp: program_true_peak_for_tick(state),
+        audio_compressor: state.audio_compressor.lock().unwrap().clone(),
+        master_compressor_gr_db: compressor_reduction_for_tick(state),
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),
@@ -526,5 +538,22 @@ mod program_true_peak_tests {
             -9.0,
             "a quieter window replaces it"
         );
+    }
+
+    /// The compressor's reduction: taken by the tick, held with no block
+    /// since, 0 before any block (no reduction is a real 0).
+    #[test]
+    fn the_tick_takes_the_compressor_reduction_and_holds_it() {
+        let s = EngineState::new(30);
+        assert_eq!(super::compressor_reduction_for_tick(&s), 0.0);
+        s.compressor_reduction.lock().unwrap().0 = Some(4.25);
+        assert_eq!(super::compressor_reduction_for_tick(&s), 4.25);
+        assert_eq!(
+            super::compressor_reduction_for_tick(&s),
+            4.25,
+            "held, not blanked"
+        );
+        s.compressor_reduction.lock().unwrap().0 = Some(0.0);
+        assert_eq!(super::compressor_reduction_for_tick(&s), 0.0);
     }
 }

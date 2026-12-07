@@ -264,6 +264,12 @@ pub struct EngineState {
     /// it (taken, `bus_peaks_unread`'s pattern), and the last value the tick
     /// sent, held when no block has rendered since.
     pub program_true_peak: Mutex<(Option<f64>, f64)>,
+    /// The master compressor in force, written by the audio driver when
+    /// `show.load`'s settings reach the graph (the tick's `audioCompressor`).
+    pub audio_compressor: Mutex<nbe_protocol::CompressorLine>,
+    /// The compressor's most gain reduction, dB: since the tick last read it,
+    /// and the last value sent (`program_true_peak`'s pattern).
+    pub compressor_reduction: Mutex<(Option<f64>, f64)>,
     /// The loaded package's `audioLevel` watches (SPEC v0.4.7 candidate B1),
     /// installed by `show.load` from the manifest's automation rules. The
     /// audio driver swaps them in by pointer on its next block and reports a
@@ -503,6 +509,8 @@ impl EngineState {
             }),
             program_loudness: Mutex::new(crate::loudness::LoudnessReading::NONE),
             program_true_peak: Mutex::new((None, crate::loudness::NO_MEASUREMENT)),
+            audio_compressor: Mutex::new(nbe_protocol::CompressorLine::none()),
+            compressor_reduction: Mutex::new((None, 0.0)),
             audio_level_watches: Mutex::new(Arc::new(Vec::new())),
             audio_commands: Mutex::new(Vec::new()),
             audio_commands_refused_total: AtomicU64::new(0),

@@ -649,6 +649,37 @@ impl RecordTakeLine {
 /// The master limiter's ceiling in force (SPEC §8.2's note; the device-audio
 /// design record's D5 amendment of 2026-10-23): its value in dBTP and its
 /// source, `"show"` (the show's `truePeakDbtp`) or `"default"`. Read-only.
+/// The master compressor in force (SPEC v0.4.29 row 1; §8.2 #1, U6): the
+/// preset it started from, the parameters as applied, and the source,
+/// `"show"` (the show's `audio.compressor`), `"default"` (the show names
+/// none: `gentle`) or `"none"` (no show loaded yet: the graph's bypass).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressorLine {
+    pub preset: String,
+    pub source: String,
+    pub threshold_dbfs: f64,
+    pub ratio: f64,
+    pub knee_db: f64,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+}
+
+impl CompressorLine {
+    /// Before any `show.load`: the graph's bypass.
+    pub fn none() -> Self {
+        Self {
+            preset: "off".into(),
+            source: "none".into(),
+            threshold_dbfs: 0.0,
+            ratio: 1.0,
+            knee_db: 0.0,
+            attack_ms: 5.0,
+            release_ms: 100.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LimiterCeilingLine {
@@ -896,6 +927,14 @@ pub struct EngineTelemetry {
     /// tick, in dBTP (§8.2 #4); -120 for silence, -1 before the first block.
     #[serde(default = "no_measurement")]
     pub program_true_peak_dbtp: f64,
+    /// The master compressor in force ([`CompressorLine`]). Always emitted;
+    /// defaulted to the bypass on read from an older engine.
+    #[serde(default = "CompressorLine::none")]
+    pub audio_compressor: CompressorLine,
+    /// The master compressor's most gain reduction since the last tick, dB
+    /// (0 with none; held when no audio block rendered since).
+    #[serde(default)]
+    pub master_compressor_gr_db: f64,
 }
 
 /// "No measurement exists" for a measured §10.1 field (v0.4.26): the

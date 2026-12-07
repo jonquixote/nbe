@@ -458,6 +458,19 @@ export const AudioDeviceLineSchema = z
   })
   .strict();
 
+/** The master compressor in force (SPEC v0.4.29 row 1; §8.2 #1, U6). */
+export const CompressorLineSchema = z
+  .object({
+    preset: z.string(),
+    source: z.string(),
+    thresholdDbfs: z.number(),
+    ratio: z.number(),
+    kneeDb: z.number(),
+    attackMs: z.number(),
+    releaseMs: z.number(),
+  })
+  .strict();
+export type CompressorLine = z.infer<typeof CompressorLineSchema>;
 /** The master limiter's ceiling in force (D5's amendment). */
 export const LimiterCeilingLineSchema = z.object({ dbtp: z.number(), source: z.string() }).strict();
 export const OverlayStateLineSchema = z
@@ -617,6 +630,11 @@ export const EngineTelemetryFrameSchema = z
     programShortTermLufs: z.number().default(-1),
     programIntegratedLufs: z.number().default(-1),
     programTruePeakDbtp: z.number().default(-1),
+    // SPEC v0.4.29 row 1 (U6): the master compressor in force, and its most
+    // gain reduction since the last tick (dB). Optional / 0 for an older
+    // engine build.
+    audioCompressor: CompressorLineSchema.optional(),
+    masterCompressorGrDb: z.number().default(0),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;
