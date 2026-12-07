@@ -988,5 +988,9 @@ test("audio.settingsReset: a restart after operator audio changes raises a warni
   assert.deepEqual(r.ids(), [], "a load starts from the show's settings: nothing lost");
   r.signals.onEngineRestarted();
   assert.deepEqual(r.ids(), [], "and the load forgot the changes before it");
+  r.signals.onAccepted("audio.bus.set", 9);
+  r.signals.onAccepted("show.load", 10);
+  r.signals.onEngineRestarted();
+  assert.deepEqual(r.ids(), [], "changes made before a load are the old show's: a restart after the load loses nothing");
   r.signals.close();
 });
