@@ -174,24 +174,24 @@ fn auto_level_commands(cmds: &[AudioCommand]) -> Vec<AudioCommand> {
         .collect()
 }
 
-/// `show.load` sets the auto-level once: on toward the show's target by
-/// default, off when the show says so.
+/// `show.load` sets the auto-level once: off by default (v0.4.31), on toward
+/// the show's target when the show says so.
 #[test]
 fn show_load_sets_the_auto_level() {
     assert_eq!(
         auto_level_commands(&load_show(serde_json::json!({}))),
         vec![AudioCommand::SetAutoLevel {
-            enabled: true,
+            enabled: false,
             target_lufs: -16.0,
             source: "default"
         }],
     );
     assert_eq!(
         auto_level_commands(&load_show(
-            serde_json::json!({ "loudnessTargetLufs": -23, "autoLevel": false })
+            serde_json::json!({ "loudnessTargetLufs": -23, "autoLevel": true })
         )),
         vec![AudioCommand::SetAutoLevel {
-            enabled: false,
+            enabled: true,
             target_lufs: -23.0,
             source: "show"
         }],

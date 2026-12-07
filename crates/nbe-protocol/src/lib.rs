@@ -651,7 +651,7 @@ impl RecordTakeLine {
 /// source, `"show"` (the show's `truePeakDbtp`) or `"default"`. Read-only.
 /// The master auto-level (SPEC v0.4.30 row 1; §8.2 #3, U7): on or off, its
 /// target, the gain in force (dB, 0 when off), and the source, `"show"`
-/// (the show's `audio.autoLevel`), `"default"` (on) or `"none"` (no show
+/// (the show's `audio.autoLevel`), `"default"` (off since v0.4.31) or `"none"` (no show
 /// loaded yet: off).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

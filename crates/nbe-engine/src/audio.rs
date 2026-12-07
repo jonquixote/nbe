@@ -485,8 +485,8 @@ impl AudioGraph {
         self.limiter.ceiling_dbtp()
     }
 
-    /// Set the master auto-level (`show.load`: on unless the show turns it
-    /// off, toward the show's `loudnessTargetLufs`).
+    /// Set the master auto-level (`show.load`: off unless the show turns it
+    /// on, toward the show's `loudnessTargetLufs`; v0.4.31).
     pub fn set_auto_level(&mut self, enabled: bool, target_lufs: f64) {
         self.auto_level.set(enabled, target_lufs);
     }
