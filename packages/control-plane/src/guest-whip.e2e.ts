@@ -555,7 +555,7 @@ test("[D] the guest's picture is on air: it moves in the recorded take", (t) => 
       `guest upload stall ${window.gapMs.toFixed(1)} ms ending ${new Date(window.to).toISOString()}: ${near.length} other engine lines in it, ${locks.length} lock-probe lines:\n${near.slice(0, 40).join("\n")}`,
     );
   }
-  if (moved <= 2000) {
+  if (true) { // PROBE: print path forced; never merge
     // 2026-11-29: four CI failures in 161 runs, each with the guest's upload
     // thread far behind (91-165 frames overwritten). Say where the take froze,
     // and what the upload thread logged about its stalls.
