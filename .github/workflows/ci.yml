@@ -2411,6 +2411,23 @@ jobs:
           echo "NBE-LOCK lines: $n (waits of 10 ms or more on a wgpu-core lock)"
           sed 's/\x1b\[[0-9;]*m//g' "$f" | grep 'NBE-LOCK' | sed 's/^.*NBE-LOCK //' | head -40 || true
         timeout-minutes: 5
+      - name: "EXPERIMENT: step 5 and gate 2 per dress pass (never merged)"
+        if: always()
+        continue-on-error: true
+        run: |
+          r() { f=$1; pat=$2; [ -f "$f" ] || { echo absent; return; }
+            if grep -qE "^not ok [0-9]+ - $pat" "$f"; then echo fail
+            elif grep -qE "^ok [0-9]+ - $pat" "$f"; then echo ok
+            else echo absent; fi; }
+          s5='\[RI-1\] step 5:'; g2='\[item 10\] gate 2:'
+          echo "STEP5-RESULT off=$(r /tmp/dress.log "$s5") on=$(r /tmp/dress-thumbs.log "$s5")"
+          echo "GATE2-RESULT off=$(r /tmp/dress.log "$g2") on=$(r /tmp/dress-thumbs.log "$g2")"
+          for f in /tmp/dress.log /tmp/dress-thumbs.log; do
+            [ -f "$f" ] || continue
+            grep -E "^not ok " "$f" | sed "s|^|NOTOK $(basename $f) |" || true
+            grep -oE "'step [0-9a-z]+: [^']*'" "$f" | sort -u | sed "s|^|GATE2-DETAIL $(basename $f) |" || true
+          done
+        timeout-minutes: 2
       - name: failure artifacts
         if: always()
         uses: actions/upload-artifact@v4
