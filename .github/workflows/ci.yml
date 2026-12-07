@@ -2425,6 +2425,21 @@ jobs:
           echo "NBE-LOCK lines: $n (waits of 10 ms or more on a wgpu-core lock)"
           sed 's/\x1b\[[0-9;]*m//g' "$f" | grep 'NBE-LOCK' | sed 's/^.*NBE-LOCK //' | head -40 || true
         timeout-minutes: 5
+      - name: keep the thumbnails-on test output with the dress artifacts
+        # /tmp/dress-thumbs.log (the thumbnails-on rehearsal's TAP output) was
+        # never uploaded, so a thumbnails-on red could not be read after the
+        # run. Copy it next to that run's engine log. Diagnostic only.
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p target/dress-rehearsal/thumbs-on
+          if [ -f /tmp/dress-thumbs.log ]; then
+            cp /tmp/dress-thumbs.log target/dress-rehearsal/thumbs-on/dress-thumbs.log
+            echo "kept /tmp/dress-thumbs.log ($(wc -l < /tmp/dress-thumbs.log) lines)"
+          else
+            echo "no /tmp/dress-thumbs.log (the thumbnails-on run did not start)"
+          fi
+        timeout-minutes: 2
       - name: failure artifacts
         if: always()
         uses: actions/upload-artifact@v4
