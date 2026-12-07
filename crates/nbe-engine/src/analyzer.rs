@@ -180,6 +180,12 @@ mod tests {
             assert!((s[band] - -10.0).abs() < 0.5, "{hz} Hz: {:.2}", s[band]);
             assert!(s[band - 2] < -40.0, "{hz} Hz two below: {:.2}", s[band - 2]);
             assert!(s[band + 2] < -40.0, "{hz} Hz two above: {:.2}", s[band + 2]);
+            // A third-octave wide band: where bins are fine enough to tell,
+            // the neighbours read nothing either.
+            if hz >= 1000.0 {
+                assert!(s[band - 1] < -40.0, "{hz} Hz one below: {:.2}", s[band - 1]);
+                assert!(s[band + 1] < -40.0, "{hz} Hz one above: {:.2}", s[band + 1]);
+            }
         }
     }
 
