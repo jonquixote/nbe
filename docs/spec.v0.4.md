@@ -18,6 +18,16 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.33 — **drafted by engineering under the operator's D1 ruling of
+2026-12-06 ("Other presets like compression type or sound type (soft human
+voice, loud human voice, regular human voice, instruments etc) can be built
+out as well") and the rule of 2026-12-07 ("Presets are labeled starting
+points"); ratified by its merge.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **Sound-type compressor presets (§8.2 #1).** Four rows join the compressor's table, named by a show's `audio.compressor.preset` like any other, with any parameter overridden: `voiceSoft` (−30 dBFS, 2.5:1, 6 dB knee, 8 ms attack, 150 ms release), `voice` (−24, 3:1, 6 dB, 5 ms, 120 ms), `voiceLoud` (−18, 4:1, 4 dB, 5 ms, 100 ms) and `instruments` (−20, 2:1, 8 dB, 25 ms, 250 ms). **They are starting points:** the numbers were chosen from the usual shape of such settings (a softer voice caught lower, a louder one harder; voices fast to follow syllables, instruments slower so transients pass), **not measured or tuned on real sources**. The default stays `gentle` and nothing turns these on: a show names one. They apply to the master bus, the only compressor today; per-bus processing (a voice preset on the mic bus alone) is new processing and would ship off with its own indicator and bypass. | 8.2; the manifest schema (`CompressorSpec.preset`) | `compressor.rs` tests (+2: the schema's enum is exactly the table, every row within the schema's bounds; the sound types' shape); `tests/master_compressor.rs` (`show.load` names each sound type) |
+
 v0.4.32 — **drafted by engineering under the operator's rule of 2026-12-07
 ("Auto-level and any new audio processing ship OFF by default, with a visible
 indicator and one-click bypass"); ratified by its merge.** The indicator and
@@ -2241,9 +2251,10 @@ The master bus MUST have:
   auto-level on or off; the tick says which (`audioCompressor.bypassed`,
   `audioAutoLevel`), and the board shows it.
 - **Presets are starting points (v0.4.31 row 1):** the compressor's
-  `gentle`, `medium` and `strong` numbers were chosen, not measured or tuned
-  on real sources, and no text may describe them as measured or tuned until
-  they are.
+  `gentle`, `medium` and `strong` numbers, ~~were~~ and the sound types'
+  `voiceSoft`, `voice`, `voiceLoud` and `instruments` (v0.4.33 row 1), were
+  chosen, not measured or tuned on real sources, and no text may describe
+  them as measured or tuned until they are.
 
 ## 8.3 Ducking
 

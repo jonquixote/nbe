@@ -61,8 +61,9 @@ pub struct Preset {
     pub release_ms: f64,
 }
 
-/// The built-in presets. `off` is listed so a show can name it; its numbers
-/// are never used.
+/// The built-in presets: three strengths (`gentle`, the default; `medium`;
+/// `strong`), four sound types (v0.4.33), and `off`, listed so a show can
+/// name it; its numbers are never used. Every row is a starting point.
 pub const PRESETS: &[Preset] = &[
     Preset {
         name: "gentle",
@@ -87,6 +88,46 @@ pub const PRESETS: &[Preset] = &[
         knee_db: 4.0,
         attack_ms: 5.0,
         release_ms: 100.0,
+    },
+    // Sound-type presets (SPEC v0.4.33 row 1; the operator's D1 of
+    // 2026-12-06: "soft human voice, loud human voice, regular human voice,
+    // instruments"). STARTING POINTS (the rule of 2026-12-07): the numbers
+    // were chosen from the usual shape of such settings, not measured or
+    // tuned on real sources. A softer voice gets a lower threshold so quiet
+    // speech is caught; a louder one a higher threshold and ratio; voices
+    // attack fast and release short to follow syllables; instruments attack
+    // slower so their transients pass, and release longer.
+    Preset {
+        name: "voiceSoft",
+        threshold_dbfs: -30.0,
+        ratio: 2.5,
+        knee_db: 6.0,
+        attack_ms: 8.0,
+        release_ms: 150.0,
+    },
+    Preset {
+        name: "voice",
+        threshold_dbfs: -24.0,
+        ratio: 3.0,
+        knee_db: 6.0,
+        attack_ms: 5.0,
+        release_ms: 120.0,
+    },
+    Preset {
+        name: "voiceLoud",
+        threshold_dbfs: -18.0,
+        ratio: 4.0,
+        knee_db: 4.0,
+        attack_ms: 5.0,
+        release_ms: 100.0,
+    },
+    Preset {
+        name: "instruments",
+        threshold_dbfs: -20.0,
+        ratio: 2.0,
+        knee_db: 8.0,
+        attack_ms: 25.0,
+        release_ms: 250.0,
     },
     Preset {
         name: "off",
@@ -422,5 +463,51 @@ mod tests {
         }
         assert!(preset("loud").is_none());
         assert_eq!(default_settings().preset, "gentle");
+    }
+
+    /// The schema's `preset` enum is exactly this table, every row inside the
+    /// schema's bounds (v0.4.33), so a show may name each one and none is a
+    /// value the schema would refuse as an override.
+    #[test]
+    fn the_schema_names_every_preset_within_its_bounds() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../schemas/manifest.v0.4.json")).unwrap();
+        let spec = &schema["$defs"]["CompressorSpec"]["properties"];
+        let mut named: Vec<&str> = spec["preset"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let mut table: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
+        named.sort();
+        table.sort();
+        assert_eq!(named, table);
+        let within = |key: &str, v: f64| {
+            let lo = spec[key]["minimum"].as_f64().unwrap();
+            let hi = spec[key]["maximum"].as_f64().unwrap();
+            assert!((lo..=hi).contains(&v), "{key} {v} outside {lo}..={hi}");
+        };
+        for p in PRESETS.iter().filter(|p| p.name != "off") {
+            within("thresholdDbfs", p.threshold_dbfs);
+            within("ratio", p.ratio);
+            within("kneeDb", p.knee_db);
+            within("attackMs", p.attack_ms);
+            within("releaseMs", p.release_ms);
+        }
+    }
+
+    /// The sound types' shape (starting points, not tuned): a soft voice is
+    /// caught lowest, a loud one hardest; instruments attack slowest of the
+    /// four, so transients pass.
+    #[test]
+    fn the_sound_types_have_their_shape() {
+        let p = |n: &str| preset(n).unwrap();
+        assert!(p("voiceSoft").threshold_dbfs < p("voice").threshold_dbfs);
+        assert!(p("voice").threshold_dbfs < p("voiceLoud").threshold_dbfs);
+        assert!(p("voiceLoud").ratio > p("voice").ratio && p("voice").ratio > p("voiceSoft").ratio);
+        for v in ["voiceSoft", "voice", "voiceLoud"] {
+            assert!(p("instruments").attack_ms > p(v).attack_ms, "{v}");
+        }
     }
 }

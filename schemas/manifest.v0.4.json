@@ -255,6 +255,10 @@
             "gentle",
             "medium",
             "strong",
+            "voiceSoft",
+            "voice",
+            "voiceLoud",
+            "instruments",
             "off"
           ],
           "default": "gentle"
