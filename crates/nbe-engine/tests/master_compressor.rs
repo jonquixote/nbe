@@ -98,9 +98,13 @@ fn the_limiter_stays_the_ceiling() {
         peak <= 10f64.powf(-1.5 / 20.0) * (1.0 + 1e-6),
         "peak {peak}"
     );
+    // The compressor is before the limiter: it sees the summed +7 dBFS RMS
+    // (27 dB over gentle's threshold, so about 13.5 dB of reduction), not the
+    // limiter's output (at most −1.5 dBTP, which would be under 8 dB).
+    let gr = g.take_compressor_reduction_db();
     assert!(
-        g.take_compressor_reduction_db() > 3.0,
-        "the compressor worked too"
+        gr > 11.0,
+        "reduction {gr:.2} dB: the compressor must see the pre-limiter sum"
     );
 }
 
