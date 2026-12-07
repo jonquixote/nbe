@@ -119,6 +119,12 @@ export interface TelemetryTick {
   /** SPEC v0.4.27 row 1: the GPU the engine renders on; null with no fresh
    *  engine report. */
   gpu: GpuLine | null;
+  /** SPEC v0.4.28 row 1: the program's loudness (LUFS) and true peak (dBTP),
+   *  engine-owned. -1 with no measurement or no fresh engine report. */
+  programMomentaryLufs: number;
+  programShortTermLufs: number;
+  programIntegratedLufs: number;
+  programTruePeakDbtp: number;
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -232,6 +238,10 @@ export function buildTick(
     frameWorkMsMax: f?.frameWorkMsMax ?? -1,
     frameWorkMsMean: f?.frameWorkMsMean ?? -1,
     gpu: f?.gpu ?? null,
+    programMomentaryLufs: f?.programMomentaryLufs ?? -1,
+    programShortTermLufs: f?.programShortTermLufs ?? -1,
+    programIntegratedLufs: f?.programIntegratedLufs ?? -1,
+    programTruePeakDbtp: f?.programTruePeakDbtp ?? -1,
     ...liveSince(state, now),
     viewItem: state.viewItem,
     previewItem: state.previewItem,

@@ -257,6 +257,13 @@ pub struct EngineState {
     /// amendment), written by the audio driver when `show.load`'s ceiling
     /// reaches the graph.
     pub audio_limiter_ceiling: Mutex<nbe_protocol::LimiterCeilingLine>,
+    /// The program's loudness as the audio driver last published it (U7's
+    /// meter; the tick's `program*Lufs`).
+    pub program_loudness: Mutex<crate::loudness::LoudnessReading>,
+    /// The program's true peak, dBTP: the highest since the tick last read
+    /// it (taken, `bus_peaks_unread`'s pattern), and the last value the tick
+    /// sent, held when no block has rendered since.
+    pub program_true_peak: Mutex<(Option<f64>, f64)>,
     /// The loaded package's `audioLevel` watches (SPEC v0.4.7 candidate B1),
     /// installed by `show.load` from the manifest's automation rules. The
     /// audio driver swaps them in by pointer on its next block and reports a
@@ -494,6 +501,8 @@ impl EngineState {
                 dbtp: crate::limiter::DEFAULT_CEILING_DBTP,
                 source: "default".into(),
             }),
+            program_loudness: Mutex::new(crate::loudness::LoudnessReading::NONE),
+            program_true_peak: Mutex::new((None, crate::loudness::NO_MEASUREMENT)),
             audio_level_watches: Mutex::new(Arc::new(Vec::new())),
             audio_commands: Mutex::new(Vec::new()),
             audio_commands_refused_total: AtomicU64::new(0),

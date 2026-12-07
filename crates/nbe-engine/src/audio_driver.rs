@@ -778,6 +778,14 @@ impl AudioDriver {
         // block (render cadence, B1), the telemetry window wants them merged.
         let block_peaks = self.graph.bus_peaks();
         self.detect_crossings(&block_peaks, master_frame);
+        // U7's meter: the program's loudness now, and its true peak merged
+        // by max until the tick takes it.
+        *self.state.program_loudness.lock().unwrap() = self.graph.program_loudness();
+        {
+            let tp = self.graph.take_program_true_peak_dbtp();
+            let mut slot = self.state.program_true_peak.lock().unwrap();
+            slot.0 = Some(slot.0.map_or(tp, |p| p.max(tp)));
+        }
         // Step 6's voice line (a draft, the user's ruling of 2026-11-20
         // 19:55): one line per soundboard voice that ended in this block,
         // written here, after the render, never inside it.

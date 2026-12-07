@@ -119,6 +119,19 @@ test("v0.4.26: the engine's load passes through from a fresh report, -1 without 
   assert.equal(stale.engineCpuPercent, -1, "a stale report is no measurement");
 });
 
+test("v0.4.28: the program's loudness and true peak pass through from a fresh report, -1 without one", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  const read = (t: ReturnType<typeof buildTick>) => [t.programMomentaryLufs, t.programShortTermLufs, t.programIntegratedLufs, t.programTruePeakDbtp];
+  assert.deepEqual(read(buildTick(state, world, 1000)), [-1, -1, -1, -1], "no engine report");
+  world.last = {
+    receivedAt: 1000,
+    frame: { programMomentaryLufs: -15.25, programShortTermLufs: -16.5, programIntegratedLufs: -16, programTruePeakDbtp: -1.75 },
+  } as unknown as NonNullable<typeof world.last>;
+  assert.deepEqual(read(buildTick(state, world, 1500)), [-15.25, -16.5, -16, -1.75]);
+  assert.deepEqual(read(buildTick(state, world, 1000 + 2001)), [-1, -1, -1, -1], "a stale report is no measurement");
+});
+
 test("v0.4.27: the engine's GPU line passes through from a fresh report, null without one", () => {
   const state = new ControlPlaneState();
   const world = newWorldTelemetry();

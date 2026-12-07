@@ -609,6 +609,14 @@ export const EngineTelemetryFrameSchema = z
     // SPEC v0.4.27 row 1: the GPU the engine renders on, and its setting.
     // Optional for an older engine build.
     gpu: GpuLineSchema.optional(),
+    // SPEC v0.4.28 row 1 (U7's meter): the program's loudness per
+    // BS.1770-4, LUFS (400 ms, 3 s, gated since show.load or record.start),
+    // and its highest true peak since the last tick, dBTP. -1 is "no
+    // measurement"; defaulted to -1 for an older engine build.
+    programMomentaryLufs: z.number().default(-1),
+    programShortTermLufs: z.number().default(-1),
+    programIntegratedLufs: z.number().default(-1),
+    programTruePeakDbtp: z.number().default(-1),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;

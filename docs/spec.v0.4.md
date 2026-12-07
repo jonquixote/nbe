@@ -18,6 +18,19 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.28 — **drafted by engineering under the operator's master-dynamics
+rulings of 2026-12-06 (the compressor on by default with a "gentle" preset;
+loudness-safe output is "measure, warn and auto-level"); ratified by its
+merge.** This row is the meter: the first of three PRs (the meter, then the
+compressor and its presets, then auto-level and the `audio.loudness` alert).
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The program's loudness and true peak, measured (§8.2 #3's meter and #4, peak metering; U7's first part).** The engine reads what leaves the master limiter, the program itself, per ITU-R BS.1770-4: K-weighting (the shelf and the RLB high-pass at 48 kHz, the recommendation's own coefficients), the mean square of each channel summed (L and R weigh 1.0), `−0.691 + 10·log10`. The tick gains four engine-owned §10.1 fields, always emitted (§10.1.1). `programMomentaryLufs`: the last 400 ms. `programShortTermLufs`: the last 3 s. `programIntegratedLufs`: gated per BS.1770-4 (400 ms blocks stepped 100 ms; the −70 LUFS absolute gate, then the −10 LU relative gate), from `show.load` or the last accepted `record.start`, whichever came later; the engine logs each restart. `programTruePeakDbtp`: the highest true peak (BS.1770-4 Annex 2, the limiter's own 4× filter) since the previous tick, held when no audio block rendered since. `−1` means no measurement exists (a window not yet full; no block above the gate; an older engine, defaulted on read; a stale engine report on the control plane's tick), the v0.4.26 sentinel. Silence reads −70 LUFS (the absolute gate) and −120 dBTP (the bus meters' floor), real readings, never −∞. The integrated gate is kept as 0.01 LU bins, so a block within 0.01 LU of the relative gate may count on the wrong side. The meter allocates nothing in the audio render (§8.9). Nothing audible changes. | 8.2, 10.1, 10.1.1 | `loudness.rs` tests (8: EBU Tech 3341's 1 kHz −23 dBFS reading −23.0 LUFS ±0.1 on all three; its relative-gate cases 3 and 5; silence; no reading before a window is full; K-weighting's shape; the reset; true peak between samples); `tests/program_loudness.rs` (4: the program through the graph; the true peak after the limiter; the reset; the reset command through `audio_control::apply`); `telemetry.rs` (the tick takes and holds the true peak); `prompt06`'s allocation gate (the render, meter included); `mirror.rs`; `board-v2-fields.test.ts` (passthrough, −1 without a fresh report); the dress's `[U7]` gate (measured on the gate tick) |
+
+Row 1 adds fields only: no command, frame kind, error code or default
+changes, and nothing in the program's audio.
+
 v0.4.27 — **drafted by engineering under the operator's GPU ruling of
 2026-12-05 (an explicit GPU setting, reported in telemetry; discrete stays the
 default until an A/B dress and a soak say integrated is safe); ratified by its
@@ -2168,8 +2181,13 @@ The master bus MUST have:
   for both channels.
 - **Its lookahead delays program out, the record and the stream alike.** The
   engine reports the delay, and the device-audio build compensates it.
-- **Still unbuilt:** the compressor (#1) and loudness-safe output (#3), in
-  the unbuilt-MUST register as U6 and U7. Peak metering (#4) folds into U7.
+- ~~**Still unbuilt:** the compressor (#1) and loudness-safe output (#3), in
+  the unbuilt-MUST register as U6 and U7. Peak metering (#4) folds into U7.~~
+  *(§2c, v0.4.28 row 1: peak metering is built, and #3's meter.)*
+- **Measured (v0.4.28 row 1):** the program's loudness per BS.1770-4
+  (momentary, short-term, integrated) and its true peak, read on what leaves
+  the limiter, on the tick. **Still unbuilt:** the compressor (#1, U6) and
+  #3's warning and auto-level (U7), as the operator ruled on 2026-12-06.
 
 ## 8.3 Ducking
 

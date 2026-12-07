@@ -25,6 +25,7 @@ pub mod graphics;
 pub mod guest;
 pub mod limiter;
 pub mod live;
+pub mod loudness;
 /// SPEC §12.5's budget decision lives in `nbe-core` so preflight and the
 /// engine cannot disagree about it. Re-exported here for callers.
 pub use nbe_core::loop_cache;
