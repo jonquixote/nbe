@@ -74,6 +74,10 @@ export const ALERT = {
   // The operator's order of 2026-12-07 ("the too-quiet warning"): the
   // program sits well under the show's loudness target, and is not silence.
   audioQuiet: { id: "audio.quiet", auditEvent: "audio.quiet" },
+  // The operator's order of 2026-12-07: a restarted engine is re-sent the
+  // show (show.resync), not the operator's audio commands since its load, so
+  // it plays with the show's audio settings. Say so, and say which.
+  audioSettingsReset: { id: "audio.settingsReset", auditEvent: "audio.settingsReset" },
   // Review4 case C: a control plane that cannot identify the show a running
   // engine holds (restarted with no usable journal, or another package) holds
   // its resync, which would stop that show, until the operator takes control.
@@ -132,6 +136,16 @@ export const QUIET_CLEAR_REPORTS = 5;
 /** Under this, the program is silence, not quiet (BS.1770's absolute gate):
  * a pause, or a loaded show with nothing playing. It counts neither way. */
 export const QUIET_SILENCE_LUFS = -70;
+/** The operator's audio commands a restarted engine does not get back: the
+ * show's resync carries no audio state, and nothing re-sends them. */
+export const OPERATOR_AUDIO_COMMANDS: ReadonlySet<string> = new Set([
+  "audio.bus.set",
+  "audio.duck",
+  "guest.mute",
+  "audio.dynamics.set",
+  "audio.compressor.set",
+  "audio.analyzer.set",
+]);
 
 /** The list itself, kept on the state so every snapshot reads one source. */
 export class AlertLane {
@@ -426,8 +440,43 @@ export class OperatorSignals {
     );
   }
 
+  /** The operator's audio commands sent since the show's load, by count:
+   * what a restarted engine loses (`audio.settingsReset`). */
+  private operatorAudio = new Map<string, number>();
+  /** Those the restarted engine lost, still not sent again. */
+  private audioLost = new Set<string>();
+
+  /**
+   * `audio.settingsReset` (the operator's order of 2026-12-07): a new engine
+   * instance came up. If the operator changed audio since the show's load,
+   * the engine now plays the show's audio settings instead: a warning naming
+   * each command not re-applied. It clears once each has been sent again, or
+   * at a `show.load`/`show.unload`. Nothing is re-sent automatically.
+   */
+  onEngineRestarted(): void {
+    if (this.operatorAudio.size === 0) return;
+    for (const c of this.operatorAudio.keys()) this.audioLost.add(c);
+    const list = [...this.operatorAudio].map(([c, n]) => `${c} (${n})`).join(", ");
+    this.operatorAudio.clear();
+    this.i.lane.raise(
+      ALERT.audioSettingsReset,
+      "warning",
+      `the engine restarted and plays the show's audio settings: the operator's audio changes since the load were not re-applied (${list}); set them again`,
+    );
+  }
+
   /** An output command (or `show.stop`) was accepted at `version`. */
   onAccepted(command: string, version: number): void {
+    if (command === "show.load" || command === "show.unload") {
+      this.operatorAudio.clear();
+      this.audioLost.clear();
+      this.i.lane.clear(ALERT.audioSettingsReset.id, `cleared by ${command} (stateVersion ${version})`);
+    } else if (OPERATOR_AUDIO_COMMANDS.has(command)) {
+      this.operatorAudio.set(command, (this.operatorAudio.get(command) ?? 0) + 1);
+      if (this.audioLost.delete(command) && this.audioLost.size === 0) {
+        this.i.lane.clear(ALERT.audioSettingsReset.id, `every lost audio change sent again (last: ${command}, stateVersion ${version})`);
+      }
+    }
     // Review4 step 7c: an operator's command on an owed output, or the
     // show's lifecycle, supersedes the re-issue's claim (a re-issued start's
     // own acceptance takes it over the same way).

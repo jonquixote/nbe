@@ -955,3 +955,42 @@ test("record.failed: the engine going not-reporting clears it; that alert owns t
   assert.deepEqual(r.ids(), [ALERT.engineNotReporting.id]);
   r.signals.close();
 });
+
+// --- audio.settingsReset: a restarted engine lost the operator's audio ------
+
+test("audio.settingsReset: a restart after operator audio changes raises a warning naming them; re-sending each clears it; a load clears it; none raised with no changes", () => {
+  const r = rig();
+  r.signals.onAccepted("show.load", 1);
+  r.signals.onEngineRestarted();
+  assert.deepEqual(r.ids(), [], "no operator audio changes: nothing lost, nothing said");
+
+  r.signals.onAccepted("audio.compressor.set", 2);
+  r.signals.onAccepted("audio.compressor.set", 3);
+  r.signals.onAccepted("guest.mute", 4);
+  r.signals.onAccepted("stream.start", 5); // not audio: not counted
+  r.signals.onEngineRestarted();
+  assert.deepEqual(r.ids(), [ALERT.audioSettingsReset.id]);
+  assert.equal(r.state.alerts[0]!.severity, "warning");
+  assert.equal(
+    r.state.alerts[0]!.reason,
+    "the engine restarted and plays the show's audio settings: the operator's audio changes since the load were not re-applied (audio.compressor.set (2), guest.mute (1)); set them again",
+  );
+  r.signals.onAccepted("audio.compressor.set", 6);
+  assert.deepEqual(r.ids(), [ALERT.audioSettingsReset.id], "one of two re-sent: still lost");
+  r.signals.onAccepted("guest.mute", 7);
+  assert.deepEqual(r.ids(), [], "every lost change re-sent");
+  assert.equal(r.rows.at(-1)!.cause, "every lost audio change sent again (last: guest.mute, stateVersion 7)");
+
+  // The changes re-sent after the restart are what a next restart loses.
+  r.signals.onEngineRestarted();
+  assert.match(r.state.alerts[0]!.reason, /\(audio\.compressor\.set \(1\), guest\.mute \(1\)\)/);
+  r.signals.onAccepted("show.load", 8);
+  assert.deepEqual(r.ids(), [], "a load starts from the show's settings: nothing lost");
+  r.signals.onEngineRestarted();
+  assert.deepEqual(r.ids(), [], "and the load forgot the changes before it");
+  r.signals.onAccepted("audio.bus.set", 9);
+  r.signals.onAccepted("show.load", 10);
+  r.signals.onEngineRestarted();
+  assert.deepEqual(r.ids(), [], "changes made before a load are the old show's: a restart after the load loses nothing");
+  r.signals.close();
+});

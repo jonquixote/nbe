@@ -711,6 +711,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     const previous = lastEngineInstanceId;
     lastEngineInstanceId = hello.engineInstanceId;
     if (previous === null || previous === hello.engineInstanceId) return;
+    // The operator's order of 2026-12-07: a visible note when the restart
+    // dropped the operator's audio settings.
+    signals.onEngineRestarted();
     // Step 7c: a restarted engine is owed the outputs believed on.
     {
       const owed = owedReissue();

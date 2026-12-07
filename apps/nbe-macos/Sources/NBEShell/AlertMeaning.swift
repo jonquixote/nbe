@@ -53,6 +53,10 @@ public enum AlertMeaning {
             title: "PROGRAMME TOO QUIET",
             meaning: "Programme audio has sat more than 6 LU under the show's loudness target for about 30 s (silence does not count); the auto-level is at its limit or off.",
             action: "Bring the quiet source's fader up; the alert clears once the programme is back near the target."),
+        "audio.settingsReset": Entry(
+            title: "AUDIO SETTINGS RESET",
+            meaning: "The engine restarted and came back with the show's audio settings: the operator's mutes, ducking, compressor and auto-level changes since the load were not re-applied.",
+            action: "Set the listed audio changes again; the note clears once each is re-sent, or at the next show load."),
         "item.failed": Entry(
             title: "ITEM FAILED",
             meaning: "A clip on air stopped decoding; the View holds its last frame.",
