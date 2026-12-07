@@ -81,7 +81,7 @@ public enum ShowStatus {
 
 /// The banner's tiles.
 public enum BannerTileKind: String, CaseIterable, Codable, Sendable {
-    case rec, stream, sfx, clip, hostMic, guests, cameras, disk, network
+    case rec, stream, sfx, clip, hostMic, guests, cameras, disk, network, dynamics
 
     /// The item's name where the operator picks items.
     public var title: String {
@@ -95,6 +95,7 @@ public enum BannerTileKind: String, CaseIterable, Codable, Sendable {
         case .cameras: "Cameras"
         case .disk: "Disk (when low)"
         case .network: "Network (when unwell)"
+        case .dynamics: "Master dynamics (compressor, auto-level)"
         }
     }
 }
@@ -160,7 +161,7 @@ public enum BannerPreset: String, CaseIterable, Sendable {
     public var kinds: [BannerTileKind] {
         switch self {
         case .rehearsal, .custom: BannerTileKind.allCases
-        case .show: [.rec, .stream, .hostMic, .guests, .cameras, .sfx, .clip, .disk]
+        case .show: [.rec, .stream, .hostMic, .guests, .cameras, .sfx, .clip, .dynamics, .disk]
         case .minimal: [.rec, .stream, .hostMic, .guests]
         }
     }
@@ -193,6 +194,7 @@ public enum BannerIcons {
         case .cameras: ["video", "video.circle", "camera"]
         case .disk: ["internaldrive"]
         case .network: ["network"]
+        case .dynamics: ["dial.low", "dial.medium", "waveform.circle"]
         }
     }
 }
@@ -271,6 +273,9 @@ public enum BannerTiles {
         "person.crop.circle": "person.crop.circle.fill",
         "video.circle": "video.circle.fill",
         "camera": "camera.fill",
+        "dial.low": "dial.low.fill",
+        "dial.medium": "dial.medium.fill",
+        "waveform.circle": "waveform.circle.fill",
     ]
 
     /// The banner's items with the operator's icons: an item whose kind has
@@ -395,6 +400,9 @@ public enum BannerTiles {
             default: (.neutral, "—")
             }
             return [BannerTile(id: "network", kind: kind, symbol: "network", label: "NETWORK", value: value, role: role)]
+        case .dynamics:
+            let d = DynamicsIndicator(compressor: t.audioCompressor, autoLevel: t.audioAutoLevel, reductionDb: t.masterCompressorGrDb)
+            return [BannerTile(id: "dynamics", kind: kind, symbol: "dial.low", label: "DYNAMICS", value: d.value, role: d.role, caption: d.caption, lit: d.role != .neutral)]
         }
     }
 }
@@ -442,5 +450,52 @@ public enum BoardVision {
         let v = [linear(c.r), linear(c.g), linear(c.b)]
         let s = m.map { row in max(0, min(1, row[0] * v[0] + row[1] * v[1] + row[2] * v[2])) }
         return 0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]
+    }
+}
+
+/// The master dynamics indicator (the operator's rule of 2026-12-07: new audio
+/// processing ships off, "with a visible indicator and one-click bypass").
+/// Read from the engine's own lines, so it shows what is in force, not what
+/// was asked for.
+public struct DynamicsIndicator: Equatable, Sendable {
+    public let compressorActive: Bool
+    public let compressorBypassed: Bool
+    public let autoLevelOn: Bool
+    /// No show loaded, or no fresh engine report: nothing to say.
+    public let known: Bool
+    public let value: String
+    public let caption: String
+    public let role: BoardRole
+
+    public init(compressor c: CompressorLine?, autoLevel a: AutoLevelLine?, reductionDb: Double?) {
+        let loaded = (c.map { $0.source != "none" } ?? false) || (a.map { $0.source != "none" } ?? false)
+        known = loaded
+        compressorBypassed = c?.bypassed == true
+        compressorActive = loaded && c != nil && c!.preset != "off" && !compressorBypassed
+        autoLevelOn = loaded && a?.enabled == true
+        guard loaded else {
+            value = "—"; caption = "DYN"; role = .neutral
+            return
+        }
+        let comp: String
+        if compressorBypassed {
+            comp = "compressor BYPASSED (\(c!.preset))"
+        } else if compressorActive {
+            let gr = reductionDb.flatMap { $0 > 0.05 ? String(format: " −%.1f dB", $0) : nil } ?? ""
+            comp = "compressor \(c!.preset)\(gr)"
+        } else {
+            comp = "compressor off"
+        }
+        let level = autoLevelOn ? String(format: "auto-level %+.1f dB", a!.gainDb) : "auto-level off"
+        value = "\(comp) · \(level)"
+        if compressorBypassed {
+            // A deliberate departure from the show's settings: amber until restored.
+            caption = "BYPASS"; role = .warning
+        } else if compressorActive || autoLevelOn {
+            caption = compressorActive && autoLevelOn ? "COMP+LVL" : (compressorActive ? "COMP" : "LEVEL")
+            role = .ready
+        } else {
+            caption = "DRY"; role = .neutral
+        }
     }
 }

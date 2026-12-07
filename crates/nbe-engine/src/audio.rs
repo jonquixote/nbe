@@ -497,8 +497,34 @@ impl AudioGraph {
     }
 
     /// Set the master compressor (`show.load`: the show's, or `gentle`).
+    /// A load starts from the show's settings, so it clears a bypass.
     pub fn set_compressor(&mut self, settings: crate::compressor::CompressorSettings) {
         self.compressor.set(settings);
+        self.compressor.set_bypassed(false);
+    }
+
+    /// The operator's runtime change (`audio.compressor.set`, v0.4.34): new
+    /// settings over those in force. Unlike a load it keeps a bypass, and the
+    /// detector and reduction carry on, so the change ramps.
+    pub fn adjust_compressor(&mut self, adjust: &crate::compressor::CompressorAdjust) {
+        let s = adjust.apply_to(self.compressor.settings());
+        self.compressor.set(s);
+    }
+
+    /// The operator's one-click bypass of the master compressor (v0.4.32).
+    pub fn set_compressor_bypassed(&mut self, bypassed: bool) {
+        self.compressor.set_bypassed(bypassed);
+    }
+
+    /// Whether the master compressor is bypassed by the operator.
+    pub fn compressor_bypassed(&self) -> bool {
+        self.compressor.bypassed()
+    }
+
+    /// The operator's one-click auto-level on/off (v0.4.32): the show's
+    /// target stays; off ramps the gain back to 0 dB over one block.
+    pub fn set_auto_level_active(&mut self, active: bool) {
+        self.auto_level.set_active(active);
     }
 
     /// The master compressor's settings in force.

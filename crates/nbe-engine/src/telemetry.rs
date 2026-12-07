@@ -145,6 +145,19 @@ pub fn program_true_peak_for_tick(state: &EngineState) -> f64 {
 
 /// `masterCompressorGrDb` for one tick (U6): the most gain reduction of
 /// every block since the previous tick, taken; held with no block since.
+/// The master spectrum for one tick (v0.4.35): `None` while the analyzer is
+/// off; else the last second's third-octave bands. The ring's lock is held
+/// only for the copy; the FFT runs after it is released.
+pub fn master_spectrum_for_tick(state: &EngineState) -> Option<Vec<f64>> {
+    if !state.analyzer_on.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    // The audio sample rate (one second of it), not the house rate.
+    let rate = crate::audio::SAMPLE_RATE;
+    let samples = state.analyzer_ring.lock().unwrap().latest(rate as usize);
+    Some(crate::analyzer::third_octave_dbfs(&samples, rate))
+}
+
 pub fn compressor_reduction_for_tick(state: &EngineState) -> f64 {
     let mut slot = state.compressor_reduction.lock().unwrap();
     if let Some(gr) = slot.0.take() {
@@ -240,6 +253,11 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // second `lock()` runs, on a non-reentrant `Mutex`. Found by
     // `pump_tick_wires_the_loaded_record_dir` hanging rather than failing.
     let tap = *state.record_tap_selection.lock().unwrap();
+    // The spectrum (v0.4.35), computed HERE, before the struct literal: inside
+    // it, the guards of the literal's earlier `lock().unwrap().clone()` fields
+    // would be held through the FFT, and the audio driver takes those locks
+    // every block.
+    let spectrum = master_spectrum_for_tick(state);
     // streamBufferMs (§10.1): the live session's admitted-but-unwritten bytes
     // through the stream's envelope bitrate (channel backlog INCLUDED — see
     // the rtmp module docs). With no session: -1.0, the NO-SESSION sentinel
@@ -378,6 +396,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         program_true_peak_dbtp: program_true_peak_for_tick(state),
         audio_compressor: state.audio_compressor.lock().unwrap().clone(),
         master_compressor_gr_db: compressor_reduction_for_tick(state),
+        master_spectrum_db: spectrum,
         audio_auto_level: state.audio_auto_level.lock().unwrap().clone(),
     };
     EngineFrame::EngineTelemetry {

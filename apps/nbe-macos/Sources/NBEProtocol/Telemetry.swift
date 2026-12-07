@@ -108,8 +108,88 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// What the engine itself has on air above the program (#102's
     /// `engineOverlayState`); nil with no fresh engine report.
     public var engineOverlayState: EngineOverlayState?
+    /// The master compressor in force (v0.4.29; `bypassed`, v0.4.32) and its
+    /// most gain reduction since the last tick, dB (-1: no fresh report).
+    public var audioCompressor: CompressorLine?
+    public var masterCompressorGrDb: Double?
+    /// v0.4.35: the master spectrum, 30 third-octave bands (25 Hz–20 kHz), dB
+    /// re a full-scale sine; nil while the analyzer is off (its default).
+    public var masterSpectrumDb: [Double]?
+    /// The master auto-level in force (v0.4.30; off by default, v0.4.31).
+    public var audioAutoLevel: AutoLevelLine?
 
     public init() {}
+}
+
+/// The master compressor's line (SPEC v0.4.29 row 1; v0.4.32's bypass).
+public struct CompressorLine: Decodable, Equatable, Sendable {
+    public var preset: String
+    public var source: String
+    /// The operator's one-click bypass; nil from an older engine (not bypassed).
+    public var bypassed: Bool?
+    /// The parameters as applied.
+    public var thresholdDbfs: Double?
+    public var ratio: Double?
+    public var kneeDb: Double?
+    public var attackMs: Double?
+    public var releaseMs: Double?
+
+    public init(preset: String, source: String, bypassed: Bool? = nil, thresholdDbfs: Double? = nil, ratio: Double? = nil,
+                kneeDb: Double? = nil, attackMs: Double? = nil, releaseMs: Double? = nil) {
+        self.preset = preset
+        self.source = source
+        self.bypassed = bypassed
+        self.thresholdDbfs = thresholdDbfs
+        self.ratio = ratio
+        self.kneeDb = kneeDb
+        self.attackMs = attackMs
+        self.releaseMs = releaseMs
+    }
+}
+
+/// The analyzer's bands (the engine's `analyzer::BAND_CENTRES_HZ`): ISO 266
+/// third-octave centres, Hz.
+public enum SpectrumBands {
+    public static let centresHz: [Double] = [
+        25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000,
+        2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
+    ]
+    public static let floorDb = -120.0
+}
+
+/// The compressor's static curve, the engine's `gain_reduction_db` (the
+/// quadratic soft knee of Giannoulis, Massberg and Reiss, JAES 2012): the
+/// gain reduction in dB for a detector level in dBFS. The board draws it.
+public enum CompressorCurve {
+    public static func reductionDb(level: Double, thresholdDbfs: Double, ratio: Double, kneeDb: Double) -> Double {
+        let slope = 1.0 - 1.0 / max(ratio, 1.0)
+        let over = level - thresholdDbfs
+        if kneeDb > 0, 2.0 * abs(over) <= kneeDb {
+            let x = over + kneeDb / 2.0
+            return slope * x * x / (2.0 * kneeDb)
+        }
+        return over > 0 ? slope * over : 0
+    }
+
+    /// Output level for an input level, for the transfer graph.
+    public static func output(level: Double, thresholdDbfs: Double, ratio: Double, kneeDb: Double) -> Double {
+        level - reductionDb(level: level, thresholdDbfs: thresholdDbfs, ratio: ratio, kneeDb: kneeDb)
+    }
+}
+
+/// The master auto-level's line (SPEC v0.4.30 row 1).
+public struct AutoLevelLine: Decodable, Equatable, Sendable {
+    public var enabled: Bool
+    public var source: String
+    public var targetLufs: Double
+    public var gainDb: Double
+
+    public init(enabled: Bool, source: String, targetLufs: Double, gainDb: Double) {
+        self.enabled = enabled
+        self.source = source
+        self.targetLufs = targetLufs
+        self.gainDb = gainDb
+    }
 }
 
 /// The engine's on-air line (#102): overlays, runtime graphics, the banner,

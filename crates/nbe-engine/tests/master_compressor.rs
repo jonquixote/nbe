@@ -200,5 +200,15 @@ fn show_load_sets_the_compressor() {
             settings: preset("off").unwrap(),
             source: "show"
         }],
-    );
+    ); // v0.4.33: a sound-type preset, named by the show like any other.
+    for name in ["voiceSoft", "voice", "voiceLoud", "instruments"] {
+        assert_eq!(
+            compressor_commands(&load_show(Some(serde_json::json!({ "preset": name })))),
+            vec![AudioCommand::SetCompressor {
+                settings: preset(name).unwrap(),
+                source: "show"
+            }],
+            "{name}"
+        );
+    }
 }

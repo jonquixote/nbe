@@ -237,6 +237,9 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "soundboard.stopAll",
     "audio.bus.set",
     "audio.duck",
+    "audio.dynamics.set",
+    "audio.compressor.set",
+    "audio.analyzer.set",
     "guest.mute",
     "guest.connect",
     "guest.disconnect",
@@ -281,6 +284,8 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "ticker.setSource" => &["source"],
         "soundboard.play" => &["assetId"],
         "audio.bus.set" | "audio.duck" => &["bus"],
+        "audio.dynamics.set" => &["processor", "active"],
+        "audio.analyzer.set" => &["active"],
         "guest.mute"
         | "guest.connect"
         | "guest.disconnect"

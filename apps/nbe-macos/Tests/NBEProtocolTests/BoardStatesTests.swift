@@ -179,4 +179,75 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(BoardTime.liveFrame(frame: 300, receivedAt: at, now: at.addingTimeInterval(0.5), rate: 30, running: false), 300, "stopped: no tick")
         XCTAssertNil(BoardTime.liveFrame(frame: nil, receivedAt: at, now: at, rate: 30, running: true))
     }
+
+    /// v0.4.34: the board draws the engine's curve (`gain_reduction_db`'s five
+    /// points at gentle, from `compressor.rs`'s `the_static_curve`), and its
+    /// preset menu is the catalog's enum for `audio.compressor.set`.
+    func testTheCompressorCurveAndPresetsMatchTheEngine() throws {
+        let gr = { (x: Double) in CompressorCurve.reductionDb(level: x, thresholdDbfs: -20, ratio: 2, kneeDb: 6) }
+        XCTAssertEqual(gr(-30), 0)
+        XCTAssertEqual(gr(-23), 0)
+        XCTAssertEqual(gr(-20), 0.375, accuracy: 1e-12)
+        XCTAssertEqual(gr(-17), 1.5, accuracy: 1e-12)
+        XCTAssertEqual(gr(-10), 5, accuracy: 1e-12)
+        XCTAssertEqual(CompressorCurve.output(level: -10, thresholdDbfs: -20, ratio: 2, kneeDb: 6), -15, accuracy: 1e-12)
+
+        let desc = try XCTUnwrap(CommandCatalog.bundled()["audio.compressor.set"])
+        guard case .object(let keys, _) = desc.payload, case .string(let names?, _) = keys["preset"]?.value else {
+            return XCTFail("audio.compressor.set has no preset enum")
+        }
+        XCTAssertEqual(Set(names), Set(ShellCommand.compressorPresets))
+    }
+
+    /// v0.4.35: the spectrum decodes when present and is nil while the
+    /// analyzer is off; the board's bands are the engine's 30.
+    func testTheSpectrumLine() throws {
+        XCTAssertEqual(SpectrumBands.centresHz.count, 30)
+        XCTAssertEqual(SpectrumBands.centresHz.first, 25)
+        XCTAssertEqual(SpectrumBands.centresHz[16], 1000)
+        XCTAssertEqual(SpectrumBands.centresHz.last, 20000)
+        let on = try telemetry(#"{"masterSpectrumDb":[-120,-60,-12]}"#)
+        XCTAssertEqual(on.masterSpectrumDb, [-120, -60, -12])
+        XCTAssertNil(try telemetry("{}").masterSpectrumDb)
+    }
+
+    /// The master dynamics indicator (v0.4.32): decoded from the engine's
+    /// lines; the show's defaults (gentle on, auto-level off) read COMP and
+    /// ready; the operator's bypass reads BYPASS, amber; nothing loaded, dim.
+    func testTheDynamicsTile() throws {
+        let t = try telemetry(#"""
+        {"audioCompressor":{"preset":"gentle","source":"default","thresholdDbfs":-20,"ratio":2,"kneeDb":6,"attackMs":10,"releaseMs":200,"bypassed":false},
+         "masterCompressorGrDb":2.25,
+         "audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0}}
+        """#)
+        let d = try XCTUnwrap(tile(.dynamics, t).first)
+        XCTAssertEqual(d.value, "compressor gentle −2.2 dB · auto-level off")
+        XCTAssertEqual(d.caption, "COMP")
+        XCTAssertEqual(d.role, .ready)
+
+        var bypassed = t
+        bypassed.audioCompressor?.bypassed = true
+        let b = try XCTUnwrap(tile(.dynamics, bypassed).first)
+        XCTAssertEqual(b.caption, "BYPASS")
+        XCTAssertEqual(b.role, .warning, "a deliberate departure: amber until restored")
+        XCTAssertEqual(b.value, "compressor BYPASSED (gentle) · auto-level off")
+
+        var levelled = t
+        levelled.audioAutoLevel = AutoLevelLine(enabled: true, source: "operator", targetLufs: -16, gainDb: 3.5)
+        XCTAssertEqual(tile(.dynamics, levelled).first?.caption, "COMP+LVL")
+        XCTAssertEqual(tile(.dynamics, levelled).first?.value, "compressor gentle −2.2 dB · auto-level +3.5 dB")
+
+        var dry = t
+        dry.audioCompressor = CompressorLine(preset: "off", source: "show")
+        XCTAssertEqual(tile(.dynamics, dry).first?.caption, "DRY")
+        XCTAssertEqual(tile(.dynamics, dry).first?.role, .neutral)
+
+        // An older engine omits `bypassed`: not bypassed.
+        let old = try telemetry(#"{"audioCompressor":{"preset":"medium","source":"show","thresholdDbfs":-24,"ratio":3,"kneeDb":6,"attackMs":8,"releaseMs":150}}"#)
+        XCTAssertEqual(tile(.dynamics, old).first?.caption, "COMP")
+
+        let none = try telemetry(#"{"audioCompressor":{"preset":"off","source":"none","thresholdDbfs":0,"ratio":1,"kneeDb":0,"attackMs":5,"releaseMs":100}}"#)
+        XCTAssertEqual(tile(.dynamics, none).first?.value, "—")
+        XCTAssertFalse(DynamicsIndicator(compressor: nil, autoLevel: nil, reductionDb: nil).known)
+    }
 }

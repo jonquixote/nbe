@@ -77,6 +77,39 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.32: the operator's one-click switch for a master dynamics processor
+  // (the operator's rule of 2026-12-07: "a visible indicator and one-click
+  // bypass"). The engine owns the result: the tick's audioCompressor.bypassed
+  // and audioAutoLevel.enabled are the indicator, so nothing is kept here.
+  reg.set("audio.dynamics.set", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      ctx.state.requirePackage();
+      return {};
+    },
+  });
+
+  // v0.4.34: the operator's runtime compressor control (the operator's D1 of
+  // 2026-12-06: "full compression control as they do on DAWs"). Forwarded;
+  // the engine applies it over the settings in force and its line is the truth.
+  reg.set("audio.compressor.set", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      ctx.state.requirePackage();
+      return {};
+    },
+  });
+
+  // v0.4.35: the master spectrum analyzer (off by default). Forwarded; the
+  // engine's tick carries masterSpectrumDb while it is on.
+  reg.set("audio.analyzer.set", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      ctx.state.requirePackage();
+      return {};
+    },
+  });
+
   reg.set("guest.mute", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {

@@ -3,6 +3,27 @@
   "source": "packages/control-plane/src/protocol.ts CommandPayloadSchemas; dispatch.ts roleAllowed",
   "commands": [
     {
+      "name": "audio.analyzer.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "active": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "audio.bus.set",
       "roles": [
         "operator",
@@ -61,6 +82,92 @@
       }
     },
     {
+      "name": "audio.compressor.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "preset": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "gentle",
+                "medium",
+                "strong",
+                "voiceSoft",
+                "voice",
+                "voiceLoud",
+                "instruments",
+                "off"
+              ]
+            }
+          },
+          "thresholdDbfs": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": -60,
+              "max": 0
+            }
+          },
+          "ratio": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": 1,
+              "max": 20
+            }
+          },
+          "kneeDb": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": 0,
+              "max": 24
+            }
+          },
+          "attackMs": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": 5,
+              "max": 500
+            }
+          },
+          "releaseMs": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": 10,
+              "max": 5000
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "audio.duck",
       "roles": [
         "operator",
@@ -111,6 +218,39 @@
             "value": {
               "type": "number",
               "integer": false
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "audio.dynamics.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "processor": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "compressor",
+                "autoLevel"
+              ]
+            }
+          },
+          "active": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
             }
           }
         },

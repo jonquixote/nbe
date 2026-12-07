@@ -61,8 +61,9 @@ pub struct Preset {
     pub release_ms: f64,
 }
 
-/// The built-in presets. `off` is listed so a show can name it; its numbers
-/// are never used.
+/// The built-in presets: three strengths (`gentle`, the default; `medium`;
+/// `strong`), four sound types (v0.4.33), and `off`, listed so a show can
+/// name it; its numbers are never used. Every row is a starting point.
 pub const PRESETS: &[Preset] = &[
     Preset {
         name: "gentle",
@@ -87,6 +88,46 @@ pub const PRESETS: &[Preset] = &[
         knee_db: 4.0,
         attack_ms: 5.0,
         release_ms: 100.0,
+    },
+    // Sound-type presets (SPEC v0.4.33 row 1; the operator's D1 of
+    // 2026-12-06: "soft human voice, loud human voice, regular human voice,
+    // instruments"). STARTING POINTS (the rule of 2026-12-07): the numbers
+    // were chosen from the usual shape of such settings, not measured or
+    // tuned on real sources. A softer voice gets a lower threshold so quiet
+    // speech is caught; a louder one a higher threshold and ratio; voices
+    // attack fast and release short to follow syllables; instruments attack
+    // slower so their transients pass, and release longer.
+    Preset {
+        name: "voiceSoft",
+        threshold_dbfs: -30.0,
+        ratio: 2.5,
+        knee_db: 6.0,
+        attack_ms: 8.0,
+        release_ms: 150.0,
+    },
+    Preset {
+        name: "voice",
+        threshold_dbfs: -24.0,
+        ratio: 3.0,
+        knee_db: 6.0,
+        attack_ms: 5.0,
+        release_ms: 120.0,
+    },
+    Preset {
+        name: "voiceLoud",
+        threshold_dbfs: -18.0,
+        ratio: 4.0,
+        knee_db: 4.0,
+        attack_ms: 5.0,
+        release_ms: 100.0,
+    },
+    Preset {
+        name: "instruments",
+        threshold_dbfs: -20.0,
+        ratio: 2.0,
+        knee_db: 8.0,
+        attack_ms: 25.0,
+        release_ms: 250.0,
     },
     Preset {
         name: "off",
@@ -150,6 +191,100 @@ pub fn from_manifest(v: &serde_json::Value) -> Result<CompressorSettings, String
     Ok(s)
 }
 
+/// The schema's bounds on the overrides (`CompressorSpec`), which the
+/// operator's runtime command (`audio.compressor.set`, v0.4.34) shares.
+pub const THRESHOLD_DBFS_RANGE: (f64, f64) = (-60.0, 0.0);
+pub const RATIO_RANGE: (f64, f64) = (1.0, 20.0);
+pub const KNEE_DB_RANGE: (f64, f64) = (0.0, 24.0);
+pub const ATTACK_MS_RANGE: (f64, f64) = (5.0, 500.0);
+pub const RELEASE_MS_RANGE: (f64, f64) = (10.0, 5000.0);
+
+/// The operator's runtime change to the compressor (`audio.compressor.set`,
+/// v0.4.34): a preset, any parameter, or both, applied over the settings in
+/// force. Parsed off the audio thread; applying it allocates only the
+/// preset's name.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CompressorAdjust {
+    pub preset: Option<String>,
+    pub threshold_dbfs: Option<f64>,
+    pub ratio: Option<f64>,
+    pub knee_db: Option<f64>,
+    pub attack_ms: Option<f64>,
+    pub release_ms: Option<f64>,
+}
+
+impl CompressorAdjust {
+    /// From the command's payload: an unknown preset, a number outside the
+    /// schema's bounds, or nothing to change is refused, never clamped.
+    pub fn from_json(v: &serde_json::Value) -> Result<Self, String> {
+        let preset = match v.get("preset") {
+            None => None,
+            Some(p) => {
+                let name = p.as_str().ok_or("preset must be a string")?;
+                if self::preset(name).is_none() {
+                    return Err(format!("unknown compressor preset {name:?}"));
+                }
+                Some(name.to_string())
+            }
+        };
+        let num = |key: &str, (lo, hi): (f64, f64)| -> Result<Option<f64>, String> {
+            match v.get(key) {
+                None => Ok(None),
+                Some(x) => {
+                    let x = x.as_f64().ok_or(format!("{key} must be a number"))?;
+                    if !(lo..=hi).contains(&x) {
+                        return Err(format!("{key} {x} is outside {lo}..={hi}"));
+                    }
+                    Ok(Some(x))
+                }
+            }
+        };
+        let a = Self {
+            preset,
+            threshold_dbfs: num("thresholdDbfs", THRESHOLD_DBFS_RANGE)?,
+            ratio: num("ratio", RATIO_RANGE)?,
+            knee_db: num("kneeDb", KNEE_DB_RANGE)?,
+            attack_ms: num("attackMs", ATTACK_MS_RANGE)?,
+            release_ms: num("releaseMs", RELEASE_MS_RANGE)?,
+        };
+        if a == Self::default() {
+            return Err("audio.compressor.set changes nothing".into());
+        }
+        Ok(a)
+    }
+
+    /// The settings after this change. A named preset replaces every number,
+    /// then the overrides apply. Numbers alone over `off` start from the
+    /// default preset, so moving a control never does nothing; naming `off`
+    /// is the bypass preset and ignores the numbers, as in a show.
+    pub fn apply_to(&self, base: &CompressorSettings) -> CompressorSettings {
+        let mut s = match &self.preset {
+            Some(name) => preset(name).unwrap_or_else(default_settings),
+            None if base.is_off() => default_settings(),
+            None => base.clone(),
+        };
+        if s.is_off() {
+            return s;
+        }
+        if let Some(x) = self.threshold_dbfs {
+            s.threshold_dbfs = x;
+        }
+        if let Some(x) = self.ratio {
+            s.ratio = x.max(1.0);
+        }
+        if let Some(x) = self.knee_db {
+            s.knee_db = x.max(0.0);
+        }
+        if let Some(x) = self.attack_ms {
+            s.attack_ms = x.max(MIN_ATTACK_MS);
+        }
+        if let Some(x) = self.release_ms {
+            s.release_ms = x.max(MIN_ATTACK_MS);
+        }
+        s
+    }
+}
+
 /// The static curve: the gain reduction in dB (≥ 0) for a detector level
 /// in dBFS.
 pub fn gain_reduction_db(level_db: f64, s: &CompressorSettings) -> f64 {
@@ -181,6 +316,9 @@ pub struct MasterCompressor {
     reduction_db: f64,
     /// The most reduction since the last take, dB.
     max_reduction_db: f64,
+    /// The operator's one-click bypass (`audio.dynamics.set`, v0.4.32): the
+    /// settings stay, the reduction releases to 0 over the release time.
+    bypassed: bool,
 }
 
 impl MasterCompressor {
@@ -193,6 +331,7 @@ impl MasterCompressor {
             mean_square: 0.0,
             reduction_db: 0.0,
             max_reduction_db: 0.0,
+            bypassed: false,
         };
         c.set(settings);
         c
@@ -210,13 +349,29 @@ impl MasterCompressor {
         &self.settings
     }
 
+    /// The operator's bypass (v0.4.32): bypassed, the reduction releases to 0
+    /// over the release time constant, never a step, and the settings are
+    /// kept, so bringing it back in restores them. `show.load` clears it.
+    pub fn set_bypassed(&mut self, bypassed: bool) {
+        self.bypassed = bypassed;
+    }
+
+    /// Whether it is compressing: not bypassed, and not the `off` preset.
+    pub fn active(&self) -> bool {
+        !self.bypassed && !self.settings.is_off()
+    }
+
+    pub fn bypassed(&self) -> bool {
+        self.bypassed
+    }
+
     /// One stereo frame.
     pub fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
         let (l, r) = (left as f64, right as f64);
         let ms = (l * l + r * r) / 2.0;
         self.mean_square = ms + self.detector_coeff * (self.mean_square - ms);
 
-        let target = if self.settings.is_off() || self.mean_square <= 1e-12 {
+        let target = if !self.active() || self.mean_square <= 1e-12 {
             0.0
         } else {
             gain_reduction_db(10.0 * self.mean_square.log10(), &self.settings)
@@ -402,5 +557,94 @@ mod tests {
         }
         assert!(preset("loud").is_none());
         assert_eq!(default_settings().preset, "gentle");
+    }
+
+    /// The schema's `preset` enum is exactly this table, every row inside the
+    /// schema's bounds (v0.4.33), so a show may name each one and none is a
+    /// value the schema would refuse as an override.
+    #[test]
+    fn the_schema_names_every_preset_within_its_bounds() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../../../schemas/manifest.v0.4.json")).unwrap();
+        let spec = &schema["$defs"]["CompressorSpec"]["properties"];
+        let mut named: Vec<&str> = spec["preset"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let mut table: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
+        named.sort();
+        table.sort();
+        assert_eq!(named, table);
+        let within = |key: &str, v: f64| {
+            let lo = spec[key]["minimum"].as_f64().unwrap();
+            let hi = spec[key]["maximum"].as_f64().unwrap();
+            assert!((lo..=hi).contains(&v), "{key} {v} outside {lo}..={hi}");
+        };
+        for p in PRESETS.iter().filter(|p| p.name != "off") {
+            within("thresholdDbfs", p.threshold_dbfs);
+            within("ratio", p.ratio);
+            within("kneeDb", p.knee_db);
+            within("attackMs", p.attack_ms);
+            within("releaseMs", p.release_ms);
+        }
+    }
+
+    /// The sound types' shape (starting points, not tuned): a soft voice is
+    /// caught lowest, a loud one hardest; instruments attack slowest of the
+    /// four, so transients pass.
+    #[test]
+    fn the_sound_types_have_their_shape() {
+        let p = |n: &str| preset(n).unwrap();
+        assert!(p("voiceSoft").threshold_dbfs < p("voice").threshold_dbfs);
+        assert!(p("voice").threshold_dbfs < p("voiceLoud").threshold_dbfs);
+        assert!(p("voiceLoud").ratio > p("voice").ratio && p("voice").ratio > p("voiceSoft").ratio);
+        for v in ["voiceSoft", "voice", "voiceLoud"] {
+            assert!(p("instruments").attack_ms > p(v).attack_ms, "{v}");
+        }
+    }
+
+    /// The operator's runtime change (v0.4.34): refused when it names an
+    /// unknown preset, a number outside the schema's bounds, or nothing;
+    /// applied over the settings in force; a preset replaces the numbers
+    /// first; numbers over `off` start from the default; `off` ignores them.
+    #[test]
+    fn the_operators_adjust() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let adj = |s: &str| CompressorAdjust::from_json(&j(s));
+        assert!(adj("{}").is_err(), "nothing to change");
+        assert!(adj(r#"{"preset":"loud"}"#).is_err());
+        assert!(adj(r#"{"ratio":0.5}"#).is_err(), "under 1:1");
+        assert!(adj(r#"{"thresholdDbfs":3}"#).is_err(), "over 0 dBFS");
+        assert!(adj(r#"{"attackMs":1}"#).is_err(), "under §8.7.1's 5 ms");
+        assert!(adj(r#"{"releaseMs":"slow"}"#).is_err());
+
+        let medium = preset("medium").unwrap();
+        let s = adj(r#"{"ratio":6}"#).unwrap().apply_to(&medium);
+        assert_eq!(
+            (s.preset.as_str(), s.ratio, s.threshold_dbfs),
+            ("medium", 6.0, -24.0),
+            "over the settings in force"
+        );
+        let s = adj(r#"{"preset":"voice","kneeDb":2}"#)
+            .unwrap()
+            .apply_to(&medium);
+        assert_eq!(
+            (s.preset.as_str(), s.threshold_dbfs, s.knee_db),
+            ("voice", -24.0, 2.0),
+            "the preset first, then the numbers"
+        );
+        let off = preset("off").unwrap();
+        let s = adj(r#"{"thresholdDbfs":-30}"#).unwrap().apply_to(&off);
+        assert_eq!(
+            (s.preset.as_str(), s.threshold_dbfs),
+            ("gentle", -30.0),
+            "numbers over off start from the default"
+        );
+        let s = adj(r#"{"preset":"off","ratio":8}"#)
+            .unwrap()
+            .apply_to(&medium);
+        assert!(s.is_off() && s == off, "off ignores the numbers");
     }
 }

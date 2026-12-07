@@ -158,6 +158,7 @@ struct ShellWindow: View {
                             GraphicsPanel(model: model)
                             SoundboardPanel(model: model)
                         }
+                        DynamicsPanel(model: model)
                         RundownPanel(model: model)
                     }
                     VStack(spacing: 12) {

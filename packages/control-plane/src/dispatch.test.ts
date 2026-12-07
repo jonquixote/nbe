@@ -396,3 +396,88 @@ test("audit log records both accepted and rejected commands", async (t) => {
   const lines = (await import("node:fs")).readFileSync(auditPath, "utf8").trim().split("\n");
   assert.equal(lines.length, 2);
 });
+
+test("audio.dynamics.set (v0.4.32): refused with no show; with one, forwarded to the engine as one directive; monitor may not", async (t) => {
+  const { deps, bridge } = makeDeps();
+  await assert.rejects(
+    d(deps, "audio.dynamics.set", { processor: "compressor", active: false }),
+    (e: unknown) => e instanceof CpError && e.code === "E_FORBIDDEN_STATE",
+  );
+  await assert.rejects(
+    d(deps, "audio.dynamics.set", { processor: "limiter", active: false }),
+    (e: unknown) => e instanceof CpError && e.code === "E_BAD_PAYLOAD",
+  );
+  try {
+    await d(deps, "show.load", { packagePath: pkgPath });
+  } catch (e) {
+    if (e instanceof CpError && (e.code === "E_PREFLIGHT_FAILED" || e.code === "E_ENGINE")) {
+      t.skip("nbe-preflight binary not available");
+      return;
+    }
+    throw e;
+  }
+  bridge.drain();
+  await d(deps, "audio.dynamics.set", { processor: "autoLevel", active: true }, "operator");
+  const sent = bridge.drain().filter((x) => x.command === "audio.dynamics.set");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0]!.payload, { processor: "autoLevel", active: true });
+  await assert.rejects(
+    d(deps, "audio.dynamics.set", { processor: "compressor", active: false }, "monitor"),
+    (e: unknown) => e instanceof CpError,
+  );
+});
+
+test("audio.compressor.set (v0.4.34): refused with no show, with nothing, or out of bounds; with a show, forwarded once", async (t) => {
+  const { deps, bridge } = makeDeps();
+  await assert.rejects(
+    d(deps, "audio.compressor.set", { ratio: 4 }),
+    (e: unknown) => e instanceof CpError && e.code === "E_FORBIDDEN_STATE",
+  );
+  for (const bad of [{}, { ratio: 0.5 }, { attackMs: 1 }, { preset: "loud" }, { thresholdDbfs: 3 }]) {
+    await assert.rejects(
+      d(deps, "audio.compressor.set", bad),
+      (e: unknown) => e instanceof CpError && e.code === "E_BAD_PAYLOAD",
+      JSON.stringify(bad),
+    );
+  }
+  try {
+    await d(deps, "show.load", { packagePath: pkgPath });
+  } catch (e) {
+    if (e instanceof CpError && (e.code === "E_PREFLIGHT_FAILED" || e.code === "E_ENGINE")) {
+      t.skip("nbe-preflight binary not available");
+      return;
+    }
+    throw e;
+  }
+  bridge.drain();
+  await d(deps, "audio.compressor.set", { preset: "voice", releaseMs: 300 }, "operator");
+  const sent = bridge.drain().filter((x) => x.command === "audio.compressor.set");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0]!.payload, { preset: "voice", releaseMs: 300 });
+});
+
+test("audio.analyzer.set (v0.4.35): refused with no show or without active; with a show, forwarded once", async (t) => {
+  const { deps, bridge } = makeDeps();
+  await assert.rejects(
+    d(deps, "audio.analyzer.set", { active: true }),
+    (e: unknown) => e instanceof CpError && e.code === "E_FORBIDDEN_STATE",
+  );
+  await assert.rejects(
+    d(deps, "audio.analyzer.set", {}),
+    (e: unknown) => e instanceof CpError && e.code === "E_BAD_PAYLOAD",
+  );
+  try {
+    await d(deps, "show.load", { packagePath: pkgPath });
+  } catch (e) {
+    if (e instanceof CpError && (e.code === "E_PREFLIGHT_FAILED" || e.code === "E_ENGINE")) {
+      t.skip("nbe-preflight binary not available");
+      return;
+    }
+    throw e;
+  }
+  bridge.drain();
+  await d(deps, "audio.analyzer.set", { active: true }, "operator");
+  const sent = bridge.drain().filter((x) => x.command === "audio.analyzer.set");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0]!.payload, { active: true });
+});

@@ -406,3 +406,15 @@ test("soundboardVoices: the engine's list forwarded while fresh; empty when stal
     false,
   );
 });
+
+test("v0.4.35: the strict engine schema takes a frame with the master spectrum (30 bands) and refuses a malformed one", () => {
+  const bands = Array.from({ length: 30 }, () => -120);
+  const on = EngineTelemetryFrameSchema.safeParse({ ...engineFrame(210), masterSpectrumDb: bands });
+  assert.equal(on.success, true, "the analyzer on: the frame is still taken");
+  if (on.success) assert.deepEqual(on.data.masterSpectrumDb, bands);
+  const off = EngineTelemetryFrameSchema.safeParse(engineFrame(210));
+  assert.equal(off.success, true);
+  if (off.success) assert.equal(off.data.masterSpectrumDb, undefined, "off: absent");
+  const short = EngineTelemetryFrameSchema.safeParse({ ...engineFrame(210), masterSpectrumDb: bands.slice(1) });
+  assert.equal(short.success, false, "29 bands is not the engine's line");
+});

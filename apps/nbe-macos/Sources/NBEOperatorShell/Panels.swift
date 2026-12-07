@@ -194,6 +194,184 @@ struct SoundboardPanel: View {
     }
 }
 
+/// The master dynamics (v0.4.32): what is in force, from the engine's lines,
+/// and one click each to switch it. The compressor's button bypasses it and
+/// brings it back with the show's settings; the auto-level's turns it on or
+/// off (off by default, v0.4.31).
+struct DynamicsPanel: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let d = DynamicsIndicator(compressor: model.telemetry.audioCompressor,
+                                  autoLevel: model.telemetry.audioAutoLevel,
+                                  reductionDb: model.telemetry.masterCompressorGrDb)
+        let comp: ShellCommand = .dynamicsSet(processor: .compressor, active: d.compressorBypassed)
+        let level: ShellCommand = .dynamicsSet(processor: .autoLevel, active: !d.autoLevelOn)
+        GroupBox("Master dynamics") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(d.value).font(.caption).foregroundStyle(d.compressorBypassed ? .orange : .secondary)
+                HStack {
+                    Button(d.compressorBypassed ? "Compressor: restore" : "Compressor: bypass") { model.run(comp) }
+                        .disabled(!d.known || !model.may(comp)).help(model.why(comp))
+                    Button(d.autoLevelOn ? "Auto-level: off" : "Auto-level: on") { model.run(level) }
+                        .disabled(!d.known || !model.may(level)).help(model.why(level))
+                }
+                if let line = model.telemetry.audioCompressor {
+                    CompressorControls(model: model, line: line, reductionDb: model.telemetry.masterCompressorGrDb)
+                }
+                let spectrum = model.telemetry.masterSpectrumDb
+                let analyzer: ShellCommand = .analyzerSet(active: spectrum == nil)
+                HStack {
+                    Button(spectrum == nil ? "Spectrum: on" : "Spectrum: off") { model.run(analyzer) }
+                        .disabled(!d.known || !model.may(analyzer)).help(model.why(analyzer))
+                    Text(spectrum == nil ? "analyzer off" : "analyzer on: last second, third-octave bands")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let spectrum { SpectrumBars(levelsDb: spectrum).frame(height: 90) }
+                Text("Presets are starting points: chosen, not measured or tuned on real sources.")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
+/// v0.4.34: the operator's compressor controls, DAW style: a preset menu,
+/// a slider per parameter (sent when let go, so a drag is one command), and
+/// the transfer curve the engine applies, drawn from the tick's line.
+struct CompressorControls: View {
+    @ObservedObject var model: ShellModel
+    let line: CompressorLine
+    let reductionDb: Double?
+    @State private var draft: [String: Double] = [:]
+
+    private struct Knob { let key: String; let label: String; let range: ClosedRange<Double>; let step: Double; let unit: String }
+    private static let knobs = [
+        Knob(key: "thresholdDbfs", label: "Threshold", range: -60...0, step: 0.5, unit: "dBFS"),
+        Knob(key: "ratio", label: "Ratio", range: 1...20, step: 0.1, unit: ":1"),
+        Knob(key: "kneeDb", label: "Knee", range: 0...24, step: 0.5, unit: "dB"),
+        Knob(key: "attackMs", label: "Attack", range: 5...500, step: 1, unit: "ms"),
+        Knob(key: "releaseMs", label: "Release", range: 10...5000, step: 10, unit: "ms"),
+    ]
+
+    private func current(_ key: String) -> Double? {
+        switch key {
+        case "thresholdDbfs": line.thresholdDbfs
+        case "ratio": line.ratio
+        case "kneeDb": line.kneeDb
+        case "attackMs": line.attackMs
+        case "releaseMs": line.releaseMs
+        default: nil
+        }
+    }
+
+    private func change(_ key: String, _ v: Double) -> ShellCommand.CompressorChange {
+        var c = ShellCommand.CompressorChange()
+        switch key {
+        case "thresholdDbfs": c.thresholdDbfs = v
+        case "ratio": c.ratio = v
+        case "kneeDb": c.kneeDb = v
+        case "attackMs": c.attackMs = v
+        default: c.releaseMs = v
+        }
+        return c
+    }
+
+    var body: some View {
+        let probe: ShellCommand = .compressorSet(.init(preset: line.preset))
+        let allowed = model.may(probe)
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("Preset", selection: Binding(get: { line.preset }, set: { model.run(.compressorSet(.init(preset: $0))) })) {
+                    ForEach(ShellCommand.compressorPresets, id: \.self) { Text($0).tag($0) }
+                }
+                .disabled(!allowed).help(model.why(probe))
+                ForEach(Self.knobs, id: \.key) { k in
+                    if let now = current(k.key) {
+                        HStack {
+                            Text(k.label).frame(width: 64, alignment: .leading)
+                            Slider(value: Binding(get: { draft[k.key] ?? now }, set: { draft[k.key] = $0 }),
+                                   in: k.range, step: k.step) { editing in
+                                if !editing, let v = draft[k.key] {
+                                    model.run(.compressorSet(change(k.key, v)))
+                                    draft[k.key] = nil
+                                }
+                            }
+                            .disabled(!allowed || line.preset == "off")
+                            Text(String(format: k.step < 1 ? "%.1f %@" : "%.0f %@", draft[k.key] ?? now, k.unit))
+                                .font(.caption.monospacedDigit()).frame(width: 72, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 360)
+            TransferCurve(line: line, reductionDb: reductionDb).frame(width: 160, height: 160)
+        }
+    }
+}
+
+/// The master spectrum (v0.4.35): one bar per third-octave band, −90…0 dB,
+/// with the band's centre under every other bar.
+struct SpectrumBars: View {
+    let levelsDb: [Double]
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Canvas { ctx, size in
+                let n = max(levelsDb.count, 1)
+                let w = size.width / CGFloat(n)
+                for (i, db) in levelsDb.enumerated() {
+                    let h = CGFloat(max(0, min(1, (db + 90) / 90))) * size.height
+                    let r = CGRect(x: CGFloat(i) * w + 1, y: size.height - h, width: w - 2, height: h)
+                    ctx.fill(Path(r), with: .color(db > -6 ? .orange : .accentColor))
+                }
+            }
+            HStack(spacing: 0) {
+                ForEach(Array(SpectrumBands.centresHz.enumerated()), id: \.offset) { i, hz in
+                    Text(i % 3 == 0 ? (hz >= 1000 ? "\(Int(hz / 1000))k" : "\(Int(hz))") : "")
+                        .font(.system(size: 8)).frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .help("Master spectrum, the last second: third-octave bands, 25 Hz–20 kHz, −90…0 dB re full scale")
+    }
+}
+
+/// The compressor's static curve: input level (x) to output level (y), both
+/// −60…0 dBFS, with the unity line and the threshold marked. A dashed line
+/// at the live gain reduction shows where the compressor is working.
+struct TransferCurve: View {
+    let line: CompressorLine
+    let reductionDb: Double?
+
+    var body: some View {
+        Canvas { ctx, size in
+            let lo = -60.0, hi = 0.0
+            func pt(_ inDb: Double, _ outDb: Double) -> CGPoint {
+                CGPoint(x: (inDb - lo) / (hi - lo) * size.width, y: size.height - (outDb - lo) / (hi - lo) * size.height)
+            }
+            var unity = Path(); unity.move(to: pt(lo, lo)); unity.addLine(to: pt(hi, hi))
+            ctx.stroke(unity, with: .color(.secondary.opacity(0.4)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            guard line.preset != "off", let t = line.thresholdDbfs, let r = line.ratio, let k = line.kneeDb else { return }
+            var curve = Path()
+            for i in 0...120 {
+                let x = lo + Double(i) * (hi - lo) / 120
+                let p = pt(x, CompressorCurve.output(level: x, thresholdDbfs: t, ratio: r, kneeDb: k))
+                i == 0 ? curve.move(to: p) : curve.addLine(to: p)
+            }
+            ctx.stroke(curve, with: .color(line.bypassed == true ? .orange : .accentColor), lineWidth: 2)
+            var thr = Path(); thr.move(to: pt(t, lo)); thr.addLine(to: pt(t, hi))
+            ctx.stroke(thr, with: .color(.secondary.opacity(0.5)), lineWidth: 0.5)
+            if let gr = reductionDb, gr > 0.05 {
+                let y = size.height * gr / (hi - lo)
+                var bar = Path(); bar.move(to: CGPoint(x: size.width - 4, y: 0)); bar.addLine(to: CGPoint(x: size.width - 4, y: y))
+                ctx.stroke(bar, with: .color(.orange), lineWidth: 4)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.3)))
+        .help("Transfer curve: input to output, −60…0 dBFS; orange bar: gain reduction now")
+    }
+}
+
 struct OutputsPanel: View {
     @ObservedObject var model: ShellModel
 

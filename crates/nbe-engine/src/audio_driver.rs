@@ -540,6 +540,14 @@ impl AudioDriver {
     /// One cycle: drain intents, render a block, publish measurements.
     ///
     /// Returns the number of frames rendered.
+    /// The master block, for the spectrum analyzer (v0.4.35), after the
+    /// render: one atomic read while it is off.
+    fn feed_analyzer(&mut self) {
+        if self.state.analyzer_on.load(Ordering::Relaxed) {
+            self.state.analyzer_ring.lock().unwrap().push(&self.block);
+        }
+    }
+
     pub fn cycle(&mut self, master_frame: u64) -> usize {
         self.cycle_signed(master_frame as i64)
     }
@@ -566,6 +574,7 @@ impl AudioDriver {
             self.graph.sample_for_signed_frame(master_frame) + self.graph.latency_frames() as i64;
         self.graph.render_at(&mut self.block, base);
         self.graph.render_returns(base, self.block.len());
+        self.feed_analyzer();
         if !self.sink.write(&self.block) {
             // SPEC §8.10: a block the sink could not take is an underrun. It
             // is counted and never touches the video watchdog.
@@ -601,6 +610,26 @@ impl AudioDriver {
             if let AudioCommand::SetAutoLevel { source, .. } = cmd {
                 self.state.audio_auto_level.lock().unwrap().source = (*source).to_string();
             }
+            // The operator's switch (v0.4.32): the compressor's line says it
+            // is bypassed; the auto-level's says the operator set it.
+            if let AudioCommand::SetDynamicsActive { processor, active } = cmd {
+                match processor {
+                    audio_control::DynamicsProcessor::Compressor => {
+                        self.state.audio_compressor.lock().unwrap().bypassed = !*active;
+                    }
+                    audio_control::DynamicsProcessor::AutoLevel => {
+                        self.state.audio_auto_level.lock().unwrap().source = "operator".to_string();
+                    }
+                }
+            }
+            // The analyzer (v0.4.35): switched on, it starts from an empty
+            // ring, so the first spectra read nothing from before.
+            if let AudioCommand::SetAnalyzer { active } = cmd {
+                if *active && !self.state.analyzer_on.load(Ordering::Relaxed) {
+                    self.state.analyzer_ring.lock().unwrap().clear();
+                }
+                self.state.analyzer_on.store(*active, Ordering::Relaxed);
+            }
             if let AudioCommand::SetCompressor { settings, source } = cmd {
                 *self.state.audio_compressor.lock().unwrap() = nbe_protocol::CompressorLine {
                     preset: settings.preset.clone(),
@@ -610,6 +639,7 @@ impl AudioDriver {
                     knee_db: settings.knee_db,
                     attack_ms: settings.attack_ms,
                     release_ms: settings.release_ms,
+                    bypassed: false,
                 };
             }
             if let AudioCommand::SetLimiterCeiling { dbtp, source } = cmd {
@@ -620,7 +650,23 @@ impl AudioDriver {
                     };
             }
         }
+        let adjusted = batch
+            .iter()
+            .any(|c| matches!(c, AudioCommand::AdjustCompressor(_)));
         audio_control::apply(&mut self.graph, batch, &self.library);
+        // The operator's change (v0.4.34): the line carries the settings now
+        // in force, read from the graph, with source `operator`.
+        if adjusted {
+            let s = self.graph.compressor_settings();
+            let mut line = self.state.audio_compressor.lock().unwrap();
+            line.preset = s.preset.clone();
+            line.source = "operator".to_string();
+            line.threshold_dbfs = s.threshold_dbfs;
+            line.ratio = s.ratio;
+            line.knee_db = s.knee_db;
+            line.attack_ms = s.attack_ms;
+            line.release_ms = s.release_ms;
+        }
     }
 
     /// One device-mode cycle (D2): count what the device reported, then render
@@ -661,6 +707,7 @@ impl AudioDriver {
                 .render_at(&mut self.block, plan.base_sample + lead);
             self.graph
                 .render_returns(plan.base_sample + lead, self.block.len());
+            self.feed_analyzer();
             let out = self.feeder.emit(&self.block, &plan, next);
             let dev = self.sink.device().expect("checked above");
             if dev.producer.push(out) < out.len() {

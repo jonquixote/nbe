@@ -290,6 +290,24 @@ export const CommandPayloadSchemas = {
       muted: z.boolean().optional(),
     })
     .strict(),
+  // v0.4.32: the operator's one-click switch for a master dynamics processor.
+  "audio.dynamics.set": z.object({ processor: z.enum(["compressor", "autoLevel"]), active: z.boolean() }).strict(),
+  // v0.4.35: the master spectrum analyzer, off by default; it reads the
+  // program and never changes it.
+  "audio.analyzer.set": z.object({ active: z.boolean() }).strict(),
+  // v0.4.34: the operator's runtime compressor control, over the settings in
+  // force; the bounds are the manifest schema's CompressorSpec.
+  "audio.compressor.set": z
+    .object({
+      preset: z.enum(["gentle", "medium", "strong", "voiceSoft", "voice", "voiceLoud", "instruments", "off"]).optional(),
+      thresholdDbfs: z.number().min(-60).max(0).optional(),
+      ratio: z.number().min(1).max(20).optional(),
+      kneeDb: z.number().min(0).max(24).optional(),
+      attackMs: z.number().min(5).max(500).optional(),
+      releaseMs: z.number().min(10).max(5000).optional(),
+    })
+    .strict()
+    .refine((p) => Object.keys(p).length > 0, { message: "audio.compressor.set changes nothing" }),
   "audio.duck": z
     .object({
       bus: z.literal("music"),
@@ -478,6 +496,8 @@ export const CompressorLineSchema = z
     kneeDb: z.number(),
     attackMs: z.number(),
     releaseMs: z.number(),
+    /** v0.4.32: the operator's one-click bypass; an older engine omits it. */
+    bypassed: z.boolean().optional(),
   })
   .strict();
 export type CompressorLine = z.infer<typeof CompressorLineSchema>;
@@ -648,6 +668,10 @@ export const EngineTelemetryFrameSchema = z
     // SPEC v0.4.30 row 1 (U7): the master auto-level; optional for an older
     // engine build.
     audioAutoLevel: AutoLevelLineSchema.optional(),
+    // SPEC v0.4.35 row 1: the master spectrum, 30 third-octave bands (dB re
+    // full scale); absent while the analyzer is off (its default). Without
+    // this key this strict schema would refuse every frame while it is on.
+    masterSpectrumDb: z.array(z.number()).length(30).optional(),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;

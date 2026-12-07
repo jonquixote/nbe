@@ -134,7 +134,7 @@ export interface AudioSpec {
  * The master compressor (SPEC §8.2 #1, U6): a preset, default gentle, with any parameter overridden. off is a bypass and ignores the overrides. Presets are starting points: chosen, not measured or tuned on real sources (v0.4.31).
  */
 export interface CompressorSpec {
-  preset?: "gentle" | "medium" | "strong" | "off";
+  preset?: "gentle" | "medium" | "strong" | "voiceSoft" | "voice" | "voiceLoud" | "instruments" | "off";
   thresholdDbfs?: number;
   ratio?: number;
   kneeDb?: number;
