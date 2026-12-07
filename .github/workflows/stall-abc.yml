@@ -1,0 +1,84 @@
+name: stall-abc
+
+# The 250.25 ms stall experiment (2026-12-07), pre-registered in
+# .git/nbe-staged/stall-abc-2026-12-07/results.md before any run. Three arms
+# side by side on the same macos-15 pool: (a) main 411812c, (b) before #309,
+# (c) #317's branch. One test, 5 runs a job, 8 jobs an arm: 40 runs an arm.
+# This branch is an experiment; it is never merged.
+
+on:
+  push:
+    branches: [exp/stall-abc]
+
+env:
+  NBE_AUDIO_SINK: "null"
+
+jobs:
+  probe:
+    name: s${{ matrix.shard }}-${{ matrix.arm }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { shard: 1, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 1, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 1, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+          - { shard: 2, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 2, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 2, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+          - { shard: 3, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 3, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 3, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+          - { shard: 4, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 4, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 4, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+          - { shard: 5, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 5, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 5, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+          - { shard: 6, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 6, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 6, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+          - { shard: 7, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 7, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 7, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+          - { shard: 8, arm: a, sha: 411812c614854d1477f2809b409c10a3d65fa32c }
+          - { shard: 8, arm: b, sha: a7ea14141e9e63b2c4d4c6bde8dce587fcc3ac7b }
+          - { shard: 8, arm: c, sha: 940d27719251b837e94762d48d78685bfc56d292 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+        timeout-minutes: 5
+      - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: stall-arm-${{ matrix.arm }}
+        timeout-minutes: 5
+      - name: instrument the worst cycle (identical in every arm)
+        run: |
+          set -eu
+          f=crates/nbe-engine/tests/device_audio.rs
+          perl -0pi -e 's/(\n    assert!\(\n        worst < std::time::Duration::from_millis\(100\),)/\n    eprintln!("STALL_WORST_US={}", worst.as_micros());$1/' "$f"
+          test "$(grep -c STALL_WORST_US "$f")" = 1
+          git diff --stat
+        timeout-minutes: 5
+      - name: build the test binary
+        run: cargo test -p nbe-engine --test device_audio --no-run
+        timeout-minutes: 35
+      - name: five runs of the one test
+        env:
+          ARM: ${{ matrix.arm }}
+          SHARD: ${{ matrix.shard }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          echo "STALL_RUNNER arm=$ARM shard=$SHARD sha=$SHA runner=$RUNNER_NAME image=${ImageOS:-?}-${ImageVersion:-?} ncpu=$(sysctl -n hw.ncpu) load=$(sysctl -n vm.loadavg)"
+          for i in 1 2 3 4 5; do
+            out=$(cargo test -p nbe-engine --test device_audio -- --exact a_slow_reopen_never_blocks_the_audio_thread_and_stops_with_the_driver --nocapture 2>&1) && rc=0 || rc=$?
+            w=$(printf '%s\n' "$out" | grep -o 'STALL_WORST_US=[0-9]*' | head -1 | cut -d= -f2)
+            echo "STALL_RESULT arm=$ARM shard=$SHARD iter=$i rc=$rc worst_us=${w:-unknown} at=$(date -u +%H:%M:%S)"
+            if [ "$rc" -ne 0 ]; then printf '%s\n' "$out" | tail -n 15; fi
+          done
+        timeout-minutes: 10
