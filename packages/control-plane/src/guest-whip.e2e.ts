@@ -68,6 +68,9 @@ let childrenAfterLeaves: Array<{ pid: number; stat: string; command: string }> |
 let killed: { children: number[]; survivors: number[]; goneMs: number } | null = null;
 let dropsAtStart = 0;
 let dropsAtEnd = 0;
+/** The take's window on the wall clock (ms), for the engine's dropped-frame lines in it. */
+let dropsFromMs = 0;
+let dropsToMs = 0;
 let skipReason: string | null = null;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -395,6 +398,7 @@ before(async () => {
     return;
   }
   dropsAtStart = droppedNow();
+  dropsFromMs = Date.now();
   // The guest's return, read back from the media server while the take runs.
   // A return that never reaches the server fails the AC-18 test, not the file.
   // Item 7b: a soundboard stab on the program's sfx bus, played just before
@@ -409,6 +413,7 @@ before(async () => {
   }
   await sleep(1000);
   dropsAtEnd = droppedNow();
+  dropsToMs = Date.now();
 
   // The guest leaves.
   guest.kill("SIGKILL");
@@ -483,6 +488,16 @@ after(async () => {
   guest?.kill("SIGKILL");
   engine?.kill("SIGKILL");
   mediamtx?.kill("SIGKILL");
+  // 2026-12-06: the engine's whole log, kept for CI's artifact. A failure on
+  // main (6deb1a9) froze the take with the View dropping 121 frames, and no
+  // engine log was left to say why.
+  try {
+    const dir = join(REPO, "target/guest-e2e");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "engine.log"), engineLog.join(""));
+  } catch (e) {
+    console.log(`guest e2e: the engine log could not be kept: ${String(e)}`);
+  }
   ws?.close();
   if (server) await server.close();
 });
@@ -548,6 +563,14 @@ test("[D] the guest's picture is on air: it moves in the recorded take", (t) => 
     const steps = frames.slice(1).map((f, i) => changedInGuest(frames[i]!, f));
     console.log(`guest picture by frame from 0.5 s (pixels changed from the frame before): ${JSON.stringify(steps)}`);
     console.log(`guest upload stall lines:\n${slow.slice(0, 20).join("\n")}`);
+    // 2026-12-06 (main 6deb1a9, and #261's 91eea8d on 12-01): the take froze
+    // with the guest's uploads keeping up and the View dropping 100+ frames.
+    // The engine's own dropped-frame lines (R21 and the like) in the take.
+    const dropped = lines.filter((l) => {
+      const at = lineTime(l);
+      return at !== null && at >= dropsFromMs - 500 && at <= dropsToMs + 500 && /R21|dropped|late|watchdog/i.test(l) && !l.includes("live upload: slow");
+    });
+    console.log(`guest e2e: engine dropped-frame lines in the take (View drops ${dropsAtStart} -> ${dropsAtEnd}): ${dropped.length}, first 40:\n${dropped.slice(0, 40).join("\n")}`);
   }
   assert.ok(moved > 2000, `the guest's test pattern moves on air (${moved})`);
 });
