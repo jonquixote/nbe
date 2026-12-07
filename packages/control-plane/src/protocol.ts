@@ -668,6 +668,10 @@ export const EngineTelemetryFrameSchema = z
     // SPEC v0.4.30 row 1 (U7): the master auto-level; optional for an older
     // engine build.
     audioAutoLevel: AutoLevelLineSchema.optional(),
+    // SPEC v0.4.35 row 1: the master spectrum, 30 third-octave bands (dB re
+    // full scale); absent while the analyzer is off (its default). Without
+    // this key this strict schema would refuse every frame while it is on.
+    masterSpectrumDb: z.array(z.number()).length(30).optional(),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;

@@ -133,6 +133,9 @@ export interface TelemetryTick {
   /** SPEC v0.4.30 row 1: the master auto-level (on, target, gain in force);
    *  null with no fresh engine report. */
   audioAutoLevel: AutoLevelLine | null;
+  /** SPEC v0.4.35 row 1: the master spectrum (30 third-octave bands, dB re
+   *  full scale); null while the analyzer is off or with no fresh report. */
+  masterSpectrumDb: number[] | null;
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -253,6 +256,7 @@ export function buildTick(
     audioCompressor: f?.audioCompressor ?? null,
     masterCompressorGrDb: f?.masterCompressorGrDb ?? -1,
     audioAutoLevel: f?.audioAutoLevel ?? null,
+    masterSpectrumDb: f?.masterSpectrumDb ?? null,
     ...liveSince(state, now),
     viewItem: state.viewItem,
     previewItem: state.previewItem,

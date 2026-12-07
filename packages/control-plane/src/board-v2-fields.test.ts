@@ -142,6 +142,18 @@ test("v0.4.30: the master auto-level passes through from a fresh report; null wi
   assert.equal(buildTick(state, world, 1000 + 2001).audioAutoLevel, null, "a stale report is no measurement");
 });
 
+test("v0.4.35: the master spectrum passes through from a fresh report; null while off, or without one", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  assert.equal(buildTick(state, world, 1000).masterSpectrumDb, null, "no engine report");
+  world.last = { receivedAt: 1000, frame: {} } as unknown as NonNullable<typeof world.last>;
+  assert.equal(buildTick(state, world, 1500).masterSpectrumDb, null, "the analyzer off: the engine omits it");
+  const bands = Array.from({ length: 30 }, (_, i) => -60 + i);
+  world.last = { receivedAt: 1000, frame: { masterSpectrumDb: bands } } as unknown as NonNullable<typeof world.last>;
+  assert.deepEqual(buildTick(state, world, 1500).masterSpectrumDb, bands);
+  assert.equal(buildTick(state, world, 1000 + 2001).masterSpectrumDb, null, "a stale report is no measurement");
+});
+
 test("v0.4.29: the master compressor passes through from a fresh report; null and -1 without one", () => {
   const state = new ControlPlaneState();
   const world = newWorldTelemetry();
