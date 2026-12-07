@@ -387,6 +387,18 @@ struct StatusIcon: View {
                 .font(.system(size: size.pt(30), weight: .semibold))
                 .frame(width: size.pt(44), height: size.pt(36))
                 .overlay(alignment: .topTrailing) { badge.offset(x: 8, y: -4) }
+            if let level = tile.meter {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(ink.opacity(0.2))
+                        Capsule().fill(ink).frame(width: g.size.width * level)
+                        if let mark = tile.meterMark {
+                            Rectangle().fill(Color.primary).frame(width: 2).offset(x: g.size.width * mark - 1)
+                        }
+                    }
+                }
+                .frame(width: size.pt(44), height: size.pt(4))
+            }
             Text(tile.caption)
                 .font(.system(size: size.pt(11), weight: .heavy)).tracking(0.8)
                 .lineLimit(1).minimumScaleFactor(0.7)

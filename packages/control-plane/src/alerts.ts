@@ -71,6 +71,9 @@ export const ALERT = {
   // the program sits well over the show's loudness target, which the
   // auto-level could not bring down (at its limit, or turned off).
   audioLoudness: { id: "audio.loudness", auditEvent: "audio.loudness" },
+  // The operator's order of 2026-12-07 ("the too-quiet warning"): the
+  // program sits well under the show's loudness target, and is not silence.
+  audioQuiet: { id: "audio.quiet", auditEvent: "audio.quiet" },
   // Review4 case C: a control plane that cannot identify the show a running
   // engine holds (restarted with no usable journal, or another package) holds
   // its resync, which would stop that show, until the operator takes control.
@@ -116,6 +119,19 @@ export const LOUDNESS_OVER_LU = 3;
 export const LOUDNESS_SUSTAIN_REPORTS = 10;
 /** ... and this many consecutive reports at or under that line clear it. */
 export const LOUDNESS_QUIET_REPORTS = 5;
+
+/** `audio.quiet` (SPEC v0.4.36 row 1): the program's short-term loudness more
+ * than this many LU under the show's target ... (a starting point, chosen,
+ * not tuned on real shows) */
+export const QUIET_UNDER_LU = 6;
+/** ... in this many consecutive fresh reports (about 30 s: speech has quiet
+ * passages the 3 s window sees) raises it ... */
+export const QUIET_SUSTAIN_REPORTS = 30;
+/** ... and this many consecutive reports at or over that line clear it. */
+export const QUIET_CLEAR_REPORTS = 5;
+/** Under this, the program is silence, not quiet (BS.1770's absolute gate):
+ * a pause, or a loaded show with nothing playing. It counts neither way. */
+export const QUIET_SILENCE_LUFS = -70;
 
 /** The list itself, kept on the state so every snapshot reads one source. */
 export class AlertLane {
@@ -613,6 +629,7 @@ export class OperatorSignals {
     this.correction();
     this.audio();
     this.loudness();
+    this.quiet();
     this.tickerOnAir();
     this.recordTake();
     this.recordSpace();
@@ -833,6 +850,58 @@ export class OperatorSignals {
       );
     } else if (this.loudnessUnder >= LOUDNESS_QUIET_REPORTS) {
       lane.clear(ALERT.audioLoudness.id, `within ${LOUDNESS_OVER_LU} LU of the target for ${this.loudnessUnder} reports`);
+    }
+  }
+
+  /** The last report the quiet evaluation counted. */
+  private quietSeen = 0;
+  private quietUnder = 0;
+  private quietBack = 0;
+
+  /**
+   * `audio.quiet` (SPEC v0.4.36 row 1; the operator's order of 2026-12-07):
+   * a warning when the program's short-term loudness sits more than
+   * `QUIET_UNDER_LU` under the show's target in `QUIET_SUSTAIN_REPORTS`
+   * consecutive fresh reports; cleared after `QUIET_CLEAR_REPORTS` at or over
+   * that line, or when no show is loaded. A report with no reading yet, or
+   * one under `QUIET_SILENCE_LUFS` (silence: nothing is playing), counts
+   * neither way. It refuses nothing.
+   */
+  private quiet(): void {
+    const { state, lane } = this.i;
+    if (state.showState === "UNLOADED") {
+      this.quietUnder = 0;
+      this.quietBack = 0;
+      lane.clear(ALERT.audioQuiet.id, "no show is loaded");
+      return;
+    }
+    const fresh = this.freshReport();
+    if (fresh === null || fresh.receivedAt === this.quietSeen) return;
+    this.quietSeen = fresh.receivedAt;
+    const target = fresh.frame.audioAutoLevel?.targetLufs;
+    const shortTerm = fresh.frame.programShortTermLufs;
+    if (target === undefined || shortTerm === -1 || shortTerm < QUIET_SILENCE_LUFS) return;
+    const under = target - shortTerm;
+    if (under > QUIET_UNDER_LU) {
+      this.quietUnder += 1;
+      this.quietBack = 0;
+    } else {
+      this.quietUnder = 0;
+      this.quietBack += 1;
+    }
+    if (this.quietUnder >= QUIET_SUSTAIN_REPORTS) {
+      const al = fresh.frame.audioAutoLevel;
+      const why =
+        al === undefined || !al.enabled
+          ? "the auto-level is off: bring the faders up, or turn the auto-level on"
+          : `the auto-level is at ${al.gainDb >= 0 ? "+" : ""}${al.gainDb.toFixed(1)} dB: bring the faders up`;
+      lane.raise(
+        ALERT.audioQuiet,
+        "warning",
+        `the program is ${under.toFixed(1)} LU under the show's ${target} LUFS target (short-term ${shortTerm.toFixed(1)} LUFS for ${this.quietUnder} reports); ${why}`,
+      );
+    } else if (this.quietBack >= QUIET_CLEAR_REPORTS) {
+      lane.clear(ALERT.audioQuiet.id, `within ${QUIET_UNDER_LU} LU of the target for ${this.quietBack} reports`);
     }
   }
 

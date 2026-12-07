@@ -199,6 +199,41 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(Set(names), Set(ShellCommand.compressorPresets))
     }
 
+    /// v0.4.37: the board's loudness meter. Near the target: ready, the
+    /// distance in LU; past the alerts' lines (more than 3 over, more than 6
+    /// under): amber at once; silence and no reading: dim; no target: the
+    /// reading alone. The bar spans −60…0 LUFS with the target marked.
+    func testTheLoudnessMeter() throws {
+        let al = #""audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0}"#
+        func meter(_ st: Double, target: Bool = true) throws -> LoudnessMeter {
+            try LoudnessMeter(telemetry("{" + (target ? al + "," : "") + #""programShortTermLufs":\#(st),"programMomentaryLufs":-17.5,"programIntegratedLufs":-1,"programTruePeakDbtp":-3.1}"#))
+        }
+        let near = try meter(-18.2)
+        XCTAssertEqual(near.caption, "-2 LU")
+        XCTAssertEqual(near.role, .ready)
+        XCTAssertTrue(near.lit)
+        XCTAssertEqual(near.level!, (60 - 18.2) / 60, accuracy: 1e-9)
+        XCTAssertEqual(near.mark!, 44.0 / 60, accuracy: 1e-9)
+        XCTAssertTrue(near.value.contains("momentary -17.5 LUFS"))
+        XCTAssertTrue(near.value.contains("true peak -3.1 dBTP"))
+        XCTAssertFalse(near.value.contains("integrated"), "no integrated reading yet (-1): not shown")
+        XCTAssertEqual(try meter(-13.0).role, .ready, "3 over is not more than 3")
+        XCTAssertEqual(try meter(-12.9).role, .warning)
+        XCTAssertEqual(try meter(-22.0).role, .ready, "6 under is not more than 6")
+        XCTAssertEqual(try meter(-22.1).role, .warning)
+        let silent = try meter(-90)
+        XCTAssertEqual([silent.caption, String(silent.lit)], ["SILENT", "false"])
+        XCTAssertEqual(silent.role, .neutral)
+        let none = try meter(-1)
+        XCTAssertEqual([none.caption, String(none.lit)], ["—", "false"])
+        XCTAssertNil(none.level)
+        let noTarget = try meter(-20, target: false)
+        XCTAssertEqual(noTarget.caption, "-20 LUFS")
+        XCTAssertEqual(noTarget.role, .neutral)
+        XCTAssertNil(noTarget.mark)
+        XCTAssertTrue(BannerPreset.show.kinds.contains(.loudness))
+    }
+
     /// v0.4.35: the spectrum decodes when present and is nil while the
     /// analyzer is off; the board's bands are the engine's 30.
     func testTheSpectrumLine() throws {

@@ -81,7 +81,7 @@ public enum ShowStatus {
 
 /// The banner's tiles.
 public enum BannerTileKind: String, CaseIterable, Codable, Sendable {
-    case rec, stream, sfx, clip, hostMic, guests, cameras, disk, network, dynamics
+    case rec, stream, sfx, clip, hostMic, guests, cameras, disk, network, dynamics, loudness
 
     /// The item's name where the operator picks items.
     public var title: String {
@@ -96,6 +96,7 @@ public enum BannerTileKind: String, CaseIterable, Codable, Sendable {
         case .disk: "Disk (when low)"
         case .network: "Network (when unwell)"
         case .dynamics: "Master dynamics (compressor, auto-level)"
+        case .loudness: "Programme loudness (meter)"
         }
     }
 }
@@ -117,8 +118,15 @@ public struct BannerTile: Equatable, Sendable, Identifiable {
     /// Drawn at full strength. Off items (nothing connected, nothing
     /// playing) are dimmed; a configured output that is idle is not.
     public var lit: Bool
+    /// A level bar under the icon, 0…1, and a mark on it (the loudness
+    /// meter: the reading and the target); nil for items with no bar.
+    public var meter: Double?
+    public var meterMark: Double?
 
-    public init(id: String, kind: BannerTileKind, symbol: String, label: String, value: String, role: BoardRole, caption: String? = nil, lit: Bool? = nil) {
+    public init(id: String, kind: BannerTileKind, symbol: String, label: String, value: String, role: BoardRole, caption: String? = nil, lit: Bool? = nil,
+                meter: Double? = nil, meterMark: Double? = nil) {
+        self.meter = meter
+        self.meterMark = meterMark
         self.id = id
         self.kind = kind
         self.symbol = symbol
@@ -161,7 +169,7 @@ public enum BannerPreset: String, CaseIterable, Sendable {
     public var kinds: [BannerTileKind] {
         switch self {
         case .rehearsal, .custom: BannerTileKind.allCases
-        case .show: [.rec, .stream, .hostMic, .guests, .cameras, .sfx, .clip, .dynamics, .disk]
+        case .show: [.rec, .stream, .hostMic, .guests, .cameras, .sfx, .clip, .loudness, .dynamics, .disk]
         case .minimal: [.rec, .stream, .hostMic, .guests]
         }
     }
@@ -195,6 +203,7 @@ public enum BannerIcons {
         case .disk: ["internaldrive"]
         case .network: ["network"]
         case .dynamics: ["dial.low", "dial.medium", "waveform.circle"]
+        case .loudness: ["gauge.with.needle", "dial.high", "chart.bar"]
         }
     }
 }
@@ -276,6 +285,9 @@ public enum BannerTiles {
         "dial.low": "dial.low.fill",
         "dial.medium": "dial.medium.fill",
         "waveform.circle": "waveform.circle.fill",
+        "gauge.with.needle": "gauge.with.needle.fill",
+        "dial.high": "dial.high.fill",
+        "chart.bar": "chart.bar.fill",
     ]
 
     /// The banner's items with the operator's icons: an item whose kind has
@@ -284,7 +296,8 @@ public enum BannerTiles {
         let icons = Dictionary(choices.compactMap { c in c.icon.map { (c.kind, $0) } }, uniquingKeysWith: { a, _ in a })
         return compute(choices.map(\.kind), status: status, telemetry: t, now: now).map { tile in
             guard let icon = icons[tile.kind], BannerIcons.options(tile.kind).contains(icon) else { return tile }
-            return BannerTile(id: tile.id, kind: tile.kind, symbol: icon, label: tile.label, value: tile.value, role: tile.role, caption: tile.caption, lit: tile.lit)
+            return BannerTile(id: tile.id, kind: tile.kind, symbol: icon, label: tile.label, value: tile.value, role: tile.role, caption: tile.caption, lit: tile.lit,
+                              meter: tile.meter, meterMark: tile.meterMark)
         }
     }
 
@@ -403,6 +416,10 @@ public enum BannerTiles {
         case .dynamics:
             let d = DynamicsIndicator(compressor: t.audioCompressor, autoLevel: t.audioAutoLevel, reductionDb: t.masterCompressorGrDb)
             return [BannerTile(id: "dynamics", kind: kind, symbol: "dial.low", label: "DYNAMICS", value: d.value, role: d.role, caption: d.caption, lit: d.role != .neutral)]
+        case .loudness:
+            let m = LoudnessMeter(t)
+            return [BannerTile(id: "loudness", kind: kind, symbol: "gauge.with.needle", label: "LOUDNESS", value: m.value, role: m.role,
+                               caption: m.caption, lit: m.lit, meter: m.level, meterMark: m.mark)]
         }
     }
 }
@@ -457,6 +474,58 @@ public enum BoardVision {
 /// processing ships off, "with a visible indicator and one-click bypass").
 /// Read from the engine's own lines, so it shows what is in force, not what
 /// was asked for.
+/// The board's loudness meter (v0.4.37; the operator's order of 2026-12-07):
+/// the program's short-term loudness against the show's target, from U7's
+/// meter on the tick. The caption is the distance from the target in LU;
+/// amber past the alerts' lines (more than 3 LU over, more than 6 under),
+/// shown at once, before an alert's sustain; silence (under −70 LUFS) and
+/// no reading are dim. The bar spans −60…0 LUFS with the target marked.
+public struct LoudnessMeter: Equatable, Sendable {
+    public static let overLu = 3.0
+    public static let underLu = 6.0
+    public static let silenceLufs = -70.0
+    public let caption: String
+    public let value: String
+    public let role: BoardRole
+    public let lit: Bool
+    public let level: Double?
+    public let mark: Double?
+
+    static func bar(_ lufs: Double) -> Double { min(1, max(0, (lufs + 60) / 60)) }
+
+    public init(_ t: Telemetry) {
+        let target = t.audioAutoLevel?.targetLufs
+        mark = target.map(Self.bar)
+        guard let st = t.programShortTermLufs, st != -1 else {
+            caption = "—"; value = "no reading yet"; role = .neutral; lit = false; level = nil
+            return
+        }
+        func f(_ v: Double?, _ unit: String) -> String? {
+            guard let v, v != -1 else { return nil }
+            return String(format: "%.1f %@", v, unit)
+        }
+        let extra = [f(t.programMomentaryLufs, "LUFS").map { "momentary \($0)" },
+                     f(t.programIntegratedLufs, "LUFS").map { "integrated \($0)" },
+                     f(t.programTruePeakDbtp, "dBTP").map { "true peak \($0)" }].compactMap { $0 }
+        if st < Self.silenceLufs {
+            caption = "SILENT"; role = .neutral; lit = false; level = 0
+            value = (["silence (short-term under −70 LUFS)"] + extra).joined(separator: " · ")
+            return
+        }
+        level = Self.bar(st)
+        lit = true
+        guard let target else {
+            caption = String(format: "%.0f LUFS", st); role = .neutral
+            value = ([String(format: "short-term %.1f LUFS (no target)", st)] + extra).joined(separator: " · ")
+            return
+        }
+        let d = st - target
+        caption = String(format: "%+.0f LU", d)
+        role = (d > Self.overLu || -d > Self.underLu) ? .warning : .ready
+        value = ([String(format: "short-term %.1f LUFS, %+.1f LU from the %.0f LUFS target", st, d, target)] + extra).joined(separator: " · ")
+    }
+}
+
 public struct DynamicsIndicator: Equatable, Sendable {
     public let compressorActive: Bool
     public let compressorBypassed: Bool

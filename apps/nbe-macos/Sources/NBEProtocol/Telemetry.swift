@@ -112,6 +112,12 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// most gain reduction since the last tick, dB (-1: no fresh report).
     public var audioCompressor: CompressorLine?
     public var masterCompressorGrDb: Double?
+    /// U7's program meter (v0.4.28), LUFS; -1 before a reading exists.
+    public var programMomentaryLufs: Double?
+    public var programShortTermLufs: Double?
+    public var programIntegratedLufs: Double?
+    /// The program's true peak since the last tick, dBTP.
+    public var programTruePeakDbtp: Double?
     /// v0.4.35: the master spectrum, 30 third-octave bands (25 Hz–20 kHz), dB
     /// re a full-scale sine; nil while the analyzer is off (its default).
     public var masterSpectrumDb: [Double]?

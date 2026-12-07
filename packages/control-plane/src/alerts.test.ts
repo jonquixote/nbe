@@ -804,6 +804,58 @@ test("audio.loudness: says when the auto-level is off; an unload clears it; an o
   r.signals.close();
 });
 
+// --- audio.quiet: the program sits under the show's target -----------------
+
+test("audio.quiet: short-term more than 6 LU under the target in 30 consecutive reports raises a warning; silence counts neither way; 5 back clear it", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  const tick = async (st: number, al = autoLevel(6)) => {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: st, audioAutoLevel: al });
+    r.signals.evaluate();
+  };
+  for (let i = 0; i < 29; i++) await tick(-22.5);
+  assert.deepEqual(r.ids(), [], "29 reports are not sustained");
+  await tick(-22); // exactly 6 under resets the count: the line is "more than 6"
+  for (let i = 0; i < 29; i++) await tick(-22.5);
+  await tick(-1); // no reading
+  await tick(-90); // silence: nothing playing
+  assert.deepEqual(r.ids(), [], "no reading and silence count neither way");
+  await tick(-22.1);
+  assert.deepEqual(r.ids(), [ALERT.audioQuiet.id]);
+  assert.equal(r.state.alerts[0]!.severity, "warning");
+  assert.match(r.state.alerts[0]!.reason, /^the program is 6\.1 LU under the show's -16 LUFS target \(short-term -22\.1 LUFS for 30 reports\); the auto-level is at \+6\.0 dB: bring the faders up$/);
+  for (let i = 0; i < 4; i++) await tick(-18);
+  await tick(-90);
+  assert.deepEqual(r.ids(), [ALERT.audioQuiet.id], "four back and a silence do not clear it");
+  await tick(-18);
+  assert.deepEqual(r.ids(), [], "the fifth does");
+  assert.equal(r.rows.at(-1)!.cause, "within 6 LU of the target for 5 reports");
+  r.signals.close();
+});
+
+test("audio.quiet: says when the auto-level is off; an unload clears it; an older engine with no line raises nothing", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  for (let i = 0; i < 30; i++) {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: -30, audioAutoLevel: autoLevel(0, false) });
+    r.signals.evaluate();
+  }
+  assert.match(r.state.alerts[0]!.reason, /; the auto-level is off: bring the faders up, or turn the auto-level on$/);
+  r.state.showState = "UNLOADED";
+  r.signals.evaluate();
+  assert.deepEqual(r.ids(), []);
+  r.state.showState = "RUNNING";
+  for (let i = 0; i < 32; i++) {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: -30 });
+    r.signals.evaluate();
+  }
+  assert.deepEqual(r.ids(), [], "no target on the tick: nothing to compare");
+  r.signals.close();
+});
+
 // --- record.failed: the take's record thread ended without a stop ----------
 
 const take = (state: string, reason: string | null = null) => ({ state, reason });
