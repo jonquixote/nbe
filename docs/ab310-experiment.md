@@ -1,1 +1,1 @@
-Throwaway: #310 A/B control arm (main ba2da3a + logging). Never merged.
+Throwaway: #310 A/B revert arm (main ba2da3a, #310 reverted, + logging). Never merged.
