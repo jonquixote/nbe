@@ -238,6 +238,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "audio.bus.set",
     "audio.duck",
     "audio.dynamics.set",
+    "audio.compressor.set",
     "guest.mute",
     "guest.connect",
     "guest.disconnect",

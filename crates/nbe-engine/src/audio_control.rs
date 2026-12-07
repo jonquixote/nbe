@@ -92,6 +92,9 @@ pub enum AudioCommand {
         processor: DynamicsProcessor,
         active: bool,
     },
+    /// The operator's runtime change to the master compressor
+    /// (`audio.compressor.set`, v0.4.34): over the settings in force.
+    AdjustCompressor(crate::compressor::CompressorAdjust),
     /// The program's integrated loudness starts again (U7's meter): at
     /// `show.load` and at each accepted `record.start`.
     ResetProgramLoudness {
@@ -170,6 +173,10 @@ impl AudioCommand {
                     DirectiveError::Invalid("audio.dynamics.set needs active".into())
                 })?,
             },
+            "audio.compressor.set" => AudioCommand::AdjustCompressor(
+                crate::compressor::CompressorAdjust::from_json(p)
+                    .map_err(DirectiveError::Invalid)?,
+            ),
             "guest.mute" => AudioCommand::GuestMute {
                 guest_id: str_of("guestId")
                     .ok_or_else(|| DirectiveError::Invalid("guest.mute needs guestId".into()))?,
@@ -439,6 +446,19 @@ pub fn apply(
                     DynamicsProcessor::Compressor => graph.set_compressor_bypassed(!active),
                     DynamicsProcessor::AutoLevel => graph.set_auto_level_active(active),
                 }
+            }
+            AudioCommand::AdjustCompressor(adjust) => {
+                graph.adjust_compressor(&adjust);
+                let s = graph.compressor_settings();
+                tracing::info!(
+                    preset = %s.preset,
+                    threshold_dbfs = s.threshold_dbfs,
+                    ratio = s.ratio,
+                    knee_db = s.knee_db,
+                    attack_ms = s.attack_ms,
+                    release_ms = s.release_ms,
+                    "master compressor adjusted by the operator"
+                );
             }
             AudioCommand::ResetProgramLoudness { reason } => {
                 graph.reset_program_loudness();

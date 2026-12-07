@@ -633,7 +633,23 @@ impl AudioDriver {
                     };
             }
         }
+        let adjusted = batch
+            .iter()
+            .any(|c| matches!(c, AudioCommand::AdjustCompressor(_)));
         audio_control::apply(&mut self.graph, batch, &self.library);
+        // The operator's change (v0.4.34): the line carries the settings now
+        // in force, read from the graph, with source `operator`.
+        if adjusted {
+            let s = self.graph.compressor_settings();
+            let mut line = self.state.audio_compressor.lock().unwrap();
+            line.preset = s.preset.clone();
+            line.source = "operator".to_string();
+            line.threshold_dbfs = s.threshold_dbfs;
+            line.ratio = s.ratio;
+            line.knee_db = s.knee_db;
+            line.attack_ms = s.attack_ms;
+            line.release_ms = s.release_ms;
+        }
     }
 
     /// One device-mode cycle (D2): count what the device reported, then render

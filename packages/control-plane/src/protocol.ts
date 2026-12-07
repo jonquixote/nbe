@@ -292,6 +292,19 @@ export const CommandPayloadSchemas = {
     .strict(),
   // v0.4.32: the operator's one-click switch for a master dynamics processor.
   "audio.dynamics.set": z.object({ processor: z.enum(["compressor", "autoLevel"]), active: z.boolean() }).strict(),
+  // v0.4.34: the operator's runtime compressor control, over the settings in
+  // force; the bounds are the manifest schema's CompressorSpec.
+  "audio.compressor.set": z
+    .object({
+      preset: z.enum(["gentle", "medium", "strong", "voiceSoft", "voice", "voiceLoud", "instruments", "off"]).optional(),
+      thresholdDbfs: z.number().min(-60).max(0).optional(),
+      ratio: z.number().min(1).max(20).optional(),
+      kneeDb: z.number().min(0).max(24).optional(),
+      attackMs: z.number().min(5).max(500).optional(),
+      releaseMs: z.number().min(10).max(5000).optional(),
+    })
+    .strict()
+    .refine((p) => Object.keys(p).length > 0, { message: "audio.compressor.set changes nothing" }),
   "audio.duck": z
     .object({
       bus: z.literal("music"),

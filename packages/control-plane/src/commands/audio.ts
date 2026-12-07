@@ -89,6 +89,17 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.34: the operator's runtime compressor control (the operator's D1 of
+  // 2026-12-06: "full compression control as they do on DAWs"). Forwarded;
+  // the engine applies it over the settings in force and its line is the truth.
+  reg.set("audio.compressor.set", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      ctx.state.requirePackage();
+      return {};
+    },
+  });
+
   reg.set("guest.mute", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {

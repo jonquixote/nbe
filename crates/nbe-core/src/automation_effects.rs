@@ -225,8 +225,8 @@ mod tests {
         let e = command_effects();
         assert_eq!(
             e.len(),
-            59,
-            "§16's 58 commands (show.adopt: v0.4.10 row 6; view.ftb: v0.4.20 row 1; audio.dynamics.set: v0.4.32 row 1) and show.getState (approved 2026-11-12), each once"
+            60,
+            "§16's 59 commands (show.adopt: v0.4.10 row 6; view.ftb: v0.4.20 row 1; audio.dynamics.set: v0.4.32 row 1; audio.compressor.set: v0.4.34 row 1) and show.getState (approved 2026-11-12), each once"
         );
         for (cmd, eff) in e {
             for f in &eff.state_change {

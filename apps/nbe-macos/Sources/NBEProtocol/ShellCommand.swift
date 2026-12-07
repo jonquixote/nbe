@@ -29,6 +29,9 @@ public enum ShellCommand: Equatable, Sendable {
     /// v0.4.32: the operator's one-click switch for a master dynamics
     /// processor, `compressor` (off is a bypass) or `autoLevel`.
     case dynamicsSet(processor: DynamicsProcessor, active: Bool)
+    /// v0.4.34: the operator's runtime compressor control, over the settings
+    /// in force: a preset, any parameter, or both.
+    case compressorSet(CompressorChange)
     // 16.14 outputs
     case recordStart(outputId: String?)
     case recordStop
@@ -42,6 +45,35 @@ public enum ShellCommand: Equatable, Sendable {
 
     public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, dve }
     public enum DynamicsProcessor: String, CaseIterable, Sendable { case compressor, autoLevel }
+    /// The compressor's presets (v0.4.29, v0.4.33): starting points, not tuned.
+    public static let compressorPresets = ["gentle", "medium", "strong", "voiceSoft", "voice", "voiceLoud", "instruments", "off"]
+    public struct CompressorChange: Equatable, Sendable {
+        public var preset: String?
+        public var thresholdDbfs: Double?
+        public var ratio: Double?
+        public var kneeDb: Double?
+        public var attackMs: Double?
+        public var releaseMs: Double?
+        public init(preset: String? = nil, thresholdDbfs: Double? = nil, ratio: Double? = nil, kneeDb: Double? = nil,
+                    attackMs: Double? = nil, releaseMs: Double? = nil) {
+            self.preset = preset
+            self.thresholdDbfs = thresholdDbfs
+            self.ratio = ratio
+            self.kneeDb = kneeDb
+            self.attackMs = attackMs
+            self.releaseMs = releaseMs
+        }
+        var payload: [String: JSONValue] {
+            var p: [String: JSONValue] = [:]
+            if let v = preset { p["preset"] = .string(v) }
+            if let v = thresholdDbfs { p["thresholdDbfs"] = .number(v) }
+            if let v = ratio { p["ratio"] = .number(v) }
+            if let v = kneeDb { p["kneeDb"] = .number(v) }
+            if let v = attackMs { p["attackMs"] = .number(v) }
+            if let v = releaseMs { p["releaseMs"] = .number(v) }
+            return p
+        }
+    }
 
     public var name: String {
         switch self {
@@ -61,6 +93,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .soundboardPlay: "soundboard.play"
         case .soundboardStopAll: "soundboard.stopAll"
         case .dynamicsSet: "audio.dynamics.set"
+        case .compressorSet: "audio.compressor.set"
         case .recordStart: "record.start"
         case .recordStop: "record.stop"
         case .streamStart: "stream.start"
@@ -101,6 +134,7 @@ public enum ShellCommand: Equatable, Sendable {
             subhead.map { ["headline": .string(headline), "subhead": .string($0)] } ?? ["headline": .string(headline)]
         case .soundboardPlay(let asset): ["assetId": .string(asset)]
         case .dynamicsSet(let processor, let active): ["processor": .string(processor.rawValue), "active": .bool(active)]
+        case .compressorSet(let change): change.payload
         case .recordStart(let id), .streamStart(let id): id.map { ["outputId": .string($0)] } ?? [:]
         case .telemetrySubscribe(let ms): ["intervalMs": .number(Double(ms))]
         }
@@ -121,6 +155,7 @@ public enum ShellCommand: Equatable, Sendable {
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll,
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
+        .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),
         .recordStart(outputId: "ep01"), .recordStart(outputId: nil), .recordStop,
         .streamStart(outputId: nil), .streamStop, .status, .telemetrySubscribe(intervalMs: 100),
     ]

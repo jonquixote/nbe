@@ -222,6 +222,7 @@ pub mod command {
         "audio.bus.set",
         "audio.duck",
         "audio.dynamics.set",
+        "audio.compressor.set",
         "guest.mute",
         // 16.9 guest
         "guest.connect",

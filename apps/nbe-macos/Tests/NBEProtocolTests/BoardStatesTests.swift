@@ -180,6 +180,25 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertNil(BoardTime.liveFrame(frame: nil, receivedAt: at, now: at, rate: 30, running: true))
     }
 
+    /// v0.4.34: the board draws the engine's curve (`gain_reduction_db`'s five
+    /// points at gentle, from `compressor.rs`'s `the_static_curve`), and its
+    /// preset menu is the catalog's enum for `audio.compressor.set`.
+    func testTheCompressorCurveAndPresetsMatchTheEngine() throws {
+        let gr = { (x: Double) in CompressorCurve.reductionDb(level: x, thresholdDbfs: -20, ratio: 2, kneeDb: 6) }
+        XCTAssertEqual(gr(-30), 0)
+        XCTAssertEqual(gr(-23), 0)
+        XCTAssertEqual(gr(-20), 0.375, accuracy: 1e-12)
+        XCTAssertEqual(gr(-17), 1.5, accuracy: 1e-12)
+        XCTAssertEqual(gr(-10), 5, accuracy: 1e-12)
+        XCTAssertEqual(CompressorCurve.output(level: -10, thresholdDbfs: -20, ratio: 2, kneeDb: 6), -15, accuracy: 1e-12)
+
+        let desc = try XCTUnwrap(CommandCatalog.bundled()["audio.compressor.set"])
+        guard case .object(let keys, _) = desc.payload, case .string(let names?, _) = keys["preset"]?.value else {
+            return XCTFail("audio.compressor.set has no preset enum")
+        }
+        XCTAssertEqual(Set(names), Set(ShellCommand.compressorPresets))
+    }
+
     /// The master dynamics indicator (v0.4.32): decoded from the engine's
     /// lines; the show's defaults (gentle on, auto-level off) read COMP and
     /// ready; the operator's bypass reads BYPASS, amber; nothing loaded, dim.

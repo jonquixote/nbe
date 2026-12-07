@@ -503,6 +503,14 @@ impl AudioGraph {
         self.compressor.set_bypassed(false);
     }
 
+    /// The operator's runtime change (`audio.compressor.set`, v0.4.34): new
+    /// settings over those in force. Unlike a load it keeps a bypass, and the
+    /// detector and reduction carry on, so the change ramps.
+    pub fn adjust_compressor(&mut self, adjust: &crate::compressor::CompressorAdjust) {
+        let s = adjust.apply_to(self.compressor.settings());
+        self.compressor.set(s);
+    }
+
     /// The operator's one-click bypass of the master compressor (v0.4.32).
     pub fn set_compressor_bypassed(&mut self, bypassed: bool) {
         self.compressor.set_bypassed(bypassed);

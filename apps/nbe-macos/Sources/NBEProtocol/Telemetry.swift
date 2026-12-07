@@ -124,11 +124,43 @@ public struct CompressorLine: Decodable, Equatable, Sendable {
     public var source: String
     /// The operator's one-click bypass; nil from an older engine (not bypassed).
     public var bypassed: Bool?
+    /// The parameters as applied.
+    public var thresholdDbfs: Double?
+    public var ratio: Double?
+    public var kneeDb: Double?
+    public var attackMs: Double?
+    public var releaseMs: Double?
 
-    public init(preset: String, source: String, bypassed: Bool? = nil) {
+    public init(preset: String, source: String, bypassed: Bool? = nil, thresholdDbfs: Double? = nil, ratio: Double? = nil,
+                kneeDb: Double? = nil, attackMs: Double? = nil, releaseMs: Double? = nil) {
         self.preset = preset
         self.source = source
         self.bypassed = bypassed
+        self.thresholdDbfs = thresholdDbfs
+        self.ratio = ratio
+        self.kneeDb = kneeDb
+        self.attackMs = attackMs
+        self.releaseMs = releaseMs
+    }
+}
+
+/// The compressor's static curve, the engine's `gain_reduction_db` (the
+/// quadratic soft knee of Giannoulis, Massberg and Reiss, JAES 2012): the
+/// gain reduction in dB for a detector level in dBFS. The board draws it.
+public enum CompressorCurve {
+    public static func reductionDb(level: Double, thresholdDbfs: Double, ratio: Double, kneeDb: Double) -> Double {
+        let slope = 1.0 - 1.0 / max(ratio, 1.0)
+        let over = level - thresholdDbfs
+        if kneeDb > 0, 2.0 * abs(over) <= kneeDb {
+            let x = over + kneeDb / 2.0
+            return slope * x * x / (2.0 * kneeDb)
+        }
+        return over > 0 ? slope * over : 0
+    }
+
+    /// Output level for an input level, for the transfer graph.
+    public static func output(level: Double, thresholdDbfs: Double, ratio: Double, kneeDb: Double) -> Double {
+        level - reductionDb(level: level, thresholdDbfs: thresholdDbfs, ratio: ratio, kneeDb: kneeDb)
     }
 }
 

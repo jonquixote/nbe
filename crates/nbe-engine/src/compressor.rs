@@ -191,6 +191,100 @@ pub fn from_manifest(v: &serde_json::Value) -> Result<CompressorSettings, String
     Ok(s)
 }
 
+/// The schema's bounds on the overrides (`CompressorSpec`), which the
+/// operator's runtime command (`audio.compressor.set`, v0.4.34) shares.
+pub const THRESHOLD_DBFS_RANGE: (f64, f64) = (-60.0, 0.0);
+pub const RATIO_RANGE: (f64, f64) = (1.0, 20.0);
+pub const KNEE_DB_RANGE: (f64, f64) = (0.0, 24.0);
+pub const ATTACK_MS_RANGE: (f64, f64) = (5.0, 500.0);
+pub const RELEASE_MS_RANGE: (f64, f64) = (10.0, 5000.0);
+
+/// The operator's runtime change to the compressor (`audio.compressor.set`,
+/// v0.4.34): a preset, any parameter, or both, applied over the settings in
+/// force. Parsed off the audio thread; applying it allocates only the
+/// preset's name.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CompressorAdjust {
+    pub preset: Option<String>,
+    pub threshold_dbfs: Option<f64>,
+    pub ratio: Option<f64>,
+    pub knee_db: Option<f64>,
+    pub attack_ms: Option<f64>,
+    pub release_ms: Option<f64>,
+}
+
+impl CompressorAdjust {
+    /// From the command's payload: an unknown preset, a number outside the
+    /// schema's bounds, or nothing to change is refused, never clamped.
+    pub fn from_json(v: &serde_json::Value) -> Result<Self, String> {
+        let preset = match v.get("preset") {
+            None => None,
+            Some(p) => {
+                let name = p.as_str().ok_or("preset must be a string")?;
+                if self::preset(name).is_none() {
+                    return Err(format!("unknown compressor preset {name:?}"));
+                }
+                Some(name.to_string())
+            }
+        };
+        let num = |key: &str, (lo, hi): (f64, f64)| -> Result<Option<f64>, String> {
+            match v.get(key) {
+                None => Ok(None),
+                Some(x) => {
+                    let x = x.as_f64().ok_or(format!("{key} must be a number"))?;
+                    if !(lo..=hi).contains(&x) {
+                        return Err(format!("{key} {x} is outside {lo}..={hi}"));
+                    }
+                    Ok(Some(x))
+                }
+            }
+        };
+        let a = Self {
+            preset,
+            threshold_dbfs: num("thresholdDbfs", THRESHOLD_DBFS_RANGE)?,
+            ratio: num("ratio", RATIO_RANGE)?,
+            knee_db: num("kneeDb", KNEE_DB_RANGE)?,
+            attack_ms: num("attackMs", ATTACK_MS_RANGE)?,
+            release_ms: num("releaseMs", RELEASE_MS_RANGE)?,
+        };
+        if a == Self::default() {
+            return Err("audio.compressor.set changes nothing".into());
+        }
+        Ok(a)
+    }
+
+    /// The settings after this change. A named preset replaces every number,
+    /// then the overrides apply. Numbers alone over `off` start from the
+    /// default preset, so moving a control never does nothing; naming `off`
+    /// is the bypass preset and ignores the numbers, as in a show.
+    pub fn apply_to(&self, base: &CompressorSettings) -> CompressorSettings {
+        let mut s = match &self.preset {
+            Some(name) => preset(name).unwrap_or_else(default_settings),
+            None if base.is_off() => default_settings(),
+            None => base.clone(),
+        };
+        if s.is_off() {
+            return s;
+        }
+        if let Some(x) = self.threshold_dbfs {
+            s.threshold_dbfs = x;
+        }
+        if let Some(x) = self.ratio {
+            s.ratio = x.max(1.0);
+        }
+        if let Some(x) = self.knee_db {
+            s.knee_db = x.max(0.0);
+        }
+        if let Some(x) = self.attack_ms {
+            s.attack_ms = x.max(MIN_ATTACK_MS);
+        }
+        if let Some(x) = self.release_ms {
+            s.release_ms = x.max(MIN_ATTACK_MS);
+        }
+        s
+    }
+}
+
 /// The static curve: the gain reduction in dB (≥ 0) for a detector level
 /// in dBFS.
 pub fn gain_reduction_db(level_db: f64, s: &CompressorSettings) -> f64 {
@@ -509,5 +603,48 @@ mod tests {
         for v in ["voiceSoft", "voice", "voiceLoud"] {
             assert!(p("instruments").attack_ms > p(v).attack_ms, "{v}");
         }
+    }
+
+    /// The operator's runtime change (v0.4.34): refused when it names an
+    /// unknown preset, a number outside the schema's bounds, or nothing;
+    /// applied over the settings in force; a preset replaces the numbers
+    /// first; numbers over `off` start from the default; `off` ignores them.
+    #[test]
+    fn the_operators_adjust() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let adj = |s: &str| CompressorAdjust::from_json(&j(s));
+        assert!(adj("{}").is_err(), "nothing to change");
+        assert!(adj(r#"{"preset":"loud"}"#).is_err());
+        assert!(adj(r#"{"ratio":0.5}"#).is_err(), "under 1:1");
+        assert!(adj(r#"{"thresholdDbfs":3}"#).is_err(), "over 0 dBFS");
+        assert!(adj(r#"{"attackMs":1}"#).is_err(), "under §8.7.1's 5 ms");
+        assert!(adj(r#"{"releaseMs":"slow"}"#).is_err());
+
+        let medium = preset("medium").unwrap();
+        let s = adj(r#"{"ratio":6}"#).unwrap().apply_to(&medium);
+        assert_eq!(
+            (s.preset.as_str(), s.ratio, s.threshold_dbfs),
+            ("medium", 6.0, -24.0),
+            "over the settings in force"
+        );
+        let s = adj(r#"{"preset":"voice","kneeDb":2}"#)
+            .unwrap()
+            .apply_to(&medium);
+        assert_eq!(
+            (s.preset.as_str(), s.threshold_dbfs, s.knee_db),
+            ("voice", -24.0, 2.0),
+            "the preset first, then the numbers"
+        );
+        let off = preset("off").unwrap();
+        let s = adj(r#"{"thresholdDbfs":-30}"#).unwrap().apply_to(&off);
+        assert_eq!(
+            (s.preset.as_str(), s.threshold_dbfs),
+            ("gentle", -30.0),
+            "numbers over off start from the default"
+        );
+        let s = adj(r#"{"preset":"off","ratio":8}"#)
+            .unwrap()
+            .apply_to(&medium);
+        assert!(s.is_off() && s == off, "off ignores the numbers");
     }
 }

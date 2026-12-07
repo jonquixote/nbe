@@ -280,3 +280,88 @@ fn the_switch_reaches_the_tick() {
         "a load clears it"
     );
 }
+
+/// The operator's runtime control (`audio.compressor.set`, v0.4.34) in the
+/// real graph: a harder ratio compresses more; the change keeps a bypass;
+/// the tick carries the settings now in force with source `operator`.
+#[test]
+fn the_operators_compressor_control() {
+    use nbe_engine::audio_driver::{AudioDriver, NullSink};
+    use nbe_engine::compressor::CompressorAdjust;
+    use nbe_engine::state::EngineState;
+    let frame = |payload: serde_json::Value| DirectiveFrame {
+        v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+        kind: nbe_protocol::DirectiveKind::Directive,
+        seq: 1,
+        state_version: 1,
+        command: "audio.compressor.set".into(),
+        target: serde_json::Value::Null,
+        payload,
+    };
+    assert_eq!(
+        AudioCommand::from_directive(&frame(serde_json::json!({ "ratio": 8 }))).ok(),
+        Some(AudioCommand::AdjustCompressor(CompressorAdjust {
+            ratio: Some(8.0),
+            ..Default::default()
+        }))
+    );
+    assert!(AudioCommand::from_directive(&frame(serde_json::json!({}))).is_err());
+
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    let mut f = 0;
+    run(
+        &mut g,
+        AudioCommand::SetCompressor {
+            settings: default_settings(),
+            source: "default",
+        },
+    );
+    tone(&mut g, -10.0);
+    let gentle = tail_rms(&render(&mut g, &mut f, 2.0));
+    run(
+        &mut g,
+        AudioCommand::from_directive(&frame(serde_json::json!({ "ratio": 8 }))).unwrap(),
+    );
+    let harder = tail_rms(&render(&mut g, &mut f, 2.0));
+    // 10 dB over a −20 threshold: 2:1 leaves −15, 8:1 about −18.75.
+    assert!((gentle - -15.0).abs() <= 0.3, "gentle {gentle:.2}");
+    assert!((harder - -18.75).abs() <= 0.4, "8:1 {harder:.2}");
+
+    run(
+        &mut g,
+        AudioCommand::SetDynamicsActive {
+            processor: DynamicsProcessor::Compressor,
+            active: false,
+        },
+    );
+    run(
+        &mut g,
+        AudioCommand::from_directive(&frame(serde_json::json!({ "ratio": 4 }))).unwrap(),
+    );
+    assert!(g.compressor_bypassed(), "a change keeps the bypass");
+    assert_eq!(g.compressor_settings().ratio, 4.0);
+
+    let state = std::sync::Arc::new(EngineState::new(HOUSE_RATE));
+    state
+        .audio_commands
+        .lock()
+        .unwrap()
+        .push(AudioCommand::SetCompressor {
+            settings: default_settings(),
+            source: "default",
+        });
+    let mut driver = AudioDriver::new(state.clone(), Box::new(NullSink::new(BLOCK)), HOUSE_RATE);
+    driver.cycle(0);
+    state.audio_commands.lock().unwrap().push(
+        AudioCommand::from_directive(&frame(
+            serde_json::json!({ "preset": "voice", "releaseMs": 300 }),
+        ))
+        .unwrap(),
+    );
+    driver.cycle(1);
+    let t = serde_json::to_value(nbe_engine::telemetry::build_tick(&state)).unwrap();
+    assert_eq!(t["audioCompressor"]["preset"], "voice");
+    assert_eq!(t["audioCompressor"]["source"], "operator");
+    assert_eq!(t["audioCompressor"]["releaseMs"], 300.0);
+    assert_eq!(t["audioCompressor"]["thresholdDbfs"], -24.0);
+}

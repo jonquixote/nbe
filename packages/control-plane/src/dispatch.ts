@@ -156,6 +156,7 @@ const OPERATOR_COMMANDS = new Set([
   "audio.bus.set",
   "audio.duck",
   "audio.dynamics.set",
+  "audio.compressor.set",
   "guest.mute",
   "guest.setLayout",
   "guest.placeholder",
