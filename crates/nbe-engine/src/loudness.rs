@@ -387,7 +387,9 @@ mod tests {
     #[test]
     fn reset_starts_the_integrated_again() {
         let mut m = ProgramMeter::new();
-        sine(&mut m, 1000.0, -30.0, 10.0, 0.0);
+        // 40 s before the reset: about 400 blocks, enough that keeping their
+        // count would move the relative gate below −35 (below).
+        sine(&mut m, 1000.0, -30.0, 40.0, 0.0);
         m.reset_integrated();
         assert_eq!(m.reading().integrated_lufs, NO_MEASUREMENT);
         assert!((m.reading().momentary_lufs - -30.0).abs() <= 0.1);
