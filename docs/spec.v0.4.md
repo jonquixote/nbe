@@ -18,6 +18,16 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.31 — **drafted by engineering under the operator's rule of 2026-12-07
+("Auto-level and any new audio processing ship OFF by default, with a visible
+indicator and one-click bypass. Presets are labeled starting points"); ratified
+by its merge.** The first of that wave: the default flips here; the indicator
+and the bypass are the next row.
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The master auto-level ships off (§8.2 #3; amends v0.4.30 row 1).** `show.audio.autoLevel` now defaults to false: a show that declares nothing is not levelled, and `show.load` logs `master auto-level in force` with `enabled=false`, `source=default`. A show turns it on with `autoLevel: true`, toward its `loudnessTargetLufs` as before. Off is a bypass: the tick's `audioAutoLevel.gainDb` is exactly 0. Nothing else in v0.4.30 changes: the meter, the gate, the ±6 dB bound and the `audio.loudness` alert, whose reason already says when the auto-level is off. **The compressor's presets** (`gentle`, `medium`, `strong`) are labeled starting points: their numbers were chosen, not measured or tuned on real sources. The compressor's own default (`gentle`, on) is the operator's D1 ruling of 2026-12-06 and is unchanged here. **This changes what every show sounds like** back to v0.4.29's: no levelling unless asked. | 8.2; the manifest schema (`show.audio.autoLevel` default) | `tests/master_autolevel.rs` (`show.load` off by default, on when the show says so); the dress's `[U7]` gate (off, `default`, gain exactly 0) |
+
 v0.4.30 — **drafted by engineering under the operator's master-dynamics
 rulings of 2026-12-06 (D2: "Measure, warn and auto-level"); ratified by its
 merge.** The third of three PRs (v0.4.28 the meter, v0.4.29 the compressor).
@@ -2213,9 +2223,14 @@ The master bus MUST have:
   operator ruled on 2026-12-06.~~ *(§2c, v0.4.30 row 1: built.)*
 - **The master auto-level and its warning (normative, v0.4.30 row 1):** a
   slow gain (±6 dB, 0.5 dB/s, frozen in pauses) toward the show's
-  `loudnessTargetLufs`, before the compressor, on unless the show's
-  `audio.autoLevel` is false; and `audio.loudness` when the program sits
+  `loudnessTargetLufs`, before the compressor, ~~on unless the show's
+  `audio.autoLevel` is false~~ *(§2c, v0.4.31 row 1: off unless the show's
+  `audio.autoLevel` is true)*; and `audio.loudness` when the program sits
   more than 3 LU over the target for about 10 s.
+- **Presets are starting points (v0.4.31 row 1):** the compressor's
+  `gentle`, `medium` and `strong` numbers were chosen, not measured or tuned
+  on real sources, and no text may describe them as measured or tuned until
+  they are.
 
 ## 8.3 Ducking
 

@@ -133,7 +133,7 @@ pub struct AudioSpec {
     /// The master compressor (SPEC §8.2 #1, U6): absent means `gentle`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compressor: Option<CompressorSpec>,
-    /// The master auto-level (SPEC §8.2 #3, U7): absent means on.
+    /// The master auto-level (SPEC §8.2 #3, U7): absent means off (v0.4.31).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_level: Option<bool>,
 }

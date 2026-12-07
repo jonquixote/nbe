@@ -1389,17 +1389,17 @@ test("[U6] gate: the master compressor is gentle by default, from show.load (fun
   assert.ok(typeof masterCompressorGrDb === "number" && masterCompressorGrDb >= 0, `masterCompressorGrDb must be measured, saw ${JSON.stringify(masterCompressorGrDb)}`);
 });
 
-test("[U7] gate: the master auto-level is on by default toward the show's target, within ±6 dB (functional, every machine; SPEC v0.4.30)", () => {
-  // The dress show declares no autoLevel, so show.load turns it on (source
-  // "default") toward its loudnessTargetLufs. The gain is a measurement,
-  // logged for the trend; it must lie within the ±6 dB bound.
+test("[U7] gate: the master auto-level is off by default, its gain exactly 0 dB (functional, every machine; SPEC v0.4.31)", () => {
+  // The dress show declares no autoLevel, so show.load leaves it off (source
+  // "default"; the operator's rule of 2026-12-07: new audio processing ships
+  // off). Off is a bypass: the gain in force is exactly 0 dB.
   const { audioAutoLevel, engineConnected } = gate();
   console.log(`[U7] auto-level: ${JSON.stringify(audioAutoLevel)}`);
   assert.equal(engineConnected, true, "the gate tick must carry a fresh engine report");
   const a = audioAutoLevel as { enabled?: unknown; source?: unknown; targetLufs?: unknown; gainDb?: unknown } | undefined;
-  assert.deepEqual([a?.enabled, a?.source], [true, "default"], `the auto-level in force, saw ${JSON.stringify(audioAutoLevel)}`);
+  assert.deepEqual([a?.enabled, a?.source], [false, "default"], `the auto-level in force, saw ${JSON.stringify(audioAutoLevel)}`);
   assert.ok(typeof a?.targetLufs === "number" && a.targetLufs < 0, `targetLufs, saw ${JSON.stringify(a?.targetLufs)}`);
-  assert.ok(typeof a?.gainDb === "number" && Math.abs(a.gainDb) <= 6, `gainDb within ±6, saw ${JSON.stringify(a?.gainDb)}`);
+  assert.equal(a?.gainDb, 0, `off is a bypass: gainDb exactly 0, saw ${JSON.stringify(a?.gainDb)}`);
 });
 
 test("[RI-1] gate: every fallback tick lies inside a watchdog episode (functional, every machine)", () => {

@@ -70,8 +70,8 @@ pub enum AudioCommand {
         /// `"show"` or `"default"`, for the log line that records it.
         source: &'static str,
     },
-    /// The master auto-level for the loaded show (SPEC §8.2 #3, U7): on
-    /// unless its `audio.autoLevel` is false, toward its loudness target.
+    /// The master auto-level for the loaded show (SPEC §8.2 #3, U7): off
+    /// unless its `audio.autoLevel` is true, toward its loudness target.
     SetAutoLevel {
         enabled: bool,
         target_lufs: f64,
