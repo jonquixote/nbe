@@ -2044,6 +2044,17 @@ jobs:
           if [ "$ran" -lt 4 ]; then echo "FAIL guest e2e: expected at least 4 tests to run, got $ran"; exit 1; fi
           if [ "$exercised" -lt 4 ]; then echo "FAIL guest e2e: expected at least 4 tests to execute, got $exercised"; exit 1; fi
         timeout-minutes: 5
+      - name: "the guest end-to-end's engine log, kept (one artifact per attempt)"
+        # 2026-12-06: main 6deb1a9's guest picture froze with no engine log left
+        # to say why. A rerun replaces same-named artifacts, so the name carries
+        # the attempt.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-e2e-engine-log-attempt-${{ github.run_attempt }}
+          path: target/guest-e2e/
+          if-no-files-found: warn
+        timeout-minutes: 5
       - name: "the operator shell: Swift unit tests, and AC-16 end to end through the shell's own commands (sprint E)"
         if: ${{ !cancelled() }}
         # The shell (apps/nbe-macos) against the real control plane with the
