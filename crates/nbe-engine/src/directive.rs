@@ -509,6 +509,21 @@ impl DirectiveHandler {
                 settings,
                 source,
             });
+        // SPEC §8.2 #3 (U7): the auto-level, on unless the show turns it off
+        // (the operator's ruling of 2026-12-06), toward the show's target.
+        let target_lufs = index
+            .declared_loudness_target_lufs
+            .unwrap_or(crate::autolevel::DEFAULT_TARGET_LUFS);
+        let (enabled, source) = match index.declared_auto_level {
+            Some(on) => (on, "show"),
+            None => (true, "default"),
+        };
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::SetAutoLevel {
+                enabled,
+                target_lufs,
+                source,
+            });
         // U7's meter: the show's integrated loudness runs from its load.
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::ResetProgramLoudness {

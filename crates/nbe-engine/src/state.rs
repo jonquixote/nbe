@@ -267,6 +267,9 @@ pub struct EngineState {
     /// The master compressor in force, written by the audio driver when
     /// `show.load`'s settings reach the graph (the tick's `audioCompressor`).
     pub audio_compressor: Mutex<nbe_protocol::CompressorLine>,
+    /// The master auto-level in force and its gain, written by the audio
+    /// driver after every block (the tick's `audioAutoLevel`).
+    pub audio_auto_level: Mutex<nbe_protocol::AutoLevelLine>,
     /// The compressor's most gain reduction, dB: since the tick last read it,
     /// and the last value sent (`program_true_peak`'s pattern).
     pub compressor_reduction: Mutex<(Option<f64>, f64)>,
@@ -510,6 +513,7 @@ impl EngineState {
             program_loudness: Mutex::new(crate::loudness::LoudnessReading::NONE),
             program_true_peak: Mutex::new((None, crate::loudness::NO_MEASUREMENT)),
             audio_compressor: Mutex::new(nbe_protocol::CompressorLine::none()),
+            audio_auto_level: Mutex::new(nbe_protocol::AutoLevelLine::none()),
             compressor_reduction: Mutex::new((None, 0.0)),
             audio_level_watches: Mutex::new(Arc::new(Vec::new())),
             audio_commands: Mutex::new(Vec::new()),

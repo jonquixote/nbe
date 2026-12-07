@@ -598,6 +598,9 @@ impl AudioDriver {
         // 2026-10-23): its value and source, read-only, beside the log line
         // `apply` writes.
         for cmd in &batch {
+            if let AudioCommand::SetAutoLevel { source, .. } = cmd {
+                self.state.audio_auto_level.lock().unwrap().source = (*source).to_string();
+            }
             if let AudioCommand::SetCompressor { settings, source } = cmd {
                 *self.state.audio_compressor.lock().unwrap() = nbe_protocol::CompressorLine {
                     preset: settings.preset.clone(),
@@ -796,6 +799,13 @@ impl AudioDriver {
             let tp = self.graph.take_program_true_peak_dbtp();
             let mut slot = self.state.program_true_peak.lock().unwrap();
             slot.0 = Some(slot.0.map_or(tp, |p| p.max(tp)));
+        }
+        {
+            let al = self.graph.auto_level();
+            let mut line = self.state.audio_auto_level.lock().unwrap();
+            line.enabled = al.enabled();
+            line.target_lufs = al.target_lufs();
+            line.gain_db = al.gain_db();
         }
         {
             let gr = self.graph.take_compressor_reduction_db();

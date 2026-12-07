@@ -11,6 +11,7 @@ pub mod audio_control;
 pub mod audio_device;
 pub mod audio_driver;
 pub mod audio_ring;
+pub mod autolevel;
 pub mod channel;
 pub mod clock;
 pub mod compressor;

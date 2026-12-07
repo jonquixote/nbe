@@ -458,6 +458,16 @@ export const AudioDeviceLineSchema = z
   })
   .strict();
 
+/** The master auto-level (SPEC v0.4.30 row 1; §8.2 #3, U7). */
+export const AutoLevelLineSchema = z
+  .object({
+    enabled: z.boolean(),
+    source: z.string(),
+    targetLufs: z.number(),
+    gainDb: z.number(),
+  })
+  .strict();
+export type AutoLevelLine = z.infer<typeof AutoLevelLineSchema>;
 /** The master compressor in force (SPEC v0.4.29 row 1; §8.2 #1, U6). */
 export const CompressorLineSchema = z
   .object({
@@ -635,6 +645,9 @@ export const EngineTelemetryFrameSchema = z
     // engine build.
     audioCompressor: CompressorLineSchema.optional(),
     masterCompressorGrDb: z.number().default(0),
+    // SPEC v0.4.30 row 1 (U7): the master auto-level; optional for an older
+    // engine build.
+    audioAutoLevel: AutoLevelLineSchema.optional(),
   })
   .strict();
 export type EngineTelemetryFrame = z.infer<typeof EngineTelemetryFrameSchema>;

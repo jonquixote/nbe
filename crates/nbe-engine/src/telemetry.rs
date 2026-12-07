@@ -378,6 +378,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         program_true_peak_dbtp: program_true_peak_for_tick(state),
         audio_compressor: state.audio_compressor.lock().unwrap().clone(),
         master_compressor_gr_db: compressor_reduction_for_tick(state),
+        audio_auto_level: state.audio_auto_level.lock().unwrap().clone(),
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),

@@ -18,6 +18,14 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.30 — **drafted by engineering under the operator's master-dynamics
+rulings of 2026-12-06 (D2: "Measure, warn and auto-level"); ratified by its
+merge.** The third of three PRs (v0.4.28 the meter, v0.4.29 the compressor).
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The master auto-level and the `audio.loudness` alert (§8.2 #3; U7 closed).** **Auto-level:** a slow gain on the master bus toward the show's `loudnessTargetLufs` (default −16), after the master gain and before the compressor, so the compressor and the limiter still guard it. The loop is closed on the program meter's short-term loudness (v0.4.28), read once per audio block. The gain stays within ±6 dB and moves at most 0.5 dB/s. It holds still within ±1 LU of the target, so the 3 s window's delay cannot make it hunt. It freezes below the gate: with no short-term reading yet, or a reading 20 LU or more under the target (a pause, silence), the gain holds, so silence never pumps it up. Each block ramps linearly from the last block's gain. Off, it is a bypass. **The show's choice:** `show.audio.autoLevel` (boolean, default true) in `schemas/manifest.v0.4.json`; `show.load` sets it with the show's target, starts its gain from 0 dB, and logs `master auto-level in force`. Before any `show.load` it is off. **The tick gains** `audioAutoLevel` (`enabled`, `source`: `show`, `default` or `none`, `targetLufs`, `gainDb`, the gain in force), engine-owned and always emitted; the control plane passes it through, null with no fresh engine report. **The alert:** `audio.loudness` (warning) when the program's short-term loudness is more than 3 LU over the target in 10 consecutive fresh reports (about 10 s); it clears after 5 at or under that line, or when no show is loaded. A report with no short-term reading counts neither way. Its reason names the excess, the target, and the auto-level's gain or that it is off. The board's alert table gains its meaning. **This changes what every show sounds like:** a show that declares nothing is levelled toward its target, within ±6 dB. Not built here: a quiet-program warning, and the board's live loudness meter (the operator's "later"). | 8.2, 10.1, 10.1.1, 10.1.2; the manifest schema (`show.audio.autoLevel`) | `autolevel.rs` tests (7: off a bypass; raised at 0.5 dB/s to +6; lowered to −6; the deadband; frozen below the gate and with no reading; `set` starts again; the block ramp); `tests/master_autolevel.rs` (5: off before a show; a quiet program raised slowly to +6 in the real graph; a loud program settles within the deadband; a pause holds the gain; `show.load` on by default and off with a show's target); `alerts.test.ts` +2 (raise after 10, reset by one report under the line, the "more than 3" edge, no reading counts neither way, clear after 5; off named, unload clears, an older engine raises nothing); `AlertMeaningTests` (the board's table knows the id); `mirror.rs`; `board-v2-fields.test.ts`; the dress's `[U7]` auto-level gate (on, `default`, gain within ±6) |
+
 v0.4.29 — **drafted by engineering under the operator's master-dynamics
 rulings of 2026-12-06 ("On, gentle, should be the default master preset …
 The user should also be able to turn master compression off"); ratified by
@@ -2201,8 +2209,13 @@ The master bus MUST have:
 - **The master compressor (normative, v0.4.29 row 1)** runs before the
   limiter, `gentle` by default, from the show's `audio.compressor` (a
   preset, `gentle`, `medium`, `strong` or `off`, with any parameter
-  overridden). **Still unbuilt:** #3's warning and auto-level (U7), as the
-  operator ruled on 2026-12-06.
+  overridden). ~~**Still unbuilt:** #3's warning and auto-level (U7), as the
+  operator ruled on 2026-12-06.~~ *(§2c, v0.4.30 row 1: built.)*
+- **The master auto-level and its warning (normative, v0.4.30 row 1):** a
+  slow gain (±6 dB, 0.5 dB/s, frozen in pauses) toward the show's
+  `loudnessTargetLufs`, before the compressor, on unless the show's
+  `audio.autoLevel` is false; and `audio.loudness` when the program sits
+  more than 3 LU over the target for about 10 s.
 
 ## 8.3 Ducking
 
@@ -3145,6 +3158,7 @@ The control plane holds beliefs about its outputs (`streamState`, `recordState`)
 | `audit.sinkFailed` | the audit sink, or the state journal, cannot be written (R18's fallback, below; v0.4.9 row 2) | `critical` | none |
 | `audio.device` | a show is loaded and no output device carries program audio: the tick's `audioDevice` reads `absent` or `lost`. A configured null sink is not a fault. It never refuses a load (v0.4.8 row 15; the device-audio record's D6) | `warning` (`absent`), `critical` (`lost`) | `audio.device` |
 | `audio.underrun` | with a device open, the engine's underrun count rose in 3 consecutive fresh reports (§8.10's sustained underruns); it clears after 10 quiet ones (v0.4.8 row 15) | `warning` | `audio.underrun` |
+| `audio.loudness` | a show loaded, the program's short-term loudness more than 3 LU over the show's target (the tick's `audioAutoLevel.targetLufs`) in 10 consecutive fresh reports; it clears after 5 at or under that line, or with no show loaded (v0.4.30 row 1) | `warning` | `audio.loudness` |
 | `item.failed` | The item on the View failed mid-play after the render node's retries, and the View holds its last frame: an `itemEvent decodeError` whose `detail` begins `held:`. Cleared when a take or a cut moves the View on, or the item is reset. | `critical` | `item.failed` |
 | `ticker.notOnAir` | 2 s after the ticker last changed (a `ticker.*` command, `show.load`, `show.unload` or a TTL expiry) and after the render node registered, a fresh engine report's `overlayState.tickerOverrideItems` differs from the control plane's ticker count: a ticker change the render node did not apply. The reason names both counts. Cleared when they agree, or when the engine stops reporting (v0.4.9 row 5) | `critical` | `ticker.notOnAir` |
 | `record.failed` | Believed `recording`, no record command or `show.stop` pending, and a fresh report received after the record anchor (the record command's acknowledgement or expiry, a resync's acknowledgement, the registration, `show.stop`'s acknowledgement or hold) reads `recordTake.state` `failed` (the take's record thread ended without a stop; the reason quotes the render node's) or `none` (no take at all: an engine restart). Nothing more is being recorded. Cleared when the take is stopped, or a fresh report reads the take recording (v0.4.9 row 6) | `critical` | `record.failed` |

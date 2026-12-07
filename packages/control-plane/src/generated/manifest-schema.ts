@@ -125,6 +125,10 @@ export interface AudioSpec {
   truePeakDbtp: number;
   defaultLanguage?: string;
   compressor?: CompressorSpec;
+  /**
+   * The master auto-level (SPEC §8.2 #3, U7): a slow gain (at most ±6 dB, 0.5 dB/s) toward loudnessTargetLufs, frozen in pauses. On unless false.
+   */
+  autoLevel?: boolean;
 }
 /**
  * The master compressor (SPEC §8.2 #1, U6): a preset, default gentle, with any parameter overridden. off is a bypass and ignores the overrides.

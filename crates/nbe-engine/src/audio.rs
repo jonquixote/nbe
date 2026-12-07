@@ -412,6 +412,9 @@ pub struct AudioGraph {
     /// discipline, for the live stream. Same post-master mix, same lock-free
     /// push; a take and a stream each drain their own ring.
     stream_tap: Option<std::sync::Arc<crate::record::AudioTap>>,
+    /// The master auto-level (SPEC §8.2 #3, U7), before the compressor. Off
+    /// until `show.load`.
+    auto_level: crate::autolevel::AutoLevel,
     /// The master-bus compressor (SPEC §8.2 #1, U6), before the limiter.
     /// The bypass until `show.load` sets the show's or the default preset.
     compressor: crate::compressor::MasterCompressor,
@@ -454,6 +457,7 @@ impl AudioGraph {
             returns: BTreeMap::new(),
             record_tap: None,
             stream_tap: None,
+            auto_level: crate::autolevel::AutoLevel::new(),
             compressor: crate::compressor::MasterCompressor::new(
                 crate::compressor::preset("off").expect("off is a preset"),
             ),
@@ -479,6 +483,17 @@ impl AudioGraph {
     /// The master limiter's ceiling in force, in dBTP.
     pub fn limiter_ceiling_dbtp(&self) -> f64 {
         self.limiter.ceiling_dbtp()
+    }
+
+    /// Set the master auto-level (`show.load`: on unless the show turns it
+    /// off, toward the show's `loudnessTargetLufs`).
+    pub fn set_auto_level(&mut self, enabled: bool, target_lufs: f64) {
+        self.auto_level.set(enabled, target_lufs);
+    }
+
+    /// The master auto-level in force.
+    pub fn auto_level(&self) -> &crate::autolevel::AutoLevel {
+        &self.auto_level
     }
 
     /// Set the master compressor (`show.load`: the show's, or `gentle`).
@@ -855,6 +870,7 @@ impl AudioGraph {
             rendered_samples,
             record_tap,
             stream_tap,
+            auto_level,
             compressor,
             limiter,
             program_meter,
@@ -1008,10 +1024,17 @@ impl AudioGraph {
             bus.trace_len = if traced { frames } else { 0 };
         }
 
-        // Master gain, then the §8.2 compressor (U6) and limiter, then the
-        // meter on what leaves.
+        // The §8.2 auto-level (U7) and master gain, then the compressor (U6)
+        // and limiter, then the meter on what leaves.
         // R26: this stage was `.clamp(-1.0, 1.0)`, a clipper that flat-topped
         // every sample past full scale under a comment calling it a limiter.
+        // U7's auto-level first: one step of its loop on the meter's latest
+        // short-term reading, ramped across the block.
+        let to = auto_level.update(
+            program_meter.reading().short_term_lufs,
+            frames as f64 / SAMPLE_RATE as f64,
+        );
+        auto_level.apply(&mut out[..frames * CHANNELS], CHANNELS, to);
         let master = buses.get_mut(&BusId::Master).expect("master");
         for f in 0..frames {
             let g = master.next_gain();

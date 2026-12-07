@@ -70,6 +70,14 @@ pub enum AudioCommand {
         /// `"show"` or `"default"`, for the log line that records it.
         source: &'static str,
     },
+    /// The master auto-level for the loaded show (SPEC §8.2 #3, U7): on
+    /// unless its `audio.autoLevel` is false, toward its loudness target.
+    SetAutoLevel {
+        enabled: bool,
+        target_lufs: f64,
+        /// `"show"` or `"default"`, for the log line and the tick.
+        source: &'static str,
+    },
     /// The master compressor for the loaded show (SPEC §8.2 #1, U6): its
     /// `audio.compressor`, or `gentle` when it names none.
     SetCompressor {
@@ -355,6 +363,14 @@ pub fn apply(
                     latency_frames = graph.latency_frames(),
                     "master limiter ceiling in force"
                 );
+            }
+            AudioCommand::SetAutoLevel {
+                enabled,
+                target_lufs,
+                source,
+            } => {
+                tracing::info!(enabled, target_lufs, source, "master auto-level in force");
+                graph.set_auto_level(enabled, target_lufs);
             }
             AudioCommand::SetCompressor { settings, source } => {
                 tracing::info!(
