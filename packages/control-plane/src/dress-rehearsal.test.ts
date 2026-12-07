@@ -1222,6 +1222,11 @@ interface GateCounts {
   frameWorkMsMax: unknown;
   frameWorkMsMean: unknown;
   engineCpuPercent: unknown;
+  /** SPEC v0.4.28: the gate tick's program loudness and true peak, as sent. */
+  programMomentaryLufs: unknown;
+  programShortTermLufs: unknown;
+  programIntegratedLufs: unknown;
+  programTruePeakDbtp: unknown;
 }
 let gateSnapshot: GateCounts | null = null;
 /** How many ticks the gate read: item 10's second reading counts from there. */
@@ -1290,6 +1295,10 @@ function gate(): GateCounts {
     frameWorkMsMax: last["frameWorkMsMax"],
     frameWorkMsMean: last["frameWorkMsMean"],
     engineCpuPercent: last["engineCpuPercent"],
+    programMomentaryLufs: last["programMomentaryLufs"],
+    programShortTermLufs: last["programShortTermLufs"],
+    programIntegratedLufs: last["programIntegratedLufs"],
+    programTruePeakDbtp: last["programTruePeakDbtp"],
   };
   return gateSnapshot;
 }
@@ -1340,6 +1349,23 @@ test("[board v2] gate: the engine's load is measured (functional, every machine;
     `frameWorkMsMean must be measured and at most the max, saw ${JSON.stringify(frameWorkMsMean)} (max ${JSON.stringify(frameWorkMsMax)})`,
   );
   assert.ok(typeof engineCpuPercent === "number" && engineCpuPercent >= 0, `engineCpuPercent must be measured, saw ${JSON.stringify(engineCpuPercent)}`);
+});
+
+test("[U7] gate: the program's loudness and true peak are measured (functional, every machine; SPEC v0.4.28)", () => {
+  // The audio driver publishes the program meter after every block, and the
+  // gate tick comes well past the 3 s short-term window: both windows are
+  // full, so neither may be the -1 sentinel. Silence reads -70 LUFS and
+  // -120 dBTP, real readings. The true peak can't exceed the limiter's
+  // ceiling by more than the detector's 0.3 dB. The values are logged for
+  // the trend, not gated on level: the dress's program level is the show's.
+  const { programMomentaryLufs: m, programShortTermLufs: st, programIntegratedLufs: i, programTruePeakDbtp: tp, engineConnected } = gate();
+  console.log(`[U7] program: momentary=${String(m)} shortTerm=${String(st)} integrated=${String(i)} LUFS, truePeak=${String(tp)} dBTP`);
+  assert.equal(engineConnected, true, "the gate tick must carry a fresh engine report");
+  for (const [what, v] of [["programMomentaryLufs", m], ["programShortTermLufs", st]] as const) {
+    assert.ok(typeof v === "number" && v !== -1 && v >= -70 && v < 10, `${what} must be measured, saw ${JSON.stringify(v)}`);
+  }
+  assert.ok(typeof i === "number" && (i === -1 || (i > -70 && i < 10)), `programIntegratedLufs must be -1 or a gated reading, saw ${JSON.stringify(i)}`);
+  assert.ok(typeof tp === "number" && tp !== -1 && tp >= -120 && tp <= 0.3, `programTruePeakDbtp must be measured and under the ceiling, saw ${JSON.stringify(tp)}`);
 });
 
 test("[RI-1] gate: every fallback tick lies inside a watchdog episode (functional, every machine)", () => {

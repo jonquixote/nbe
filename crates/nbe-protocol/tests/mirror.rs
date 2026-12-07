@@ -267,6 +267,11 @@ fn render_channel_frames_round_trip() {
                 adapter: "AMD Radeon Pro 555X".into(),
                 kind: "discrete".into(),
             }),
+            // v0.4.28: the program's loudness and true peak, with values.
+            program_momentary_lufs: -15.25,
+            program_short_term_lufs: -16.5,
+            program_integrated_lufs: -16.0,
+            program_true_peak_dbtp: -1.75,
         }),
     });
     round_trip(&PushFrame::StateChange {
@@ -522,6 +527,10 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         frame_work_ms_max: nbe_protocol::NO_MEASUREMENT,
         frame_work_ms_mean: nbe_protocol::NO_MEASUREMENT,
         gpu: Some(nbe_protocol::GpuLine::none("discrete", "default")),
+        program_momentary_lufs: nbe_protocol::NO_MEASUREMENT,
+        program_short_term_lufs: nbe_protocol::NO_MEASUREMENT,
+        program_integrated_lufs: nbe_protocol::NO_MEASUREMENT,
+        program_true_peak_dbtp: nbe_protocol::NO_MEASUREMENT,
     };
     let value = serde_json::to_value(&sample).expect("serializes");
     let ours: BTreeSet<String> = value.as_object().expect("object").keys().cloned().collect();

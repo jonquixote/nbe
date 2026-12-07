@@ -70,6 +70,12 @@ pub enum AudioCommand {
         /// `"show"` or `"default"`, for the log line that records it.
         source: &'static str,
     },
+    /// The program's integrated loudness starts again (U7's meter): at
+    /// `show.load` and at each accepted `record.start`.
+    ResetProgramLoudness {
+        /// `"show.load"` or `"record.start"`, for the log line.
+        reason: &'static str,
+    },
     /// A guest joined (PR D): its bus carries its live input, and its
     /// mix-minus return is pushed to its feed after every program block.
     UpsertGuest {
@@ -341,6 +347,13 @@ pub fn apply(
                     source,
                     latency_frames = graph.latency_frames(),
                     "master limiter ceiling in force"
+                );
+            }
+            AudioCommand::ResetProgramLoudness { reason } => {
+                graph.reset_program_loudness();
+                tracing::info!(
+                    reason,
+                    "program loudness: the integrated measurement starts again"
                 );
             }
             AudioCommand::GuestMute { guest_id, muted } => {

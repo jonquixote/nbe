@@ -43,8 +43,8 @@ pub const RELEASE_MS: f64 = 100.0;
 pub const DEFAULT_CEILING_DBTP: f64 = -1.5;
 
 /// The detector's oversampling: 4 phases of 12 taps (BS.1770-4 Annex 2).
-const PHASES: usize = 4;
-const TAPS: usize = 12;
+pub(crate) const PHASES: usize = 4;
+pub(crate) const TAPS: usize = 12;
 /// The Kaiser window's β for the interpolation filter (see the module notes).
 const KAISER_BETA: f64 = 3.0;
 /// The filter's delay, in input samples: the interpolated points produced as
@@ -55,7 +55,7 @@ const DETECTOR_DELAY: usize = 6;
 const UNITY_SNAP: f64 = 1e-7;
 
 /// The 4× interpolation filter, one row per phase, each row summing to 1.
-fn interpolation_phases() -> [[f64; TAPS]; PHASES] {
+pub(crate) fn interpolation_phases() -> [[f64; TAPS]; PHASES] {
     let n = PHASES * TAPS;
     let m = (n - 1) as f64 / 2.0;
     // Cut off at the input's Nyquist frequency: 1/8 of the oversampled rate.

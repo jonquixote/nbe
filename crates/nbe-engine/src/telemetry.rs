@@ -131,6 +131,18 @@ pub fn bus_peaks_for_tick(state: &EngineState) -> std::collections::BTreeMap<Str
     }
 }
 
+/// `programTruePeakDbtp` for one tick (U7's meter): the highest true peak
+/// of every block since the previous tick, taken; with no block since, the
+/// last value again, so the reading holds rather than blanks while the audio
+/// thread is behind (`bus_peaks_for_tick`'s rule).
+pub fn program_true_peak_for_tick(state: &EngineState) -> f64 {
+    let mut slot = state.program_true_peak.lock().unwrap();
+    if let Some(peak) = slot.0.take() {
+        slot.1 = peak;
+    }
+    slot.1
+}
+
 /// `frameWorkMsMax` and `frameWorkMsMean` for one tick (SPEC v0.4.26 row 1):
 /// the frames' work since the previous tick, taken (the tick is the one
 /// consumer, as for `bus_peaks_for_tick`). No frame since: -1 for both.
@@ -259,6 +271,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     let stream_transport_state = transport_token(state, transport);
     let record_take = record_take_line(state);
     let (frame_work_ms_max, frame_work_ms_mean) = frame_work_for_tick(state);
+    let loudness = *state.program_loudness.lock().unwrap();
     let frame = EngineTelemetry {
         master_clock_frame: state.master_frame().unwrap_or(0),
         // SPEC §11.4, §10.1 (v0.4.15 row 1): the clock's own state, so a
@@ -349,6 +362,10 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         frame_work_ms_max,
         frame_work_ms_mean,
         gpu: Some(state.gpu_line.lock().unwrap().clone()),
+        program_momentary_lufs: loudness.momentary_lufs,
+        program_short_term_lufs: loudness.short_term_lufs,
+        program_integrated_lufs: loudness.integrated_lufs,
+        program_true_peak_dbtp: program_true_peak_for_tick(state),
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),
@@ -478,6 +495,36 @@ mod load_tests {
         assert_eq!(
             engine_cpu_percent(&s, t0 + Duration::from_secs(2), Duration::ZERO),
             0.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod program_true_peak_tests {
+    use crate::state::EngineState;
+
+    /// The tick takes the highest true peak since the last tick, and holds
+    /// the last value when no block rendered since; -1 before any block.
+    #[test]
+    fn the_tick_takes_the_true_peak_and_holds_it() {
+        let s = EngineState::new(30);
+        assert_eq!(
+            super::program_true_peak_for_tick(&s),
+            -1.0,
+            "before any block"
+        );
+        *s.program_true_peak.lock().unwrap() = (Some(-3.5), -1.0);
+        assert_eq!(super::program_true_peak_for_tick(&s), -3.5);
+        assert_eq!(
+            super::program_true_peak_for_tick(&s),
+            -3.5,
+            "held, not blanked"
+        );
+        s.program_true_peak.lock().unwrap().0 = Some(-9.0);
+        assert_eq!(
+            super::program_true_peak_for_tick(&s),
+            -9.0,
+            "a quieter window replaces it"
         );
     }
 }

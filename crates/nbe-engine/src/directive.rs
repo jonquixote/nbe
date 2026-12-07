@@ -492,6 +492,11 @@ impl DirectiveHandler {
                 dbtp,
                 source,
             });
+        // U7's meter: the show's integrated loudness runs from its load.
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::ResetProgramLoudness {
+                reason: "show.load",
+            });
 
         let item_audio = index.item_audio_map();
         info!(items = item_audio.len(), "item audio resolved");
@@ -1121,6 +1126,11 @@ impl DirectiveHandler {
             self.state.skipped_record_frames.clone(),
         )
         .map_err(finish_err)?;
+        // U7's meter: a take's integrated loudness runs from its start.
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::ResetProgramLoudness {
+                reason: "record.start",
+            });
 
         // ZERO-COPY Phase 3b, step 5 — THE MIGRATION. This is the first point
         // at which telemetry's claim and the frame path's behaviour are the

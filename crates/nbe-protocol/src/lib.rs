@@ -881,6 +881,21 @@ pub struct EngineTelemetry {
     /// `None` only on read from an older engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<GpuLine>,
+    /// The program's loudness per ITU-R BS.1770-4, read on what leaves the
+    /// master limiter (SPEC v0.4.28 row 1; §8.2 #3, U7's meter), in LUFS:
+    /// the last 400 ms, the last 3 s, and gated since `show.load` or the
+    /// last `record.start`. `NO_MEASUREMENT` (-1) until a window is full or
+    /// a block passes the gate; silence reads -70 (the absolute gate).
+    #[serde(default = "no_measurement")]
+    pub program_momentary_lufs: f64,
+    #[serde(default = "no_measurement")]
+    pub program_short_term_lufs: f64,
+    #[serde(default = "no_measurement")]
+    pub program_integrated_lufs: f64,
+    /// The program's highest true peak (BS.1770-4 Annex 2) since the last
+    /// tick, in dBTP (§8.2 #4); -120 for silence, -1 before the first block.
+    #[serde(default = "no_measurement")]
+    pub program_true_peak_dbtp: f64,
 }
 
 /// "No measurement exists" for a measured §10.1 field (v0.4.26): the

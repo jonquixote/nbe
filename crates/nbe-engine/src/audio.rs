@@ -414,6 +414,9 @@ pub struct AudioGraph {
     stream_tap: Option<std::sync::Arc<crate::record::AudioTap>>,
     /// The master-bus limiter (SPEC §8.2; R26: this was a clamp).
     limiter: crate::limiter::MasterLimiter,
+    /// The program's loudness and true peak, read on what leaves the limiter
+    /// (SPEC §8.2 #3 and #4; U7's meter).
+    program_meter: crate::loudness::ProgramMeter,
     /// The master frame of the next output sample: where the last block that
     /// left the limiter ended. `render_silence` pushes its block here, so the
     /// taps see one contiguous master timeline whether a block was mixed or
@@ -449,6 +452,7 @@ impl AudioGraph {
             record_tap: None,
             stream_tap: None,
             limiter: crate::limiter::MasterLimiter::new(crate::limiter::DEFAULT_CEILING_DBTP),
+            program_meter: crate::loudness::ProgramMeter::new(),
             next_out_pos: 0,
         }
     }
@@ -469,6 +473,22 @@ impl AudioGraph {
     /// The master limiter's ceiling in force, in dBTP.
     pub fn limiter_ceiling_dbtp(&self) -> f64 {
         self.limiter.ceiling_dbtp()
+    }
+
+    /// The program's latest momentary, short-term and integrated loudness.
+    pub fn program_loudness(&self) -> crate::loudness::LoudnessReading {
+        self.program_meter.reading()
+    }
+
+    /// The program's highest true peak since the last call, in dBTP.
+    pub fn take_program_true_peak_dbtp(&mut self) -> f64 {
+        self.program_meter.take_true_peak()
+    }
+
+    /// The program's integrated loudness starts again (`show.load`,
+    /// `record.start`).
+    pub fn reset_program_loudness(&mut self) {
+        self.program_meter.reset_integrated();
     }
 
     /// Attach the master-bus record tap (WU34). Called on the control thread,
@@ -815,6 +835,7 @@ impl AudioGraph {
             record_tap,
             stream_tap,
             limiter,
+            program_meter,
             next_out_pos,
             ..
         } = self;
@@ -975,6 +996,7 @@ impl AudioGraph {
             let (l, r) = limiter.process(out[idx] * g, out[idx + 1] * g);
             master.observe(l);
             master.observe(r);
+            program_meter.process(l, r);
             out[idx] = l;
             out[idx + 1] = r;
         }
