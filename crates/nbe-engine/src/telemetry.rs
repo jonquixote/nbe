@@ -539,4 +539,21 @@ mod program_true_peak_tests {
             "a quieter window replaces it"
         );
     }
+
+    /// The compressor's reduction: taken by the tick, held with no block
+    /// since, 0 before any block (no reduction is a real 0).
+    #[test]
+    fn the_tick_takes_the_compressor_reduction_and_holds_it() {
+        let s = EngineState::new(30);
+        assert_eq!(super::compressor_reduction_for_tick(&s), 0.0);
+        s.compressor_reduction.lock().unwrap().0 = Some(4.25);
+        assert_eq!(super::compressor_reduction_for_tick(&s), 4.25);
+        assert_eq!(
+            super::compressor_reduction_for_tick(&s),
+            4.25,
+            "held, not blanked"
+        );
+        s.compressor_reduction.lock().unwrap().0 = Some(0.0);
+        assert_eq!(super::compressor_reduction_for_tick(&s), 0.0);
+    }
 }
