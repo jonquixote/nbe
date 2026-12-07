@@ -401,7 +401,10 @@ mod tests {
         // before the reset would lower the gate below −35 and let it in.
         sine(&mut m, 1000.0, -35.0, 10.0, 0.0);
         let i = m.reading().integrated_lufs;
-        assert!((i - -20.0).abs() <= 0.2, "a block under the relative gate changed it: {i}");
+        assert!(
+            (i - -20.0).abs() <= 0.2,
+            "a block under the relative gate changed it: {i}"
+        );
     }
 
     /// True peak: a sine at fs/4 sampled at 45° phase has every sample at
