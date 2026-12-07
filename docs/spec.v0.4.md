@@ -2251,10 +2251,10 @@ The master bus MUST have:
   auto-level on or off; the tick says which (`audioCompressor.bypassed`,
   `audioAutoLevel`), and the board shows it.
 - **Presets are starting points (v0.4.31 row 1):** the compressor's
-  `gentle`, `medium` and `strong` numbers, ~~were~~ and the sound types'
-  `voiceSoft`, `voice`, `voiceLoud` and `instruments` (v0.4.33 row 1), were
-  chosen, not measured or tuned on real sources, and no text may describe
-  them as measured or tuned until they are.
+  `gentle`, `medium` and `strong` numbers *(and, v0.4.33 row 1, the sound
+  types' `voiceSoft`, `voice`, `voiceLoud` and `instruments`)* were chosen,
+  not measured or tuned on real sources, and no text may describe them as
+  measured or tuned until they are.
 
 ## 8.3 Ducking
 
