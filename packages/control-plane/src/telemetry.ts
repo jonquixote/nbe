@@ -4,7 +4,7 @@
 //! threshold — a stale report means stub values plus `engineConnected: false`.
 //! Field shape is always complete: consumers never see a missing field.
 
-import type { EngineTelemetryFrame, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
+import type { CompressorLine, EngineTelemetryFrame, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
 import type { ControlPlaneState, ShowState } from "./state.js";
 import { recordMinutesLeft, type Alert } from "./alerts.js";
 
@@ -125,6 +125,11 @@ export interface TelemetryTick {
   programShortTermLufs: number;
   programIntegratedLufs: number;
   programTruePeakDbtp: number;
+  /** SPEC v0.4.29 row 1: the master compressor in force (engine-owned; null
+   *  with no fresh engine report, like `audioLimiterCeiling`), and its most
+   *  gain reduction since the last tick, dB (-1 with no fresh report). */
+  audioCompressor: CompressorLine | null;
+  masterCompressorGrDb: number;
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -242,6 +247,8 @@ export function buildTick(
     programShortTermLufs: f?.programShortTermLufs ?? -1,
     programIntegratedLufs: f?.programIntegratedLufs ?? -1,
     programTruePeakDbtp: f?.programTruePeakDbtp ?? -1,
+    audioCompressor: f?.audioCompressor ?? null,
+    masterCompressorGrDb: f?.masterCompressorGrDb ?? -1,
     ...liveSince(state, now),
     viewItem: state.viewItem,
     previewItem: state.previewItem,

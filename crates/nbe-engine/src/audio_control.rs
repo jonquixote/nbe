@@ -70,6 +70,13 @@ pub enum AudioCommand {
         /// `"show"` or `"default"`, for the log line that records it.
         source: &'static str,
     },
+    /// The master compressor for the loaded show (SPEC §8.2 #1, U6): its
+    /// `audio.compressor`, or `gentle` when it names none.
+    SetCompressor {
+        settings: crate::compressor::CompressorSettings,
+        /// `"show"` or `"default"`, for the log line and the tick.
+        source: &'static str,
+    },
     /// The program's integrated loudness starts again (U7's meter): at
     /// `show.load` and at each accepted `record.start`.
     ResetProgramLoudness {
@@ -348,6 +355,19 @@ pub fn apply(
                     latency_frames = graph.latency_frames(),
                     "master limiter ceiling in force"
                 );
+            }
+            AudioCommand::SetCompressor { settings, source } => {
+                tracing::info!(
+                    preset = %settings.preset,
+                    source,
+                    threshold_dbfs = settings.threshold_dbfs,
+                    ratio = settings.ratio,
+                    knee_db = settings.knee_db,
+                    attack_ms = settings.attack_ms,
+                    release_ms = settings.release_ms,
+                    "master compressor in force"
+                );
+                graph.set_compressor(settings);
             }
             AudioCommand::ResetProgramLoudness { reason } => {
                 graph.reset_program_loudness();

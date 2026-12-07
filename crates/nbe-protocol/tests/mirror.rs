@@ -272,6 +272,17 @@ fn render_channel_frames_round_trip() {
             program_short_term_lufs: -16.5,
             program_integrated_lufs: -16.0,
             program_true_peak_dbtp: -1.75,
+            // v0.4.29: the master compressor, with values.
+            audio_compressor: nbe_protocol::CompressorLine {
+                preset: "gentle".into(),
+                source: "default".into(),
+                threshold_dbfs: -20.0,
+                ratio: 2.0,
+                knee_db: 6.0,
+                attack_ms: 10.0,
+                release_ms: 200.0,
+            },
+            master_compressor_gr_db: 2.5,
         }),
     });
     round_trip(&PushFrame::StateChange {
@@ -531,6 +542,8 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         program_short_term_lufs: nbe_protocol::NO_MEASUREMENT,
         program_integrated_lufs: nbe_protocol::NO_MEASUREMENT,
         program_true_peak_dbtp: nbe_protocol::NO_MEASUREMENT,
+        audio_compressor: nbe_protocol::CompressorLine::none(),
+        master_compressor_gr_db: 0.0,
     };
     let value = serde_json::to_value(&sample).expect("serializes");
     let ours: BTreeSet<String> = value.as_object().expect("object").keys().cloned().collect();

@@ -18,6 +18,15 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.29 — **drafted by engineering under the operator's master-dynamics
+rulings of 2026-12-06 ("On, gentle, should be the default master preset …
+The user should also be able to turn master compression off"); ratified by
+its merge.** The second of three PRs (v0.4.28 was the meter).
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The master compressor (§8.2 #1; U6 closed).** The master bus compresses after the bus sum and the master gain, and before the limiter, which stays the only ceiling. Feed-forward and stereo-linked: one gain for both channels, from the mean of their squares, through a one-pole RMS detector (10 ms). The gain computer has a threshold, a ratio and a quadratic soft knee, in dB. The reduction follows it with an attack and a release time constant. There is no makeup gain, so the compressor never raises the level. With no reduction the gain is exactly 1.0, and the input passes bit for bit. **Presets**, one table in the engine (`compressor::PRESETS`), so voice and instrument presets and later effects are more rows: `gentle` (−20 dBFS, 2:1, 6 dB knee, 10 ms attack, 200 ms release), **the default**; `medium` (−24, 3:1, 6 dB, 8 ms, 150 ms); `strong` (−28, 4:1, 4 dB, 5 ms, 100 ms); `off`, a bypass. **The show's choice:** `show.audio.compressor` (`schemas/manifest.v0.4.json` `CompressorSpec`) names a `preset` (default `gentle`) and may override any of `thresholdDbfs` (−60–0), `ratio` (1–20), `kneeDb` (0–24), `attackMs` (5–500; no gain moves faster than §8.7.1's 5 ms ramp) and `releaseMs` (10–5000). `off` ignores the overrides. It is in force from `show.load`, like the limiter's ceiling, and the engine logs `master compressor in force` with every parameter. Before any `show.load` the graph runs the bypass. An unknown preset in a package that skipped the schema is logged as an error, and the default applies. **The tick gains** `audioCompressor` (`preset`, `source`: `show`, `default` or `none` before a load, and the five parameters as applied) and `masterCompressorGrDb`, the most gain reduction since the previous tick in dB, held when no audio block rendered. Both are engine-owned and always emitted. The control plane passes them through: null and −1 with no fresh engine report. **This changes what every show sounds like:** a show that declares nothing is compressed `gentle`. Assets levelled to §11's −16 LUFS sit near the knee and are barely touched; summed beds and hot live sources are evened out (the 12-04 known limit #8). Not built here: runtime control (a command, the board's curve and spectrum view), and per-sound-type presets. Those are the operator's "later". | 8.2, 10.1, 10.1.1; the manifest schema (`show.audio.compressor`) | `compressor.rs` tests (8: the static curve at five points; a steady tone reduced by the curve through the detector; transparency below the knee, bit for bit; `off` a bypass; attack and release constants; one gain for both channels; a show's preset and overrides, `off`, the attack floor and an unknown preset; the presets' order); `tests/master_compressor.rs` (5: the bypass before a show; `gentle` through `apply`, its reduction reported and taken; the limiter still the ceiling; `show.load` setting `gentle` by default, a show's overrides, and `off`); `prompt06`'s allocation gate (the render, compressor included); `mirror.rs`; `board-v2-fields.test.ts` (passthrough, null and −1 without a fresh report); the dress's `[U6]` gate (`gentle`, `default` on the gate tick) |
+
 v0.4.28 — **drafted by engineering under the operator's master-dynamics
 rulings of 2026-12-06 (the compressor on by default with a "gentle" preset;
 loudness-safe output is "measure, warn and auto-level"); ratified by its
@@ -2186,8 +2195,14 @@ The master bus MUST have:
   *(§2c, v0.4.28 row 1: peak metering is built, and #3's meter.)*
 - **Measured (v0.4.28 row 1):** the program's loudness per BS.1770-4
   (momentary, short-term, integrated) and its true peak, read on what leaves
-  the limiter, on the tick. **Still unbuilt:** the compressor (#1, U6) and
-  #3's warning and auto-level (U7), as the operator ruled on 2026-12-06.
+  the limiter, on the tick. ~~**Still unbuilt:** the compressor (#1, U6) and
+  #3's warning and auto-level (U7), as the operator ruled on 2026-12-06.~~
+  *(§2c, v0.4.29 row 1: the compressor is built.)*
+- **The master compressor (normative, v0.4.29 row 1)** runs before the
+  limiter, `gentle` by default, from the show's `audio.compressor` (a
+  preset, `gentle`, `medium`, `strong` or `off`, with any parameter
+  overridden). **Still unbuilt:** #3's warning and auto-level (U7), as the
+  operator ruled on 2026-12-06.
 
 ## 8.3 Ducking
 

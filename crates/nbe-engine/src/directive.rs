@@ -492,6 +492,23 @@ impl DirectiveHandler {
                 dbtp,
                 source,
             });
+        // SPEC §8.2 #1 (U6): the master compressor, the show's or `gentle`
+        // (the operator's ruling of 2026-12-06), in force from `show.load`.
+        let (settings, source) = match &index.declared_compressor {
+            Some(v) => match crate::compressor::from_manifest(v) {
+                Ok(s) => (s, "show"),
+                Err(e) => {
+                    tracing::error!(err = %e, "show.audio.compressor refused; the default preset applies");
+                    (crate::compressor::default_settings(), "default")
+                }
+            },
+            None => (crate::compressor::default_settings(), "default"),
+        };
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::SetCompressor {
+                settings,
+                source,
+            });
         // U7's meter: the show's integrated loudness runs from its load.
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::ResetProgramLoudness {

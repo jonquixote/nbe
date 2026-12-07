@@ -598,6 +598,17 @@ impl AudioDriver {
         // 2026-10-23): its value and source, read-only, beside the log line
         // `apply` writes.
         for cmd in &batch {
+            if let AudioCommand::SetCompressor { settings, source } = cmd {
+                *self.state.audio_compressor.lock().unwrap() = nbe_protocol::CompressorLine {
+                    preset: settings.preset.clone(),
+                    source: (*source).to_string(),
+                    threshold_dbfs: settings.threshold_dbfs,
+                    ratio: settings.ratio,
+                    knee_db: settings.knee_db,
+                    attack_ms: settings.attack_ms,
+                    release_ms: settings.release_ms,
+                };
+            }
             if let AudioCommand::SetLimiterCeiling { dbtp, source } = cmd {
                 *self.state.audio_limiter_ceiling.lock().unwrap() =
                     nbe_protocol::LimiterCeilingLine {
@@ -785,6 +796,11 @@ impl AudioDriver {
             let tp = self.graph.take_program_true_peak_dbtp();
             let mut slot = self.state.program_true_peak.lock().unwrap();
             slot.0 = Some(slot.0.map_or(tp, |p| p.max(tp)));
+        }
+        {
+            let gr = self.graph.take_compressor_reduction_db();
+            let mut slot = self.state.compressor_reduction.lock().unwrap();
+            slot.0 = Some(slot.0.map_or(gr, |p| p.max(gr)));
         }
         // Step 6's voice line (a draft, the user's ruling of 2026-11-20
         // 19:55): one line per soundboard voice that ended in this block,

@@ -132,6 +132,19 @@ test("v0.4.28: the program's loudness and true peak pass through from a fresh re
   assert.deepEqual(read(buildTick(state, world, 1000 + 2001)), [-1, -1, -1, -1], "a stale report is no measurement");
 });
 
+test("v0.4.29: the master compressor passes through from a fresh report; null and -1 without one", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  const none = buildTick(state, world, 1000);
+  assert.deepEqual([none.audioCompressor, none.masterCompressorGrDb], [null, -1], "no engine report");
+  const line = { preset: "gentle", source: "default", thresholdDbfs: -20, ratio: 2, kneeDb: 6, attackMs: 10, releaseMs: 200 };
+  world.last = { receivedAt: 1000, frame: { audioCompressor: line, masterCompressorGrDb: 2.5 } } as unknown as NonNullable<typeof world.last>;
+  const fresh = buildTick(state, world, 1500);
+  assert.deepEqual([fresh.audioCompressor, fresh.masterCompressorGrDb], [line, 2.5]);
+  const stale = buildTick(state, world, 1000 + 2001);
+  assert.deepEqual([stale.audioCompressor, stale.masterCompressorGrDb], [null, -1], "a stale report is no measurement");
+});
+
 test("v0.4.27: the engine's GPU line passes through from a fresh report, null without one", () => {
   const state = new ControlPlaneState();
   const world = newWorldTelemetry();

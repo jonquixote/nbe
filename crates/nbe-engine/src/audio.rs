@@ -412,6 +412,9 @@ pub struct AudioGraph {
     /// discipline, for the live stream. Same post-master mix, same lock-free
     /// push; a take and a stream each drain their own ring.
     stream_tap: Option<std::sync::Arc<crate::record::AudioTap>>,
+    /// The master-bus compressor (SPEC §8.2 #1, U6), before the limiter.
+    /// The bypass until `show.load` sets the show's or the default preset.
+    compressor: crate::compressor::MasterCompressor,
     /// The master-bus limiter (SPEC §8.2; R26: this was a clamp).
     limiter: crate::limiter::MasterLimiter,
     /// The program's loudness and true peak, read on what leaves the limiter
@@ -451,6 +454,9 @@ impl AudioGraph {
             returns: BTreeMap::new(),
             record_tap: None,
             stream_tap: None,
+            compressor: crate::compressor::MasterCompressor::new(
+                crate::compressor::preset("off").expect("off is a preset"),
+            ),
             limiter: crate::limiter::MasterLimiter::new(crate::limiter::DEFAULT_CEILING_DBTP),
             program_meter: crate::loudness::ProgramMeter::new(),
             next_out_pos: 0,
@@ -473,6 +479,21 @@ impl AudioGraph {
     /// The master limiter's ceiling in force, in dBTP.
     pub fn limiter_ceiling_dbtp(&self) -> f64 {
         self.limiter.ceiling_dbtp()
+    }
+
+    /// Set the master compressor (`show.load`: the show's, or `gentle`).
+    pub fn set_compressor(&mut self, settings: crate::compressor::CompressorSettings) {
+        self.compressor.set(settings);
+    }
+
+    /// The master compressor's settings in force.
+    pub fn compressor_settings(&self) -> &crate::compressor::CompressorSettings {
+        self.compressor.settings()
+    }
+
+    /// The master compressor's most gain reduction since the last call, dB.
+    pub fn take_compressor_reduction_db(&mut self) -> f64 {
+        self.compressor.take_max_reduction_db()
     }
 
     /// The program's latest momentary, short-term and integrated loudness.
@@ -834,6 +855,7 @@ impl AudioGraph {
             rendered_samples,
             record_tap,
             stream_tap,
+            compressor,
             limiter,
             program_meter,
             next_out_pos,
@@ -986,14 +1008,16 @@ impl AudioGraph {
             bus.trace_len = if traced { frames } else { 0 };
         }
 
-        // Master gain, then the §8.2 limiter, then the meter on what leaves.
+        // Master gain, then the §8.2 compressor (U6) and limiter, then the
+        // meter on what leaves.
         // R26: this stage was `.clamp(-1.0, 1.0)`, a clipper that flat-topped
         // every sample past full scale under a comment calling it a limiter.
         let master = buses.get_mut(&BusId::Master).expect("master");
         for f in 0..frames {
             let g = master.next_gain();
             let idx = f * CHANNELS;
-            let (l, r) = limiter.process(out[idx] * g, out[idx + 1] * g);
+            let (cl, cr) = compressor.process(out[idx] * g, out[idx + 1] * g);
+            let (l, r) = limiter.process(cl, cr);
             master.observe(l);
             master.observe(r);
             program_meter.process(l, r);
