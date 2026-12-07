@@ -13,7 +13,6 @@ pub mod audio_driver;
 pub mod audio_ring;
 pub mod channel;
 pub mod clock;
-pub mod compressor;
 /// Hardware decode lives in its own crate so `nbe-preflight` can use it
 /// without pulling in wgpu. Re-exported here so engine paths read the same.
 pub use nbe_decode as decode;

@@ -223,9 +223,6 @@ pub struct PackageIndex {
     /// is loaded (SPEC §8.2's note, v0.4.8 row 14). `None` when the manifest
     /// does not say, and the spec default applies.
     pub declared_true_peak_dbtp: Option<f64>,
-    /// `show.audio.compressor` (SPEC §8.2 #1, U6): `None` when the manifest
-    /// does not say, and `gentle` applies.
-    pub declared_compressor: Option<serde_json::Value>,
 }
 
 impl PackageIndex {
@@ -331,11 +328,6 @@ impl PackageIndex {
                 .and_then(|sh| sh.get("audio"))
                 .and_then(|a| a.get("truePeakDbtp"))
                 .and_then(|v| v.as_f64()),
-            declared_compressor: manifest
-                .get("show")
-                .and_then(|sh| sh.get("audio"))
-                .and_then(|a| a.get("compressor"))
-                .cloned(),
             template_fonts: manifest
                 .get("templates")
                 .and_then(|v| v.as_array())

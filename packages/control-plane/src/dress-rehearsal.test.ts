@@ -1227,9 +1227,6 @@ interface GateCounts {
   programShortTermLufs: unknown;
   programIntegratedLufs: unknown;
   programTruePeakDbtp: unknown;
-  /** SPEC v0.4.29: the gate tick's compressor line and reduction, as sent. */
-  audioCompressor: unknown;
-  masterCompressorGrDb: unknown;
 }
 let gateSnapshot: GateCounts | null = null;
 /** How many ticks the gate read: item 10's second reading counts from there. */
@@ -1302,8 +1299,6 @@ function gate(): GateCounts {
     programShortTermLufs: last["programShortTermLufs"],
     programIntegratedLufs: last["programIntegratedLufs"],
     programTruePeakDbtp: last["programTruePeakDbtp"],
-    audioCompressor: last["audioCompressor"],
-    masterCompressorGrDb: last["masterCompressorGrDb"],
   };
   return gateSnapshot;
 }
@@ -1371,19 +1366,6 @@ test("[U7] gate: the program's loudness and true peak are measured (functional, 
   }
   assert.ok(typeof i === "number" && (i === -1 || (i > -70 && i < 10)), `programIntegratedLufs must be -1 or a gated reading, saw ${JSON.stringify(i)}`);
   assert.ok(typeof tp === "number" && tp !== -1 && tp >= -120 && tp <= 0.3, `programTruePeakDbtp must be measured and under the ceiling, saw ${JSON.stringify(tp)}`);
-});
-
-test("[U6] gate: the master compressor is gentle by default, from show.load (functional, every machine; SPEC v0.4.29)", () => {
-  // The dress show declares no compressor, so show.load puts the operator's
-  // default in force: gentle, source "default". A load that never set it
-  // reads the graph's bypass (off, source "none") here. The reduction is a
-  // measurement (0 or more), logged for the trend.
-  const { audioCompressor, masterCompressorGrDb, engineConnected } = gate();
-  console.log(`[U6] compressor: ${JSON.stringify(audioCompressor)} reduction=${String(masterCompressorGrDb)} dB`);
-  assert.equal(engineConnected, true, "the gate tick must carry a fresh engine report");
-  const c = audioCompressor as { preset?: unknown; source?: unknown } | undefined;
-  assert.deepEqual([c?.preset, c?.source], ["gentle", "default"], `the compressor in force, saw ${JSON.stringify(audioCompressor)}`);
-  assert.ok(typeof masterCompressorGrDb === "number" && masterCompressorGrDb >= 0, `masterCompressorGrDb must be measured, saw ${JSON.stringify(masterCompressorGrDb)}`);
 });
 
 test("[RI-1] gate: every fallback tick lies inside a watchdog episode (functional, every machine)", () => {
