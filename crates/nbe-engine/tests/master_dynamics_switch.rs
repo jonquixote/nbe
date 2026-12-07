@@ -211,12 +211,17 @@ fn the_auto_level_switch_keeps_the_target_and_ramps_off() {
         "off: the gain in force is 0 dB"
     );
     let out = render(&mut g, &mut f, 2.0);
-    // The first block ramps from the last gain down to unity: its first
-    // millisecond is still near the raised level.
-    let first_ms = rms_db(&out[..SAMPLE_RATE as usize / 1000 * CHANNELS * 2]);
+    // The first block ramps from the last gain down to unity. Read past the
+    // limiter's lookahead (`latency_frames`, 5 ms), whose delay still holds
+    // samples from before the switch: 2 ms there are ~15% into the ramp, so
+    // still well over unity, where a step would read the unity level.
+    let lat = g.latency_frames();
+    let at = (lat + SAMPLE_RATE as usize / 1000) * CHANNELS;
+    let window = &out[at..at + SAMPLE_RATE as usize / 500 * CHANNELS];
+    let ramping = rms_db(window);
     assert!(
-        first_ms > -30.0 + gain - 0.5,
-        "first ms {first_ms:.2} vs raised {level_on:.2}: stepped"
+        ramping > -30.0 + gain * 0.6,
+        "{ramping:.2} just after the switch (raised {level_on:.2}, gain {gain:.2}): stepped"
     );
     let off = tail_rms(&out);
     assert!((off - -30.0).abs() <= 0.1, "off: untouched, {off:.2}");
