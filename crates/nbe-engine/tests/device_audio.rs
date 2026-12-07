@@ -691,6 +691,20 @@ fn a_slow_reopen_never_blocks_the_audio_thread_and_stops_with_the_driver() {
         worst = worst.max(t.elapsed());
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // The worst cycle, kept on every run, green or red (the operator's order
+    // of 2026-12-07, after #316's one 250.25 ms reading): CI prints it from
+    // the file, so main builds a distribution of it.
+    eprintln!("STALL_WORST_US={}", worst.as_micros());
+    if let Some(path) = std::env::var_os("NBE_STALL_WORST_FILE") {
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(f, "{}", worst.as_micros());
+        }
+    }
     assert!(
         attempts.load(Ordering::SeqCst) >= 1,
         "the first attempt (at 250 ms) is under way"

@@ -142,7 +142,7 @@ jobs:
           # --no-fail-fast: one red binary must not hide the binaries after it.
           # #80's first run stopped at the 33rd of 61 and read none of the rest
           # (ruled 2026-11-02). The step still fails on any red.
-          cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/rust-test.log
+          NBE_STALL_WORST_FILE="$RUNNER_TEMP/stall-worst-us" cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/rust-test.log
           echo "::group::Rust test summary"
           grep "^test result" /tmp/rust-test.log
           grep "^test result" /tmp/rust-test.log \
@@ -165,6 +165,20 @@ jobs:
           [ "$suites" -ge 93 ] || { echo "::error::a test suite left the workspace run: $suites suites, floor 93"; exit 1; }
           [ "$passed" -ge 746 ] || { echo "::error::tests left the workspace run: $passed passed, floor 746"; exit 1; }
         timeout-minutes: 28
+      # The device_audio slow-reopen test's worst cycle (the operator's order
+      # of 2026-12-07, after #316's one 250.25 ms reading against its 100 ms
+      # limit): printed on every run, green or red, so main's runs build a
+      # distribution. A print, not a gate: the test's own assertion is the gate.
+      - name: the stall test's worst cycle (printed green or red)
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/stall-worst-us"
+          if [ -s "$f" ]; then
+            while read -r us; do echo "STALL_WORST_US=$us (limit 100000; device_audio::a_slow_reopen_never_blocks_the_audio_thread_and_stops_with_the_driver)"; done < "$f"
+          else
+            echo "STALL_WORST_US=missing (the test did not reach its measurement)"
+          fi
+        timeout-minutes: 5
       - name: "R10 load capture: after the workspace tests, every sample"
         if: always()
         continue-on-error: true
