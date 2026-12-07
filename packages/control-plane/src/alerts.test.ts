@@ -766,14 +766,16 @@ test("audio.loudness: short-term more than 3 LU over the target in 10 consecutiv
   assert.deepEqual(r.ids(), [], "nine reports are not sustained");
   await tick(-16); // exactly at the target resets the count
   for (let i = 0; i < 9; i++) await tick(-12.5);
-  assert.deepEqual(r.ids(), [], "the count starts again after a report under the line");
+  await tick(-1);
+  assert.deepEqual(r.ids(), [], "the count starts again after a report under the line, and no reading is not over it");
   await tick(-12.9); // 3.1 LU over: the line is "more than 3"
   assert.deepEqual(r.ids(), [ALERT.audioLoudness.id]);
   assert.equal(r.state.alerts[0]!.severity, "warning");
   assert.match(r.state.alerts[0]!.reason, /^the program is 3\.1 LU over the show's -16 LUFS target \(short-term -12\.9 LUFS for 10 reports\); the auto-level is at -6\.0 dB: bring the faders down$/);
-  await tick(-1); // no reading counts neither way
   for (let i = 0; i < 4; i++) await tick(-13);
   assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "four reports at the line do not clear it");
+  await tick(-1); // no reading (-1) counts neither way: not 15 LU over, and not under
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "a report with no reading does not clear it");
   await tick(-13);
   assert.deepEqual(r.ids(), [], "the fifth does");
   assert.equal(r.rows.at(-1)!.cause, "within 3 LU of the target for 5 reports");
