@@ -108,8 +108,43 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// What the engine itself has on air above the program (#102's
     /// `engineOverlayState`); nil with no fresh engine report.
     public var engineOverlayState: EngineOverlayState?
+    /// The master compressor in force (v0.4.29; `bypassed`, v0.4.32) and its
+    /// most gain reduction since the last tick, dB (-1: no fresh report).
+    public var audioCompressor: CompressorLine?
+    public var masterCompressorGrDb: Double?
+    /// The master auto-level in force (v0.4.30; off by default, v0.4.31).
+    public var audioAutoLevel: AutoLevelLine?
 
     public init() {}
+}
+
+/// The master compressor's line (SPEC v0.4.29 row 1; v0.4.32's bypass).
+public struct CompressorLine: Decodable, Equatable, Sendable {
+    public var preset: String
+    public var source: String
+    /// The operator's one-click bypass; nil from an older engine (not bypassed).
+    public var bypassed: Bool?
+
+    public init(preset: String, source: String, bypassed: Bool? = nil) {
+        self.preset = preset
+        self.source = source
+        self.bypassed = bypassed
+    }
+}
+
+/// The master auto-level's line (SPEC v0.4.30 row 1).
+public struct AutoLevelLine: Decodable, Equatable, Sendable {
+    public var enabled: Bool
+    public var source: String
+    public var targetLufs: Double
+    public var gainDb: Double
+
+    public init(enabled: Bool, source: String, targetLufs: Double, gainDb: Double) {
+        self.enabled = enabled
+        self.source = source
+        self.targetLufs = targetLufs
+        self.gainDb = gainDb
+    }
 }
 
 /// The engine's on-air line (#102): overlays, runtime graphics, the banner,

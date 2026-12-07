@@ -155,6 +155,7 @@ const OPERATOR_COMMANDS = new Set([
   "soundboard.stopAll",
   "audio.bus.set",
   "audio.duck",
+  "audio.dynamics.set",
   "guest.mute",
   "guest.setLayout",
   "guest.placeholder",

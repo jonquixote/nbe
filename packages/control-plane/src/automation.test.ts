@@ -1158,6 +1158,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["soundboard.stopAll", {}],
     ["audio.bus.set", { bus: "music", gainDb: -6 }],
     ["audio.duck", { bus: "music", enabled: true }],
+    ["audio.dynamics.set", { processor: "autoLevel", active: true }],
     ["guest.connect", { guestId: "g1", whipUrl: "https://guest.invalid/whip" }],
     ["guest.mute", { guestId: "g1", muted: true }],
     ["guest.setLayout", { guestId: "g1", layout: "pip" }],

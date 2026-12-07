@@ -44,6 +44,7 @@
     "soundboard.stopAll": { "deferred": ["audioLevel"] },
     "audio.bus.set": { "deferred": ["audioLevel"] },
     "audio.duck": { "deferred": ["audioLevel"] },
+    "audio.dynamics.set": { "deferred": ["audioLevel"] },
     "guest.mute": { "deferred": ["audioLevel"] },
     "element.toggle": {},
     "element.set": {},

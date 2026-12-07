@@ -281,6 +281,8 @@ fn render_channel_frames_round_trip() {
                 knee_db: 6.0,
                 attack_ms: 10.0,
                 release_ms: 200.0,
+                // v0.4.32: the operator's bypass, set, so it round-trips.
+                bypassed: true,
             },
             master_compressor_gr_db: 2.5,
             // v0.4.30: the master auto-level, with values.

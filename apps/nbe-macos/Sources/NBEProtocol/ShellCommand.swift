@@ -26,6 +26,9 @@ public enum ShellCommand: Equatable, Sendable {
     // 16.8 soundboard
     case soundboardPlay(assetId: String)
     case soundboardStopAll
+    /// v0.4.32: the operator's one-click switch for a master dynamics
+    /// processor, `compressor` (off is a bypass) or `autoLevel`.
+    case dynamicsSet(processor: DynamicsProcessor, active: Bool)
     // 16.14 outputs
     case recordStart(outputId: String?)
     case recordStop
@@ -38,6 +41,7 @@ public enum ShellCommand: Equatable, Sendable {
     case telemetrySubscribe(intervalMs: Int)
 
     public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, dve }
+    public enum DynamicsProcessor: String, CaseIterable, Sendable { case compressor, autoLevel }
 
     public var name: String {
         switch self {
@@ -56,6 +60,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .breakingHide: "breaking.hide"
         case .soundboardPlay: "soundboard.play"
         case .soundboardStopAll: "soundboard.stopAll"
+        case .dynamicsSet: "audio.dynamics.set"
         case .recordStart: "record.start"
         case .recordStop: "record.stop"
         case .streamStart: "stream.start"
@@ -95,6 +100,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .breakingShow(let headline, let subhead):
             subhead.map { ["headline": .string(headline), "subhead": .string($0)] } ?? ["headline": .string(headline)]
         case .soundboardPlay(let asset): ["assetId": .string(asset)]
+        case .dynamicsSet(let processor, let active): ["processor": .string(processor.rawValue), "active": .bool(active)]
         case .recordStart(let id), .streamStart(let id): id.map { ["outputId": .string($0)] } ?? [:]
         case .telemetrySubscribe(let ms): ["intervalMs": .number(Double(ms))]
         }
@@ -114,6 +120,7 @@ public enum ShellCommand: Equatable, Sendable {
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll,
+        .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
         .recordStart(outputId: "ep01"), .recordStart(outputId: nil), .recordStop,
         .streamStart(outputId: nil), .streamStop, .status, .telemetrySubscribe(intervalMs: 100),
     ]

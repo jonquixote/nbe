@@ -181,6 +181,9 @@ pub struct MasterCompressor {
     reduction_db: f64,
     /// The most reduction since the last take, dB.
     max_reduction_db: f64,
+    /// The operator's one-click bypass (`audio.dynamics.set`, v0.4.32): the
+    /// settings stay, the reduction releases to 0 over the release time.
+    bypassed: bool,
 }
 
 impl MasterCompressor {
@@ -193,6 +196,7 @@ impl MasterCompressor {
             mean_square: 0.0,
             reduction_db: 0.0,
             max_reduction_db: 0.0,
+            bypassed: false,
         };
         c.set(settings);
         c
@@ -210,13 +214,29 @@ impl MasterCompressor {
         &self.settings
     }
 
+    /// The operator's bypass (v0.4.32): bypassed, the reduction releases to 0
+    /// over the release time constant, never a step, and the settings are
+    /// kept, so bringing it back in restores them. `show.load` clears it.
+    pub fn set_bypassed(&mut self, bypassed: bool) {
+        self.bypassed = bypassed;
+    }
+
+    /// Whether it is compressing: not bypassed, and not the `off` preset.
+    pub fn active(&self) -> bool {
+        !self.bypassed && !self.settings.is_off()
+    }
+
+    pub fn bypassed(&self) -> bool {
+        self.bypassed
+    }
+
     /// One stereo frame.
     pub fn process(&mut self, left: f32, right: f32) -> (f32, f32) {
         let (l, r) = (left as f64, right as f64);
         let ms = (l * l + r * r) / 2.0;
         self.mean_square = ms + self.detector_coeff * (self.mean_square - ms);
 
-        let target = if self.settings.is_off() || self.mean_square <= 1e-12 {
+        let target = if !self.active() || self.mean_square <= 1e-12 {
             0.0
         } else {
             gain_reduction_db(10.0 * self.mean_square.log10(), &self.settings)

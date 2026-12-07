@@ -221,6 +221,7 @@ pub mod command {
         "soundboard.stopAll",
         "audio.bus.set",
         "audio.duck",
+        "audio.dynamics.set",
         "guest.mute",
         // 16.9 guest
         "guest.connect",
@@ -651,7 +652,8 @@ impl RecordTakeLine {
 /// source, `"show"` (the show's `truePeakDbtp`) or `"default"`. Read-only.
 /// The master auto-level (SPEC v0.4.30 row 1; §8.2 #3, U7): on or off, its
 /// target, the gain in force (dB, 0 when off), and the source, `"show"`
-/// (the show's `audio.autoLevel`), `"default"` (off since v0.4.31) or `"none"` (no show
+/// (the show's `audio.autoLevel`), `"default"` (off since v0.4.31), `"operator"` (switched by
+/// `audio.dynamics.set`, v0.4.32) or `"none"` (no show
 /// loaded yet: off).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -688,6 +690,10 @@ pub struct CompressorLine {
     pub knee_db: f64,
     pub attack_ms: f64,
     pub release_ms: f64,
+    /// The operator's one-click bypass (v0.4.32): the settings above stay in
+    /// force but nothing is compressed. An older engine omits it: false.
+    #[serde(default)]
+    pub bypassed: bool,
 }
 
 impl CompressorLine {
@@ -701,6 +707,7 @@ impl CompressorLine {
             knee_db: 0.0,
             attack_ms: 5.0,
             release_ms: 100.0,
+            bypassed: false,
         }
     }
 }

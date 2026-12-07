@@ -290,6 +290,8 @@ export const CommandPayloadSchemas = {
       muted: z.boolean().optional(),
     })
     .strict(),
+  // v0.4.32: the operator's one-click switch for a master dynamics processor.
+  "audio.dynamics.set": z.object({ processor: z.enum(["compressor", "autoLevel"]), active: z.boolean() }).strict(),
   "audio.duck": z
     .object({
       bus: z.literal("music"),
@@ -478,6 +480,8 @@ export const CompressorLineSchema = z
     kneeDb: z.number(),
     attackMs: z.number(),
     releaseMs: z.number(),
+    /** v0.4.32: the operator's one-click bypass; an older engine omits it. */
+    bypassed: z.boolean().optional(),
   })
   .strict();
 export type CompressorLine = z.infer<typeof CompressorLineSchema>;

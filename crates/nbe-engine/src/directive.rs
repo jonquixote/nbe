@@ -204,7 +204,7 @@ impl DirectiveHandler {
             "view.ftb" => self.on_ftb(d),
             "overlay.show" | "overlay.hide" => self.on_overlay(d)?,
             "soundboard.play" | "soundboard.stop" | "soundboard.stopAll" | "audio.bus.set"
-            | "audio.duck" | "guest.mute" => self.on_audio(d)?,
+            | "audio.duck" | "audio.dynamics.set" | "guest.mute" => self.on_audio(d)?,
             "record.start" => self.on_record_start(d)?,
             "record.stop" => self.on_record_stop(d).await?,
             "stream.start" => self.on_stream_start(d)?,

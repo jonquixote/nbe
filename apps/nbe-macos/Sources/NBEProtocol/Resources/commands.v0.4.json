@@ -118,6 +118,39 @@
       }
     },
     {
+      "name": "audio.dynamics.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "processor": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "compressor",
+                "autoLevel"
+              ]
+            }
+          },
+          "active": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "automation.disable",
       "roles": [
         "operator",

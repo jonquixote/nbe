@@ -77,6 +77,18 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.32: the operator's one-click switch for a master dynamics processor
+  // (the operator's rule of 2026-12-07: "a visible indicator and one-click
+  // bypass"). The engine owns the result: the tick's audioCompressor.bypassed
+  // and audioAutoLevel.enabled are the indicator, so nothing is kept here.
+  reg.set("audio.dynamics.set", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      ctx.state.requirePackage();
+      return {};
+    },
+  });
+
   reg.set("guest.mute", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {

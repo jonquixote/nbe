@@ -85,6 +85,13 @@ pub enum AudioCommand {
         /// `"show"` or `"default"`, for the log line and the tick.
         source: &'static str,
     },
+    /// The operator's one-click on/off for a master dynamics processor
+    /// (`audio.dynamics.set`, v0.4.32). The show's settings stay; off is a
+    /// bypass, released without a step; `show.load` starts from the show's.
+    SetDynamicsActive {
+        processor: DynamicsProcessor,
+        active: bool,
+    },
     /// The program's integrated loudness starts again (U7's meter): at
     /// `show.load` and at each accepted `record.start`.
     ResetProgramLoudness {
@@ -150,6 +157,19 @@ impl AudioCommand {
                 attack_ms: f32_of("attackMs"),
                 release_ms: f32_of("releaseMs"),
             },
+            "audio.dynamics.set" => AudioCommand::SetDynamicsActive {
+                processor: str_of("processor")
+                    .as_deref()
+                    .and_then(DynamicsProcessor::parse)
+                    .ok_or_else(|| {
+                        DirectiveError::Invalid(
+                            "audio.dynamics.set needs processor: compressor or autoLevel".into(),
+                        )
+                    })?,
+                active: p.get("active").and_then(|v| v.as_bool()).ok_or_else(|| {
+                    DirectiveError::Invalid("audio.dynamics.set needs active".into())
+                })?,
+            },
             "guest.mute" => AudioCommand::GuestMute {
                 guest_id: str_of("guestId")
                     .ok_or_else(|| DirectiveError::Invalid("guest.mute needs guestId".into()))?,
@@ -161,6 +181,30 @@ impl AudioCommand {
                 )))
             }
         })
+    }
+}
+
+/// The master dynamics processors the operator can switch (v0.4.32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynamicsProcessor {
+    Compressor,
+    AutoLevel,
+}
+
+impl DynamicsProcessor {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "compressor" => Some(Self::Compressor),
+            "autoLevel" => Some(Self::AutoLevel),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compressor => "compressor",
+            Self::AutoLevel => "autoLevel",
+        }
     }
 }
 
@@ -384,6 +428,17 @@ pub fn apply(
                     "master compressor in force"
                 );
                 graph.set_compressor(settings);
+            }
+            AudioCommand::SetDynamicsActive { processor, active } => {
+                tracing::info!(
+                    processor = processor.as_str(),
+                    active,
+                    "master dynamics switched by the operator"
+                );
+                match processor {
+                    DynamicsProcessor::Compressor => graph.set_compressor_bypassed(!active),
+                    DynamicsProcessor::AutoLevel => graph.set_auto_level_active(active),
+                }
             }
             AudioCommand::ResetProgramLoudness { reason } => {
                 graph.reset_program_loudness();

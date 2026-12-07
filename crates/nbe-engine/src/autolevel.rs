@@ -74,6 +74,18 @@ impl AutoLevel {
         self.enabled
     }
 
+    /// The operator's one-click on/off (`audio.dynamics.set`, v0.4.32). The
+    /// target stays. Off: the gain in force reads 0 dB at once, and the next
+    /// block ramps the samples from the last gain to unity, never a step.
+    /// On: the loop starts again from 0 dB.
+    pub fn set_active(&mut self, active: bool) {
+        if active == self.enabled {
+            return;
+        }
+        self.enabled = active;
+        self.gain_db = 0.0;
+    }
+
     pub fn target_lufs(&self) -> f64 {
         self.target_lufs
     }
@@ -106,7 +118,9 @@ impl AutoLevel {
     /// Apply one block's gain to interleaved stereo in place: a linear ramp
     /// from the last block's gain to `to`, so no step is ever audible.
     pub fn apply(&mut self, buf: &mut [f32], channels: usize, to: f32) {
-        if !self.enabled {
+        // Off with the last block at unity: a bypass. Off with a gain still
+        // in the samples (just turned off): one ramp back to unity.
+        if !self.enabled && self.lin == 1.0 {
             return;
         }
         let frames = buf.len() / channels;

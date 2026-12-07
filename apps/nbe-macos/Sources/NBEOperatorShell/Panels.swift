@@ -194,6 +194,35 @@ struct SoundboardPanel: View {
     }
 }
 
+/// The master dynamics (v0.4.32): what is in force, from the engine's lines,
+/// and one click each to switch it. The compressor's button bypasses it and
+/// brings it back with the show's settings; the auto-level's turns it on or
+/// off (off by default, v0.4.31).
+struct DynamicsPanel: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let d = DynamicsIndicator(compressor: model.telemetry.audioCompressor,
+                                  autoLevel: model.telemetry.audioAutoLevel,
+                                  reductionDb: model.telemetry.masterCompressorGrDb)
+        let comp: ShellCommand = .dynamicsSet(processor: .compressor, active: d.compressorBypassed)
+        let level: ShellCommand = .dynamicsSet(processor: .autoLevel, active: !d.autoLevelOn)
+        GroupBox("Master dynamics") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(d.value).font(.caption).foregroundStyle(d.compressorBypassed ? .orange : .secondary)
+                HStack {
+                    Button(d.compressorBypassed ? "Compressor: restore" : "Compressor: bypass") { model.run(comp) }
+                        .disabled(!d.known || !model.may(comp)).help(model.why(comp))
+                    Button(d.autoLevelOn ? "Auto-level: off" : "Auto-level: on") { model.run(level) }
+                        .disabled(!d.known || !model.may(level)).help(model.why(level))
+                }
+                Text("Presets are starting points: chosen, not measured or tuned on real sources.")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
 struct OutputsPanel: View {
     @ObservedObject var model: ShellModel
 

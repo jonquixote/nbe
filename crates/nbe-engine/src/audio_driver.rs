@@ -601,6 +601,18 @@ impl AudioDriver {
             if let AudioCommand::SetAutoLevel { source, .. } = cmd {
                 self.state.audio_auto_level.lock().unwrap().source = (*source).to_string();
             }
+            // The operator's switch (v0.4.32): the compressor's line says it
+            // is bypassed; the auto-level's says the operator set it.
+            if let AudioCommand::SetDynamicsActive { processor, active } = cmd {
+                match processor {
+                    audio_control::DynamicsProcessor::Compressor => {
+                        self.state.audio_compressor.lock().unwrap().bypassed = !*active;
+                    }
+                    audio_control::DynamicsProcessor::AutoLevel => {
+                        self.state.audio_auto_level.lock().unwrap().source = "operator".to_string();
+                    }
+                }
+            }
             if let AudioCommand::SetCompressor { settings, source } = cmd {
                 *self.state.audio_compressor.lock().unwrap() = nbe_protocol::CompressorLine {
                     preset: settings.preset.clone(),
@@ -610,6 +622,7 @@ impl AudioDriver {
                     knee_db: settings.knee_db,
                     attack_ms: settings.attack_ms,
                     release_ms: settings.release_ms,
+                    bypassed: false,
                 };
             }
             if let AudioCommand::SetLimiterCeiling { dbtp, source } = cmd {
