@@ -273,6 +273,13 @@ pub struct EngineState {
     /// The compressor's most gain reduction, dB: since the tick last read it,
     /// and the last value sent (`program_true_peak`'s pattern).
     pub compressor_reduction: Mutex<(Option<f64>, f64)>,
+    /// The master spectrum analyzer (v0.4.35): off by default; the operator
+    /// switches it (`audio.analyzer.set`). While off the audio driver only
+    /// reads this flag.
+    pub analyzer_on: std::sync::atomic::AtomicBool,
+    /// The master bus's last samples, mono, for the analyzer: written by the
+    /// audio driver after each block while it is on, read by the tick.
+    pub analyzer_ring: Mutex<crate::analyzer::AnalyzerRing>,
     /// The loaded package's `audioLevel` watches (SPEC v0.4.7 candidate B1),
     /// installed by `show.load` from the manifest's automation rules. The
     /// audio driver swaps them in by pointer on its next block and reports a
@@ -515,6 +522,8 @@ impl EngineState {
             audio_compressor: Mutex::new(nbe_protocol::CompressorLine::none()),
             audio_auto_level: Mutex::new(nbe_protocol::AutoLevelLine::none()),
             compressor_reduction: Mutex::new((None, 0.0)),
+            analyzer_on: std::sync::atomic::AtomicBool::new(false),
+            analyzer_ring: Mutex::new(crate::analyzer::AnalyzerRing::default()),
             audio_level_watches: Mutex::new(Arc::new(Vec::new())),
             audio_commands: Mutex::new(Vec::new()),
             audio_commands_refused_total: AtomicU64::new(0),

@@ -223,6 +223,7 @@ pub mod command {
         "audio.duck",
         "audio.dynamics.set",
         "audio.compressor.set",
+        "audio.analyzer.set",
         "guest.mute",
         // 16.9 guest
         "guest.connect",
@@ -968,6 +969,11 @@ pub struct EngineTelemetry {
     /// (0 with none; held when no audio block rendered since).
     #[serde(default)]
     pub master_compressor_gr_db: f64,
+    /// The master spectrum (v0.4.35): the last second's level in each ISO 266
+    /// third-octave band, 25 Hz to 20 kHz (30), dB re a full-scale sine,
+    /// floored at -120. Absent while the analyzer is off (its default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_spectrum_db: Option<Vec<f64>>,
     /// The master auto-level ([`AutoLevelLine`]). Always emitted; defaulted
     /// to off on read from an older engine.
     #[serde(default = "AutoLevelLine::none")]

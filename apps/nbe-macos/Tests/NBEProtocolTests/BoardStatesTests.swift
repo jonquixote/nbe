@@ -199,6 +199,18 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(Set(names), Set(ShellCommand.compressorPresets))
     }
 
+    /// v0.4.35: the spectrum decodes when present and is nil while the
+    /// analyzer is off; the board's bands are the engine's 30.
+    func testTheSpectrumLine() throws {
+        XCTAssertEqual(SpectrumBands.centresHz.count, 30)
+        XCTAssertEqual(SpectrumBands.centresHz.first, 25)
+        XCTAssertEqual(SpectrumBands.centresHz[16], 1000)
+        XCTAssertEqual(SpectrumBands.centresHz.last, 20000)
+        let on = try telemetry(#"{"masterSpectrumDb":[-120,-60,-12]}"#)
+        XCTAssertEqual(on.masterSpectrumDb, [-120, -60, -12])
+        XCTAssertNil(try telemetry("{}").masterSpectrumDb)
+    }
+
     /// The master dynamics indicator (v0.4.32): decoded from the engine's
     /// lines; the show's defaults (gentle on, auto-level off) read COMP and
     /// ready; the operator's bypass reads BYPASS, amber; nothing loaded, dim.

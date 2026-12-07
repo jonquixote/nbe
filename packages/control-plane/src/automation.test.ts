@@ -1160,6 +1160,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["audio.duck", { bus: "music", enabled: true }],
     ["audio.dynamics.set", { processor: "autoLevel", active: true }],
     ["audio.compressor.set", { thresholdDbfs: -22 }],
+    ["audio.analyzer.set", { active: true }],
     ["guest.connect", { guestId: "g1", whipUrl: "https://guest.invalid/whip" }],
     ["guest.mute", { guestId: "g1", muted: true }],
     ["guest.setLayout", { guestId: "g1", layout: "pip" }],

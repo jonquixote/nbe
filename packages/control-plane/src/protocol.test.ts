@@ -94,6 +94,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "audio.duck": { bus: "music", enabled: true },
   "audio.dynamics.set": { processor: "compressor", active: false },
   "audio.compressor.set": { preset: "voice", ratio: 4 },
+  "audio.analyzer.set": { active: true },
   "guest.mute": { guestId: "remote_1", muted: true },
   "guest.connect": { guestId: "remote_1", whipUrl: "https://example.test/whip" },
   "guest.disconnect": { guestId: "remote_1" },

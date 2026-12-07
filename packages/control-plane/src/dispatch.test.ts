@@ -455,3 +455,29 @@ test("audio.compressor.set (v0.4.34): refused with no show, with nothing, or out
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0]!.payload, { preset: "voice", releaseMs: 300 });
 });
+
+test("audio.analyzer.set (v0.4.35): refused with no show or without active; with a show, forwarded once", async (t) => {
+  const { deps, bridge } = makeDeps();
+  await assert.rejects(
+    d(deps, "audio.analyzer.set", { active: true }),
+    (e: unknown) => e instanceof CpError && e.code === "E_FORBIDDEN_STATE",
+  );
+  await assert.rejects(
+    d(deps, "audio.analyzer.set", {}),
+    (e: unknown) => e instanceof CpError && e.code === "E_BAD_PAYLOAD",
+  );
+  try {
+    await d(deps, "show.load", { packagePath: pkgPath });
+  } catch (e) {
+    if (e instanceof CpError && (e.code === "E_PREFLIGHT_FAILED" || e.code === "E_ENGINE")) {
+      t.skip("nbe-preflight binary not available");
+      return;
+    }
+    throw e;
+  }
+  bridge.drain();
+  await d(deps, "audio.analyzer.set", { active: true }, "operator");
+  const sent = bridge.drain().filter((x) => x.command === "audio.analyzer.set");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0]!.payload, { active: true });
+});

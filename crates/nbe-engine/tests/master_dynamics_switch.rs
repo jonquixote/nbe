@@ -365,3 +365,91 @@ fn the_operators_compressor_control() {
     assert_eq!(t["audioCompressor"]["releaseMs"], 300.0);
     assert_eq!(t["audioCompressor"]["thresholdDbfs"], -24.0);
 }
+
+/// The spectrum analyzer (`audio.analyzer.set`, v0.4.35): off by default, the
+/// tick carries no spectrum and the ring stays empty; on, a 1 kHz tone reads
+/// in the 1 kHz third-octave band and well under it two bands away; off
+/// again, the spectrum is gone.
+#[test]
+fn the_spectrum_analyzer_is_off_by_default_and_switches() {
+    use nbe_engine::audio_driver::{AudioDriver, NullSink};
+    use nbe_engine::state::EngineState;
+    let frame = |active: bool| DirectiveFrame {
+        v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+        kind: nbe_protocol::DirectiveKind::Directive,
+        seq: 1,
+        state_version: 1,
+        command: "audio.analyzer.set".into(),
+        target: serde_json::Value::Null,
+        payload: serde_json::json!({ "active": active }),
+    };
+    assert!(AudioCommand::from_directive(&DirectiveFrame {
+        payload: serde_json::json!({}),
+        ..frame(true)
+    })
+    .is_err());
+
+    let state = std::sync::Arc::new(EngineState::new(HOUSE_RATE));
+    let mut driver = AudioDriver::new(state.clone(), Box::new(NullSink::new(BLOCK)), HOUSE_RATE);
+    // Unity: the compressor off, so the band reads the tone's own level.
+    state
+        .audio_commands
+        .lock()
+        .unwrap()
+        .push(AudioCommand::SetCompressor {
+            settings: nbe_engine::compressor::preset("off").unwrap(),
+            source: "show",
+        });
+    driver.graph.set_source(
+        BusId::Music,
+        vec![Source::Tone {
+            hz: 1000.0,
+            amplitude: 10f32.powf(-12.0 / 20.0),
+        }],
+    );
+    let tick = |state: &EngineState| {
+        serde_json::to_value(nbe_engine::telemetry::build_tick(state)).unwrap()
+    };
+    for f in 0..HOUSE_RATE as u64 {
+        driver.cycle(f);
+    }
+    assert!(
+        tick(&state).get("masterSpectrumDb").is_none(),
+        "off by default"
+    );
+    assert!(
+        state.analyzer_ring.lock().unwrap().latest(10).is_empty(),
+        "nothing copied while off"
+    );
+
+    state
+        .audio_commands
+        .lock()
+        .unwrap()
+        .push(AudioCommand::from_directive(&frame(true)).unwrap());
+    for f in 0..2 * HOUSE_RATE as u64 {
+        driver.cycle(100 + f);
+    }
+    let t = tick(&state);
+    let bands = t["masterSpectrumDb"].as_array().expect("on: a spectrum");
+    assert_eq!(bands.len(), nbe_engine::analyzer::BAND_CENTRES_HZ.len());
+    let at = |i: usize| bands[i].as_f64().unwrap();
+    // Band 16 is 1 kHz. The music bus's fader and the limiter sit between the
+    // tone and the band, so the level is read loosely; the shape is the point.
+    assert!(at(16) > -30.0 && at(16) < 0.0, "1 kHz band {:.1}", at(16));
+    assert!(
+        at(14) < at(16) - 30.0 && at(18) < at(16) - 30.0,
+        "{:.1} {:.1} {:.1}",
+        at(14),
+        at(16),
+        at(18)
+    );
+
+    state
+        .audio_commands
+        .lock()
+        .unwrap()
+        .push(AudioCommand::from_directive(&frame(false)).unwrap());
+    driver.cycle(1000);
+    assert!(tick(&state).get("masterSpectrumDb").is_none(), "off again");
+}

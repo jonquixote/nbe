@@ -540,6 +540,14 @@ impl AudioDriver {
     /// One cycle: drain intents, render a block, publish measurements.
     ///
     /// Returns the number of frames rendered.
+    /// The master block, for the spectrum analyzer (v0.4.35), after the
+    /// render: one atomic read while it is off.
+    fn feed_analyzer(&mut self) {
+        if self.state.analyzer_on.load(Ordering::Relaxed) {
+            self.state.analyzer_ring.lock().unwrap().push(&self.block);
+        }
+    }
+
     pub fn cycle(&mut self, master_frame: u64) -> usize {
         self.cycle_signed(master_frame as i64)
     }
@@ -566,6 +574,7 @@ impl AudioDriver {
             self.graph.sample_for_signed_frame(master_frame) + self.graph.latency_frames() as i64;
         self.graph.render_at(&mut self.block, base);
         self.graph.render_returns(base, self.block.len());
+        self.feed_analyzer();
         if !self.sink.write(&self.block) {
             // SPEC §8.10: a block the sink could not take is an underrun. It
             // is counted and never touches the video watchdog.
@@ -612,6 +621,14 @@ impl AudioDriver {
                         self.state.audio_auto_level.lock().unwrap().source = "operator".to_string();
                     }
                 }
+            }
+            // The analyzer (v0.4.35): switched on, it starts from an empty
+            // ring, so the first spectra read nothing from before.
+            if let AudioCommand::SetAnalyzer { active } = cmd {
+                if *active && !self.state.analyzer_on.load(Ordering::Relaxed) {
+                    self.state.analyzer_ring.lock().unwrap().clear();
+                }
+                self.state.analyzer_on.store(*active, Ordering::Relaxed);
             }
             if let AudioCommand::SetCompressor { settings, source } = cmd {
                 *self.state.audio_compressor.lock().unwrap() = nbe_protocol::CompressorLine {
@@ -690,6 +707,7 @@ impl AudioDriver {
                 .render_at(&mut self.block, plan.base_sample + lead);
             self.graph
                 .render_returns(plan.base_sample + lead, self.block.len());
+            self.feed_analyzer();
             let out = self.feeder.emit(&self.block, &plan, next);
             let dev = self.sink.device().expect("checked above");
             if dev.producer.push(out) < out.len() {

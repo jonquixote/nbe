@@ -46,6 +46,7 @@
     "audio.duck": { "deferred": ["audioLevel"] },
     "audio.dynamics.set": { "deferred": ["audioLevel"] },
     "audio.compressor.set": { "deferred": ["audioLevel"] },
+    "audio.analyzer.set": {},
     "guest.mute": { "deferred": ["audioLevel"] },
     "element.toggle": {},
     "element.set": {},

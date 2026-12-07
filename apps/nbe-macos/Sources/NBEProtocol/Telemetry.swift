@@ -112,6 +112,9 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// most gain reduction since the last tick, dB (-1: no fresh report).
     public var audioCompressor: CompressorLine?
     public var masterCompressorGrDb: Double?
+    /// v0.4.35: the master spectrum, 30 third-octave bands (25 Hz–20 kHz), dB
+    /// re a full-scale sine; nil while the analyzer is off (its default).
+    public var masterSpectrumDb: [Double]?
     /// The master auto-level in force (v0.4.30; off by default, v0.4.31).
     public var audioAutoLevel: AutoLevelLine?
 
@@ -142,6 +145,16 @@ public struct CompressorLine: Decodable, Equatable, Sendable {
         self.attackMs = attackMs
         self.releaseMs = releaseMs
     }
+}
+
+/// The analyzer's bands (the engine's `analyzer::BAND_CENTRES_HZ`): ISO 266
+/// third-octave centres, Hz.
+public enum SpectrumBands {
+    public static let centresHz: [Double] = [
+        25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000,
+        2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
+    ]
+    public static let floorDb = -120.0
 }
 
 /// The compressor's static curve, the engine's `gain_reduction_db` (the

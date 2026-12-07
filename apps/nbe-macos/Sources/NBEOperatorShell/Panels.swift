@@ -219,6 +219,15 @@ struct DynamicsPanel: View {
                 if let line = model.telemetry.audioCompressor {
                     CompressorControls(model: model, line: line, reductionDb: model.telemetry.masterCompressorGrDb)
                 }
+                let spectrum = model.telemetry.masterSpectrumDb
+                let analyzer: ShellCommand = .analyzerSet(active: spectrum == nil)
+                HStack {
+                    Button(spectrum == nil ? "Spectrum: on" : "Spectrum: off") { model.run(analyzer) }
+                        .disabled(!d.known || !model.may(analyzer)).help(model.why(analyzer))
+                    Text(spectrum == nil ? "analyzer off" : "analyzer on: last second, third-octave bands")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let spectrum { SpectrumBars(levelsDb: spectrum).frame(height: 90) }
                 Text("Presets are starting points: chosen, not measured or tuned on real sources.")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
@@ -297,6 +306,33 @@ struct CompressorControls: View {
             .frame(maxWidth: 360)
             TransferCurve(line: line, reductionDb: reductionDb).frame(width: 160, height: 160)
         }
+    }
+}
+
+/// The master spectrum (v0.4.35): one bar per third-octave band, −90…0 dB,
+/// with the band's centre under every other bar.
+struct SpectrumBars: View {
+    let levelsDb: [Double]
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Canvas { ctx, size in
+                let n = max(levelsDb.count, 1)
+                let w = size.width / CGFloat(n)
+                for (i, db) in levelsDb.enumerated() {
+                    let h = CGFloat(max(0, min(1, (db + 90) / 90))) * size.height
+                    let r = CGRect(x: CGFloat(i) * w + 1, y: size.height - h, width: w - 2, height: h)
+                    ctx.fill(Path(r), with: .color(db > -6 ? .orange : .accentColor))
+                }
+            }
+            HStack(spacing: 0) {
+                ForEach(Array(SpectrumBands.centresHz.enumerated()), id: \.offset) { i, hz in
+                    Text(i % 3 == 0 ? (hz >= 1000 ? "\(Int(hz / 1000))k" : "\(Int(hz))") : "")
+                        .font(.system(size: 8)).frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .help("Master spectrum, the last second: third-octave bands, 25 Hz–20 kHz, −90…0 dB re full scale")
     }
 }
 

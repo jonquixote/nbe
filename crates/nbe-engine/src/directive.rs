@@ -210,6 +210,7 @@ impl DirectiveHandler {
             | "audio.duck"
             | "audio.dynamics.set"
             | "audio.compressor.set"
+            | "audio.analyzer.set"
             | "guest.mute" => self.on_audio(d)?,
             "record.start" => self.on_record_start(d)?,
             "record.stop" => self.on_record_stop(d).await?,

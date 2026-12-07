@@ -3,6 +3,27 @@
   "source": "packages/control-plane/src/protocol.ts CommandPayloadSchemas; dispatch.ts roleAllowed",
   "commands": [
     {
+      "name": "audio.analyzer.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "active": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "audio.bus.set",
       "roles": [
         "operator",

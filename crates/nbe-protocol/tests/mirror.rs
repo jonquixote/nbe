@@ -285,6 +285,7 @@ fn render_channel_frames_round_trip() {
                 bypassed: true,
             },
             master_compressor_gr_db: 2.5,
+            master_spectrum_db: Some(vec![-120.0; 30]),
             // v0.4.30: the master auto-level, with values.
             audio_auto_level: nbe_protocol::AutoLevelLine {
                 enabled: true,
@@ -553,6 +554,7 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         program_true_peak_dbtp: nbe_protocol::NO_MEASUREMENT,
         audio_compressor: nbe_protocol::CompressorLine::none(),
         master_compressor_gr_db: 0.0,
+        master_spectrum_db: None,
         audio_auto_level: nbe_protocol::AutoLevelLine::none(),
     };
     let value = serde_json::to_value(&sample).expect("serializes");

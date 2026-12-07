@@ -160,7 +160,7 @@ test("the scanner reads every registered handler and sees the writes it must (gu
     for (const k of new Set([...scanned, ...registry, ...data])) if (!set.has(k)) differences.push(`${k}: missing from ${name}`);
   }
   assert.deepEqual(differences.sort(), [], "scanned handlers, the dispatch registry and the effects data disagree");
-  assert.equal(registry.size, 60, "§16's 59 commands (show.adopt: v0.4.10 row 6; view.ftb: v0.4.20 row 1; audio.dynamics.set: v0.4.32 row 1; audio.compressor.set: v0.4.34 row 1), and show.getState (PROPOSED, the operator-shell draft)");
+  assert.equal(registry.size, 61, "§16's 60 commands (show.adopt: v0.4.10 row 6; view.ftb: v0.4.20 row 1; audio.dynamics.set: v0.4.32 row 1; audio.compressor.set: v0.4.34 row 1; audio.analyzer.set: v0.4.35 row 1), and show.getState (PROPOSED, the operator-shell draft)");
   // Writes reached each way: directly, through a state method, through a
   // method conditionally — the pass's two finds among them.
   const must: Record<string, string[]> = {

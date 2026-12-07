@@ -100,6 +100,16 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.35: the master spectrum analyzer (off by default). Forwarded; the
+  // engine's tick carries masterSpectrumDb while it is on.
+  reg.set("audio.analyzer.set", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      ctx.state.requirePackage();
+      return {};
+    },
+  });
+
   reg.set("guest.mute", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {

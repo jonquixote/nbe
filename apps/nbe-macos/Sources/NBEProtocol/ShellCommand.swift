@@ -32,6 +32,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// v0.4.34: the operator's runtime compressor control, over the settings
     /// in force: a preset, any parameter, or both.
     case compressorSet(CompressorChange)
+    /// v0.4.35: the master spectrum analyzer on or off (off by default).
+    case analyzerSet(active: Bool)
     // 16.14 outputs
     case recordStart(outputId: String?)
     case recordStop
@@ -94,6 +96,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .soundboardStopAll: "soundboard.stopAll"
         case .dynamicsSet: "audio.dynamics.set"
         case .compressorSet: "audio.compressor.set"
+        case .analyzerSet: "audio.analyzer.set"
         case .recordStart: "record.start"
         case .recordStop: "record.stop"
         case .streamStart: "stream.start"
@@ -135,6 +138,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .soundboardPlay(let asset): ["assetId": .string(asset)]
         case .dynamicsSet(let processor, let active): ["processor": .string(processor.rawValue), "active": .bool(active)]
         case .compressorSet(let change): change.payload
+        case .analyzerSet(let active): ["active": .bool(active)]
         case .recordStart(let id), .streamStart(let id): id.map { ["outputId": .string($0)] } ?? [:]
         case .telemetrySubscribe(let ms): ["intervalMs": .number(Double(ms))]
         }
@@ -156,6 +160,7 @@ public enum ShellCommand: Equatable, Sendable {
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll,
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),
+        .analyzerSet(active: true),
         .recordStart(outputId: "ep01"), .recordStart(outputId: nil), .recordStop,
         .streamStart(outputId: nil), .streamStop, .status, .telemetrySubscribe(intervalMs: 100),
     ]

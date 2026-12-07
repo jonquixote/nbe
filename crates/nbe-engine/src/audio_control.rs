@@ -95,6 +95,12 @@ pub enum AudioCommand {
     /// The operator's runtime change to the master compressor
     /// (`audio.compressor.set`, v0.4.34): over the settings in force.
     AdjustCompressor(crate::compressor::CompressorAdjust),
+    /// The master spectrum analyzer on or off (`audio.analyzer.set`,
+    /// v0.4.35). It reads the program and never changes it: the audio driver
+    /// applies it to the engine state, the graph never sees it.
+    SetAnalyzer {
+        active: bool,
+    },
     /// The program's integrated loudness starts again (U7's meter): at
     /// `show.load` and at each accepted `record.start`.
     ResetProgramLoudness {
@@ -171,6 +177,11 @@ impl AudioCommand {
                     })?,
                 active: p.get("active").and_then(|v| v.as_bool()).ok_or_else(|| {
                     DirectiveError::Invalid("audio.dynamics.set needs active".into())
+                })?,
+            },
+            "audio.analyzer.set" => AudioCommand::SetAnalyzer {
+                active: p.get("active").and_then(|v| v.as_bool()).ok_or_else(|| {
+                    DirectiveError::Invalid("audio.analyzer.set needs active".into())
                 })?,
             },
             "audio.compressor.set" => AudioCommand::AdjustCompressor(
@@ -446,6 +457,9 @@ pub fn apply(
                     DynamicsProcessor::Compressor => graph.set_compressor_bypassed(!active),
                     DynamicsProcessor::AutoLevel => graph.set_auto_level_active(active),
                 }
+            }
+            AudioCommand::SetAnalyzer { active } => {
+                tracing::info!(active, "master spectrum analyzer switched by the operator");
             }
             AudioCommand::AdjustCompressor(adjust) => {
                 graph.adjust_compressor(&adjust);
