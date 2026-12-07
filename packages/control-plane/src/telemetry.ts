@@ -4,7 +4,7 @@
 //! threshold — a stale report means stub values plus `engineConnected: false`.
 //! Field shape is always complete: consumers never see a missing field.
 
-import type { CompressorLine, EngineTelemetryFrame, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
+import type { AutoLevelLine, CompressorLine, EngineTelemetryFrame, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
 import type { ControlPlaneState, ShowState } from "./state.js";
 import { recordMinutesLeft, type Alert } from "./alerts.js";
 
@@ -130,6 +130,9 @@ export interface TelemetryTick {
    *  gain reduction since the last tick, dB (-1 with no fresh report). */
   audioCompressor: CompressorLine | null;
   masterCompressorGrDb: number;
+  /** SPEC v0.4.30 row 1: the master auto-level (on, target, gain in force);
+   *  null with no fresh engine report. */
+  audioAutoLevel: AutoLevelLine | null;
   /** SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane, control-plane owned, the same list every snapshot surface carries. */
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
@@ -249,6 +252,7 @@ export function buildTick(
     programTruePeakDbtp: f?.programTruePeakDbtp ?? -1,
     audioCompressor: f?.audioCompressor ?? null,
     masterCompressorGrDb: f?.masterCompressorGrDb ?? -1,
+    audioAutoLevel: f?.audioAutoLevel ?? null,
     ...liveSince(state, now),
     viewItem: state.viewItem,
     previewItem: state.previewItem,

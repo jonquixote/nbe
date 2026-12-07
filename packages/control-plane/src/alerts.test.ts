@@ -750,6 +750,60 @@ test("audio.underrun negative: the null sink's cadence underruns raise nothing (
   r.signals.close();
 });
 
+// --- audio.loudness: the program sits over the show's target ---------------
+
+const autoLevel = (gainDb: number, enabled = true) => ({ enabled, source: "default", targetLufs: -16, gainDb });
+
+test("audio.loudness: short-term more than 3 LU over the target in 10 consecutive reports raises a warning; 5 under clear it", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  const tick = async (st: number, al = autoLevel(-6)) => {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: st, audioAutoLevel: al });
+    r.signals.evaluate();
+  };
+  for (let i = 0; i < 9; i++) await tick(-12.5);
+  assert.deepEqual(r.ids(), [], "nine reports are not sustained");
+  await tick(-16); // exactly at the target resets the count
+  for (let i = 0; i < 9; i++) await tick(-12.5);
+  await tick(-1);
+  assert.deepEqual(r.ids(), [], "the count starts again after a report under the line, and no reading is not over it");
+  await tick(-12.9); // 3.1 LU over: the line is "more than 3"
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id]);
+  assert.equal(r.state.alerts[0]!.severity, "warning");
+  assert.match(r.state.alerts[0]!.reason, /^the program is 3\.1 LU over the show's -16 LUFS target \(short-term -12\.9 LUFS for 10 reports\); the auto-level is at -6\.0 dB: bring the faders down$/);
+  for (let i = 0; i < 4; i++) await tick(-13);
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "four reports at the line do not clear it");
+  await tick(-1); // no reading (-1) counts neither way: not 15 LU over, and not under
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "a report with no reading does not clear it");
+  await tick(-13);
+  assert.deepEqual(r.ids(), [], "the fifth does");
+  assert.equal(r.rows.at(-1)!.cause, "within 3 LU of the target for 5 reports");
+  r.signals.close();
+});
+
+test("audio.loudness: says when the auto-level is off; an unload clears it; an older engine with no line raises nothing", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  for (let i = 0; i < 10; i++) {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: -8, audioAutoLevel: autoLevel(0, false) });
+    r.signals.evaluate();
+  }
+  assert.match(r.state.alerts[0]!.reason, /; the auto-level is off: bring the faders down$/);
+  r.state.showState = "UNLOADED";
+  r.signals.evaluate();
+  assert.deepEqual(r.ids(), []);
+  r.state.showState = "RUNNING";
+  for (let i = 0; i < 12; i++) {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: -8 });
+    r.signals.evaluate();
+  }
+  assert.deepEqual(r.ids(), [], "no target on the tick: nothing to compare");
+  r.signals.close();
+});
+
 // --- record.failed: the take's record thread ended without a stop ----------
 
 const take = (state: string, reason: string | null = null) => ({ state, reason });

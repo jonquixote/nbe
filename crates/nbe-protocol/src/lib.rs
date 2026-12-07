@@ -649,6 +649,31 @@ impl RecordTakeLine {
 /// The master limiter's ceiling in force (SPEC §8.2's note; the device-audio
 /// design record's D5 amendment of 2026-10-23): its value in dBTP and its
 /// source, `"show"` (the show's `truePeakDbtp`) or `"default"`. Read-only.
+/// The master auto-level (SPEC v0.4.30 row 1; §8.2 #3, U7): on or off, its
+/// target, the gain in force (dB, 0 when off), and the source, `"show"`
+/// (the show's `audio.autoLevel`), `"default"` (on) or `"none"` (no show
+/// loaded yet: off).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoLevelLine {
+    pub enabled: bool,
+    pub source: String,
+    pub target_lufs: f64,
+    pub gain_db: f64,
+}
+
+impl AutoLevelLine {
+    /// Before any `show.load`: off.
+    pub fn none() -> Self {
+        Self {
+            enabled: false,
+            source: "none".into(),
+            target_lufs: -16.0,
+            gain_db: 0.0,
+        }
+    }
+}
+
 /// The master compressor in force (SPEC v0.4.29 row 1; §8.2 #1, U6): the
 /// preset it started from, the parameters as applied, and the source,
 /// `"show"` (the show's `audio.compressor`), `"default"` (the show names
@@ -935,6 +960,10 @@ pub struct EngineTelemetry {
     /// (0 with none; held when no audio block rendered since).
     #[serde(default)]
     pub master_compressor_gr_db: f64,
+    /// The master auto-level ([`AutoLevelLine`]). Always emitted; defaulted
+    /// to off on read from an older engine.
+    #[serde(default = "AutoLevelLine::none")]
+    pub audio_auto_level: AutoLevelLine,
 }
 
 /// "No measurement exists" for a measured §10.1 field (v0.4.26): the

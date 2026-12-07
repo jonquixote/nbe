@@ -45,6 +45,10 @@ public enum AlertMeaning {
             title: "AUDIO DEVICE",
             meaning: "The audio output device was lost or changed.",
             action: "Check the audio output device and its cable."),
+        "audio.loudness": Entry(
+            title: "PROGRAMME TOO LOUD",
+            meaning: "Programme audio has sat more than 3 LU over the show's loudness target for about 10 s; the auto-level is at its limit or off.",
+            action: "Bring the loud source's fader down; the alert clears once the programme is back near the target."),
         "item.failed": Entry(
             title: "ITEM FAILED",
             meaning: "A clip on air stopped decoding; the View holds its last frame.",

@@ -67,6 +67,10 @@ export const ALERT = {
   // finalises the take itself under RECORD_STOP_FREE_MIB (record.failed then
   // carries why).
   recordLowSpace: { id: "record.lowSpace", auditEvent: "record.lowSpace" },
+  // The operator's ruling of 2026-12-06 (D2, "Measure, warn and auto-level"):
+  // the program sits well over the show's loudness target, which the
+  // auto-level could not bring down (at its limit, or turned off).
+  audioLoudness: { id: "audio.loudness", auditEvent: "audio.loudness" },
   // Review4 case C: a control plane that cannot identify the show a running
   // engine holds (restarted with no usable journal, or another package) holds
   // its resync, which would stop that show, until the operator takes control.
@@ -104,6 +108,14 @@ export const TICKER_SETTLE_MS = 2000;
 export const AUDIO_UNDERRUN_SUSTAIN_REPORTS = 3;
 /** The underrun alert clears after this many consecutive fresh reports with no rise. */
 export const AUDIO_UNDERRUN_QUIET_REPORTS = 10;
+
+/** `audio.loudness`: the program's short-term loudness more than this many LU
+ * over the show's target ... */
+export const LOUDNESS_OVER_LU = 3;
+/** ... in this many consecutive fresh reports (about 10 s) raises it ... */
+export const LOUDNESS_SUSTAIN_REPORTS = 10;
+/** ... and this many consecutive reports at or under that line clear it. */
+export const LOUDNESS_QUIET_REPORTS = 5;
 
 /** The list itself, kept on the state so every snapshot reads one source. */
 export class AlertLane {
@@ -600,6 +612,7 @@ export class OperatorSignals {
     this.divergence();
     this.correction();
     this.audio();
+    this.loudness();
     this.tickerOnAir();
     this.recordTake();
     this.recordSpace();
@@ -768,6 +781,58 @@ export class OperatorSignals {
       );
     } else if (this.audioQuiet >= AUDIO_UNDERRUN_QUIET_REPORTS) {
       lane.clear(ALERT.audioUnderrun.id, `no underrun in ${this.audioQuiet} consecutive reports`);
+    }
+  }
+
+  /** The last report the loudness evaluation counted. */
+  private loudnessSeen = 0;
+  private loudnessOver = 0;
+  private loudnessUnder = 0;
+
+  /**
+   * `audio.loudness` (SPEC v0.4.30 row 1; the operator's D2 of 2026-12-06):
+   * a warning when the program's short-term loudness sits more than
+   * `LOUDNESS_OVER_LU` over the show's target (the engine's auto-level line
+   * carries it) in `LOUDNESS_SUSTAIN_REPORTS` consecutive fresh reports;
+   * cleared after `LOUDNESS_QUIET_REPORTS` at or under that line, or when no
+   * show is loaded. A report with no short-term reading yet counts neither
+   * way. It refuses nothing.
+   */
+  private loudness(): void {
+    const { state, lane } = this.i;
+    if (state.showState === "UNLOADED") {
+      this.loudnessOver = 0;
+      this.loudnessUnder = 0;
+      lane.clear(ALERT.audioLoudness.id, "no show is loaded");
+      return;
+    }
+    const fresh = this.freshReport();
+    if (fresh === null || fresh.receivedAt === this.loudnessSeen) return;
+    this.loudnessSeen = fresh.receivedAt;
+    const target = fresh.frame.audioAutoLevel?.targetLufs;
+    const shortTerm = fresh.frame.programShortTermLufs;
+    if (target === undefined || shortTerm === -1) return;
+    const over = shortTerm - target;
+    if (over > LOUDNESS_OVER_LU) {
+      this.loudnessOver += 1;
+      this.loudnessUnder = 0;
+    } else {
+      this.loudnessOver = 0;
+      this.loudnessUnder += 1;
+    }
+    if (this.loudnessOver >= LOUDNESS_SUSTAIN_REPORTS) {
+      const al = fresh.frame.audioAutoLevel;
+      const why =
+        al === undefined || !al.enabled
+          ? "the auto-level is off"
+          : `the auto-level is at ${al.gainDb.toFixed(1)} dB`;
+      lane.raise(
+        ALERT.audioLoudness,
+        "warning",
+        `the program is ${over.toFixed(1)} LU over the show's ${target} LUFS target (short-term ${shortTerm.toFixed(1)} LUFS for ${this.loudnessOver} reports); ${why}: bring the faders down`,
+      );
+    } else if (this.loudnessUnder >= LOUDNESS_QUIET_REPORTS) {
+      lane.clear(ALERT.audioLoudness.id, `within ${LOUDNESS_OVER_LU} LU of the target for ${this.loudnessUnder} reports`);
     }
   }
 
