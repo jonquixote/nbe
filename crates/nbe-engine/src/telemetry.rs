@@ -300,6 +300,18 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     let record_take = record_take_line(state);
     let (frame_work_ms_max, frame_work_ms_mean) = frame_work_for_tick(state);
     let loudness = *state.program_loudness.lock().unwrap();
+    // Every lock the audio thread also takes is read HERE, one at a time,
+    // each guard dropped at its own statement's end. Inside the literal
+    // below, a `lock().unwrap().clone()` guard would live to the end of the
+    // whole literal: held through every later field (a CPU-time syscall
+    // among them) while the audio driver waits for it on its next block.
+    let quality_profile = *state.quality_profile.lock().unwrap();
+    let audio_device = state.audio_device.lock().unwrap().clone();
+    let audio_limiter_ceiling = state.audio_limiter_ceiling.lock().unwrap().clone();
+    let soundboard_voices = state.soundboard_voices.lock().unwrap().clone();
+    let gpu = state.gpu_line.lock().unwrap().clone();
+    let audio_compressor = state.audio_compressor.lock().unwrap().clone();
+    let audio_auto_level = state.audio_auto_level.lock().unwrap().clone();
     let frame = EngineTelemetry {
         master_clock_frame: state.master_frame().unwrap_or(0),
         // SPEC §11.4, §10.1 (v0.4.15 row 1): the clock's own state, so a
@@ -346,7 +358,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
             .load(std::sync::atomic::Ordering::Relaxed),
         // Effective probe result from GPU init, capped by the manifest's
         // requested profile. The engine is the engine — it is authoritative.
-        quality_profile: *state.quality_profile.lock().unwrap(),
+        quality_profile,
         // SPEC §8.10 / §8.9 / §10.1: measured by the audio graph, published
         // here. Zero means "no audio engine running", not "no problem".
         audio_underruns_total: state
@@ -377,11 +389,11 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         record_take,
         // The device-audio design record's D5 and D6: which device carries
         // program audio, and the limiter's ceiling in force (D5's amendment).
-        audio_device: state.audio_device.lock().unwrap().clone(),
-        audio_limiter_ceiling: state.audio_limiter_ceiling.lock().unwrap().clone(),
+        audio_device,
+        audio_limiter_ceiling,
         overlay_state: overlay_state(state),
         live_inputs: state.live.lines(),
-        soundboard_voices: state.soundboard_voices.lock().unwrap().clone(),
+        soundboard_voices,
         engine_cpu_percent: engine_cpu_percent(
             state,
             std::time::Instant::now(),
@@ -389,15 +401,15 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         ),
         frame_work_ms_max,
         frame_work_ms_mean,
-        gpu: Some(state.gpu_line.lock().unwrap().clone()),
+        gpu: Some(gpu),
         program_momentary_lufs: loudness.momentary_lufs,
         program_short_term_lufs: loudness.short_term_lufs,
         program_integrated_lufs: loudness.integrated_lufs,
         program_true_peak_dbtp: program_true_peak_for_tick(state),
-        audio_compressor: state.audio_compressor.lock().unwrap().clone(),
+        audio_compressor,
         master_compressor_gr_db: compressor_reduction_for_tick(state),
         master_spectrum_db: spectrum,
-        audio_auto_level: state.audio_auto_level.lock().unwrap().clone(),
+        audio_auto_level,
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),
