@@ -48,11 +48,15 @@ public enum AlertMeaning {
         "audio.loudness": Entry(
             title: "PROGRAMME TOO LOUD",
             meaning: "Programme audio has sat more than 3 LU over the show's loudness target for about 10 s; the auto-level is at its limit or off.",
-            action: "Bring the loud source's fader down; the alert clears once the programme is back near the target."),
+            action: "Bring the loud source's fader down; the alert clears once the programme is back near the target, or falls silent."),
         "audio.quiet": Entry(
             title: "PROGRAMME TOO QUIET",
             meaning: "Programme audio has sat more than 6 LU under the show's loudness target for about 30 s (silence does not count); the auto-level is at its limit or off.",
             action: "Bring the quiet source's fader up; the alert clears once the programme is back near the target."),
+        "audio.silent": Entry(
+            title: "NO PROGRAMME AUDIO",
+            meaning: "The show is running and programme audio has been silent for about 15 s, while the item on air carries audio of its own (a clip's track, a camera's mic, a guest).",
+            action: "Check that source: its mic, its mute and its fader; the alert clears on the first sound, or when an item with no audio of its own is taken."),
         "audio.settingsReset": Entry(
             title: "AUDIO SETTINGS RESET",
             meaning: "The engine restarted and came back with the show's audio settings: the operator's mutes, ducking, compressor and auto-level changes since the load were not re-applied.",

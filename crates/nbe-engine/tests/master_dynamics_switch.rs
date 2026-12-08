@@ -174,6 +174,8 @@ fn the_auto_level_switch_keeps_the_target_and_ramps_off() {
             enabled: false,
             target_lufs: -20.0,
             source: "default",
+            profile: None,
+            target_source: "override",
         },
     );
     tone(&mut g, -30.0);
@@ -244,6 +246,8 @@ fn the_switch_reaches_the_tick() {
         enabled: false,
         target_lufs: -16.0,
         source: "default",
+        profile: Some("streaming-16"),
+        target_source: "default",
     });
     let mut driver = AudioDriver::new(state.clone(), Box::new(NullSink::new(BLOCK)), HOUSE_RATE);
     driver.cycle(0);
@@ -253,6 +257,9 @@ fn the_switch_reaches_the_tick() {
     assert_eq!(t["audioCompressor"]["bypassed"], false);
     assert_eq!(t["audioAutoLevel"]["enabled"], false);
     assert_eq!(t["audioAutoLevel"]["source"], "default");
+    // v0.4.39: the target's profile and source reach the tick.
+    assert_eq!(t["audioAutoLevel"]["profile"], "streaming-16");
+    assert_eq!(t["audioAutoLevel"]["targetSource"], "default");
 
     push(AudioCommand::SetDynamicsActive {
         processor: DynamicsProcessor::Compressor,

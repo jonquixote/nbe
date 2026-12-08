@@ -10,6 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::Notify;
 
+/// [`EngineState::view_item_has_audio`]'s values: nothing on the View.
+pub const VIEW_AUDIO_NONE: u8 = 0;
+/// The View's item has no audio of its own (a still, a card).
+pub const VIEW_AUDIO_NO: u8 = 1;
+/// The View's item plays audio of its own (a track, a camera's mic, a guest).
+pub const VIEW_AUDIO_YES: u8 = 2;
+
 /// The identity of a package load that worked (SPEC v0.4.8 row 5): what was
 /// loaded, at which control-plane load generation. A failed load records
 /// nothing, so a resync naming that identity retries it (the retry rule, the
@@ -313,6 +320,25 @@ pub struct EngineState {
     /// record, D4). Built once at `show.load` by walking item → scene →
     /// elements → asset, so a take is a map lookup and never a graph walk.
     pub item_audio: Mutex<std::collections::BTreeMap<String, Vec<crate::scene::ElementAudio>>>,
+    /// The items whose take plays audio of their own (v0.4.39 row 4): built
+    /// at `show.load` with `item_audio`. Written only through
+    /// [`EngineState::set_items_with_own_audio`]; never read by the tick or
+    /// the render thread.
+    pub items_with_own_audio: Mutex<std::collections::BTreeSet<String>>,
+    /// v0.4.39 row 4, `viewItemHasAudio`, published for the tick:
+    /// [`VIEW_AUDIO_NONE`] (nothing on the View), [`VIEW_AUDIO_NO`] or
+    /// [`VIEW_AUDIO_YES`]. The tick reads this atomic and takes no lock:
+    /// `view_item` is taken by the render loop every frame
+    /// (`frame_snapshot`), so a tick that locked it could make a frame wait.
+    /// Kept equal to what `view_item` and `items_with_own_audio` give by
+    /// [`EngineState::set_view_item`] and
+    /// [`EngineState::set_items_with_own_audio`], the only writers.
+    pub view_item_has_audio: AtomicU8,
+    /// Serializes the two writers above so a set and a take racing cannot
+    /// publish a value from a stale pair. Taken only by those writers (the
+    /// directive path), never by the tick, the render loop or the audio
+    /// callback.
+    view_item_audio_writer: Mutex<()>,
     /// One overlay's on-air state (SPEC §7.10). Timelines key off the master
     /// clock: `anim_start` is the master frame the animation begins — the frame
     /// after the command lands, the same boundary discipline AC-17 imposes on a
@@ -534,6 +560,9 @@ impl EngineState {
             clip_failures_total: AtomicU64::new(0),
             audio_assets: Mutex::new(std::collections::BTreeMap::new()),
             item_audio: Mutex::new(std::collections::BTreeMap::new()),
+            items_with_own_audio: Mutex::new(std::collections::BTreeSet::new()),
+            view_item_has_audio: AtomicU8::new(VIEW_AUDIO_NONE),
+            view_item_audio_writer: Mutex::new(()),
             overlays: Mutex::new(std::collections::BTreeMap::new()),
             graphics: Mutex::new(crate::graphics::GraphicsRuntime::new()),
             view_hold: Mutex::new(None),
@@ -612,6 +641,48 @@ impl EngineState {
     pub fn set_requested_quality(&self, requested: Option<nbe_protocol::QualityProfile>) {
         *self.requested_quality.lock().unwrap() = requested;
         self.publish_quality_profile();
+    }
+
+    /// Put `item` on the View (or clear it) and publish whether it carries
+    /// audio of its own (v0.4.39 row 4). Every change of the View's item goes
+    /// through here. `view_item` is held only for the assignment, as before;
+    /// the lookup runs on `items_with_own_audio`, which the render loop never
+    /// takes.
+    pub fn set_view_item(&self, item: Option<String>) {
+        let _writer = self.view_item_audio_writer.lock().unwrap();
+        let published = self.view_audio_for(item.as_deref());
+        *self.view_item.lock().unwrap() = item;
+        self.view_item_has_audio.store(published, Ordering::SeqCst);
+    }
+
+    /// Replace the set of items with audio of their own (`show.load`, and
+    /// cleared when a package is forgotten), and republish the View's answer
+    /// against it.
+    pub fn set_items_with_own_audio(&self, items: std::collections::BTreeSet<String>) {
+        let _writer = self.view_item_audio_writer.lock().unwrap();
+        *self.items_with_own_audio.lock().unwrap() = items;
+        let view = self.view_item.lock().unwrap().clone();
+        let published = self.view_audio_for(view.as_deref());
+        self.view_item_has_audio.store(published, Ordering::SeqCst);
+    }
+
+    fn view_audio_for(&self, item: Option<&str>) -> u8 {
+        match item {
+            None => VIEW_AUDIO_NONE,
+            Some(item) if self.items_with_own_audio.lock().unwrap().contains(item) => {
+                VIEW_AUDIO_YES
+            }
+            Some(_) => VIEW_AUDIO_NO,
+        }
+    }
+
+    /// `viewItemHasAudio` for the tick: no lock taken.
+    pub fn view_item_has_audio(&self) -> Option<bool> {
+        match self.view_item_has_audio.load(Ordering::SeqCst) {
+            VIEW_AUDIO_YES => Some(true),
+            VIEW_AUDIO_NO => Some(false),
+            _ => None,
+        }
     }
 
     /// One consistent read of everything the renderer needs for a frame.

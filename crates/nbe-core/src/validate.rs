@@ -217,6 +217,29 @@ mod tests {
         assert!(validate_manifest(&m).is_ok());
     }
 
+    /// v0.4.39: the loudness target's profile and override validate, and
+    /// parse into the typed model (which denies unknown fields); a profile
+    /// outside the three is refused by the schema.
+    #[test]
+    fn the_loudness_profile_and_override_validate_and_an_unknown_profile_is_refused() {
+        for profile in ["streaming-14", "streaming-16", "broadcast-23"] {
+            let mut m = minimal_valid_manifest();
+            m["show"]["audio"]["loudnessProfile"] = serde_json::json!(profile);
+            m["show"]["audio"]["loudnessTargetOverrideLufs"] = serde_json::json!(-18.5);
+            assert!(validate_manifest(&m).is_ok(), "{profile}");
+            let audio: crate::manifest::AudioSpec =
+                serde_json::from_value(m["show"]["audio"].clone()).expect("typed");
+            assert_eq!(audio.loudness_profile.as_deref(), Some(profile));
+            assert_eq!(audio.loudness_target_override_lufs, Some(-18.5));
+        }
+        let mut m = minimal_valid_manifest();
+        m["show"]["audio"]["loudnessProfile"] = serde_json::json!("streaming-15");
+        assert!(
+            validate_manifest(&m).is_err(),
+            "an unknown profile is refused"
+        );
+    }
+
     #[test]
     fn v02_manifest_yields_migration_required() {
         let mut m = minimal_valid_manifest();

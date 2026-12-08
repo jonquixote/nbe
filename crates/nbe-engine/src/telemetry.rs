@@ -312,6 +312,15 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     let gpu = state.gpu_line.lock().unwrap().clone();
     let audio_compressor = state.audio_compressor.lock().unwrap().clone();
     let audio_auto_level = state.audio_auto_level.lock().unwrap().clone();
+    // v0.4.39: one decision on this report's reading, sent as both answers,
+    // so the alerts and the auto-level cannot disagree on what counts.
+    let reading_gate =
+        crate::autolevel::gate(loudness.short_term_lufs, audio_auto_level.target_lufs);
+    // v0.4.39 row 4: whether the View's item plays audio of its own, so
+    // `audio.silent` stays quiet on a still. An atomic, published by every
+    // change of the View's item: the tick takes no lock here, because the
+    // render loop takes `view_item` on every frame.
+    let view_item_has_audio = state.view_item_has_audio();
     let frame = EngineTelemetry {
         master_clock_frame: state.master_frame().unwrap_or(0),
         // SPEC §11.4, §10.1 (v0.4.15 row 1): the clock's own state, so a
@@ -410,6 +419,9 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         master_compressor_gr_db: compressor_reduction_for_tick(state),
         master_spectrum_db: spectrum,
         audio_auto_level,
+        alert_counts_reading: reading_gate.alert_counts_reading,
+        autolevel_may_act: reading_gate.autolevel_may_act,
+        view_item_has_audio,
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),

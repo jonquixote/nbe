@@ -614,8 +614,17 @@ impl AudioDriver {
         // 2026-10-23): its value and source, read-only, beside the log line
         // `apply` writes.
         for cmd in &batch {
-            if let AudioCommand::SetAutoLevel { source, .. } = cmd {
-                self.state.audio_auto_level.lock().unwrap().source = (*source).to_string();
+            if let AudioCommand::SetAutoLevel {
+                source,
+                profile,
+                target_source,
+                ..
+            } = cmd
+            {
+                let mut line = self.state.audio_auto_level.lock().unwrap();
+                line.source = (*source).to_string();
+                line.profile = profile.map(str::to_string);
+                line.target_source = (*target_source).to_string();
             }
             // The operator's switch (v0.4.32): the compressor's line says it
             // is bypassed; the auto-level's says the operator set it.

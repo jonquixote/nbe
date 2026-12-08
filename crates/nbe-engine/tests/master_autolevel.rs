@@ -1,12 +1,13 @@
 //! The master auto-level (SPEC v0.4.30 row 1; §8.2 #3, U7), in the real
-//! graph and from `show.load`: on by default toward the show's target, at
-//! most ±6 dB at 0.5 dB/s, frozen in a pause, off per show.
+//! graph and from `show.load`: toward the show's target (v0.4.39: its
+//! override, else its profile's, else streaming-16), at most +6 dB up and
+//! 12 dB down at 0.5 dB/s, frozen in a pause, off per show.
 //!
 //! Rendered offline (`AudioGraph::render`): no device, no wall clock.
 
 use nbe_engine::audio::{AudioGraph, BusId, Source, CHANNELS, SAMPLE_RATE};
 use nbe_engine::audio_control::{apply, AudioCommand};
-use nbe_engine::autolevel::{MAX_GAIN_DB, MAX_RATE_DB_PER_S};
+use nbe_engine::autolevel::{MAX_BOOST_DB, MAX_CUT_DB, MAX_RATE_DB_PER_S};
 use std::sync::Arc;
 
 const HOUSE_RATE: u32 = 30;
@@ -39,6 +40,8 @@ fn on(g: &mut AudioGraph, target: f64) {
             enabled: true,
             target_lufs: target,
             source: "default",
+            profile: None,
+            target_source: "override",
         }],
         &std::collections::BTreeMap::new(),
     );
@@ -70,7 +73,7 @@ fn a_quiet_program_is_raised_slowly_to_at_most_6_db() {
     render(&mut g, 15.0);
     assert_eq!(
         g.auto_level().gain_db(),
-        MAX_GAIN_DB,
+        MAX_BOOST_DB,
         "after 20 s: at its limit"
     );
     let st = g.program_loudness().short_term_lufs;
@@ -88,7 +91,7 @@ fn a_loud_program_settles_at_the_target() {
     tone(&mut g, -16.0);
     render(&mut g, 30.0);
     let gain = g.auto_level().gain_db();
-    assert!(gain < -1.0 && gain > -MAX_GAIN_DB, "gain {gain}");
+    assert!(gain < -1.0 && gain > -MAX_CUT_DB, "gain {gain}");
     let st = g.program_loudness().short_term_lufs;
     assert!((st - -16.0).abs() <= 1.3, "short-term {st}");
 }
@@ -174,26 +177,121 @@ fn auto_level_commands(cmds: &[AudioCommand]) -> Vec<AudioCommand> {
         .collect()
 }
 
-/// `show.load` sets the auto-level once: off by default (v0.4.31), on toward
-/// the show's target when the show says so.
+/// `show.load` sets the auto-level once: off by default (v0.4.31), on when
+/// the show says so; its target (v0.4.39) is the show's override, else its
+/// profile's, else streaming-16 labelled as the default. `loudnessTargetLufs`
+/// (the asset level, required by the schema) no longer moves it.
 #[test]
 fn show_load_sets_the_auto_level() {
+    let set = |enabled, target_lufs, source, profile, target_source| AudioCommand::SetAutoLevel {
+        enabled,
+        target_lufs,
+        source,
+        profile,
+        target_source,
+    };
     assert_eq!(
         auto_level_commands(&load_show(serde_json::json!({}))),
-        vec![AudioCommand::SetAutoLevel {
-            enabled: false,
-            target_lufs: -16.0,
-            source: "default"
-        }],
+        vec![set(
+            false,
+            -16.0,
+            "default",
+            Some("streaming-16"),
+            "default"
+        )],
     );
     assert_eq!(
         auto_level_commands(&load_show(
             serde_json::json!({ "loudnessTargetLufs": -23, "autoLevel": true })
         )),
-        vec![AudioCommand::SetAutoLevel {
-            enabled: true,
-            target_lufs: -23.0,
-            source: "show"
-        }],
+        vec![set(true, -16.0, "show", Some("streaming-16"), "default")],
+        "the asset level is not the target"
+    );
+    assert_eq!(
+        auto_level_commands(&load_show(
+            serde_json::json!({ "loudnessProfile": "streaming-14" })
+        )),
+        vec![set(
+            false,
+            -14.0,
+            "default",
+            Some("streaming-14"),
+            "profile"
+        )],
+    );
+    assert_eq!(
+        auto_level_commands(&load_show(
+            serde_json::json!({ "loudnessProfile": "broadcast-23" })
+        )),
+        vec![set(
+            false,
+            -23.0,
+            "default",
+            Some("broadcast-23"),
+            "profile"
+        )],
+    );
+    assert_eq!(
+        auto_level_commands(&load_show(serde_json::json!({
+            "loudnessProfile": "broadcast-23",
+            "loudnessTargetOverrideLufs": -18.5
+        }))),
+        vec![set(
+            false,
+            -18.5,
+            "default",
+            Some("broadcast-23"),
+            "override"
+        )],
+        "the override wins"
+    );
+}
+
+/// v0.4.39, the operator's case: a program 25 LU under the target (a dead
+/// mic, room tone) holds the auto-level, and the tick still tells the alerts
+/// the reading counts, so too-quiet can fire. One decision, two answers.
+#[test]
+fn a_reading_25_lu_under_the_target_holds_the_auto_level_and_still_counts_for_the_alerts() {
+    // The graph: the auto-level holds on it.
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    on(&mut g, -16.0);
+    tone(&mut g, -44.0);
+    render(&mut g, 15.0);
+    let st = g.program_loudness().short_term_lufs;
+    assert!((st - -41.0).abs() <= 1.3, "about 25 LU under: {st}");
+    assert_eq!(g.auto_level().gain_db(), 0.0, "held: never raised");
+
+    // The tick: the same reading, both answers.
+    use nbe_engine::state::EngineState;
+    let state = Arc::new(EngineState::new(HOUSE_RATE));
+    state.audio_auto_level.lock().unwrap().target_lufs = -16.0;
+    state.program_loudness.lock().unwrap().short_term_lufs = -41.0;
+    let t = serde_json::to_value(nbe_engine::telemetry::build_tick(&state)).unwrap();
+    assert_eq!(
+        t["alertCountsReading"], true,
+        "the alerts count it: too-quiet can fire"
+    );
+    assert_eq!(t["autolevelMayAct"], false, "the auto-level holds");
+
+    // Silence reads exactly −70 (the meter's clamp): neither counts.
+    state.program_loudness.lock().unwrap().short_term_lufs = -70.0;
+    let t = serde_json::to_value(nbe_engine::telemetry::build_tick(&state)).unwrap();
+    assert_eq!(
+        (
+            t["alertCountsReading"].as_bool(),
+            t["autolevelMayAct"].as_bool()
+        ),
+        (Some(false), Some(false))
+    );
+
+    // Near the target: both.
+    state.program_loudness.lock().unwrap().short_term_lufs = -18.0;
+    let t = serde_json::to_value(nbe_engine::telemetry::build_tick(&state)).unwrap();
+    assert_eq!(
+        (
+            t["alertCountsReading"].as_bool(),
+            t["autolevelMayAct"].as_bool()
+        ),
+        (Some(true), Some(true))
     );
 }

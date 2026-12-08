@@ -46,6 +46,7 @@ import {
 } from "./automation.js";
 import type { JournalBody, PersistenceHooks } from "./persistence.js";
 import { indexPackage } from "./package.js";
+import { describeTarget, LoudnessTargetWatch } from "./loudness-target.js";
 import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, PeakCursor, type WorldTelemetry } from "./telemetry.js";
 import { AlertLane, OperatorSignals } from "./alerts.js";
 import { expireTickerItems, tickerDirectiveItems } from "./commands/ticker.js";
@@ -258,6 +259,7 @@ export interface ServerOptions {
 export async function createControlPlaneServer(opts: ServerOptions): Promise<ControlPlaneServer> {
   const { state, audit, auth } = opts;
   const world: WorldTelemetry = newWorldTelemetry();
+  const loudnessTarget = new LoudnessTargetWatch();
 
   // -- SPEC §10.1.2 (v0.4.8 row 8): the operator-signal lane -----------------
   // Alerts live on the state, so every snapshot surface and the tick carry
@@ -1498,6 +1500,28 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         if (frame.kind === "engineTelemetry") {
           ingestEngineFrame(world, frame, Date.now());
           observeTransport(frame.streamTransportState);
+          // v0.4.39: the loudness target in force, audited on each change the
+          // tick shows (a load that applied a new one), and its clearing when
+          // the show is unloaded. Only once the engine has applied the load,
+          // so a reload is not audited against the previous show's target.
+          const targetChange = loudnessTarget.observe(
+            state.showState !== "UNLOADED" && state.engineNotLoaded() === null,
+            frame.audioAutoLevel,
+          );
+          if (targetChange !== null) {
+            audit.tryRecord({
+              kind: "command",
+              command: "engine:report",
+              event: "audio.loudnessTarget",
+              detail: {
+                from: targetChange.from,
+                to: targetChange.to,
+                reason: `loudness target ${describeTarget(targetChange.to)}, was ${describeTarget(targetChange.from)}`,
+              },
+              stateVersionBefore: state.stateVersion,
+              stateVersionAfter: state.stateVersion,
+            });
+          }
           // SPEC §5.9.4: the snapshot's `viewItemStartFrame` needs a clock,
           // and the engine owns the only one. Recording it here keeps the
           // field at worst one tick stale rather than an outage's length.

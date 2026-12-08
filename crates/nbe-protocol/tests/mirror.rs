@@ -290,9 +290,17 @@ fn render_channel_frames_round_trip() {
             audio_auto_level: nbe_protocol::AutoLevelLine {
                 enabled: true,
                 source: "default".into(),
-                target_lufs: -16.0,
+                target_lufs: -23.0,
                 gain_db: 1.25,
+                // v0.4.39: the target's profile and source, with values.
+                profile: Some("broadcast-23".into()),
+                target_source: "profile".into(),
             },
+            // v0.4.39: the reading's two answers, set, so they round-trip.
+            alert_counts_reading: true,
+            autolevel_may_act: true,
+            // v0.4.39 row 4: set, so it round-trips.
+            view_item_has_audio: Some(true),
         }),
     });
     round_trip(&PushFrame::StateChange {
@@ -556,6 +564,10 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         master_compressor_gr_db: 0.0,
         master_spectrum_db: None,
         audio_auto_level: nbe_protocol::AutoLevelLine::none(),
+        alert_counts_reading: false,
+        autolevel_may_act: false,
+        // Some, so the key is in the audited set (None is not emitted).
+        view_item_has_audio: Some(false),
     };
     let value = serde_json::to_value(&sample).expect("serializes");
     let ours: BTreeSet<String> = value.as_object().expect("object").keys().cloned().collect();

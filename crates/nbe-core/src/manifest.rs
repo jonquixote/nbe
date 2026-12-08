@@ -136,6 +136,14 @@ pub struct AudioSpec {
     /// The master auto-level (SPEC §8.2 #3, U7): absent means off (v0.4.31).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_level: Option<bool>,
+    /// The destination profile that sets the loudness target (v0.4.39):
+    /// `streaming-14`, `streaming-16` or `broadcast-23`; absent means
+    /// streaming-16, labelled as the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_profile: Option<String>,
+    /// The operator's override of the target, LUFS (v0.4.39), read at load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_target_override_lufs: Option<f64>,
 }
 
 /// `show.audio.compressor`: a preset and any parameter overridden.

@@ -77,6 +77,11 @@ pub enum AudioCommand {
         target_lufs: f64,
         /// `"show"` or `"default"`, for the log line and the tick.
         source: &'static str,
+        /// The target's destination profile, if any (v0.4.39), for the tick.
+        profile: Option<&'static str>,
+        /// Where the target came from (v0.4.39): `"override"`, `"profile"`
+        /// or `"default"`, for the tick.
+        target_source: &'static str,
     },
     /// The master compressor for the loaded show (SPEC §8.2 #1, U6): its
     /// `audio.compressor`, or `gentle` when it names none.
@@ -430,8 +435,17 @@ pub fn apply(
                 enabled,
                 target_lufs,
                 source,
+                profile,
+                target_source,
             } => {
-                tracing::info!(enabled, target_lufs, source, "master auto-level in force");
+                tracing::info!(
+                    enabled,
+                    target_lufs,
+                    source,
+                    profile = profile.unwrap_or("none"),
+                    target_source,
+                    "master auto-level in force"
+                );
                 graph.set_auto_level(enabled, target_lufs);
             }
             AudioCommand::SetCompressor { settings, source } => {

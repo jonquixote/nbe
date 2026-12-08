@@ -478,8 +478,10 @@ public enum BoardVision {
 /// the program's short-term loudness against the show's target, from U7's
 /// meter on the tick. The caption is the distance from the target in LU;
 /// amber past the alerts' lines (more than 3 LU over, more than 6 under),
-/// shown at once, before an alert's sustain; silence (under −70 LUFS) and
-/// no reading are dim. The bar spans −60…0 LUFS with the target marked.
+/// shown at once, before an alert's sustain; silence (at or under −70 LUFS:
+/// the engine's meter clamps silence to exactly −70) and no reading are dim.
+/// The bar spans −60…0 LUFS with the target marked. v0.4.39: the value
+/// starts with the target in force and where it came from.
 public struct LoudnessMeter: Equatable, Sendable {
     public static let overLu = 3.0
     public static let underLu = 6.0
@@ -490,14 +492,29 @@ public struct LoudnessMeter: Equatable, Sendable {
     public let lit: Bool
     public let level: Double?
     public let mark: Double?
+    /// v0.4.39: the target in force, e.g. "target -16 LUFS (streaming-16,
+    /// default, not measured)"; nil with no target or from an older engine.
+    public let targetLine: String?
 
     static func bar(_ lufs: Double) -> Double { min(1, max(0, (lufs + 60) / 60)) }
+
+    /// v0.4.39: the target line, from the engine's auto-level line.
+    public static func targetLine(_ a: AutoLevelLine?) -> String? {
+        guard let a, let source = a.targetSource, source != "none" else { return nil }
+        let lufs = String(format: "%g", a.targetLufs)
+        let why = source == "default" ? "default, not measured" : source
+        let detail = a.profile.map { "\($0), \(why)" } ?? why
+        return "target \(lufs) LUFS (\(detail))"
+    }
 
     public init(_ t: Telemetry) {
         let target = t.audioAutoLevel?.targetLufs
         mark = target.map(Self.bar)
+        let tl = Self.targetLine(t.audioAutoLevel)
+        targetLine = tl
+        let head = tl.map { [$0] } ?? []
         guard let st = t.programShortTermLufs, st != -1 else {
-            caption = "—"; value = "no reading yet"; role = .neutral; lit = false; level = nil
+            caption = "—"; value = (head + ["no reading yet"]).joined(separator: " · "); role = .neutral; lit = false; level = nil
             return
         }
         func f(_ v: Double?, _ unit: String) -> String? {
@@ -507,9 +524,9 @@ public struct LoudnessMeter: Equatable, Sendable {
         let extra = [f(t.programMomentaryLufs, "LUFS").map { "momentary \($0)" },
                      f(t.programIntegratedLufs, "LUFS").map { "integrated \($0)" },
                      f(t.programTruePeakDbtp, "dBTP").map { "true peak \($0)" }].compactMap { $0 }
-        if st < Self.silenceLufs {
+        if st <= Self.silenceLufs {
             caption = "SILENT"; role = .neutral; lit = false; level = 0
-            value = (["silence (short-term under −70 LUFS)"] + extra).joined(separator: " · ")
+            value = (head + ["silence (short-term at or under −70 LUFS)"] + extra).joined(separator: " · ")
             return
         }
         level = Self.bar(st)
@@ -522,7 +539,7 @@ public struct LoudnessMeter: Equatable, Sendable {
         let d = st - target
         caption = String(format: "%+.0f LU", d)
         role = (d > Self.overLu || -d > Self.underLu) ? .warning : .ready
-        value = ([String(format: "short-term %.1f LUFS, %+.1f LU from the %.0f LUFS target", st, d, target)] + extra).joined(separator: " · ")
+        value = (head + [String(format: "short-term %.1f LUFS, %+.1f LU from the %.0f LUFS target", st, d, target)] + extra).joined(separator: " · ")
     }
 }
 
