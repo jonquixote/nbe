@@ -69,12 +69,13 @@ impl Write for Captured {
 
 /// A thread named `holder-<lock>` takes the lock and holds it `hold`; once it
 /// holds, a thread named `waiter-<lock>` takes it. Returns what the log held
-/// while the waiter still held the lock, and the wait line count after.
+/// while the waiter still held the lock, and how long the waiter's `lock()`
+/// call took from outside (an upper bound on the wait the probe measures).
 fn contend<T: Send + 'static>(
     lock: &'static StateMutex<T>,
     hold: Duration,
     log: &Captured,
-) -> String {
+) -> (String, Duration) {
     let (held_tx, held_rx) = mpsc::channel();
     let holder = std::thread::Builder::new()
         .name(format!("holder-{}", lock.name()))
@@ -89,11 +90,13 @@ fn contend<T: Send + 'static>(
     let waiter = std::thread::Builder::new()
         .name(format!("waiter-{}", lock.name()))
         .spawn(move || {
+            let t = std::time::Instant::now();
             let g = lock.lock().unwrap();
+            let outside = t.elapsed();
             // Still holding: the line must not be written yet.
             let inside = log_inside.text();
             drop(g);
-            inside
+            (inside, outside)
         })
         .unwrap();
     holder.join().unwrap();
@@ -129,7 +132,7 @@ fn the_probe_on_reports_each_state_locks_forced_wait_with_lock_waiter_and_holder
     macro_rules! each {
         ($($field:ident),*) => {$(
             let before = log.lines("NBE-STATE-LOCK ").len();
-            let inside = contend(&state.$field, Duration::from_millis(150), &log);
+            let (inside, _) = contend(&state.$field, Duration::from_millis(150), &log);
             let lines = log.lines("NBE-STATE-LOCK ");
             assert_eq!(lines.len(), before + 1, "{}: one line for one wait: {lines:#?}", stringify!($field));
             assert_eq!(
@@ -166,18 +169,38 @@ fn the_probe_on_reports_each_state_locks_forced_wait_with_lock_waiter_and_holder
         "every wait line is written after its lock is released"
     );
 
-    // Under the threshold: counted, not written.
-    let before = log.lines("NBE-STATE-LOCK ").len();
-    contend(&state.clock, Duration::from_millis(3), &log);
-    assert_eq!(
-        log.lines("NBE-STATE-LOCK ").len(),
-        before,
-        "a 3 ms hold stays under the 10 ms threshold: {}",
-        log.text()
-    );
+    // Under the threshold: counted, not written. The hold is a 3 ms sleep,
+    // but a CI runner can stretch it past 10 ms (PR #322's first run: 10.267
+    // ms, correctly reported), so the check is on what was measured: a wait
+    // the waiter saw end inside 10 ms writes no line, and any line written
+    // carries 10 ms or more. Up to five tries for one wait under 10 ms.
+    for _ in 0..5 {
+        let before = log.lines("NBE-STATE-LOCK ").len();
+        let (_, outside) = contend(&state.clock, Duration::from_millis(3), &log);
+        let lines = log.lines("NBE-STATE-LOCK ");
+        for line in &lines[before..] {
+            assert!(
+                wait_ms(line) >= 10.0,
+                "only a wait at the threshold is written: {line}"
+            );
+        }
+        if outside < Duration::from_millis(10) {
+            assert_eq!(
+                lines.len(),
+                before,
+                "a wait under 10 ms ({outside:?}) writes no line: {}",
+                log.text()
+            );
+            break;
+        }
+    }
     let clock = state.clock.waits();
     assert_eq!(clock.name, "clock");
-    assert_eq!(clock.waits_at_threshold, 1);
+    assert_eq!(
+        clock.waits_at_threshold as usize,
+        log.lines("NBE-STATE-LOCK clock waited ").len(),
+        "every wait at the threshold is written, and only those"
+    );
     assert!(
         clock.waits_1ms >= 1,
         "the 150 ms wait counts at 1 ms or more: {clock:?}"
