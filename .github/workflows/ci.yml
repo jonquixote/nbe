@@ -2440,6 +2440,36 @@ jobs:
             echo "no /tmp/dress-thumbs.log (the thumbnails-on run did not start)"
           fi
         timeout-minutes: 2
+      - name: "EXPERIMENT: step 5 and gate 2 per dress pass (never merged)"
+        if: always()
+        continue-on-error: true
+        run: |
+          r() { f=$1; pat=$2; [ -f "$f" ] || { echo absent; return; }
+            if grep -qE "^not ok [0-9]+ - $pat" "$f"; then echo fail
+            elif grep -qE "^ok [0-9]+ - $pat" "$f"; then echo ok
+            else echo absent; fi; }
+          s5='\[RI-1\] step 5:'; g2='\[item 10\] gate 2:'
+          echo "STEP5-RESULT off=$(r /tmp/dress.log "$s5") on=$(r /tmp/dress-thumbs.log "$s5")"
+          echo "GATE2-RESULT off=$(r /tmp/dress.log "$g2") on=$(r /tmp/dress-thumbs.log "$g2")"
+          for f in /tmp/dress.log /tmp/dress-thumbs.log; do
+            [ -f "$f" ] || continue
+            grep -E "^not ok " "$f" | sed "s|^|NOTOK $(basename $f) |" || true
+            grep -oE "'step [0-9a-z]+: [^']*'" "$f" | sort -u | sed "s|^|GATE2-DETAIL $(basename $f) |" || true
+            grep -E "^# (DRESS-COUNTS|DRESS-COUNTS-2|R21-BACKSTOP) " "$f" | sed "s|^# |SECONDARY $(basename $f) |" || true
+          done
+          for pass in off on; do
+            e=target/dress-rehearsal/engine.log; [ "$pass" = on ] && e=target/dress-rehearsal/thumbs-on/engine.log
+            [ -f "$e" ] || { echo "ENGINE-SECONDARY $pass absent"; continue; }
+            c=$(sed 's/\x1b\[[0-9;]*m//g' "$e")
+            r21=$(printf '%s\n' "$c" | grep -c 'R21:' || true)
+            r33=$(printf '%s\n' "$c" | grep 'R33' | grep -c 'woke_late' || true)
+            wl=$(printf '%s\n' "$c" | grep 'R33' | grep -oE 'woke_late_ms=[0-9.]+' | cut -d= -f2 | sort -g | tail -1)
+            lk=$(printf '%s\n' "$c" | grep -c 'NBE-LOCK' || true)
+            rec=$(printf '%s\n' "$c" | grep 'R21:' | grep -oE 'read_ahead_reclaim_ms=[0-9.]+' | cut -d= -f2 | awk '$1>=10' | wc -l | tr -d ' ')
+            uni=$(printf '%s\n' "$c" | grep 'R21:' | grep -oE 'view_encode_uniforms_ms=[0-9.]+' | cut -d= -f2 | awk '$1>=10' | wc -l | tr -d ' ')
+            echo "ENGINE-SECONDARY $pass r21=$r21 r33=$r33 max_woke_late=${wl:--} nbe_lock=$lk r21_reclaim_ge10=$rec r21_uniforms_ge10=$uni"
+          done
+        timeout-minutes: 2
       - name: failure artifacts
         if: always()
         uses: actions/upload-artifact@v4
