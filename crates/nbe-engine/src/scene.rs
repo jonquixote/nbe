@@ -601,6 +601,29 @@ impl PackageIndex {
             .collect()
     }
 
+    /// The items whose take plays audio of their own (v0.4.39 row 4, for
+    /// `audio.silent`): every item with item audio (a clip or loop whose
+    /// asset can carry a track, or a camera's mic), and every item that
+    /// draws an unmuted guest, whose voice is a live input on its own bus.
+    /// An item whose `audioPolicy` is `mute` has none.
+    pub fn items_with_own_audio(
+        &self,
+        item_audio: &std::collections::BTreeMap<String, Vec<ElementAudio>>,
+    ) -> std::collections::BTreeSet<String> {
+        self.item_scene
+            .keys()
+            .filter(|item| {
+                item_audio.contains_key(*item)
+                    || (self.item_audio_policy.get(*item).map(String::as_str) != Some("mute")
+                        && self
+                            .drawn_elements(item)
+                            .iter()
+                            .any(|e| e.kind == "guest" && !e.audio_muted))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Whether an asset can carry an audio track.
     fn asset_can_carry_audio(&self, asset_id: &str) -> bool {
         matches!(

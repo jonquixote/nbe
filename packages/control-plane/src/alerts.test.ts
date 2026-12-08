@@ -1023,21 +1023,124 @@ test("v0.4.39: a reading 25 LU under the target that the engine says counts (the
   r.signals.close();
 });
 
-test("v0.4.39: the engine's alertCountsReading decides; false counts neither way, true far over raises too-loud", async () => {
+test("v0.4.39: the engine's alertCountsReading decides; false never raises too-quiet, true far over raises too-loud", async () => {
   const r = rig();
   r.state.showState = "RUNNING";
-  const tick = async (st: number, counts: boolean, targetLufs = -16) => {
+  // The View's item has no audio of its own here, so audio.silent stays out of it.
+  const tick = async (st: number, counts: boolean) => {
     await sleep(2);
-    r.reportWith({ programShortTermLufs: st, audioAutoLevel: autoLevel(0, true, targetLufs), alertCountsReading: counts, autolevelMayAct: false });
+    r.reportWith({ programShortTermLufs: st, audioAutoLevel: autoLevel(0), alertCountsReading: counts, autolevelMayAct: false, viewItemHasAudio: false });
     r.signals.evaluate();
   };
   for (let i = 0; i < 40; i++) await tick(-50, false);
-  assert.deepEqual(r.ids(), [], "a reading the engine says does not count is neither quiet nor clearing");
+  assert.deepEqual(r.ids(), [], "a reading the engine says does not count never raises too-quiet");
   for (let i = 0; i < 10; i++) await tick(0, true);
   assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "16 LU over: too-loud still fires");
-  for (let i = 0; i < 6; i++) await tick(-70, false);
-  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "silence does not clear it");
   r.signals.close();
+});
+
+test("v0.4.39: too-loud active, then silence, then the alert clears (silence never leaves it latched)", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  const tick = async (st: number) => {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: st, audioAutoLevel: autoLevel(0), alertCountsReading: st > -70, autolevelMayAct: st > -70, viewItemHasAudio: true });
+    r.signals.evaluate();
+  };
+  for (let i = 0; i < 10; i++) await tick(-6);
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "10 LU over for 10 reports: too-loud");
+  for (let i = 0; i < 4; i++) await tick(-70);
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "four silent reports are not yet the five that clear");
+  await tick(-70);
+  assert.deepEqual(r.ids(), [], "the fifth silent report clears it");
+  assert.equal(r.rows.at(-1)!.cause, "the program fell silent; at or under the line for 5 reports");
+  r.signals.close();
+});
+
+// --- v0.4.39 row 4: audio.silent ---------------------------------------------
+
+test("audio.silent: a running show silent for 15 reports with audio on the View's item raises a warning; the first counted reading clears it", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  const tick = async (st: number, hasAudio: boolean | undefined = true) => {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: st, audioAutoLevel: autoLevel(0), alertCountsReading: st !== -1 && st > -70, autolevelMayAct: false, viewItemHasAudio: hasAudio });
+    r.signals.evaluate();
+  };
+  for (let i = 0; i < 14; i++) await tick(-70);
+  await tick(-1); // no reading counts neither way
+  assert.deepEqual(r.ids(), [], "fourteen silent reports are not sustained");
+  await tick(-70);
+  assert.deepEqual(r.ids(), [ALERT.audioSilent.id]);
+  assert.equal(r.state.alerts[0]!.severity, "warning");
+  assert.match(r.state.alerts[0]!.reason, /^no programme audio: the program has read silence \(-70 LUFS\) for 15 reports/);
+  assert.deepEqual(
+    r.ids().filter((id) => id === ALERT.audioQuiet.id),
+    [],
+    "silence never raises too-quiet",
+  );
+  await tick(-55);
+  assert.deepEqual(r.ids(), [], "one counted reading clears it");
+  assert.equal(r.rows.at(-1)!.cause, "the program has a reading over -70 LUFS");
+  r.signals.close();
+});
+
+test("audio.silent: a dead mic fires (the engine counts a camera's mic and a guest as the item's audio); an older engine's report counts as audio", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  // What the engine sends with a camera or guest item on the View whose mic is dead.
+  for (let i = 0; i < 15; i++) {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: -70, audioAutoLevel: autoLevel(0), alertCountsReading: false, autolevelMayAct: false, viewItemHasAudio: true });
+    r.signals.evaluate();
+  }
+  assert.deepEqual(r.ids(), [ALERT.audioSilent.id]);
+  r.signals.close();
+
+  const old = rig();
+  old.state.showState = "RUNNING";
+  for (let i = 0; i < 15; i++) {
+    await sleep(2);
+    old.reportWith({ programShortTermLufs: -70, audioAutoLevel: autoLevel(0) });
+    old.signals.evaluate();
+  }
+  assert.deepEqual(old.ids(), [ALERT.audioSilent.id], "no viewItemHasAudio: the dead-mic case is not lost");
+  old.signals.close();
+});
+
+test("audio.silent: quiet while the View's item has no audio of its own, while audio.device is raised, and when no show is running", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  const tick = async (hasAudio: boolean) => {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: -70, audioAutoLevel: autoLevel(0), alertCountsReading: false, autolevelMayAct: false, viewItemHasAudio: hasAudio });
+    r.signals.evaluate();
+  };
+  for (let i = 0; i < 40; i++) await tick(false);
+  assert.deepEqual(r.ids(), [], "a still or a graphics card on the View is silent by design");
+  for (let i = 0; i < 14; i++) await tick(true);
+  assert.deepEqual(r.ids(), [], "the count starts when the item with audio is taken, not before");
+  await tick(true);
+  assert.deepEqual(r.ids(), [ALERT.audioSilent.id]);
+  await tick(false);
+  assert.deepEqual(r.ids(), [], "taking a still clears it");
+  assert.equal(r.rows.at(-1)!.cause, "the item on the View has no audio of its own");
+  for (let i = 0; i < 15; i++) await tick(true);
+  assert.deepEqual(r.ids(), [ALERT.audioSilent.id]);
+  r.state.showState = "STOPPED";
+  r.signals.evaluate();
+  assert.deepEqual(r.ids(), [], "a stopped show clears it");
+  r.signals.close();
+
+  const d = rig();
+  d.state.showState = "RUNNING";
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    d.reportWith({ programShortTermLufs: -70, audioAutoLevel: autoLevel(0), alertCountsReading: false, autolevelMayAct: false, viewItemHasAudio: true, audioDevice: device("lost", "Out", "unplugged") });
+    d.signals.evaluate();
+  }
+  assert.deepEqual(d.ids(), [ALERT.audioDevice.id], "the device alert names the cause; audio.silent stays quiet");
+  d.signals.close();
 });
 
 test("v0.4.39: the alerts follow the target in force (broadcast-23's lines are 3 over and 6 under -23)", async () => {

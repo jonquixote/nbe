@@ -1003,6 +1003,11 @@ pub struct EngineTelemetry {
     /// and within 20 LU of the target).
     #[serde(default)]
     pub autolevel_may_act: bool,
+    /// v0.4.39 row 4: whether the item on the View plays audio of its own (a
+    /// clip or loop with a track, a camera's mic, an unmuted guest). Absent
+    /// with nothing on the View, and from an older engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_item_has_audio: Option<bool>,
 }
 
 /// "No measurement exists" for a measured §10.1 field (v0.4.26): the

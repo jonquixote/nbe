@@ -680,6 +680,11 @@ export const EngineTelemetryFrameSchema = z
      *  both, and the alerts fall back to their own −70 LUFS rule. */
     alertCountsReading: z.boolean().optional(),
     autolevelMayAct: z.boolean().optional(),
+    /** v0.4.39 row 4: whether the item on the View plays audio of its own
+     *  (a clip or loop with a track, a camera's mic, an unmuted guest), for
+     *  `audio.silent`. Absent with nothing on the View, and from an older
+     *  engine. */
+    viewItemHasAudio: z.boolean().optional(),
     // SPEC v0.4.35 row 1: the master spectrum, 30 third-octave bands (dB re
     // full scale); absent while the analyzer is off (its default). Without
     // this key this strict schema would refuse every frame while it is on.

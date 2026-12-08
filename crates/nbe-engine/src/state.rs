@@ -313,6 +313,10 @@ pub struct EngineState {
     /// record, D4). Built once at `show.load` by walking item → scene →
     /// elements → asset, so a take is a map lookup and never a graph walk.
     pub item_audio: Mutex<std::collections::BTreeMap<String, Vec<crate::scene::ElementAudio>>>,
+    /// The items whose take plays audio of their own (v0.4.39 row 4): built
+    /// at `show.load` with `item_audio`, read by the tick for
+    /// `viewItemHasAudio`.
+    pub items_with_own_audio: Mutex<std::collections::BTreeSet<String>>,
     /// One overlay's on-air state (SPEC §7.10). Timelines key off the master
     /// clock: `anim_start` is the master frame the animation begins — the frame
     /// after the command lands, the same boundary discipline AC-17 imposes on a
@@ -534,6 +538,7 @@ impl EngineState {
             clip_failures_total: AtomicU64::new(0),
             audio_assets: Mutex::new(std::collections::BTreeMap::new()),
             item_audio: Mutex::new(std::collections::BTreeMap::new()),
+            items_with_own_audio: Mutex::new(std::collections::BTreeSet::new()),
             overlays: Mutex::new(std::collections::BTreeMap::new()),
             graphics: Mutex::new(crate::graphics::GraphicsRuntime::new()),
             view_hold: Mutex::new(None),

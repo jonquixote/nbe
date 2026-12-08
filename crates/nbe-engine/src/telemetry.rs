@@ -316,6 +316,14 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // so the alerts and the auto-level cannot disagree on what counts.
     let reading_gate =
         crate::autolevel::gate(loudness.short_term_lufs, audio_auto_level.target_lufs);
+    // v0.4.39 row 4: whether the View's item plays audio of its own, so
+    // `audio.silent` stays quiet on a still. Each guard ends at its own
+    // statement, like the reads above.
+    let view_item = state.view_item.lock().unwrap().clone();
+    let view_item_has_audio = view_item.map(|item| {
+        let own = state.items_with_own_audio.lock().unwrap();
+        own.contains(&item)
+    });
     let frame = EngineTelemetry {
         master_clock_frame: state.master_frame().unwrap_or(0),
         // SPEC §11.4, §10.1 (v0.4.15 row 1): the clock's own state, so a
@@ -416,6 +424,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         audio_auto_level,
         alert_counts_reading: reading_gate.alert_counts_reading,
         autolevel_may_act: reading_gate.autolevel_may_act,
+        view_item_has_audio,
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),

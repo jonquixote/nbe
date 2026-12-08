@@ -74,6 +74,10 @@ export const ALERT = {
   // The operator's order of 2026-12-07 ("the too-quiet warning"): the
   // program sits well under the show's loudness target, and is not silence.
   audioQuiet: { id: "audio.quiet", auditEvent: "audio.quiet" },
+  // The operator's ruling of 2026-12-07 (v0.4.39 row 4): a running show whose
+  // program reads silence while the item on the View carries audio of its
+  // own: a dead mic, a muted source, a fader at the bottom.
+  audioSilent: { id: "audio.silent", auditEvent: "audio.silent" },
   // The operator's order of 2026-12-07: a restarted engine is re-sent the
   // show (show.resync), not the operator's audio commands since its load, so
   // it plays with the show's audio settings. Say so, and say which.
@@ -135,6 +139,22 @@ export function countsReading(frame: { programShortTermLufs: number; alertCounts
   if (frame.alertCountsReading !== undefined) return frame.alertCountsReading;
   return frame.programShortTermLufs !== -1 && frame.programShortTermLufs > QUIET_SILENCE_LUFS;
 }
+
+/**
+ * Whether a report's reading is silence (v0.4.39 row 2): a reading exists
+ * and does not count (the meter's clamp to −70 LUFS). Silence clears an
+ * active `audio.loudness`, never raises or clears `audio.quiet`, and is what
+ * `audio.silent` counts.
+ */
+export function isSilence(frame: { programShortTermLufs: number; alertCountsReading?: boolean | undefined }): boolean {
+  return frame.programShortTermLufs !== -1 && !countsReading(frame);
+}
+
+/** `audio.silent` (v0.4.39 row 4, the operator's ruling of 2026-12-07): the
+ * program read silence in this many consecutive fresh reports (about 15 s)
+ * with a show running and the View's item carrying audio of its own. A
+ * starting point, chosen, not tuned on real shows. */
+export const SILENT_SUSTAIN_REPORTS = 15;
 
 /** `audio.quiet` (SPEC v0.4.36 row 1): the program's short-term loudness more
  * than this many LU under the show's target ... (a starting point, chosen,
@@ -691,6 +711,7 @@ export class OperatorSignals {
     this.audio();
     this.loudness();
     this.quiet();
+    this.silent();
     this.tickerOnAir();
     this.recordTake();
     this.recordSpace();
@@ -873,8 +894,9 @@ export class OperatorSignals {
    * `LOUDNESS_OVER_LU` over the show's target (the engine's auto-level line
    * carries it) in `LOUDNESS_SUSTAIN_REPORTS` consecutive fresh reports;
    * cleared after `LOUDNESS_QUIET_REPORTS` at or under that line, or when no
-   * show is loaded. A report whose reading does not count
-   * (`countsReading`: none yet, or silence; v0.4.39) counts neither way.
+   * show is loaded. A report with no reading yet counts neither way;
+   * silence (`isSilence`, v0.4.39 row 2) counts as at or under the line, so
+   * a program that falls silent clears it rather than leaving it latched.
    * It refuses nothing.
    */
   private loudness(): void {
@@ -890,9 +912,11 @@ export class OperatorSignals {
     this.loudnessSeen = fresh.receivedAt;
     const target = fresh.frame.audioAutoLevel?.targetLufs;
     const shortTerm = fresh.frame.programShortTermLufs;
-    if (target === undefined || !countsReading(fresh.frame)) return;
+    if (target === undefined) return;
+    const silence = isSilence(fresh.frame);
+    if (!silence && !countsReading(fresh.frame)) return;
     const over = shortTerm - target;
-    if (over > LOUDNESS_OVER_LU) {
+    if (!silence && over > LOUDNESS_OVER_LU) {
       this.loudnessOver += 1;
       this.loudnessUnder = 0;
     } else {
@@ -911,7 +935,12 @@ export class OperatorSignals {
         `the program is ${over.toFixed(1)} LU over the show's ${target} LUFS target (short-term ${shortTerm.toFixed(1)} LUFS for ${this.loudnessOver} reports); ${why}: bring the faders down`,
       );
     } else if (this.loudnessUnder >= LOUDNESS_QUIET_REPORTS) {
-      lane.clear(ALERT.audioLoudness.id, `within ${LOUDNESS_OVER_LU} LU of the target for ${this.loudnessUnder} reports`);
+      lane.clear(
+        ALERT.audioLoudness.id,
+        silence
+          ? `the program fell silent; at or under the line for ${this.loudnessUnder} reports`
+          : `within ${LOUDNESS_OVER_LU} LU of the target for ${this.loudnessUnder} reports`,
+      );
     }
   }
 
@@ -966,6 +995,48 @@ export class OperatorSignals {
       );
     } else if (this.quietBack >= QUIET_CLEAR_REPORTS) {
       lane.clear(ALERT.audioQuiet.id, `within ${QUIET_UNDER_LU} LU of the target for ${this.quietBack} reports`);
+    }
+  }
+
+  /** The last report the silence evaluation counted. */
+  private silentSeen = 0;
+  private silentRun = 0;
+
+  /**
+   * `audio.silent` (v0.4.39 row 4; the operator's ruling of 2026-12-07): a
+   * warning when a running show's program reads silence (`isSilence`: the
+   * meter's −70 LUFS) in `SILENT_SUSTAIN_REPORTS` consecutive fresh reports
+   * while the View's item plays audio of its own (`viewItemHasAudio`: a clip
+   * or loop with a track, a camera's mic, an unmuted guest; live inputs count,
+   * so a dead mic fires). It stays quiet while the View's item has no audio
+   * of its own (a still, a graphics card), while `audio.device` is raised
+   * (that alert already names the cause), and when no show is running. It
+   * clears on the first reading that counts, or when any of those holds. A
+   * report with no reading yet counts neither way. An older engine omits
+   * `viewItemHasAudio`; its reports are treated as an item with audio, so the
+   * dead-mic case is not lost. It refuses nothing and processes nothing.
+   */
+  private silent(): void {
+    const { state, lane } = this.i;
+    const stand = (why: string): void => {
+      this.silentRun = 0;
+      lane.clear(ALERT.audioSilent.id, why);
+    };
+    if (state.showState !== "RUNNING") return stand("no show is running");
+    if (lane.has(ALERT.audioDevice.id)) return stand("the audio device alert names the cause");
+    const fresh = this.freshReport();
+    if (fresh === null || fresh.receivedAt === this.silentSeen) return;
+    this.silentSeen = fresh.receivedAt;
+    if (fresh.frame.viewItemHasAudio === false) return stand("the item on the View has no audio of its own");
+    if (countsReading(fresh.frame)) return stand("the program has a reading over -70 LUFS");
+    if (!isSilence(fresh.frame)) return;
+    this.silentRun += 1;
+    if (this.silentRun >= SILENT_SUSTAIN_REPORTS) {
+      lane.raise(
+        ALERT.audioSilent,
+        "warning",
+        `no programme audio: the program has read silence (-70 LUFS) for ${this.silentRun} reports while the item on the View carries audio of its own; check its mic or source, mutes and faders`,
+      );
     }
   }
 

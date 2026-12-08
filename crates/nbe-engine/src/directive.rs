@@ -569,6 +569,7 @@ impl DirectiveHandler {
             elapsed_ms = audio_started.elapsed().as_millis() as u64,
             "audio sources built"
         );
+        *self.state.items_with_own_audio.lock().unwrap() = index.items_with_own_audio(&item_audio);
         *self.state.item_audio.lock().unwrap() = item_audio;
 
         // The package's cameras run from the load on (PR C), so a take of a
@@ -2066,6 +2067,7 @@ impl DirectiveHandler {
         *self.state.video.lock().unwrap() = crate::video::VideoLibrary::default();
         self.state.audio_assets.lock().unwrap().clear();
         self.state.item_audio.lock().unwrap().clear();
+        self.state.items_with_own_audio.lock().unwrap().clear();
         *self.state.audio_level_watches.lock().unwrap() = Arc::new(Vec::new());
         *self.state.record_dir.lock().unwrap() = None;
         *self.state.graphics.lock().unwrap() = crate::graphics::GraphicsRuntime::new();
