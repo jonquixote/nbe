@@ -519,9 +519,27 @@ impl DirectiveHandler {
         // SPEC §8.2 #3 (U7): the auto-level, OFF unless the show turns it on
         // (the operator's rule of 2026-12-07: new audio processing ships off),
         // toward the show's target.
-        let target_lufs = index
-            .declared_loudness_target_lufs
-            .unwrap_or(crate::autolevel::DEFAULT_TARGET_LUFS);
+        // v0.4.39: the target is chosen here, once, from the show's override,
+        // else its destination profile, else streaming-16 labelled as the
+        // default; nothing changes it until the next load.
+        let target = match crate::autolevel::resolve_target(
+            index.declared_loudness_profile.as_deref(),
+            index.declared_loudness_target_override_lufs,
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::error!(err = %e, "show.audio.loudnessProfile refused; the default target applies");
+                crate::autolevel::resolve_target(None, index.declared_loudness_target_override_lufs)
+                    .expect("no profile always resolves")
+            }
+        };
+        info!(
+            target_lufs = target.lufs,
+            profile = target.profile.unwrap_or("none"),
+            source = target.source,
+            measured = false,
+            "loudness target in force"
+        );
         let (enabled, source) = match index.declared_auto_level {
             Some(on) => (on, "show"),
             None => (false, "default"),
@@ -529,8 +547,10 @@ impl DirectiveHandler {
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::SetAutoLevel {
                 enabled,
-                target_lufs,
+                target_lufs: target.lufs,
                 source,
+                profile: target.profile,
+                target_source: target.source,
             });
         // U7's meter: the show's integrated loudness runs from its load.
         self.state

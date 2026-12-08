@@ -226,8 +226,13 @@ pub struct PackageIndex {
     /// `show.audio.compressor` (SPEC §8.2 #1, U6): `None` when the manifest
     /// does not say, and `gentle` applies.
     pub declared_compressor: Option<serde_json::Value>,
-    /// `show.audio.loudnessTargetLufs` (`None`: the schema's −16).
-    pub declared_loudness_target_lufs: Option<f64>,
+    /// `show.audio.loudnessProfile` (v0.4.39): `None` means the default,
+    /// streaming-16. (`loudnessTargetLufs` is the asset level; the auto-level
+    /// no longer reads it.)
+    pub declared_loudness_profile: Option<String>,
+    /// `show.audio.loudnessTargetOverrideLufs` (v0.4.39): the operator's
+    /// override, read at load only.
+    pub declared_loudness_target_override_lufs: Option<f64>,
     /// `show.audio.autoLevel` (SPEC §8.2 #3, U7): `None` means on.
     pub declared_auto_level: Option<bool>,
 }
@@ -340,10 +345,16 @@ impl PackageIndex {
                 .and_then(|sh| sh.get("audio"))
                 .and_then(|a| a.get("compressor"))
                 .cloned(),
-            declared_loudness_target_lufs: manifest
+            declared_loudness_profile: manifest
                 .get("show")
                 .and_then(|sh| sh.get("audio"))
-                .and_then(|a| a.get("loudnessTargetLufs"))
+                .and_then(|a| a.get("loudnessProfile"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            declared_loudness_target_override_lufs: manifest
+                .get("show")
+                .and_then(|sh| sh.get("audio"))
+                .and_then(|a| a.get("loudnessTargetOverrideLufs"))
                 .and_then(|v| v.as_f64()),
             declared_auto_level: manifest
                 .get("show")

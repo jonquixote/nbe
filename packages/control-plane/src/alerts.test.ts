@@ -752,7 +752,18 @@ test("audio.underrun negative: the null sink's cadence underruns raise nothing (
 
 // --- audio.loudness: the program sits over the show's target ---------------
 
-const autoLevel = (gainDb: number, enabled = true) => ({ enabled, source: "default", targetLufs: -16, gainDb });
+// v0.4.39: the line carries the target's profile and source; -16 here is
+// streaming-16, the default. The reports below omit the engine's
+// `alertCountsReading`, so they exercise an older engine's fallback rule; the
+// v0.4.39 tests further down send the engine's flags.
+const autoLevel = (gainDb: number, enabled = true, targetLufs = -16) => ({
+  enabled,
+  source: "default",
+  targetLufs,
+  gainDb,
+  profile: targetLufs === -16 ? "streaming-16" : null,
+  targetSource: targetLufs === -16 ? "default" : "override",
+});
 
 test("audio.loudness: short-term more than 3 LU over the target in 10 consecutive reports raises a warning; 5 under clear it", async () => {
   const r = rig();
@@ -820,6 +831,7 @@ test("audio.quiet: short-term more than 6 LU under the target in 30 consecutive 
   for (let i = 0; i < 29; i++) await tick(-22.5);
   await tick(-1); // no reading
   await tick(-90); // silence: nothing playing
+  await tick(-70); // v0.4.39: silence as the meter reports it (clamped to exactly -70)
   assert.deepEqual(r.ids(), [], "no reading and silence count neither way");
   await tick(-22.1);
   assert.deepEqual(r.ids(), [ALERT.audioQuiet.id]);
@@ -992,5 +1004,51 @@ test("audio.settingsReset: a restart after operator audio changes raises a warni
   r.signals.onAccepted("show.load", 10);
   r.signals.onEngineRestarted();
   assert.deepEqual(r.ids(), [], "changes made before a load are the old show's: a restart after the load loses nothing");
+  r.signals.close();
+});
+
+// --- v0.4.39: the engine's one decision on each reading ----------------------
+
+test("v0.4.39: a reading 25 LU under the target that the engine says counts (the auto-level holding) raises too-quiet", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  for (let i = 0; i < 30; i++) {
+    await sleep(2);
+    // What the engine sends for a dead mic: the alerts count it, the auto-level may not act.
+    r.reportWith({ programShortTermLufs: -41, audioAutoLevel: autoLevel(0), alertCountsReading: true, autolevelMayAct: false });
+    r.signals.evaluate();
+  }
+  assert.deepEqual(r.ids(), [ALERT.audioQuiet.id], "the auto-level's 20 LU gate is not the alerts'");
+  assert.match(r.state.alerts[0]!.reason, /^the program is 25\.0 LU under the show's -16 LUFS target/);
+  r.signals.close();
+});
+
+test("v0.4.39: the engine's alertCountsReading decides; false counts neither way, true far over raises too-loud", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  const tick = async (st: number, counts: boolean, targetLufs = -16) => {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: st, audioAutoLevel: autoLevel(0, true, targetLufs), alertCountsReading: counts, autolevelMayAct: false });
+    r.signals.evaluate();
+  };
+  for (let i = 0; i < 40; i++) await tick(-50, false);
+  assert.deepEqual(r.ids(), [], "a reading the engine says does not count is neither quiet nor clearing");
+  for (let i = 0; i < 10; i++) await tick(0, true);
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "16 LU over: too-loud still fires");
+  for (let i = 0; i < 6; i++) await tick(-70, false);
+  assert.deepEqual(r.ids(), [ALERT.audioLoudness.id], "silence does not clear it");
+  r.signals.close();
+});
+
+test("v0.4.39: the alerts follow the target in force (broadcast-23's lines are 3 over and 6 under -23)", async () => {
+  const r = rig();
+  r.state.showState = "RUNNING";
+  for (let i = 0; i < 30; i++) {
+    await sleep(2);
+    r.reportWith({ programShortTermLufs: -29.5, audioAutoLevel: { ...autoLevel(0, true, -23), profile: "broadcast-23", targetSource: "profile" }, alertCountsReading: true, autolevelMayAct: true });
+    r.signals.evaluate();
+  }
+  assert.deepEqual(r.ids(), [ALERT.audioQuiet.id]);
+  assert.match(r.state.alerts[0]!.reason, /6\.5 LU under the show's -23 LUFS target/);
   r.signals.close();
 });

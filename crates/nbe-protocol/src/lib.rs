@@ -664,6 +664,20 @@ pub struct AutoLevelLine {
     pub source: String,
     pub target_lufs: f64,
     pub gain_db: f64,
+    /// The target's destination profile (v0.4.39): `"streaming-14"`,
+    /// `"streaming-16"` or `"broadcast-23"`; `None` for an override with no
+    /// profile, before any show, and from an older engine.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Where the target came from (v0.4.39): `"override"`, `"profile"`,
+    /// `"default"` (streaming-16, chosen, not measured) or `"none"` (no show
+    /// loaded yet, or an older engine).
+    #[serde(default = "target_source_none")]
+    pub target_source: String,
+}
+
+fn target_source_none() -> String {
+    "none".into()
 }
 
 impl AutoLevelLine {
@@ -674,6 +688,8 @@ impl AutoLevelLine {
             source: "none".into(),
             target_lufs: -16.0,
             gain_db: 0.0,
+            profile: None,
+            target_source: target_source_none(),
         }
     }
 }
@@ -978,6 +994,15 @@ pub struct EngineTelemetry {
     /// to off on read from an older engine.
     #[serde(default = "AutoLevelLine::none")]
     pub audio_auto_level: AutoLevelLine,
+    /// v0.4.39: this report's short-term reading counts for the loudness
+    /// alerts (it exists and is over −70 LUFS). The same decision as
+    /// [`Self::autolevel_may_act`]; false from an older engine.
+    #[serde(default)]
+    pub alert_counts_reading: bool,
+    /// v0.4.39: the auto-level may move on this reading (the alerts' gate,
+    /// and within 20 LU of the target).
+    #[serde(default)]
+    pub autolevel_may_act: bool,
 }
 
 /// "No measurement exists" for a measured §10.1 field (v0.4.26): the

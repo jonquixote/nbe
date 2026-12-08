@@ -124,6 +124,18 @@ export const LOUDNESS_SUSTAIN_REPORTS = 10;
 /** ... and this many consecutive reports at or under that line clear it. */
 export const LOUDNESS_QUIET_REPORTS = 5;
 
+/**
+ * Whether a report's short-term reading counts for the loudness alerts
+ * (v0.4.39): the engine's own `alertCountsReading`, the same decision its
+ * auto-level gate starts from. An older engine omits it: then a reading
+ * counts if it exists and is over `QUIET_SILENCE_LUFS` (the meter clamps
+ * silence to exactly −70, so −70 is silence).
+ */
+export function countsReading(frame: { programShortTermLufs: number; alertCountsReading?: boolean | undefined }): boolean {
+  if (frame.alertCountsReading !== undefined) return frame.alertCountsReading;
+  return frame.programShortTermLufs !== -1 && frame.programShortTermLufs > QUIET_SILENCE_LUFS;
+}
+
 /** `audio.quiet` (SPEC v0.4.36 row 1): the program's short-term loudness more
  * than this many LU under the show's target ... (a starting point, chosen,
  * not tuned on real shows) */
@@ -861,8 +873,9 @@ export class OperatorSignals {
    * `LOUDNESS_OVER_LU` over the show's target (the engine's auto-level line
    * carries it) in `LOUDNESS_SUSTAIN_REPORTS` consecutive fresh reports;
    * cleared after `LOUDNESS_QUIET_REPORTS` at or under that line, or when no
-   * show is loaded. A report with no short-term reading yet counts neither
-   * way. It refuses nothing.
+   * show is loaded. A report whose reading does not count
+   * (`countsReading`: none yet, or silence; v0.4.39) counts neither way.
+   * It refuses nothing.
    */
   private loudness(): void {
     const { state, lane } = this.i;
@@ -877,7 +890,7 @@ export class OperatorSignals {
     this.loudnessSeen = fresh.receivedAt;
     const target = fresh.frame.audioAutoLevel?.targetLufs;
     const shortTerm = fresh.frame.programShortTermLufs;
-    if (target === undefined || shortTerm === -1) return;
+    if (target === undefined || !countsReading(fresh.frame)) return;
     const over = shortTerm - target;
     if (over > LOUDNESS_OVER_LU) {
       this.loudnessOver += 1;
@@ -912,9 +925,11 @@ export class OperatorSignals {
    * a warning when the program's short-term loudness sits more than
    * `QUIET_UNDER_LU` under the show's target in `QUIET_SUSTAIN_REPORTS`
    * consecutive fresh reports; cleared after `QUIET_CLEAR_REPORTS` at or over
-   * that line, or when no show is loaded. A report with no reading yet, or
-   * one under `QUIET_SILENCE_LUFS` (silence: nothing is playing), counts
-   * neither way. It refuses nothing.
+   * that line, or when no show is loaded. A report whose reading does not
+   * count (`countsReading`: none yet, or silence at or under
+   * `QUIET_SILENCE_LUFS`; v0.4.39) counts neither way. The auto-level's
+   * stricter gate (20 LU under the target) does not apply here: a dead mic
+   * far under the target is this alert's case. It refuses nothing.
    */
   private quiet(): void {
     const { state, lane } = this.i;
@@ -929,7 +944,7 @@ export class OperatorSignals {
     this.quietSeen = fresh.receivedAt;
     const target = fresh.frame.audioAutoLevel?.targetLufs;
     const shortTerm = fresh.frame.programShortTermLufs;
-    if (target === undefined || shortTerm === -1 || shortTerm < QUIET_SILENCE_LUFS) return;
+    if (target === undefined || !countsReading(fresh.frame)) return;
     const under = target - shortTerm;
     if (under > QUIET_UNDER_LU) {
       this.quietUnder += 1;

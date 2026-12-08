@@ -115,6 +115,7 @@ async function engine(
   t: { after: (fn: () => void) => void },
   transport: () => string,
   refuse: Set<string>,
+  extra: () => Record<string, unknown> = () => ({}),
 ): Promise<{ ws: WebSocket }> {
   const ws = conn("render", RENDER);
   ws.on("message", (buf: Buffer) => {
@@ -141,6 +142,7 @@ async function engine(
         fallbackActive: false,
         degradationRung: 0,
         streamTransportState: transport(),
+        ...extra(),
       }),
     );
   report();
@@ -451,4 +453,23 @@ test("review4 step 8: a clip the engine gave up on, held on the View, is ERROR w
   assert.ok(await until(() => state.itemStateOf("A2") === "ERROR"));
   assert.equal(state.fallbackActive, true);
   assert.ok(!idsOf(state.alerts).includes("item.failed"), "no held failure, no item.failed");
+});
+
+test("v0.4.39: the loudness target in force is audited when the engine reports it, again when it changes, and its clearing at unload", async (t) => {
+  let al: Record<string, unknown> = { enabled: false, source: "default", targetLufs: -16, gainDb: 0, profile: "streaming-16", targetSource: "default" };
+  state.showState = "RUNNING";
+  await engine(t, () => "none", new Set(), () => ({ audioAutoLevel: al }));
+  const targetRows = () => rows().filter((r) => r["event"] === "audio.loudnessTarget");
+  assert.ok(await until(() => targetRows().length === 1), "the first report audits the target in force");
+  const first = targetRows()[0]!;
+  assert.equal(first["command"], "engine:report");
+  assert.match(String((first["detail"] as Record<string, unknown>)["reason"]), /^loudness target -16 LUFS \(streaming-16, default, not measured\), was none/);
+  al = { ...al, targetLufs: -23, profile: "broadcast-23", targetSource: "profile" };
+  assert.ok(await until(() => targetRows().length === 2), "a new target is audited once");
+  assert.deepEqual((targetRows()[1]!["detail"] as Record<string, unknown>)["to"], { targetLufs: -23, profile: "broadcast-23", targetSource: "profile" });
+  state.showState = "UNLOADED";
+  assert.ok(await until(() => targetRows().length === 3), "the unload clears it");
+  assert.equal((targetRows()[2]!["detail"] as Record<string, unknown>)["to"], null);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(targetRows().length, 3, "nothing more while nothing changes");
 });

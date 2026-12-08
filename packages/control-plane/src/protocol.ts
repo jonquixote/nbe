@@ -483,6 +483,12 @@ export const AutoLevelLineSchema = z
     source: z.string(),
     targetLufs: z.number(),
     gainDb: z.number(),
+    /** v0.4.39: the target's destination profile; null for an override with
+     *  no profile and before any show. An older engine omits it. */
+    profile: z.string().nullable().optional(),
+    /** v0.4.39: where the target came from: `override`, `profile`, `default`
+     *  (streaming-16, chosen, not measured) or `none`. An older engine omits it. */
+    targetSource: z.string().optional(),
   })
   .strict();
 export type AutoLevelLine = z.infer<typeof AutoLevelLineSchema>;
@@ -668,6 +674,12 @@ export const EngineTelemetryFrameSchema = z
     // SPEC v0.4.30 row 1 (U7): the master auto-level; optional for an older
     // engine build.
     audioAutoLevel: AutoLevelLineSchema.optional(),
+    /** v0.4.39: the engine's one decision on this report's short-term
+     *  reading. The loudness alerts count it only when `alertCountsReading`;
+     *  the auto-level moves only when `autolevelMayAct`. An older engine omits
+     *  both, and the alerts fall back to their own −70 LUFS rule. */
+    alertCountsReading: z.boolean().optional(),
+    autolevelMayAct: z.boolean().optional(),
     // SPEC v0.4.35 row 1: the master spectrum, 30 third-octave bands (dB re
     // full scale); absent while the analyzer is off (its default). Without
     // this key this strict schema would refuse every frame while it is on.

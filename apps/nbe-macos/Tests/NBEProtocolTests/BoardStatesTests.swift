@@ -204,7 +204,7 @@ final class BoardStatesTests: XCTestCase {
     /// under): amber at once; silence and no reading: dim; no target: the
     /// reading alone. The bar spans −60…0 LUFS with the target marked.
     func testTheLoudnessMeter() throws {
-        let al = #""audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0}"#
+        let al = #""audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0,"profile":"streaming-16","targetSource":"default"}"#
         func meter(_ st: Double, target: Bool = true) throws -> LoudnessMeter {
             try LoudnessMeter(telemetry("{" + (target ? al + "," : "") + #""programShortTermLufs":\#(st),"programMomentaryLufs":-17.5,"programIntegratedLufs":-1,"programTruePeakDbtp":-3.1}"#))
         }
@@ -224,6 +224,12 @@ final class BoardStatesTests: XCTestCase {
         let silent = try meter(-90)
         XCTAssertEqual([silent.caption, String(silent.lit)], ["SILENT", "false"])
         XCTAssertEqual(silent.role, .neutral)
+        // v0.4.39: the engine's meter reports silence as exactly −70.
+        XCTAssertEqual(try meter(-70).caption, "SILENT")
+        XCTAssertEqual(try meter(-69.9).caption, "-54 LU")
+        // v0.4.39: the target in force leads the value, the default labelled.
+        XCTAssertEqual(near.targetLine, "target -16 LUFS (streaming-16, default, not measured)")
+        XCTAssertTrue(near.value.hasPrefix("target -16 LUFS (streaming-16, default, not measured) · short-term -18.2 LUFS"))
         let none = try meter(-1)
         XCTAssertEqual([none.caption, String(none.lit)], ["—", "false"])
         XCTAssertNil(none.level)
@@ -231,7 +237,18 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(noTarget.caption, "-20 LUFS")
         XCTAssertEqual(noTarget.role, .neutral)
         XCTAssertNil(noTarget.mark)
+        XCTAssertNil(noTarget.targetLine)
         XCTAssertTrue(BannerPreset.show.kinds.contains(.loudness))
+        // v0.4.39: a profile, an override, and an older engine's line.
+        func line(_ json: String) throws -> String? {
+            LoudnessMeter.targetLine(try telemetry(#"{"audioAutoLevel":"# + json + "}").audioAutoLevel)
+        }
+        XCTAssertEqual(try line(#"{"enabled":true,"source":"show","targetLufs":-23,"gainDb":0,"profile":"broadcast-23","targetSource":"profile"}"#),
+                       "target -23 LUFS (broadcast-23, profile)")
+        XCTAssertEqual(try line(#"{"enabled":true,"source":"show","targetLufs":-18.5,"gainDb":0,"profile":null,"targetSource":"override"}"#),
+                       "target -18.5 LUFS (override)")
+        XCTAssertNil(try line(#"{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0}"#), "an older engine: no source, no line")
+        XCTAssertNil(try line(#"{"enabled":false,"source":"none","targetLufs":-16,"gainDb":0,"profile":null,"targetSource":"none"}"#))
     }
 
     /// v0.4.35: the spectrum decodes when present and is nil while the
@@ -253,7 +270,7 @@ final class BoardStatesTests: XCTestCase {
         let t = try telemetry(#"""
         {"audioCompressor":{"preset":"gentle","source":"default","thresholdDbfs":-20,"ratio":2,"kneeDb":6,"attackMs":10,"releaseMs":200,"bypassed":false},
          "masterCompressorGrDb":2.25,
-         "audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0}}
+         "audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0,"profile":"streaming-16","targetSource":"default"}}
         """#)
         let d = try XCTUnwrap(tile(.dynamics, t).first)
         XCTAssertEqual(d.value, "compressor gentle −2.2 dB · auto-level off")
@@ -268,7 +285,8 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(b.value, "compressor BYPASSED (gentle) · auto-level off")
 
         var levelled = t
-        levelled.audioAutoLevel = AutoLevelLine(enabled: true, source: "operator", targetLufs: -16, gainDb: 3.5)
+        levelled.audioAutoLevel = AutoLevelLine(enabled: true, source: "operator", targetLufs: -16, gainDb: 3.5,
+                                                profile: "streaming-16", targetSource: "default")
         XCTAssertEqual(tile(.dynamics, levelled).first?.caption, "COMP+LVL")
         XCTAssertEqual(tile(.dynamics, levelled).first?.value, "compressor gentle −2.2 dB · auto-level +3.5 dB")
 

@@ -132,11 +132,11 @@ test("v0.4.28: the program's loudness and true peak pass through from a fresh re
   assert.deepEqual(read(buildTick(state, world, 1000 + 2001)), [-1, -1, -1, -1], "a stale report is no measurement");
 });
 
-test("v0.4.30: the master auto-level passes through from a fresh report; null without one", () => {
+test("v0.4.30: the master auto-level passes through from a fresh report, with v0.4.39's profile and target source; null without one", () => {
   const state = new ControlPlaneState();
   const world = newWorldTelemetry();
   assert.equal(buildTick(state, world, 1000).audioAutoLevel, null, "no engine report");
-  const line = { enabled: true, source: "default", targetLufs: -16, gainDb: 1.5 };
+  const line = { enabled: true, source: "default", targetLufs: -14, gainDb: 1.5, profile: "streaming-14", targetSource: "profile" };
   world.last = { receivedAt: 1000, frame: { audioAutoLevel: line } } as unknown as NonNullable<typeof world.last>;
   assert.deepEqual(buildTick(state, world, 1500).audioAutoLevel, line);
   assert.equal(buildTick(state, world, 1000 + 2001).audioAutoLevel, null, "a stale report is no measurement");

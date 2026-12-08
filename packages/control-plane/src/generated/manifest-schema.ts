@@ -126,9 +126,17 @@ export interface AudioSpec {
   defaultLanguage?: string;
   compressor?: CompressorSpec;
   /**
-   * The master auto-level (SPEC §8.2 #3, U7): a slow gain (at most ±6 dB, 0.5 dB/s) toward loudnessTargetLufs, frozen in pauses. Off unless true (v0.4.31).
+   * The master auto-level (SPEC §8.2 #3, U7): a slow gain (at most +6 dB up, 12 dB down, 0.5 dB/s) toward the show's loudness target (loudnessTargetOverrideLufs, else loudnessProfile's), frozen in pauses. Off unless true (v0.4.31, v0.4.39).
    */
   autoLevel?: boolean;
+  /**
+   * The destination profile that sets the loudness target (v0.4.39): streaming-14 (-14 LUFS, YouTube-style), streaming-16 (-16, the generic default) or broadcast-23 (-23). Absent: streaming-16, labelled as the default, not measured. Chosen at show.load; never changes mid-show.
+   */
+  loudnessProfile?: "streaming-14" | "streaming-16" | "broadcast-23";
+  /**
+   * The operator's override of the loudness target, LUFS (v0.4.39); wins over loudnessProfile. Read at show.load only.
+   */
+  loudnessTargetOverrideLufs?: number;
 }
 /**
  * The master compressor (SPEC §8.2 #1, U6): a preset, default gentle, with any parameter overridden. off is a bypass and ignores the overrides. Presets are starting points: chosen, not measured or tuned on real sources (v0.4.31).

@@ -189,12 +189,22 @@ public struct AutoLevelLine: Decodable, Equatable, Sendable {
     public var source: String
     public var targetLufs: Double
     public var gainDb: Double
+    /// v0.4.39: the target's destination profile (`streaming-14`,
+    /// `streaming-16`, `broadcast-23`); nil for an override alone, before any
+    /// show, or from an older engine.
+    public var profile: String?
+    /// v0.4.39: where the target came from: `override`, `profile`, `default`
+    /// (chosen, not measured) or `none`; nil from an older engine.
+    public var targetSource: String?
 
-    public init(enabled: Bool, source: String, targetLufs: Double, gainDb: Double) {
+    public init(enabled: Bool, source: String, targetLufs: Double, gainDb: Double,
+                profile: String? = nil, targetSource: String? = nil) {
         self.enabled = enabled
         self.source = source
         self.targetLufs = targetLufs
         self.gainDb = gainDb
+        self.profile = profile
+        self.targetSource = targetSource
     }
 }
 
