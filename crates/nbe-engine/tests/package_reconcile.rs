@@ -321,10 +321,15 @@ async fn g5_a_package_that_does_not_load_is_not_fatal_and_is_reported() {
         "a load failure must not refuse the resync (the connection would drop): {applied:?}"
     );
     let picture = view(&mut e).await;
+    // Read in its own statement: inside the tuple the guard lives to the end
+    // of the whole assert, through `tick_fallback`, and the tick reads
+    // `view_item` too (v0.4.39 row 4, `viewItemHasAudio`): a std Mutex taken
+    // twice on one thread deadlocks.
+    let view_item = e.state.view_item.lock().unwrap().clone();
     assert_eq!(
         (
             missing(&first, "A1"),
-            e.state.view_item.lock().unwrap().clone(),
+            view_item,
             e.state.is_running(),
             tick_fallback(&e.state),
             picture,
