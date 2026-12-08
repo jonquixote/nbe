@@ -317,13 +317,10 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     let reading_gate =
         crate::autolevel::gate(loudness.short_term_lufs, audio_auto_level.target_lufs);
     // v0.4.39 row 4: whether the View's item plays audio of its own, so
-    // `audio.silent` stays quiet on a still. Each guard ends at its own
-    // statement, like the reads above.
-    let view_item = state.view_item.lock().unwrap().clone();
-    let view_item_has_audio = view_item.map(|item| {
-        let own = state.items_with_own_audio.lock().unwrap();
-        own.contains(&item)
-    });
+    // `audio.silent` stays quiet on a still. An atomic, published by every
+    // change of the View's item: the tick takes no lock here, because the
+    // render loop takes `view_item` on every frame.
+    let view_item_has_audio = state.view_item_has_audio();
     let frame = EngineTelemetry {
         master_clock_frame: state.master_frame().unwrap_or(0),
         // SPEC §11.4, §10.1 (v0.4.15 row 1): the clock's own state, so a

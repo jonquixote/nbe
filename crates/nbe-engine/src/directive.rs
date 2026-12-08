@@ -569,7 +569,8 @@ impl DirectiveHandler {
             elapsed_ms = audio_started.elapsed().as_millis() as u64,
             "audio sources built"
         );
-        *self.state.items_with_own_audio.lock().unwrap() = index.items_with_own_audio(&item_audio);
+        self.state
+            .set_items_with_own_audio(index.items_with_own_audio(&item_audio));
         *self.state.item_audio.lock().unwrap() = item_audio;
 
         // The package's cameras run from the load on (PR C), so a take of a
@@ -590,7 +591,7 @@ impl DirectiveHandler {
             prep.set_fonts(generation, faces);
         }
         *self.state.graphics.lock().unwrap() = crate::graphics::GraphicsRuntime::new();
-        *self.state.view_item.lock().unwrap() = None;
+        self.state.set_view_item(None);
         *self.state.view_hold.lock().unwrap() = None;
         *self.state.preview_item.lock().unwrap() = None;
         *self.state.transition.lock().unwrap() = None;
@@ -997,7 +998,7 @@ impl DirectiveHandler {
                 start_frame,
                 underlay,
             });
-            *self.state.view_item.lock().unwrap() = Some(r.to_string());
+            self.state.set_view_item(Some(r.to_string()));
             self.state
                 .view_item_start_frame
                 .store(start_frame, std::sync::atomic::Ordering::SeqCst);
@@ -1638,7 +1639,7 @@ impl DirectiveHandler {
     fn on_fallback(&self, _d: &DirectiveFrame) -> Result<(), DirectiveError> {
         self.state
             .engage_fallback(crate::state::FallbackSource::Held);
-        *self.state.view_item.lock().unwrap() = None; // on fallback, view shows the slate
+        self.state.set_view_item(None); // on fallback, view shows the slate
         Ok(())
     }
 
@@ -1854,7 +1855,7 @@ impl DirectiveHandler {
                     *hold = None;
                 }
             }
-            *self.state.view_item.lock().unwrap() = view;
+            self.state.set_view_item(view);
             // SPEC §5.9.4 (v0.4): the snapshot carries `viewItemStartFrame` —
             // §12.1's `t0` — so a resynced timed item resumes where it
             // actually is. v0.3's snapshot said WHAT was on air but not SINCE
@@ -2067,7 +2068,7 @@ impl DirectiveHandler {
         *self.state.video.lock().unwrap() = crate::video::VideoLibrary::default();
         self.state.audio_assets.lock().unwrap().clear();
         self.state.item_audio.lock().unwrap().clear();
-        self.state.items_with_own_audio.lock().unwrap().clear();
+        self.state.set_items_with_own_audio(Default::default());
         *self.state.audio_level_watches.lock().unwrap() = Arc::new(Vec::new());
         *self.state.record_dir.lock().unwrap() = None;
         *self.state.graphics.lock().unwrap() = crate::graphics::GraphicsRuntime::new();
@@ -2141,7 +2142,7 @@ impl DirectiveHandler {
     fn clear_view(&self, p: &TakePayload) {
         let start_frame = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
         *self.state.transition.lock().unwrap() = None;
-        *self.state.view_item.lock().unwrap() = None;
+        self.state.set_view_item(None);
         self.state
             .view_item_start_frame
             .store(start_frame, std::sync::atomic::Ordering::SeqCst);
