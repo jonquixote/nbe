@@ -1313,3 +1313,101 @@ fn rust_and_typescript_agree_on_the_engine_hello_fields() {
     }
     assert_eq!(pkg.len(), 2, "path and loadStateVersion");
 }
+
+/// The fields a Rust struct DECLARES (its `pub name:` lines in the protocol
+/// source), camelCased as serde writes them. Read from the source, not from a
+/// serialized sample: a sample omits every `Option` field set to `None` under
+/// `skip_serializing_if`, which is how `masterSpectrumDb` (v0.4.35) slipped
+/// past the sample-based audit above and the control plane's strict schema
+/// would have refused every frame with the analyzer on.
+fn declared_fields(rust_struct: &str) -> Vec<String> {
+    let src = std::fs::read_to_string(repo_root().join("crates/nbe-protocol/src/lib.rs"))
+        .expect("protocol source");
+    let head = format!("pub struct {rust_struct} {{");
+    let start = src
+        .find(&head)
+        .unwrap_or_else(|| panic!("no struct {rust_struct}"));
+    let body = &src[start + head.len()..];
+    let body = &body[..body.find("\n}").expect("struct closes")];
+    body.lines()
+        .filter_map(|l| l.strip_prefix("    pub "))
+        .map(|l| {
+            let name = &l[..l.find(':').expect("a field")];
+            let mut out = String::new();
+            let mut up = false;
+            for c in name.chars() {
+                if c == '_' {
+                    up = true;
+                } else if up {
+                    out.extend(c.to_uppercase());
+                    up = false;
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// A TypeScript schema's text, `export const <name> =` to its `.strict()`,
+/// comments stripped first (the audit above explains why).
+fn ts_schema_block(name: &str) -> String {
+    let ts = ts_protocol();
+    let start = ts
+        .find(&format!("export const {name} ="))
+        .unwrap_or_else(|| panic!("no TypeScript {name}"));
+    let uncommented: String = ts[start..]
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("//") {
+                ""
+            } else {
+                l
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let end = uncommented.find(".strict()").expect("schema terminates");
+    uncommented[..end].to_string()
+}
+
+/// The operator's order of 2026-12-07: every field the engine tick can emit,
+/// at the top level and inside each line the control plane parses strictly,
+/// is a key of the control plane's schema, so a new tick field cannot reach
+/// a control plane that refuses it. Fails naming the field and the schema.
+#[test]
+fn every_declared_tick_field_is_in_the_control_planes_strict_schema() {
+    let pairs = [
+        ("EngineTelemetry", "EngineTelemetryFrameSchema"),
+        ("RecordTakeLine", "RecordTakeLineSchema"),
+        ("SoundboardVoiceLine", "SoundboardVoiceLineSchema"),
+        ("AudioDeviceLine", "AudioDeviceLineSchema"),
+        ("AutoLevelLine", "AutoLevelLineSchema"),
+        ("CompressorLine", "CompressorLineSchema"),
+        ("LimiterCeilingLine", "LimiterCeilingLineSchema"),
+        ("OverlayStateLine", "OverlayStateLineSchema"),
+        ("LiveInputLine", "LiveInputLineSchema"),
+        ("GpuLine", "GpuLineSchema"),
+    ];
+    let mut missing = Vec::new();
+    for (rust, ts) in pairs {
+        let fields = declared_fields(rust);
+        assert!(
+            !fields.is_empty(),
+            "{rust}: no fields read: the parser is wrong, not the schema"
+        );
+        let block = ts_schema_block(ts);
+        for f in fields {
+            if !block.contains(&format!("{f}:")) {
+                missing.push(format!("{rust}.{f} (not in {ts})"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "tick fields the control plane would refuse: {missing:?}"
+    );
+    // The parser reads what it should: the field that slipped is among them.
+    assert!(declared_fields("EngineTelemetry").contains(&"masterSpectrumDb".to_string()));
+}

@@ -236,6 +236,11 @@ impl AudioSink for NullSink {
 /// The driver: graph + sink + the state it publishes into.
 pub struct AudioDriver {
     pub graph: AudioGraph,
+    /// The compressor's reduction from blocks whose publish found the tick
+    /// holding the lock: carried to the next block's publish (merged by max).
+    unpublished_gr_db: Option<f64>,
+    /// Blocks whose reduction publish was carried because the lock was held.
+    pub gr_publish_skips: u64,
     sink: Box<dyn AudioSink>,
     state: SharedEngineState,
     block: Vec<f32>,
@@ -346,6 +351,8 @@ impl AudioDriver {
             opener: None,
             reopen: None,
             reopens: 0,
+            unpublished_gr_db: None,
+            gr_publish_skips: 0,
         }
     }
 
@@ -855,9 +862,27 @@ impl AudioDriver {
             line.gain_db = al.gain_db();
         }
         {
+            // The audio thread never waits for this lock (the operator's
+            // order of 2026-12-07): when the tick holds it, the block's
+            // reduction is carried, merged by max, and published with the
+            // next block that gets the lock. Nothing is lost.
             let gr = self.graph.take_compressor_reduction_db();
-            let mut slot = self.state.compressor_reduction.lock().unwrap();
-            slot.0 = Some(slot.0.map_or(gr, |p| p.max(gr)));
+            let carried = self.unpublished_gr_db.map_or(gr, |p| p.max(gr));
+            match self.state.compressor_reduction.try_lock() {
+                Ok(mut slot) => {
+                    slot.0 = Some(slot.0.map_or(carried, |p| p.max(carried)));
+                    self.unpublished_gr_db = None;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    self.unpublished_gr_db = Some(carried);
+                    self.gr_publish_skips += 1;
+                }
+                Err(std::sync::TryLockError::Poisoned(p)) => {
+                    let mut slot = p.into_inner();
+                    slot.0 = Some(slot.0.map_or(carried, |p| p.max(carried)));
+                    self.unpublished_gr_db = None;
+                }
+            }
         }
         // Step 6's voice line (a draft, the user's ruling of 2026-11-20
         // 19:55): one line per soundboard voice that ended in this block,
