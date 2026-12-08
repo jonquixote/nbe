@@ -3,6 +3,7 @@
 //! holding pen.
 
 use crate::clock::{ClockState, MasterClock};
+use crate::state_lock::StateMutex;
 use nbe_protocol::EngineFrame;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -96,7 +97,7 @@ mod ftb_tests {
 pub struct EngineState {
     /// The clock is locked because Rust's ownership doesn't allow &mut behind
     /// Arc; lock order is: clock before everything else.
-    pub clock: Mutex<MasterClock>,
+    pub clock: StateMutex<MasterClock>,
     /// Ends the render loop's stopped sleep when the clock starts (R41).
     pub clock_started: Notify,
     /// last applied stateVersion (what the control plane is signaling about)
@@ -168,7 +169,7 @@ pub struct EngineState {
     pub requested_quality: std::sync::Mutex<Option<nbe_protocol::QualityProfile>>,
     /// What the engine is showing on its view bus: the taken item's reference.
     /// Directive handlers update it; the render loop reads it.
-    pub view_item: std::sync::Mutex<Option<String>>,
+    pub view_item: StateMutex<Option<String>>,
     /// The master frame `preview_item` was armed — the Preview bus's `t0`.
     /// Without it an armed clip previews as black once the master clock passes
     /// the clip's own length.
@@ -179,7 +180,7 @@ pub struct EngineState {
     /// `frame - t0`, so a take at master frame N starts the clip N frames in.
     pub view_item_start_frame: AtomicU64,
     /// The armed preview item, for the preview bus.
-    pub preview_item: std::sync::Mutex<Option<String>>,
+    pub preview_item: StateMutex<Option<String>>,
     /// The indexed package: scenes, items, decoded images (Prompt 04).
     pub package: Mutex<Option<crate::scene::PackageIndex>>,
     /// Bumped on every successful `show.load` so the renderer knows to
@@ -343,10 +344,10 @@ pub struct EngineState {
     /// clock: `anim_start` is the master frame the animation begins — the frame
     /// after the command lands, the same boundary discipline AC-17 imposes on a
     /// take — never a transition frame.
-    pub overlays: Mutex<std::collections::BTreeMap<String, OverlayRuntime>>,
+    pub overlays: StateMutex<std::collections::BTreeMap<String, OverlayRuntime>>,
     /// What `graphic.*`, `breaking.*`, `ticker.*` and `clock.configure` put on
     /// air (SPEC §16.5, §16.7, §16.13); see [`crate::graphics`].
-    pub graphics: Mutex<crate::graphics::GraphicsRuntime>,
+    pub graphics: StateMutex<crate::graphics::GraphicsRuntime>,
     /// `item.stop` on the item the View shows: `(item, master frame)`. The View
     /// holds that item's picture as it was at that frame — a stopped clip
     /// freezes, it does not vanish — until a take or cut puts another item up.
@@ -365,12 +366,12 @@ pub struct EngineState {
     /// `record.start` once the [`RecordSession`](crate::record::RecordSession)
     /// opens, and back on `record.stop` / `show.stop` quiescence after the
     /// session finishes.
-    pub record_state: Mutex<RecordState>,
+    pub record_state: StateMutex<RecordState>,
     /// The open recording, if any. `Some` exactly while `record_state` is
     /// `Recording` via the directive path (tests may arm the pair directly,
     /// the WU2 seam). `record.stop` takes + finishes it (bounded wait for the
     /// record thread) before the ack; `show.stop` quiesces it the same way.
-    pub record_session: Mutex<Option<crate::record::RecordSession>>,
+    pub record_session: StateMutex<Option<crate::record::RecordSession>>,
     /// The take's shared audio tap (WU-pipe): published by `record.start`,
     /// attached to the live graph by the audio driver, drained by the record
     /// thread. `None` while Idle. Cleared on every stop path so the driver
@@ -387,7 +388,7 @@ pub struct EngineState {
     /// The frame path the record tap selected, and why (ZERO-COPY Phase 2).
     /// `None` until a take has selected one — which is what the telemetry
     /// field's absence means on the wire, rather than a defaulted guess.
-    pub record_tap_selection: Mutex<Option<crate::record::tap_path::Selection>>,
+    pub record_tap_selection: StateMutex<Option<crate::record::tap_path::Selection>>,
     /// SPEC §9.6 (v0.4.22 row 1): the take records the clean feed
     /// (`outputs.record.source: "clean"`), read at `record.start`.
     pub record_clean: std::sync::atomic::AtomicBool,
@@ -409,7 +410,7 @@ pub struct EngineState {
     /// The live stream, if any. `Some` exactly while `stream_state` is `Live`
     /// via the directive path. `stream.stop` closes it before the ack;
     /// `show.stop` quiesces it the same way.
-    pub stream_session: Mutex<Option<crate::record::stream::StreamSession>>,
+    pub stream_session: StateMutex<Option<crate::record::stream::StreamSession>>,
     /// The frame path the live stream selected, and why (ZERO-COPY Phase 2
     /// shape, record-mirrored). `None` until a stream has selected one.
     /// ~~Not cleared at stop: the field reads as the path the LAST stream
@@ -480,7 +481,7 @@ impl EngineState {
 
     pub fn new(house_rate: u32) -> Self {
         Self {
-            clock: Mutex::new(MasterClock::new(house_rate)),
+            clock: StateMutex::new("clock", MasterClock::new(house_rate)),
             clock_started: Notify::new(),
             last_applied_state_version: AtomicU64::new(0),
             package_path: Mutex::new(None),
@@ -509,10 +510,10 @@ impl EngineState {
             probed_quality: std::sync::Mutex::new(None),
             render_device: std::sync::Mutex::new(None),
             requested_quality: std::sync::Mutex::new(None),
-            view_item: std::sync::Mutex::new(None),
+            view_item: StateMutex::new("view_item", None),
             view_item_start_frame: AtomicU64::new(0),
             preview_item_start_frame: AtomicU64::new(0),
-            preview_item: std::sync::Mutex::new(None),
+            preview_item: StateMutex::new("preview_item", None),
             package: Mutex::new(None),
             package_generation: AtomicU64::new(0),
             synced_generation: AtomicU64::new(0),
@@ -563,23 +564,23 @@ impl EngineState {
             items_with_own_audio: Mutex::new(std::collections::BTreeSet::new()),
             view_item_has_audio: AtomicU8::new(VIEW_AUDIO_NONE),
             view_item_audio_writer: Mutex::new(()),
-            overlays: Mutex::new(std::collections::BTreeMap::new()),
-            graphics: Mutex::new(crate::graphics::GraphicsRuntime::new()),
+            overlays: StateMutex::new("overlays", std::collections::BTreeMap::new()),
+            graphics: StateMutex::new("graphics", crate::graphics::GraphicsRuntime::new()),
             view_hold: Mutex::new(None),
             ftb: Mutex::new(FtbRamp::CLEAR),
             live: crate::live::LiveInputs::default(),
             text_prep: Mutex::new(None),
-            record_state: Mutex::new(RecordState::Idle),
-            record_session: Mutex::new(None),
+            record_state: StateMutex::new("record_state", RecordState::Idle),
+            record_session: StateMutex::new("record_session", None),
             record_tap: Mutex::new(None),
             stream_tap: Mutex::new(None),
             record_tap_ms: Mutex::new(0.0),
-            record_tap_selection: Mutex::new(None),
+            record_tap_selection: StateMutex::new("record_tap_selection", None),
             record_clean: std::sync::atomic::AtomicBool::new(false),
             skipped_record_frames: Arc::default(),
             record_dir: Mutex::new(None),
             stream_state: Mutex::new(StreamState::Idle),
-            stream_session: Mutex::new(None),
+            stream_session: StateMutex::new("stream_session", None),
             stream_tap_selection: Mutex::new(None),
             stream_transport_opened: AtomicBool::new(false),
             skipped_stream_frames: Arc::default(),
@@ -677,6 +678,23 @@ impl EngineState {
     }
 
     /// `viewItemHasAudio` for the tick: no lock taken.
+    /// The state-lock probe's summary over the nine locks the render loop
+    /// shares with other threads (see [`crate::state_lock`]): one
+    /// `NBE-STATE-LOCK-SUMMARY` line, or `probe off`.
+    pub fn lock_wait_summary(&self) -> String {
+        crate::state_lock::summary_line(&[
+            self.clock.waits(),
+            self.view_item.waits(),
+            self.preview_item.waits(),
+            self.overlays.waits(),
+            self.graphics.waits(),
+            self.record_state.waits(),
+            self.record_session.waits(),
+            self.record_tap_selection.waits(),
+            self.stream_session.waits(),
+        ])
+    }
+
     pub fn view_item_has_audio(&self) -> Option<bool> {
         match self.view_item_has_audio.load(Ordering::SeqCst) {
             VIEW_AUDIO_YES => Some(true),

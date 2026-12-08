@@ -37,6 +37,7 @@ pub mod record;
 pub mod render;
 pub mod scene;
 pub mod state;
+pub mod state_lock;
 pub mod telemetry;
 pub mod text;
 pub mod text_prep;

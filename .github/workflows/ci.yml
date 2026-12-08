@@ -178,6 +178,8 @@ jobs:
           else
             echo "STALL_WORST_US=missing (the test did not reach its measurement)"
           fi
+          # The state-lock probe's summary for the same run (src/state_lock.rs).
+          if [ -s "$f-locks" ]; then cat "$f-locks"; else echo "NBE-STATE-LOCK-SUMMARY missing"; fi
         timeout-minutes: 5
       - name: "R10 load capture: after the workspace tests, every sample"
         if: always()
@@ -2424,6 +2426,25 @@ jobs:
           n=$(sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -c 'NBE-LOCK' || true)
           echo "NBE-LOCK lines: $n (waits of 10 ms or more on a wgpu-core lock)"
           sed 's/\x1b\[[0-9;]*m//g' "$f" | grep 'NBE-LOCK' | sed 's/^.*NBE-LOCK //' | head -40 || true
+        timeout-minutes: 5
+      # The engine's shared state locks (src/state_lock.rs, the operator's go of
+      # 2026-12-08): clock, view_item, preview_item, overlays, graphics,
+      # record_state, record_session, record_tap_selection, stream_session.
+      # A wait of 10 ms or more logs NBE-STATE-LOCK; every show.stop logs the
+      # running NBE-STATE-LOCK-SUMMARY. Both dress engines. Never gates.
+      - name: "state lock waits in the dress (NBE-STATE-LOCK, diagnostic, non-failing)"
+        if: always()
+        continue-on-error: true
+        run: |
+          for f in target/dress-rehearsal/engine.log target/dress-rehearsal/thumbs-on/engine.log; do
+            echo "== $f"
+            if [ ! -f "$f" ]; then echo "no engine log"; continue; fi
+            clean=$(sed 's/\x1b\[[0-9;]*m//g' "$f")
+            n=$(printf '%s\n' "$clean" | grep -c 'NBE-STATE-LOCK ' || true)
+            echo "NBE-STATE-LOCK lines: $n (waits of 10 ms or more on an engine state lock)"
+            printf '%s\n' "$clean" | grep 'NBE-STATE-LOCK ' | sed 's/^.*NBE-STATE-LOCK //' | head -40 || true
+            printf '%s\n' "$clean" | grep 'NBE-STATE-LOCK-SUMMARY' | sed 's/^.*NBE-STATE-LOCK-SUMMARY/NBE-STATE-LOCK-SUMMARY/' | tail -3 || true
+          done
         timeout-minutes: 5
       - name: keep the thumbnails-on test output with the dress artifacts
         # /tmp/dress-thumbs.log (the thumbnails-on rehearsal's TAP output) was

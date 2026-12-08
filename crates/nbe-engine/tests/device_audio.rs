@@ -700,11 +700,23 @@ fn a_slow_reopen_never_blocks_the_audio_thread_and_stops_with_the_driver() {
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)
+            .open(&path)
         {
             let _ = writeln!(f, "{}", worst.as_micros());
         }
+        // The state-lock probe's summary for this run, beside the number
+        // (the operator's go of 2026-12-08): CI prints the file.
+        let mut locks = path.clone();
+        locks.push("-locks");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(locks)
+        {
+            let _ = writeln!(f, "{}", state.lock_wait_summary());
+        }
     }
+    eprintln!("{}", state.lock_wait_summary());
     assert!(
         attempts.load(Ordering::SeqCst) >= 1,
         "the first attempt (at 250 ms) is under way"

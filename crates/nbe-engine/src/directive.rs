@@ -644,7 +644,12 @@ impl DirectiveHandler {
     /// residency (video rings, image textures, audio assets) until the next
     /// show.load replaces it.
     async fn on_show_stop(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        self.on_show_stop_inner(d).await
+        let result = self.on_show_stop_inner(d).await;
+        // The state-lock probe's running summary, at every show.stop as well
+        // as at exit: the dress kills its engine, so a line written only at
+        // exit would never reach its log. Reads atomics; takes no lock.
+        tracing::info!(target: "nbe_state_lock", "{}", self.state.lock_wait_summary());
+        result
     }
 
     /// `show.stop` implementation (async only so the stream quiescence can

@@ -105,11 +105,16 @@ async fn main() -> anyhow::Result<()> {
         nbe_engine::tick::run_loop(&mut render, &render_state, house_rate, |_| true).await;
     });
 
+    // The state-lock probe's summary at an orderly exit (see
+    // `nbe_engine::state_lock`); a killed engine writes none, which is why
+    // `show.stop` writes one too.
+    let summary_state = state.clone();
     let engine = render_loops.run_until(channel::run_forever(cfg, state, outgoing));
     if !device {
         // The null sink holds nothing to put back: termination stays the
         // default, untouched.
         engine.await;
+        tracing::info!(target: "nbe_state_lock", "{}", summary_state.lock_wait_summary());
         return Ok(());
     }
     // An orderly shutdown closes the device sink, and closing restores the
@@ -123,5 +128,6 @@ async fn main() -> anyhow::Result<()> {
         _ = tokio::signal::ctrl_c() => 130,
     };
     audio.stop();
+    tracing::info!(target: "nbe_state_lock", "{}", summary_state.lock_wait_summary());
     std::process::exit(code);
 }
