@@ -112,6 +112,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "snapshot.save": { name: "pre-show" },
   "snapshot.recall": { name: "pre-show" },
   "marker.add": { name: "segment-b" },
+  "caption.cue": { text: "Good evening\nfrom the newsroom", durationMs: 3000 },
   "plugin.reload": { pluginId: "lowerthird_anim" },
   "clock.configure": { elementId: "clock", clock: { mode: "showElapsed" } },
   "record.start": {},

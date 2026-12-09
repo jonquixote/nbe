@@ -835,6 +835,7 @@ impl Drive {
         self.finish_audio()?;
         if self.video_units == 0 {
             crate::record::markers::clear();
+            crate::record::captions::clear();
             if let Some(why) = self.setup_err.take() {
                 return Err(SessionError::NoEncoder(why));
             }
@@ -844,21 +845,49 @@ impl Drive {
         }
         if !self.keyframe_seen {
             crate::record::markers::clear();
+            crate::record::captions::clear();
             return Err(SessionError::Record(RecordError::Input(
                 "no keyframe observed; refusing undecodable recording".into(),
             )));
         }
         let Some(w) = self.writer.take() else {
             crate::record::markers::clear();
+            crate::record::captions::clear();
             return Err(SessionError::Record(RecordError::Input(
                 "no video units".into(),
             )));
         };
         // `finish` snapshots the marker store into the always-sidecar; the
         // take ends here either way.
-        let result = w.finish().map_err(SessionError::Record);
+        let result = w
+            .finish()
+            .and_then(|path| self.write_captions(&path).map(|()| path))
+            .map_err(SessionError::Record);
         crate::record::markers::clear();
+        crate::record::captions::clear();
         result
+    }
+
+    /// The take's caption cues as `<stem>.vtt` beside it (SPEC §10.6,
+    /// v0.4.42 row 2), timed from the take's base frame: the zero of its
+    /// video PTS, so a cue reads where a player shows it. A take whose frames
+    /// carried no master position (the test seams) has no timeline to place
+    /// a cue on, and writes none. A failed write is `E_DISK`, as the markers
+    /// sidecar's is.
+    fn write_captions(&self, path: &std::path::Path) -> Result<(), RecordError> {
+        let cues = crate::record::captions::list();
+        if cues.is_empty() {
+            return Ok(());
+        }
+        let Some(base) = self.base_frame else {
+            tracing::warn!(
+                cues = cues.len(),
+                "record: the take's frames carried no master position; its caption cues are not written"
+            );
+            return Ok(());
+        };
+        crate::record::captions::write_sidecar(path, &cues, base, self.params.fps)?;
+        Ok(())
     }
 
     /// Immediate end (`force=true`): no finish, no sidecar — the file keeps
@@ -868,6 +897,7 @@ impl Drive {
             t.flush();
         }
         crate::record::markers::clear();
+        crate::record::captions::clear();
         Ok(self.output_path.clone())
     }
 }

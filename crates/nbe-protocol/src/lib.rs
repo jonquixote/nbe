@@ -299,6 +299,7 @@ pub mod command {
         "snapshot.save",
         "snapshot.recall",
         "marker.add",
+        "caption.cue",
         // 16.12 plugin
         "plugin.reload",
         // 16.13 clock

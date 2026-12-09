@@ -174,6 +174,7 @@ const OPERATOR_COMMANDS = new Set([
   "snapshot.save",
   "snapshot.recall",
   "marker.add",
+  "caption.cue",
   "clock.configure",
   "automation.enable",
   "automation.disable",
@@ -199,6 +200,7 @@ const PRODUCER_COMMANDS = new Set([
   "ticker.clearOverride",
   "ticker.refreshRss",
   "marker.add",
+  "caption.cue",
 ]);
 
 const READ_ONLY = new Set([

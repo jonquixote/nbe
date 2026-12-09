@@ -37,6 +37,7 @@ show out); each row ratified by the merge of the PR that built it.**
 | # | Change | Sections | Built by |
 |---|---|---|---|
 | 1 | **RTMPS (build order B1).** Platforms that take only RTMPS had no way in: the engine's RTMP client spoke plain TCP and refused any scheme but `rtmp://`. `rtmps://host[:port]/app/key` (port 443 when absent) now runs the same RTMP session inside TLS 1.2/1.3, the server's certificate verified against the system trust store and the URL's host, with no switch to skip it. A certificate that fails is a failed dial: redialled, never shown live. `outputs.stream.protocol` stays `"rtmp"`. Each RTMP message is now written whole (one TLS record, not one per chunk header) and flushed. | 9.4 | `record/rtmp.rs` (`parse_rtmp_url`, `dial`, `system_tls`, `chunk_message`); `directive.rs` (the refusal names `rtmp[s]://`); `tests/prompt10_rtmp.rs` +4 (the session and byte-exact media cross a TLS front; an untrusted and a misnamed certificate are refused with no RTMP byte sent; a stop lands while the TLS handshake hangs; the URL forms) |
+| 2 | **Captions: `caption.cue`, written beside the take (§10.6; build order B2a; the operator's ruling 8 of 2026-12-08, "captions yes; caption.cue is a SPEC addition").** §10.6 required "WebVTT-class sidecar output alongside the stream" and no command or file carried a caption. `caption.cue { text, durationMs? }` puts one caption up: one or two lines (split at `\n`), each 1 to 42 characters once trimmed, no other control character; on screen 500 to 15000 ms, 4000 when absent. The engine stamps it on the next frame boundary, as a marker, and at the take's finish writes the take's cues as WebVTT to `<take>.vtt` beside `<take>.mp4`, timed from the take's first frame; a cue ends at its duration or at the next cue, whichever is first; a take with no cue writes no file. It requires a running show and a recording take, and is refused `E_FORBIDDEN_STATE` otherwise, by the control plane and by the engine: with no take the cue would be kept nowhere. Roles as `marker.add`. Not yet: cues served live alongside the stream (B2b), and cues from the package (B2c). | 3.7, 10.6, 13.4.1, 16.0, 16.11 | `record/captions.rs` (`render`, `write_sidecar`), `record/thread.rs` (`write_captions`), `directive.rs` (`on_caption_cue`; cleared wherever markers are); `protocol.ts` (`captionText`), `commands/state.ts`, `dispatch.ts`; `captions.test.ts` +4; `captions.rs` unit tests +6; `tests/record_captions.rs` +3 |
 
 v0.4.41 — **drafted by engineering under the user's rulings of 2026-12-01
 and 2026-12-02 (opened as draft PR #273, not merged at the user's word), and
@@ -1157,7 +1158,7 @@ Generated from the canonical `VOCABULARY.md` ledger. One term, one definition. I
 | House rate | normative | v0.1 | The output frame rate: 30 fps default, 60 for showcase. | |
 | Quality profile | normative | v0.3 | A hardware-probed performance envelope selected at startup: `potato`, `consumer`, `pro`, `reference`. | |
 | Degradation ladder | normative | v0.3 | The ordered yield list under load: preview fps, loop caches, effect quality, multiview — View is never degraded. | |
-| Captions | normative | v0.3 | Sidecar text output (WebVTT-class) alongside the stream; burn-in later via an Overlay element. | |
+| Captions | normative | v0.3 | Sidecar text output (WebVTT-class) alongside the stream; burn-in later via an Overlay element. | `caption.cue` and the take's `<take>.vtt`: v0.4.42 row 2 |
 
 ## 3.8 Deprecated terms
 
@@ -3795,7 +3796,7 @@ deferred, and not part of this row.
 - **Snapshots**: named, recallable state of the entire View, including overlay visibility.
 - **Markers**: rundown bookmarks that double as recording chapters.
 - **Tally**: live-source indication (borders/labels), operator- and talent-facing.
-- **Captions**: WebVTT-class sidecar output alongside the stream. Later burn-in uses a dedicated Overlay element on the DSK level (Section 25).
+- **Captions**: WebVTT-class sidecar output alongside the stream. Later burn-in uses a dedicated Overlay element on the DSK level (Section 25). *v0.4.42 row 2:* `caption.cue` (§16.11) puts a caption up while a take records; the take's cues are written as WebVTT to `<take>.vtt` beside the take's file, timed from its first frame, one cue on screen at a time. The live sidecar alongside the stream is still to come.
 
 ## 10.7 Abuse and moderation model (first-class)
 
@@ -4570,7 +4571,7 @@ does. The trigger readings the cells assume:
 | `ticker.refreshRss` | **frame only** — the handler mutates nothing and returns ~~`{ refreshed: true }`~~ `{ refreshed: false, reason }` *(v0.4.40 row 3)* | no | no | **none today, and no rule to reach.** §16.7 says "RSS cache refreshed"; when a real fetch lands, `rssKeyword` becomes reachable from this command and this row changes. Until then preflight refuses every `rssKeyword` rule (v0.4.7, §13.2's params table). *Amended in Prompt 11 (§2c): the cell read* ~~"**none today.** §16.7 says "RSS cache refreshed"; when a real fetch lands, `rssKeyword` becomes reachable from this command and this row changes"~~ *— true of the command, silent on the rule, which the draft of Prompt 11 read as "available (per refresh)"* | §16.7 cell; `commands/ticker.ts` (`ticker.refreshRss`); `nbe-core` `automation.rs` `validate_rule` (`RssKeyword` arm) |
 | `guest.connect`, `guest.disconnect`, `guest.setLayout`, `guest.placeholder`, `guest.configureReturn` | ~~yes~~ — the guest source and configuration changes their cells name; fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | — (guest audio reaches no engine bus today; when it does, connect and disconnect join `audioLevel`) | §16.9 cells; `commands/guest.ts`; `directive.rs` routing (only `guest.mute` is routed) |
 | `automation.enable`, `automation.disable`, `automation.hold` | `automation.hold`: yes — `automationHold`. `automation.enable`, `automation.disable`: ~~yes — a rule enabled or disabled~~ a rule enabled or disabled, which fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | — hold *suppresses* every trigger (§13.5), so it can remove firings and never adds a cycle edge | §16.10 cells; `commands/state.ts` |
-| `snapshot.save`, `marker.add`, `plugin.reload` | **frame only** — a store is updated (snapshots, markers) or a plugin reloaded; nothing on air and no §17, show or output transition | no | no | — | §16.11, §16.12 cells; `commands/state.ts` |
+| `snapshot.save`, `marker.add`, `caption.cue` *(v0.4.42 row 2)*, `plugin.reload` | **frame only** — a store is updated (snapshots, markers, the take's caption cues) or a plugin reloaded; nothing on air and no §17, show or output transition | no | no | — | §16.11, §16.12 cells; `commands/state.ts` |
 | `guest.getTurn`, `guest.link`, `guest.revokeLink` *(v0.4.40 row 7)*, `system.status`, `system.telemetry.subscribe`, `system.telemetry.unsubscribe` | **frame only** — "none", or per-connection (a link issued or revoked changes only the control plane's link ledger) | no | no | — | §16.9, §16.15 cells; `commands/guest.ts`, `commands/system.ts`; `dispatch.ts` `READ_ONLY` |
 
 55 commands, each in exactly one row.
@@ -4845,6 +4846,7 @@ The Section 5.3 role descriptions are intent, not a contract; this matrix is the
 | `automation.*` | — | ✓ | — |
 | `snapshot.*` | — | ✓ | — |
 | `marker.add` | — | ✓ | ✓ |
+| `caption.cue` *(v0.4.42 row 2)* | — | ✓ | ✓ |
 | `clock.configure` | — | ✓ | — |
 | `plugin.reload` | — | — | — |
 | `record.*`, `stream.*` | — | ✓ | — |
@@ -5166,6 +5168,7 @@ The rules run in the control plane (§13), so these three send the render node n
 | `snapshot.save` | `{ name: string }` | always | snapshot saved | `E_DISK` |
 | `snapshot.recall` | `{ name: string }` | snapshot exists | view state restored | `E_NOT_FOUND` |
 | `marker.add` | `{ name: string, timecode?: string }` | show running | marker added; recording chapter written if container supports it | `E_DISK` |
+| `caption.cue` | *(v0.4.42 row 2)* `{ text: string, durationMs?: integer }` — `text` one or two lines split at `\n`, each 1–42 characters once trimmed, no other control character; `durationMs` 500–15000, default 4000 | show running and a take recording | the cue is kept for the take, starting on the next frame boundary; at the take's finish the take's cues are written as WebVTT to `<take>.vtt` beside the take's file, each timed from the take's first frame and ending at its duration or at the next cue, whichever is first; a take with no cue writes no file | `E_BAD_PAYLOAD` (the text or duration); `E_FORBIDDEN_STATE` (show not running; no take recording); `E_DISK` (the sidecar's write, at the take's finish) |
 
 ## 16.12 Plugin commands
 
