@@ -2,7 +2,7 @@
 
 Manifest-driven live news playout system: a Rust/wgpu real-time compositor driven by a TypeScript control plane. Built for an independent, self-hosted worker news network.
 
-**Status:** founding scaffold. Normative spec: **SPEC v0.4** (`docs/spec.v0.4.md`; `SPEC.md` is the signpost) — the self-contained composable broadcast language: two-axis model, state-diff transitions, overlays, automation, plugins, quality profiles, abuse model. v0.4 is the midpoint review's revision: it corrects the target hardware to the Intel Mac with discrete graphics, adds the package resource model, and retires the `sequenceRef` hook.
+**Status:** working end to end on the reference machine (Intel MacBook Pro, discrete AMD graphics): manifest-driven playout of clips, loops, graphics, ticker and clock; cut and mix takes; the overlay (DSK) level; fallback slate and fade to black; the full audio chain (buses, ducking, soundboard, compressor, limiter, auto-level to a loudness target); camera and WHIP guest inputs with mix-minus; recording and RTMP streaming; automation; the macOS operator board and a Stream Deck XL through Companion. Not built yet: groups, sub-scenes, scene extension, wipe/sting/move/DVE transitions, chroma key, captions, plugins and RTMPS. Preflight names any of these a package uses (SPEC §19.2.2). Normative spec: **SPEC v0.4** (`docs/spec.v0.4.md`; `SPEC.md` is the signpost) — the self-contained composable broadcast language: two-axis model, state-diff transitions, overlays, automation, plugins, quality profiles, abuse model. v0.4 is the midpoint review's revision: it corrects the target hardware to the Intel Mac with discrete graphics, adds the package resource model, and retires the `sequenceRef` hook.
 
 ## Specification
 
@@ -22,16 +22,21 @@ Manifest-driven live news playout system: a Rust/wgpu real-time compositor drive
 | Path | Contents |
 |---|---|
 | `schemas/` | Normative manifest JSON Schemas |
-| `crates/nbe-core` | Shared types, manifest model, rundown state machine |
+| `crates/nbe-core` | Shared types, manifest model, rundown state machine, preflight report types |
+| `crates/nbe-decode` | Hardware video decode (AVFoundation / VideoToolbox) |
 | `crates/nbe-engine` | wgpu compositor, audio graph, master clock |
 | `crates/nbe-preflight` | CI-runnable show-package validator |
 | `crates/nbe-protocol` | WebSocket command API types (serde) |
-| `packages/control-plane` | TypeScript/Node rundown engine + command bus |
+| `packages/control-plane` | TypeScript/Node rundown engine + command bus, Companion bridge |
+| `apps/nbe-macos` | Swift operator board (macOS) |
+| `shows/first_show` | A complete synthesized show package (`scripts/make-first-show.py`) |
+| `scripts/` | Fixture and show generators, soak drivers, maintenance |
+| `tools/sysmon` | System sampler used by soaks |
 | `agents/prompts` | Reproducible coding-agent prompts |
-| `templates/graphics` | Graphics template layouts + packaged fonts |
-| `tests/fixtures` | Seeded valid/invalid show packages (v0.2 + v0.3) |
-| `tests/integration` | Integration tests |
-| `docs/` | Historical spec versions |
+| `templates/graphics` | Engine-development graphics assets only; show templates and fonts live in each package |
+| `tests/fixtures` | Seeded valid/invalid show packages (v0.2, v0.3, overlay, dress) |
+| `tests/integration` | Placeholder; integration tests live in each crate's `tests/` and `packages/control-plane/src/*.e2e.ts` |
+| `docs/` | Spec versions, design records, the soak protocol and findings register |
 
 ## Quickstart
 
