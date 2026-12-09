@@ -162,6 +162,9 @@ pub struct PackageIndex {
     /// `clip`). The manifest states what an item's audio should do; the
     /// resolution below obeys it rather than inferring it.
     pub item_audio_policy: HashMap<String, String>,
+    /// item id → its captions (`Item.captions`, v0.4.42 row 4), for items
+    /// that declare any.
+    pub item_captions: HashMap<String, crate::record::captions::ItemCaptions>,
     /// scene id → elements, already sorted low-z to high-z.
     pub scenes: HashMap<String, Vec<ElementSpec>>,
     /// overlay id → elements, already sorted low-z to high-z (§7.10). Same
@@ -948,6 +951,30 @@ fn index_sequence(sequence: Option<&serde_json::Value>, idx: &mut PackageIndex) 
         );
         if let Some(scene) = item.get("sceneRef").and_then(|v| v.as_str()) {
             idx.item_scene.insert(id.to_string(), scene.to_string());
+        }
+        let cues: Vec<crate::record::captions::PackageCue> = item
+            .get("captions")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|c| {
+                        Some(crate::record::captions::PackageCue {
+                            at_frame: c.get("atFrame")?.as_u64()?,
+                            text: c.get("text")?.as_str()?.to_string(),
+                            duration_frames: c.get("durationFrames").and_then(|v| v.as_u64()),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !cues.is_empty() {
+            idx.item_captions.insert(
+                id.to_string(),
+                crate::record::captions::ItemCaptions {
+                    cues,
+                    item_duration_frames: item.get("durationFrames").and_then(|v| v.as_u64()),
+                },
+            );
         }
     }
 }

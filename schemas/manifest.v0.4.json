@@ -1421,6 +1421,14 @@
             "mute"
           ],
           "default": "clip"
+        },
+        "captions": {
+          "description": "SPEC §10.6, v0.4.42 row 4: captions this item puts up while it is on the View, in frames from the item's start. A cue never outlives the item's time on air. Text: one or two lines split at \\n, each 1-42 characters once trimmed, no other control character (preflight checks the lines).",
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/ItemCaption"
+          }
         }
       },
       "allOf": [
@@ -1467,6 +1475,29 @@
           }
         }
       ]
+    },
+    "ItemCaption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "atFrame",
+        "text"
+      ],
+      "properties": {
+        "atFrame": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "durationFrames": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
     },
     "Plugin": {
       "type": "object",

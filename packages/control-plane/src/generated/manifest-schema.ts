@@ -29,6 +29,12 @@ export type Item = {
   durationFrames?: number;
   autoFollow?: boolean;
   audioPolicy?: "clip" | "bed" | "mute";
+  /**
+   * SPEC §10.6, v0.4.42 row 4: captions this item puts up while it is on the View, in frames from the item's start. A cue never outlives the item's time on air. Text: one or two lines split at \n, each 1-42 characters once trimmed, no other control character (preflight checks the lines).
+   *
+   * @maxItems 512
+   */
+  captions?: ItemCaption[];
 } & {
   id: Id;
   kind: "sceneRef" | "clipRef" | "liveRef" | "slate";
@@ -38,6 +44,12 @@ export type Item = {
   durationFrames?: number;
   autoFollow?: boolean;
   audioPolicy?: "clip" | "bed" | "mute";
+  /**
+   * SPEC §10.6, v0.4.42 row 4: captions this item puts up while it is on the View, in frames from the item's start. A cue never outlives the item's time on air. Text: one or two lines split at \n, each 1-42 characters once trimmed, no other control character (preflight checks the lines).
+   *
+   * @maxItems 512
+   */
+  captions?: ItemCaption[];
 };
 export type Element = {
   id: Id;
@@ -229,6 +241,11 @@ export interface Sequence {
    * @minItems 1
    */
   items: [Item, ...Item[]];
+}
+export interface ItemCaption {
+  atFrame: number;
+  text: string;
+  durationFrames?: number;
 }
 export interface Control {
   bindings: ControlBinding[];

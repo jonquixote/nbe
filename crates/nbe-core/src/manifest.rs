@@ -884,6 +884,23 @@ pub struct Item {
     pub auto_follow: bool,
     #[serde(default)]
     pub audio_policy: AudioPolicy,
+    /// SPEC §10.6 (v0.4.42 row 4): captions the item puts up while it is on
+    /// the View, in frames from its start. Each side derives them from the
+    /// View's airing log; a cue never outlives the item's time on air.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<ItemCaption>,
+}
+
+/// One caption of an item (`Item.captions`, v0.4.42 row 4). `text` follows
+/// `caption.cue`'s rules (preflight checks them); `duration_frames` absent is
+/// four seconds at the house rate.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ItemCaption {
+    pub at_frame: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_frames: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

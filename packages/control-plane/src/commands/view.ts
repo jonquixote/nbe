@@ -93,6 +93,9 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     forward: true,
     handler: (ctx): HandlerOutput => {
       ctx.state.fallbackActive = true;
+      // The slate ends the View item's captions (v0.4.42 row 4).
+      const at = ctx.state.estimatedMasterFrame();
+      ctx.state.noteAiring(null, at, at);
       return { data: { fallbackActive: true } };
     },
   });

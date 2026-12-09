@@ -636,6 +636,8 @@ impl DirectiveHandler {
             .iter()
             .filter_map(|id| index.fonts.get(id).cloned())
             .collect();
+        // v0.4.42 row 4: the package's item captions, and a fresh airing log.
+        crate::record::captions::set_package(Some(index.item_captions.clone()));
         *self.state.package.lock().unwrap() = Some(index);
         let generation = self.state.package_generation.fetch_add(1, Ordering::SeqCst) + 1;
         // A new package's text worker gets its faces now, tagged with this
@@ -1061,6 +1063,7 @@ impl DirectiveHandler {
             self.state
                 .view_item_start_frame
                 .store(start_frame, std::sync::atomic::Ordering::SeqCst);
+            crate::record::captions::note_airing(Some(r), start_frame, start_frame);
             // §13.4.1's take/cut row, made true on the engine (PR #34's fix
             // round): a take clears the fallback flag, exactly as the control
             // plane's `take` clears `fallbackActive` — the operator's slate
@@ -1746,6 +1749,7 @@ impl DirectiveHandler {
                 text: text.to_string(),
                 frame: self.state.master_frame().map(|f| f + 1).unwrap_or(0),
                 duration_ms,
+                until_frame: None,
             });
         }
         Ok(())
@@ -1755,6 +1759,8 @@ impl DirectiveHandler {
         self.state
             .engage_fallback(crate::state::FallbackSource::Held);
         self.state.set_view_item(None); // on fallback, view shows the slate
+        let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
+        crate::record::captions::note_airing(None, at, at);
         Ok(())
     }
 
@@ -1986,7 +1992,7 @@ impl DirectiveHandler {
                     *hold = None;
                 }
             }
-            self.state.set_view_item(view);
+            self.state.set_view_item(view.clone());
             // SPEC §5.9.4 (v0.4): the snapshot carries `viewItemStartFrame` —
             // §12.1's `t0` — so a resynced timed item resumes where it
             // actually is. v0.3's snapshot said WHAT was on air but not SINCE
@@ -2001,6 +2007,12 @@ impl DirectiveHandler {
             self.state
                 .view_item_start_frame
                 .store(t0, std::sync::atomic::Ordering::SeqCst);
+            // v0.4.42 row 4: the item's captions run on its own timeline from
+            // here, unless it is a stopped item the resync left held.
+            // Noted on the next frame boundary, as a take's is.
+            let held = self.state.view_hold.lock().unwrap().is_some();
+            let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
+            crate::record::captions::note_airing(if held { None } else { view.as_deref() }, t0, at);
         }
         // SPEC v0.4.8 row 3: re-establish the on-air timed item's end through
         // the take's own generation machinery. Until this, a resync re-applied
@@ -2238,6 +2250,7 @@ impl DirectiveHandler {
     fn forget_package(&self) {
         *self.state.loaded_package.lock().unwrap() = None;
         *self.state.package.lock().unwrap() = None;
+        crate::record::captions::set_package(None);
         *self.state.fallback.lock().unwrap() = None;
         *self.state.video.lock().unwrap() = crate::video::VideoLibrary::default();
         self.state.audio_assets.lock().unwrap().clear();
@@ -2320,6 +2333,7 @@ impl DirectiveHandler {
         self.state
             .view_item_start_frame
             .store(start_frame, std::sync::atomic::Ordering::SeqCst);
+        crate::record::captions::note_airing(None, start_frame, start_frame);
         self.playing.clear();
         let ramp_ms = p.audio.as_ref().and_then(|a| a.ramp_ms).unwrap_or(10.0) as f32;
         self.state
@@ -2696,6 +2710,8 @@ impl DirectiveHandler {
         let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
         info!(item, at, "item.stop: the View holds the stopped item");
         *self.state.view_hold.lock().unwrap() = Some((item.to_string(), at));
+        // A stopped item's captions stop with it (v0.4.42 row 4).
+        crate::record::captions::note_airing(None, at, at);
         self.playing.clear();
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::TakeItem {
