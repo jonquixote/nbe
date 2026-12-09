@@ -1,0 +1,217 @@
+//! SPEC v0.4.40 row 1: preflight names the features the schema accepts and the
+//! engine does not build yet. What would air as nothing is refused (exit 2);
+//! what would air as something plainer warns (exit 1). Each case below fails if
+//! its check is removed, and the clean case fails if a check fires on a package
+//! that uses none of them.
+
+use std::path::Path;
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_nbe-preflight");
+
+fn run(pkg: &Path) -> (i32, Vec<String>, Vec<String>) {
+    let out = Command::new(BIN)
+        .arg("--package-path")
+        .arg(pkg)
+        .output()
+        .expect("run preflight");
+    let code = out.status.code().expect("exit code");
+    let report = serde_json::from_str::<serde_json::Value>(
+        &std::fs::read_to_string(pkg.join("preflight_report.json")).expect("report written"),
+    )
+    .expect("report parses");
+    let list = |k: &str| -> Vec<String> {
+        report[k]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| e.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    (code, list("errors"), list("warnings"))
+}
+
+/// A minimal air-ready package, with `edit` applied to its manifest.
+fn package(edit: impl FnOnce(&mut serde_json::Value)) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("media")).unwrap();
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        8,
+        8,
+        image::Rgba([9, 9, 9, 255]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    std::fs::write(dir.path().join("media/slate.png"), &png).unwrap();
+    let mut manifest = serde_json::json!({
+        "manifestVersion": "0.4",
+        "network": { "id": "n", "name": "T" },
+        "show": {
+            "id": "s", "title": "T",
+            "video": { "width": 640, "height": 360, "frameRate": 30, "colorSpace": "rec709" },
+            "audio": { "sampleRate": 48000, "loudnessTargetLufs": -16.0, "truePeakDbtp": -1.5 },
+            "fallbackAssetId": "slate"
+        },
+        "assets": [ { "id": "slate", "kind": "image", "source": "media/slate.png", "format": "png" } ],
+        "templates": [ { "id": "TPL", "kind": "generic" } ],
+        "scenes": [
+            { "id": "SCN", "elements": [
+                { "id": "bg", "kind": "graphic", "z": 0, "templateId": "TPL" }
+            ] },
+            { "id": "SCN2", "elements": [] }
+        ],
+        "rundown": { "id": "R", "items": [ { "id": "A1", "kind": "sceneRef", "sceneRef": "SCN" } ] },
+        "control": { "bindings": [] }
+    });
+    edit(&mut manifest);
+    std::fs::write(
+        dir.path().join("manifest.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+fn has(list: &[String], code: &str, needle: &str) -> bool {
+    list.iter()
+        .any(|m| m.starts_with(code) && m.contains(needle))
+}
+
+#[test]
+fn a_package_using_none_of_them_is_not_flagged() {
+    let pkg = package(|_| {});
+    let (code, errors, warnings) = run(pkg.path());
+    assert!(
+        !errors
+            .iter()
+            .chain(&warnings)
+            .any(|m| m.starts_with("unbuilt")),
+        "errors {errors:?} warnings {warnings:?}"
+    );
+    assert_eq!(code, 0, "errors {errors:?} warnings {warnings:?}");
+}
+
+#[test]
+fn each_unbuilt_element_kind_is_refused_in_a_scene_and_in_an_overlay() {
+    for (kind, section, field, value) in [
+        ("group", "§7.6", "children", serde_json::json!(["bg"])),
+        ("sceneRef", "§7.7", "sceneRef", serde_json::json!("SCN")),
+        ("plugin", "§14", "pluginId", serde_json::json!("fx")),
+    ] {
+        let pkg = package(|m| {
+            m["scenes"][1]["elements"] =
+                serde_json::json!([{ "id": "x", "kind": kind, "z": 1, field: value.clone() }]);
+            m["overlays"] = serde_json::json!([
+                { "id": "OV", "elements": [{ "id": "y", "kind": kind, "z": 1, field: value.clone() }] }
+            ]);
+        });
+        let (code, errors, _) = run(pkg.path());
+        assert_eq!(code, 2, "{kind}: {errors:?}");
+        assert!(
+            has(
+                &errors,
+                "unbuiltElement",
+                &format!("scene \"SCN2\" element \"x\" is kind \"{kind}\"")
+            ),
+            "{kind}: {errors:?}"
+        );
+        assert!(
+            has(
+                &errors,
+                "unbuiltElement",
+                &format!("overlay \"OV\" element \"y\" is kind \"{kind}\"")
+            ),
+            "{kind}: {errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains(section)),
+            "{kind}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chroma_key_is_refused() {
+    let pkg = package(|m| {
+        m["scenes"][0]["elements"][0]["chromaKey"] =
+            serde_json::json!({ "enabled": true, "color": "green" });
+    });
+    let (code, errors, _) = run(pkg.path());
+    assert!(
+        has(&errors, "unbuiltChromaKey", "element \"bg\""),
+        "{errors:?}"
+    );
+    assert_eq!(code, 2, "{errors:?}");
+}
+
+#[test]
+fn a_disabled_chroma_key_is_not_refused() {
+    let pkg = package(|m| {
+        m["scenes"][0]["elements"][0]["chromaKey"] = serde_json::json!({ "enabled": false });
+    });
+    let (code, errors, warnings) = run(pkg.path());
+    assert!(
+        !errors.iter().any(|e| e.starts_with("unbuiltChromaKey")),
+        "{errors:?}"
+    );
+    assert_eq!(code, 0, "errors {errors:?} warnings {warnings:?}");
+}
+
+#[test]
+fn a_scene_extending_another_is_refused() {
+    let pkg = package(|m| {
+        m["scenes"][1]["base"] = serde_json::json!("SCN");
+    });
+    let (code, errors, _) = run(pkg.path());
+    assert!(
+        has(&errors, "unbuiltSceneBase", "scene \"SCN2\""),
+        "{errors:?}"
+    );
+    assert_eq!(code, 2, "{errors:?}");
+}
+
+#[test]
+fn an_unbuilt_transition_preset_warns_and_cut_and_mix_do_not() {
+    let pkg = package(|m| {
+        m["transitions"] = serde_json::json!([
+            { "id": "T_CUT", "kind": "cut" },
+            { "id": "T_MIX", "kind": "mix", "durationFrames": 15 },
+            { "id": "T_WIPE", "kind": "wipe" },
+            { "id": "T_STING", "kind": "sting" },
+            { "id": "T_MOVE", "kind": "move" },
+            { "id": "T_DVE", "kind": "dve" }
+        ]);
+    });
+    let (code, errors, warnings) = run(pkg.path());
+    for id in ["T_WIPE", "T_STING", "T_MOVE", "T_DVE"] {
+        assert!(
+            has(&warnings, "unbuiltTransition", &format!("\"{id}\"")),
+            "{id}: {warnings:?}"
+        );
+    }
+    for id in ["T_CUT", "T_MIX"] {
+        assert!(
+            !warnings.iter().any(|w| w.contains(&format!("\"{id}\""))),
+            "{id}: {warnings:?}"
+        );
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(code, 1, "warnings only: {warnings:?}");
+}
+
+#[test]
+fn a_declared_plugin_warns_that_it_is_not_loaded() {
+    let pkg = package(|m| {
+        m["plugins"] = serde_json::json!([
+            { "id": "fx", "kind": "effect", "source": "plugins/fx.wgsl", "version": "0.1.0", "permissions": [] }
+        ]);
+    });
+    let (_, _, warnings) = run(pkg.path());
+    assert!(
+        has(&warnings, "unbuiltPlugin", "plugin \"fx\""),
+        "{warnings:?}"
+    );
+}

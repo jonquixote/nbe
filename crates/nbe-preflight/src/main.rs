@@ -909,6 +909,10 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
         }
     }
 
+    if unbuilt_features(&manifest_json, &mut report) {
+        had_errors = true;
+    }
+
     // Prompt 08 work item 5 (companion mapping): control.bindings reference
     // the registered §16 command list, and a present trigger must carry its
     // kind-required fields. A missing trigger is allowed (triggerless
@@ -1019,6 +1023,93 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
 
     report.finalize();
     Ok((report, had_errors))
+}
+
+/// Element kinds the schema accepts and this engine does not draw, with the
+/// SPEC section that defines each. An element of one of these kinds would air
+/// as nothing, so the package is refused until the kind is built; the row
+/// leaves this table in the PR that builds it.
+const UNBUILT_ELEMENT_KINDS: &[(&str, &str)] =
+    &[("group", "§7.6"), ("sceneRef", "§7.7"), ("plugin", "§14")];
+
+/// Transition kinds the schema accepts and the engine airs as a cut. A take
+/// still airs, so these warn rather than refuse.
+const UNBUILT_TRANSITION_KINDS: &[&str] = &["wipe", "sting", "move", "dve"];
+
+/// SPEC features the schema accepts and the engine does not build yet
+/// (SPEC v0.4.40 row 1). What would air as nothing is an error: an element of
+/// an unbuilt kind, a chroma key, a scene that extends another. What would air
+/// as something plainer is a warning: a transition preset of an unbuilt kind
+/// airs as a cut, and a declared plugin is never loaded. Returns true when it
+/// reported an error.
+fn unbuilt_features(manifest: &serde_json::Value, report: &mut PreflightReport) -> bool {
+    let mut had_errors = false;
+    let arr = |v: Option<&serde_json::Value>| -> Vec<serde_json::Value> {
+        v.and_then(|x| x.as_array()).cloned().unwrap_or_default()
+    };
+    let id_of = |v: &serde_json::Value| -> String {
+        v.get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let mut holders: Vec<(&str, serde_json::Value)> = Vec::new();
+    for scene in arr(manifest.get("scenes")) {
+        if scene.get("base").is_some() {
+            had_errors = true;
+            report.push_error(format!(
+                "unbuiltSceneBase: scene \"{}\" extends another scene (base); scene extension (SPEC §7.8) is not built yet",
+                id_of(&scene)
+            ));
+        }
+        holders.push(("scene", scene));
+    }
+    for overlay in arr(manifest.get("overlays")) {
+        holders.push(("overlay", overlay));
+    }
+    for (what, holder) in &holders {
+        let hid = id_of(holder);
+        for el in arr(holder.get("elements")) {
+            let eid = id_of(&el);
+            let kind = el.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+            if let Some((_, section)) = UNBUILT_ELEMENT_KINDS.iter().find(|(k, _)| *k == kind) {
+                had_errors = true;
+                report.push_error(format!(
+                    "unbuiltElement: {what} \"{hid}\" element \"{eid}\" is kind \"{kind}\", which this engine does not draw yet (SPEC {section})"
+                ));
+            }
+            let keyed = el
+                .get("chromaKey")
+                .and_then(|k| k.get("enabled"))
+                .and_then(|e| e.as_bool())
+                .unwrap_or(false);
+            if keyed {
+                had_errors = true;
+                report.push_error(format!(
+                    "unbuiltChromaKey: {what} \"{hid}\" element \"{eid}\" enables chromaKey; the keyer (SPEC §7.11) is not built yet"
+                ));
+            }
+        }
+    }
+
+    for preset in arr(manifest.get("transitions")) {
+        let kind = preset.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        if UNBUILT_TRANSITION_KINDS.contains(&kind) {
+            report.push_warning(format!(
+                "unbuiltTransition: transition preset \"{}\" is kind \"{kind}\", which airs as a cut until it is built (SPEC §7.9)",
+                id_of(&preset)
+            ));
+        }
+    }
+
+    for plugin in arr(manifest.get("plugins")) {
+        report.push_warning(format!(
+            "unbuiltPlugin: plugin \"{}\" is declared and will not be loaded; the plugin system (SPEC §14) is not built yet",
+            id_of(&plugin)
+        ));
+    }
+    had_errors
 }
 
 /// SPEC §12.11.1: worst-case resident demand of a package.
