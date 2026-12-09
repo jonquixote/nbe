@@ -18,6 +18,14 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.40 — **drafted by engineering under the operator's directive of
+2026-12-08 ("build NBE out to its full spec"; quick wins first: "preflight
+that refuses or warns on anything not yet built"); ratified by its merge.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **Preflight names what this build does not draw.** The schema accepts groups, sub-scene elements, plugin elements, chroma keys, scene extension, and wipe/sting/move/DVE transitions; the engine draws none of them, and nothing said so: a wipe aired as a cut and a group as nothing. Preflight now refuses what would draw nothing (`unbuiltElement`, `unbuiltChromaKey`, `unbuiltSceneBase`) and warns where something plainer airs (`unbuiltTransition`, `unbuiltPlugin`). Each row leaves §19.2.2's table when its feature is built. | 19.2.2 (new) | `nbe-preflight` `unbuilt_features`; `crates/nbe-preflight/tests/unbuilt.rs` |
+
 v0.4.39 — **drafted by engineering under the operator's design ruling of
 2026-12-07 ("loudness target by destination profile"; fields, gates, caps
 and logging approved, override at load only); ratified by its merge.**
@@ -5324,6 +5332,20 @@ The `loops` entries MUST follow the extended report shape defined in Section 12.
 | `residencyNote` | the assumption `vramDemandMib` rests on, in words, with its expiry: loops planned at RGBA8 until §12.3's ladder lands (§12.3's note, v0.4.8 row 13). Present when the package declares a loop, and null otherwise |
 
 A number an operator can read is the deliverable, not merely a threshold that trips. Preflight validating a package in isolation reports these and warns; the control plane, which knows both the package and the running engine, is the side that refuses (§7.15, §12.11.3).
+
+### 19.2.2 Features this build does not draw (v0.4.40 row 1)
+
+The schema accepts some features this engine does not build yet. Preflight MUST name each one a package uses, so a show never airs something other than what its author declared without being told:
+
+| What the package declares | Report | Why |
+|---|---|---|
+| an element of kind `group` (§7.6), `sceneRef` (§7.7) or `plugin` (§14), in a scene or an overlay | error `unbuiltElement` | it would draw nothing |
+| an element whose `chromaKey.enabled` is true (§7.11) | error `unbuiltChromaKey` | the key would not be pulled |
+| a scene with `base` (§7.8) | error `unbuiltSceneBase` | the scene would air without what it inherits |
+| a transition preset of kind `wipe`, `sting`, `move` or `dve` (§7.9) | warning `unbuiltTransition` | a take through it airs as a cut |
+| any entry in `plugins` (§14) | warning `unbuiltPlugin` | it is never loaded |
+
+A row leaves this table in the change that builds its feature, and that change's changelog entry says so. A disabled chroma key (`enabled` false) is not reported.
 
 ## 19.3 Seeded failure tests
 
