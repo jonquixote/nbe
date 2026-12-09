@@ -40,6 +40,24 @@ Manifest-driven live news playout system: a Rust/wgpu real-time compositor drive
 
 ## Quickstart
 
+Run a show on this Mac with one command:
+
+```bash
+scripts/nbe check   # read-only: disk, power, lid, sleep, ports, binaries; changes nothing
+scripts/nbe up      # check, build the engine if stale, start MediaMTX, the control
+                    # plane, the engine, the Companion bridge and the board, load
+                    # shows/first_show
+scripts/nbe status  # what is running, and the show's state
+scripts/nbe down    # stop everything and delete this session's tokens
+```
+
+`scripts/nbe` with no command prints every option (`--show DIR`, `--audio
+null`, `--no-deck`, `--no-board`, `--force`, …; `NBE_DRY_RUN=1 scripts/nbe up`
+prints the plan and starts nothing). Session tokens live in `~/.nbe/tokens` (0600, never
+printed); logs in `~/.nbe/run`.
+
+Developer checks:
+
 ```bash
 cargo check --workspace
 cargo run -p nbe-preflight -- --package-path ./tests/fixtures/valid_show
