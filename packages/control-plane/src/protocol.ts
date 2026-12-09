@@ -1,6 +1,7 @@
 //! Wire protocol per SPEC v0.3.1 Sections 5.4 and 16.
 //! Envelope, roles, error-code registry, and zod payload schemas.
 
+import { LINK_TTL_DEFAULT_SEC, LINK_TTL_MAX_SEC, LINK_USES_DEFAULT, LINK_USES_MAX } from "./guest-links.js";
 import { z } from "zod";
 
 export const PROTOCOL_VERSION = "0.3" as const;
@@ -339,6 +340,14 @@ export const CommandPayloadSchemas = {
   "guest.getTurn": z
     .object({ guestId: id, ttlSec: z.number().int().min(30).max(86400).default(600) })
     .strict(),
+  "guest.link": z
+    .object({
+      guestId: id,
+      ttlSec: z.number().int().min(60).max(LINK_TTL_MAX_SEC).default(LINK_TTL_DEFAULT_SEC),
+      maxUses: z.number().int().min(1).max(LINK_USES_MAX).default(LINK_USES_DEFAULT),
+    })
+    .strict(),
+  "guest.revokeLink": z.object({ jti: z.string().uuid() }).strict(),
 
   // 16.10 automation
   "automation.enable": z.object({ ruleId: id }).strict(),

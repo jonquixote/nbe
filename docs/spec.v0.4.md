@@ -29,6 +29,7 @@ merge of the PR that built it.**
 | 2 | **A take airs its preset's kind, and an unbuilt transition says it aired as a cut.** `view.take`'s payload defaulted `transition` to `cut` before the handler ran, so `payload.transition ?? preset.kind` always read `cut`: a `mix` preset took as a cut. The default now applies only when neither the payload nor the preset names a kind. A `wipe`, `sting`, `move` or `dve` take resolves as a `cut` with no transition length, which is what the engine already drew (it crossfades audio only under a mix), so the directive and the audit now say what aired; the result's `data.transition` carries `{ requested, aired, reason }`. | 16.2 | `commands/view.ts` `resolveTransition`; `protocol.ts` (`view.take`); `truthful-commands.test.ts` |
 | 3 | **`plugin.reload` and `ticker.refreshRss` answer what they did.** `plugin.reload` answered ok with no plugin runtime; it is refused `E_UNSUPPORTED_FEATURE` (an undeclared id stays `E_NOT_FOUND`). `ticker.refreshRss` answered `refreshed: true` and fetched nothing; it answers `refreshed: false` with the reason, still accepted and mutating nothing (§13.4.1's row). Each changes again when its feature is built. | 16.7, 16.12, 13.4.1 | `commands/state.ts`, `commands/ticker.ts`; `truthful-commands.test.ts` |
 | 4 | **Preflight reports every loop, and refuses loops over the total budget (U1, U9).** §12.10 has required a per-loop report since v0.4; preflight computed the plan the engine holds and printed none of it. `PreflightReport.loops` now carries, per looped asset, the §12.10 fields from the engine's own plan (`assetId`, `periodFrames`, `selectedTextureFormat` — `rgba8`, the format the engine holds — `frameCostMib`, `effectiveBudgetMib`, `maxFramesByBudget`, `cachePolicySelected`, `vramResident`, `reason`) plus `seamless`; a frozen loop's reason starts `refused:`. §12.4's total short-loop budget (512 MiB) was never checked: the resident loops' frames are summed at RGBA8 and a package over it is refused `loopTotalBudget`, naming the loops. A loop already refused (R23 freeze) is not charged to the total. This engine does not stream loops (§12.8), so over-budget is a refusal, not a demotion to `stream`. | 12.4, 12.10 | `nbe-preflight` (`report.loops`, `loopTotalBudget`); `crates/nbe-preflight/tests/v04.rs` +4 |
+| 7 | **Guest links admit a guest's WHIP publish (§9.6.1, §10.7 item 1; build order B0).** §9.6.1 required bearer authentication on WHIP ingest and signed, expiring, limited-use, revocable links; the shipped media server config admitted any publish. `guest.link` issues an HS256 link for a guest's path (default an hour and three uses: a browser re-publishes after a drop) and `guest.revokeLink` revokes it by `jti`. The media server asks the control plane about every publish and read at `POST /nbe/v0.3/media/auth`; a guest's WHIP needs its link, and the engine's and the board's loopback connections pass. The secret is per run, the token is returned once and is in no log or audit row, and a link's expiry governs admission, not the call. The launcher's MediaMTX config delegates its auth to the control plane, and `scripts/nbe up` points the hook at the control plane's port and checks the RTSP (8554) and WebRTC (8889) ports are free. | 9.6.1, 16.0, 16.9, §16's effect table | `guest-links.ts`; `server.ts` (`/media/auth`); `commands/guest.ts`; `scripts/mediamtx-first-show.yml`; `guest-links.test.ts` (5); `guest-whip.e2e.ts` (the guest publishes with its link; a revoked link is refused; MediaMTX's hook and listeners moved as `scripts/nbe` moves them); `scripts/nbe`; `launcher.test.ts` +2 |
 
 v0.4.39 — **drafted by engineering under the operator's design ruling of
 2026-12-07 ("loudness target by destination profile"; fields, gates, caps
@@ -2910,6 +2911,17 @@ If token is missing or invalid, the endpoint MUST return HTTP 401.
 
 Guest links are JWT-signed, expiring, limited-use, and revocable by `jti` (Section 10.7).
 
+**As built (v0.4.40 row 7).** The WHIP endpoint is the media server's (MediaMTX), at `/<guestId>/whip`; the media server asks the control plane whether to admit each publish, at `POST /nbe/v0.3/media/auth` (its `authMethod: http` hook), and refuses with HTTP 401 on any answer but 200. The control plane admits:
+
+| Request | Admitted when |
+|---|---|
+| a publish over WebRTC (a guest's WHIP) | its bearer token is a guest link that verifies (HS256 only; any other `alg`, `none` included, is refused), was issued by this control plane, is not revoked or expired, has a use left, and names this path. One use is spent per admitted publish. |
+| RTSP or RTMP, read or publish, from this machine | always: the engine's guest pull and return, and the program's publish. Every listener is loopback. |
+| a read over WebRTC from this machine | always: the board's program picture. A remote read is §9.6.4's, behind its own token. |
+| anything else | never |
+
+A link is issued by `guest.link` (§16.9) and revoked by `guest.revokeLink`; revocation refuses the next admission at once. The signing secret is 32 random bytes made when the control plane starts, never logged, returned or stored: links die with the run, and a restarted control plane issues new ones. A link's expiry governs admission only: a guest on air is not cut when its link expires. Every guest admission and every refusal is audited (`kind: "auth"`, `event: "media.admission"`), naming the link by a hash of its `jti` and never by its token (§10.7.1). `scripts/nbe up` starts the media server with its hook at the control plane's own port, and its RTMP, RTSP and WebRTC listeners at the launcher's, as `MTX_` overrides of the shipped file; its check refuses a busy listener port.
+
 ### 9.6.2 TURN credential vending
 
 The control plane MUST vend time-limited TURN credentials.
@@ -4392,7 +4404,7 @@ does. The trigger readings the cells assume:
 | `guest.connect`, `guest.disconnect`, `guest.setLayout`, `guest.placeholder`, `guest.configureReturn` | ~~yes~~ — the guest source and configuration changes their cells name; fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | — (guest audio reaches no engine bus today; when it does, connect and disconnect join `audioLevel`) | §16.9 cells; `commands/guest.ts`; `directive.rs` routing (only `guest.mute` is routed) |
 | `automation.enable`, `automation.disable`, `automation.hold` | `automation.hold`: yes — `automationHold`. `automation.enable`, `automation.disable`: ~~yes — a rule enabled or disabled~~ a rule enabled or disabled, which fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | — hold *suppresses* every trigger (§13.5), so it can remove firings and never adds a cycle edge | §16.10 cells; `commands/state.ts` |
 | `snapshot.save`, `marker.add`, `plugin.reload` | **frame only** — a store is updated (snapshots, markers) or a plugin reloaded; nothing on air and no §17, show or output transition | no | no | — | §16.11, §16.12 cells; `commands/state.ts` |
-| `guest.getTurn`, `system.status`, `system.telemetry.subscribe`, `system.telemetry.unsubscribe` | **frame only** — "none", or per-connection | no | no | — | §16.9, §16.15 cells; `commands/guest.ts`, `commands/system.ts`; `dispatch.ts` `READ_ONLY` |
+| `guest.getTurn`, `guest.link`, `guest.revokeLink` *(v0.4.40 row 7)*, `system.status`, `system.telemetry.subscribe`, `system.telemetry.unsubscribe` | **frame only** — "none", or per-connection (a link issued or revoked changes only the control plane's link ledger) | no | no | — | §16.9, §16.15 cells; `commands/guest.ts`, `commands/system.ts`; `dispatch.ts` `READ_ONLY` |
 
 55 commands, each in exactly one row.
 
@@ -4619,6 +4631,8 @@ The Section 5.3 role descriptions are intent, not a contract; this matrix is the
 | `ticker.*` | — | ✓ | ✓ |
 | `soundboard.*`, `audio.*`, `guest.mute` | — | ✓ | — |
 | `guest.connect`, `guest.disconnect` | — | — | ✓ |
+| `guest.link` *(v0.4.40 row 7)* | — | — | ✓ |
+| `guest.revokeLink` *(v0.4.40 row 7: the operator may kick)* | — | ✓ | ✓ |
 | `guest.setLayout`, `guest.placeholder`, `guest.configureReturn`, `guest.getTurn` | — | ✓ | — |
 | `automation.*` | — | ✓ | — |
 | `snapshot.*` | — | ✓ | — |
@@ -4888,6 +4902,8 @@ If `bus == "guestReturn"`, `guestId` is REQUIRED. If `bus != "guestReturn"`, `gu
 | `guest.placeholder` | `{ guestId: string, assetId?: string }` | guest exists | placeholder set | `E_NOT_FOUND` |
 | `guest.configureReturn` | see below | guest exists | guest return bus updated | `E_NOT_FOUND`, `E_AUDIO`, `E_BAD_PAYLOAD` |
 | `guest.getTurn` | see below | control plane TURN vending enabled | none; returns credentials | `E_TURN`, `E_AUTH`, `E_NOT_FOUND` |
+| `guest.link` | `{ guestId: string, ttlSec?: integer 60–86400 (default 3600), maxUses?: integer 1–20 (default 3) }` | none *(v0.4.40 row 7)* | none; returns the link, `{ guestId, path, jti, token, expiresAt, maxUses }`, once (§9.6.1) | `E_BAD_PAYLOAD`, `E_AUTH` |
+| `guest.revokeLink` | `{ jti: string }` | the link was issued by this control plane *(v0.4.40 row 7)* | the link admits nothing more | `E_NOT_FOUND`, `E_AUTH` |
 
 `guest.configureReturn` payload schema:
 

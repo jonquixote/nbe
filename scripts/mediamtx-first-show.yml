@@ -10,13 +10,35 @@
 # STUN or TURN server is asked (nothing outbound). Picture only: no WebRTC
 # audio for the engine's AAC (the 2026-11-12 spike). The listen addresses are
 # held to 127.0.0.1 by `mediamtx-config.test.ts`.
+#
+# Guests (2026-12-09, build order B0): a guest publishes over WHIP to
+# /<guestId>/whip; the engine pulls the guest over RTSP and publishes its
+# mix-minus return to <guestId>-return (crates/nbe-engine/src/guest.rs),
+# so RTSP is on: loopback, TCP only (no UDP media ports), no RTSPS. Any
+# path other than the program's takes a publisher (`all_others`). Every
+# listener stays on 127.0.0.1, so a guest must be on this machine until
+# guest links (§9.6.1) and the firewall step land. The guest end-to-end
+# (`guest-whip.e2e.ts`) runs this file, its ports moved, so CI proves it.
 #   /path/to/mediamtx scripts/mediamtx-first-show.yml
 logLevel: info
+# Who may publish or read (2026-12-09, B0b; SPEC §9.6.1): the control
+# plane decides, at its auth hook. A guest's WHIP needs its guest link
+# (guest.link); RTSP and RTMP from this machine (the engine) and WebRTC
+# reads from this machine (the board) pass. The control plane's default
+# port; the launcher's NBE_CP_PORT must match.
+authMethod: http
+authHTTPAddress: http://127.0.0.1:8462/nbe/v0.3/media/auth
+authHTTPExclude: [{action: api}, {action: metrics}, {action: pprof}]
 api: false
 metrics: false
 pprof: false
 playback: false
-rtsp: false
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: 127.0.0.1:8554
+rtpAddress: 127.0.0.1:8000
+rtcpAddress: 127.0.0.1:8001
 rtmp: true
 rtmpAddress: 127.0.0.1:19350
 rtmpEncryption: "no"
@@ -35,3 +57,4 @@ moq: false
 paths:
   live/first-show:
     source: publisher
+  all_others:

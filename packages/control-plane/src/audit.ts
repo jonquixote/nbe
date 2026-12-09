@@ -145,6 +145,8 @@ export const ON_AIR_COMMANDS: ReadonlySet<string> = new Set([
   "guest.placeholder",
   "guest.configureReturn",
   "guest.getTurn",
+  "guest.link",
+  "guest.revokeLink",
 ]);
 
 export class AuditLog {

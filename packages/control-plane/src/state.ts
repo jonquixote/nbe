@@ -8,6 +8,7 @@
 //! - No mutate-then-throw: every precondition check runs before any write.
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
+import { GuestLinks } from "./guest-links.js";
 import {
   CpError,
   ResyncPackageSchema,
@@ -449,6 +450,12 @@ export class ControlPlaneState {
   ducking = { enabled: false, depthDb: -6, attackMs: 10, releaseMs: 250 };
   soundboardPings: Array<{ playbackId: string; assetId: string; gainDb?: number | undefined }> = [];
   guests = new Map<string, GuestState>();
+  /**
+   * Guest links (SPEC §9.6.1, §10.7 item 1; `guest-links.ts`): the signing
+   * secret and the ledger. Never persisted or snapshotted: links die with
+   * the run.
+   */
+  readonly guestLinks = new GuestLinks();
 
   automationHold = false;
   automationRules = new Map<string, boolean>();

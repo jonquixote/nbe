@@ -23,7 +23,8 @@
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
 #   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
-#   NBE_RTMP_PORT, NBE_DRY_RUN=1 (print what `up` would start; start nothing).
+#   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT,
+#   NBE_DRY_RUN=1 (print what `up` would start; start nothing).
 # Runs under macOS's bash 3.2.
 
 set -u
@@ -35,6 +36,8 @@ TOK=$NBE_HOME/tokens
 CP_PORT=${NBE_CP_PORT:-8462}
 BRIDGE_PORT=${NBE_BRIDGE_PORT:-8470}
 RTMP_PORT=${NBE_RTMP_PORT:-19350}
+RTSP_PORT=${NBE_RTSP_PORT:-8554}       # MediaMTX: the engine reads guests here
+WEBRTC_PORT=${NBE_WEBRTC_PORT:-8889}   # MediaMTX: guests publish here (WHIP)
 DRY=${NBE_DRY_RUN:-0}
 # The render node refuses a take under 2048 MiB free (SPEC §9.3.2, #268/#272);
 # below this the launcher WARNS that a show of any length will not fit.
@@ -55,6 +58,10 @@ die()  { printf 'nbe: %s\n' "$*" >&2; exit 1; }
 
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+
+# MediaMTX's TCP listeners: stream target (RTMP), guest reads (RTSP), guest
+# publishes (WebRTC/WHIP). Checked only when MediaMTX is to start.
+mediamtx_ports() { [ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT $RTSP_PORT $WEBRTC_PORT"; }
 
 engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}"; }
 mediamtx_bin() {
@@ -115,7 +122,7 @@ check() {
   fi
 
   local p
-  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $([ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT"); do
+  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports); do
     port_busy "$p" && fail "port $p is already in use (scripts/nbe status; scripts/nbe down)" || ok "port $p free"
   done
 
@@ -190,8 +197,16 @@ up() {
   # from their files into that environment, never onto a command line or the
   # screen. The first component that does not come up stops `up`, and what
   # had started is stopped again.
+  # MediaMTX asks the control plane about every publish and read (its auth
+  # hook, SPEC §9.6.1), so the hook follows the control plane's port; its
+  # listeners follow theirs. Each goes in as an MTX_ override of the shipped
+  # file (MediaMTX takes MTX_<PARAM> over the file), shown in a dry run.
   if [ "$MEDIAMTX" = 1 ]; then
-    start mediamtx '\[RTMP\] started' "$(mediamtx_bin)" "$REPO/scripts/mediamtx-first-show.yml" || abort_up
+    start mediamtx '\[RTMP\] started' env \
+      "MTX_AUTHHTTPADDRESS=http://127.0.0.1:$CP_PORT/nbe/v0.3/media/auth" \
+      "MTX_RTMPADDRESS=127.0.0.1:$RTMP_PORT" "MTX_RTSPADDRESS=127.0.0.1:$RTSP_PORT" \
+      "MTX_WEBRTCADDRESS=127.0.0.1:$WEBRTC_PORT" "MTX_WEBRTCALLOWORIGINS=http://127.0.0.1:$WEBRTC_PORT" \
+      "$(mediamtx_bin)" "$REPO/scripts/mediamtx-first-show.yml" || abort_up
   fi
   ( cd "$CP_DIR" || exit 1
     export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
@@ -199,7 +214,7 @@ up() {
     [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
     start cp 'listening on' node --import tsx src/index.ts ) || abort_up
   ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
-      RUST_LOG="${RUST_LOG:-info}"
+      NBE_MEDIA_RTSP_PORT="$RTSP_PORT" RUST_LOG="${RUST_LOG:-info}"
     [ -n "$PREVIEW" ] && export NBE_PREVIEW_THUMBS="$PREVIEW"
     [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
     start engine 'show.resync applied' "$(engine_bin)" ) || abort_up
@@ -250,7 +265,7 @@ down() {
   rm -rf "$TOK"
   sleep 1
   local p busy=0
-  for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
+  for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT" "$RTSP_PORT" "$WEBRTC_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
   [ "$busy" = 0 ] && echo "down: tokens deleted; logs kept in $RUN"
   [ "$busy" = 0 ]
 }

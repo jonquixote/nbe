@@ -54,7 +54,11 @@ scripts/nbe down    # stop everything and delete this session's tokens
 `scripts/nbe` with no command prints every option (`--show DIR`, `--audio
 null`, `--no-deck`, `--no-board`, `--force`, …; `NBE_DRY_RUN=1 scripts/nbe up`
 prints the plan and starts nothing). Session tokens live in `~/.nbe/tokens` (0600, never
-printed); logs in `~/.nbe/run`.
+printed); logs in `~/.nbe/run`. MediaMTX listens on 127.0.0.1 only: 19350 (RTMP, the
+stream target), 8554 (RTSP, guest reads) and 8889 (WebRTC, guest publishes); it asks
+the control plane about every publish and read, so a guest needs a link from
+`guest.link` (SPEC §9.6.1). Reaching guests on other machines is a firewall step still
+to come.
 
 Developer checks:
 

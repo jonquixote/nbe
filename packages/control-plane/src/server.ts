@@ -3,6 +3,7 @@
 //! Companion speaks the §5.4/§16 WS bus; the HTTP listener is §10.4's health
 //! endpoint, full stop. No second transport.
 
+import { linkTokenId, mediaAuthDecision, type MediaAuthRequest } from "./guest-links.js";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -1180,6 +1181,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   }
 
   const http = createServer((req: IncomingMessage, res: ServerResponse) => {
+    if (req.url === `${WS_PATH}/media/auth`) {
+      mediaAuth(req, res);
+      return;
+    }
     if (req.method === "GET" && req.url === `${WS_PATH}/status`) {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ v: PROTOCOL_VERSION, ok: true, ...state.statusSnapshot(renderNodeStatus()) }));
@@ -1188,6 +1193,64 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     res.statusCode = 404;
     res.end();
   });
+
+  /**
+   * The media server's admission hook (MediaMTX `authMethod: http`; SPEC
+   * §9.6.1; `guest-links.ts`'s `mediaAuthDecision`): 200 admits, 401
+   * refuses, and the reason goes to the audit log, never to the peer. A
+   * request is at most 8 KiB of JSON, POST only. The token is never logged:
+   * the audit row names the link by a hash of its jti.
+   */
+  function mediaAuth(req: IncomingMessage, res: ServerResponse): void {
+    if (req.method !== "POST") {
+      res.writeHead(405, { allow: "POST" });
+      res.end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > 8192) {
+        res.writeHead(413);
+        res.end();
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (res.writableEnded) return;
+      let body: MediaAuthRequest;
+      try {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!parsed || typeof parsed !== "object") throw new Error("not an object");
+        body = parsed as MediaAuthRequest;
+      } catch {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      const d = mediaAuthDecision(state.guestLinks, body);
+      // Guest publishes are audited either way; the loopback reads and
+      // publishes the media server asks about on every connection are not
+      // (they are the engine and the board, many times an hour).
+      if (d.jti !== undefined || !d.allow) {
+        audit.tryRecord({
+          kind: "auth",
+          event: "media.admission",
+          outcome: d.allow ? "ok" : "rejected",
+          role: null,
+          tokenId: d.jti !== undefined ? linkTokenId(d.jti) : null,
+          remote: typeof body.ip === "string" ? body.ip : null,
+          reason: d.why,
+          detail: { action: body.action ?? null, protocol: body.protocol ?? null, path: body.path ?? null },
+        });
+      }
+      res.writeHead(d.allow ? 200 : 401);
+      res.end();
+    });
+  }
 
   const wss = new WebSocketServer({ noServer: true });
 
