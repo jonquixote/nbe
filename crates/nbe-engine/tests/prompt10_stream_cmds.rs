@@ -25,7 +25,8 @@
 //!    streaming is refused `E_NO_ZEROCOPY` (no lawful readback path — never an
 //!    Override-live selection).
 //! 6. A second `stream.start` while live → `E_FORBIDDEN_STATE` (ceiling:
-//!    exactly one live stream, §9.1).
+//!    exactly one live stream, §9.1) ~~while live~~ while its publisher is
+//!    publishing; one that is not publishing is replaced (v0.4.40 row 5).
 //! 7. `url` validation: garbage-scheme and non-string urls refuse
 //!    `E_BAD_PAYLOAD` (hardware-free); an uppercase `RTMP://` scheme resolves.
 //! 8. Fresh counters per stream (`skipped_stream_frames` + `stream_tap_ms`
@@ -819,7 +820,14 @@ async fn stream_tap_path_cpu_readback_is_refused_no_zerocopy() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn second_stream_start_while_live_is_forbidden() {
+async fn a_second_stream_start_replaces_a_stream_that_is_not_publishing() {
+    // SPEC v0.4.40 row 5 (START on FAILED is a fresh start): the manifest's
+    // endpoint does not resolve, so the publisher never goes live; a second
+    // start closes that session and opens one on the new endpoint. Exactly
+    // one session either way. A start on a PUBLISHING stream is still
+    // refused: `prompt10_rtmp`'s
+    // `a_start_on_a_publishing_stream_is_refused_and_one_not_publishing_is_replaced`,
+    // which has a server to publish to.
     let _serial = SERIAL.lock().await;
     if !hw_or_skip() {
         return;
@@ -836,29 +844,24 @@ async fn second_stream_start_while_live_is_forbidden() {
         .expect("first stream.start must open");
     let first_endpoint = endpoint_of(&state);
 
-    let err = handler
+    handler
         .apply(&directive(
             "stream.start",
             4,
             serde_json::json!({"url": "rtmp://other.example/live/key"}),
         ))
         .await
-        .expect_err("second stream.start while live must be refused");
+        .expect("a start on a stream that is not publishing replaces it");
 
-    assert!(is_forbidden(&err), "expected E_FORBIDDEN_STATE, got: {err}");
-    assert_eq!(
-        *state.stream_state.lock().unwrap(),
-        StreamState::Live,
-        "refused second start must leave the stream live"
-    );
-    assert_eq!(
+    assert_eq!(*state.stream_state.lock().unwrap(), StreamState::Live);
+    assert_ne!(
         endpoint_of(&state),
         first_endpoint,
-        "refused second start must not replace the live session"
+        "the replacement holds the new endpoint"
     );
 
     handler
-        .apply(&directive("stream.stop", 4, serde_json::json!({})))
+        .apply(&directive("stream.stop", 5, serde_json::json!({})))
         .await
         .expect("cleanup stop must succeed");
 }

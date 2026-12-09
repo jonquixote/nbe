@@ -11,7 +11,13 @@ export function outputHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
     handler: (ctx): HandlerOutput => {
       const state = ctx.state;
       if (state.showState !== "RUNNING") throw new CpError("E_FORBIDDEN_STATE", "show is not running");
-      if (state.recordState === "recording") throw new CpError("E_FORBIDDEN_STATE", "already recording");
+      // SPEC v0.4.40 row 5 (the operator's ruling of 2026-12-08): START on a
+      // record the operator is shown FAILED is a fresh start. The engine's
+      // own take is already over (a refused start never began; a failed take
+      // returns the engine to idle), so the new start reaches a free writer.
+      if (state.recordState === "recording" && state.publicRecord().state !== "failed") {
+        throw new CpError("E_FORBIDDEN_STATE", "already recording");
+      }
       state.recordState = "recording";
       // The public record state (STARTING until the engine reports the take)
       // measures from this command's version and acceptance.
@@ -41,7 +47,14 @@ export function outputHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
         case "idle":
           break;
         case "live":
-          throw new CpError("E_FORBIDDEN_STATE", "stream already live");
+          // SPEC v0.4.40 row 5: START on a stream the operator is shown
+          // FAILED is a fresh start; the engine replaces its session that is
+          // not publishing (`directive.rs`, stream.start). A stream that is
+          // live, starting or reconnecting is still refused by name.
+          if (state.publicStream().state !== "failed") {
+            throw new CpError("E_FORBIDDEN_STATE", "stream already live");
+          }
+          break;
         case "held":
           throw new CpError("E_FORBIDDEN_STATE", "stream is held: its stop was not acknowledged");
         default:

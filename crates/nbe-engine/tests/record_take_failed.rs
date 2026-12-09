@@ -120,3 +120,53 @@ fn a_running_take_reads_recording_and_a_stopped_one_never_reads_failed() {
         "a stopped take never reads as one that ended on its own"
     );
 }
+
+/// SPEC v0.4.40 row 5 (START on FAILED is a fresh start): a take that ended on
+/// its own is cleared, so the next `record.start` reaches a free writer; a
+/// running take is never touched.
+#[test]
+fn a_take_that_ended_on_its_own_is_cleared_and_a_running_one_is_not() {
+    use nbe_engine::record::feed::clear_ended_take;
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let running = recording(open(root.path()));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        clear_ended_take(&running),
+        None,
+        "a running take is not cleared"
+    );
+    assert_eq!(
+        *running.record_state.lock().unwrap(),
+        RecordState::Recording
+    );
+    assert!(running.record_session.lock().unwrap().is_some());
+    let mut s = running.record_session.lock().unwrap().take().unwrap();
+    let _ = s.stop_and_finish(Duration::from_secs(5));
+
+    let idle = EngineState::new(30);
+    assert_eq!(clear_ended_take(&idle), None, "nothing to clear while idle");
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("takes");
+    let session = open(&dir);
+    std::fs::remove_dir_all(&dir).expect("remove the take's directory");
+    std::fs::write(&dir, b"not a directory").expect("a file where the directory was");
+    session
+        .frame_sender()
+        .send(RecordMsg::Unit(keyframe()))
+        .expect("the thread takes the unit");
+    let state = recording(session);
+    let waited = Instant::now();
+    while record_take_line(&state).state == "recording" && waited.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(record_take_line(&state).state, "failed");
+    let reason = clear_ended_take(&state).expect("the ended take is cleared");
+    assert!(!reason.is_empty());
+    assert_eq!(*state.record_state.lock().unwrap(), RecordState::Idle);
+    assert!(state.record_session.lock().unwrap().is_none());
+    assert_eq!(record_take_line(&state), RecordTakeLine::none());
+}
