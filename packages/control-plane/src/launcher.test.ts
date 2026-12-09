@@ -206,3 +206,83 @@ test("up starts the control plane with tokens it accepts and never prints; down 
     assert.ok(!existsSync(path.join(env.NBE_HOME, "tokens")));
   }
 });
+
+// SPEC §9.6.4 (v0.4.42 row 5; build order B3a): --lan.
+test("--lan opens MediaMTX's WebRTC media to the network in the plan; without it the media stays on loopback; it needs MediaMTX", async () => {
+  const { env } = await sandbox();
+  const mtxLine = (args: string[]) => {
+    const r = nbe(["up", "--no-deck", "--no-board", "--no-load", ...args], { ...env, NBE_DRY_RUN: "1" });
+    assert.equal(r.code, 0, r.out);
+    return r.out.split("\n").find((l) => l.startsWith("  would start mediamtx")) ?? "";
+  };
+  assert.ok(mtxLine(["--lan"]).includes(" MTX_WEBRTCLOCALUDPADDRESS=:8189 "), mtxLine(["--lan"]));
+  assert.ok(!mtxLine([]).includes("MTX_WEBRTCLOCALUDPADDRESS"), mtxLine([]));
+  const both = nbe(["up", "--lan", "--no-mediamtx"], { ...env, NBE_DRY_RUN: "1" });
+  assert.equal(both.code, 1, both.out);
+  assert.match(both.out, /--lan serves the program from MediaMTX: it cannot go with --no-mediamtx/);
+});
+
+// The operator's flag of 2026-12-14: --lan's WHEP listener is plain HTTP.
+test("--lan warns that a viewer's token crosses the network in cleartext; without --lan nothing is said", async () => {
+  const { env } = await sandbox();
+  const port = String(await freePort());
+  const on = nbe(["check", "--no-deck", "--lan"], { ...env, NBE_WHEP_PORT: port });
+  assert.equal(on.code, 0, on.out);
+  assert.match(
+    on.out,
+    new RegExp(`WARN {2}--lan: the WHEP listener on port ${port} is plain HTTP, not TLS: each viewer's controller token crosses this network in cleartext`),
+  );
+  assert.match(on.out, /Give a remote viewer the monitor token \(it can watch, not command\)/);
+  const off = nbe(["check", "--no-deck"], { ...env, NBE_WHEP_PORT: port });
+  assert.equal(off.code, 0, off.out);
+  assert.ok(!off.out.includes("cleartext"), off.out);
+});
+
+test("the WHEP port is checked only with --lan", async () => {
+  const { env } = await sandbox();
+  const port = String(await freePort());
+  const busy = createServer().listen(Number(port), "127.0.0.1");
+  await new Promise((r) => busy.once("listening", r));
+  try {
+    const on = nbe(["check", "--no-deck", "--lan"], { ...env, NBE_WHEP_PORT: port });
+    assert.equal(on.code, 1, on.out);
+    assert.match(on.out, new RegExp(`FAIL {2}port ${port} is already in use`));
+    const off = nbe(["check", "--no-deck"], { ...env, NBE_WHEP_PORT: port });
+    assert.equal(off.code, 0, off.out);
+    assert.ok(!off.out.includes(`port ${port}`), off.out);
+  } finally {
+    busy.close();
+  }
+});
+
+test("up gives the control plane the program's WHEP feed; --lan adds the WHEP-only listener, behind a controller token", async () => {
+  const { env } = await sandbox();
+  // The stand-in MediaMTX answers nothing on its WebRTC port, so a configured
+  // feed is a 502 (the media server did not answer), an unconfigured one a 503.
+  const whepPort = String(await freePort());
+  const lanEnv = { ...env, NBE_WHEP_PORT: whepPort, NBE_WHEP_HOST: "127.0.0.1" };
+  const up = nbe(["up", "--lan", "--no-deck", "--no-board", "--no-load", "--no-build"], lanEnv);
+  try {
+    assert.equal(up.code, 0, up.out);
+    assert.match(up.out, new RegExp(`the program over WHEP on this network: POST http://<this Mac's address>:${whepPort}/nbe/v0\\.3/whep/program`));
+    const cpLog = readFileSync(path.join(env.NBE_HOME, "run", "cp.log"), "utf8");
+    assert.match(cpLog, new RegExp(`WHEP only, on 127\\.0\\.0\\.1:${whepPort}`));
+    const monitor = readFileSync(path.join(env.NBE_HOME, "tokens", "monitor.token"), "utf8").trim();
+    const offer = (port: string, token: string | null) =>
+      fetch(`http://127.0.0.1:${port}/nbe/v0.3/whep/program`, {
+        method: "POST",
+        headers: { "content-type": "application/sdp", ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
+        body: "v=0\r\n",
+      });
+    for (const port of [whepPort, env.NBE_CP_PORT]) {
+      assert.equal((await offer(port, null)).status, 401, port);
+      const r = await offer(port, monitor);
+      assert.equal(r.status, 502, `${port}: ${await r.text()}`);
+    }
+    assert.equal((await fetch(`http://127.0.0.1:${whepPort}/nbe/v0.3/status`)).status, 404, "the LAN listener serves WHEP only");
+    assert.ok(!up.out.includes(monitor) && !cpLog.includes(monitor), "the token is never printed");
+  } finally {
+    const down = nbe(["down"], lanEnv);
+    assert.equal(down.code, 0, down.out);
+  }
+});
