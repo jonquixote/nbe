@@ -212,9 +212,24 @@ impl DirectiveHandler {
             | "audio.compressor.set"
             | "audio.analyzer.set"
             | "guest.mute" => self.on_audio(d)?,
-            "record.start" => self.on_record_start(d)?,
+            "record.start" => {
+                // SPEC v0.4.40 row 5: a take that ended on its own is cleared
+                // first, so START on FAILED is a fresh start.
+                crate::record::feed::clear_ended_take(&self.state);
+                self.on_record_start(d)?
+            }
             "record.stop" => self.on_record_stop(d).await?,
-            "stream.start" => self.on_stream_start(d)?,
+            "stream.start" => {
+                // SPEC v0.4.40 row 5: a start on a stream that is not
+                // publishing is a fresh start. The control plane sends one
+                // only when the operator is shown FAILED; the old session
+                // closes first, so §9.1's one live stream still holds.
+                if self.stream_replaceable() {
+                    info!("stream.start: replacing a stream that is not publishing (fresh start)");
+                    self.on_stream_stop(d).await?;
+                }
+                self.on_stream_start(d)?
+            }
             "stream.stop" => self.on_stream_stop(d).await?,
             "marker.add" => self.on_marker_add(d)?,
             "snapshot.recall" => self.on_recall(d)?,
@@ -1560,6 +1575,20 @@ impl DirectiveHandler {
     /// Async so the bounded transport wait (tokio sleep) never blocks the
     /// executor — `stream.stop` must not stall the ack window (bounded-wait
     /// assertion in `tests/prompt10_rtmp.rs`).
+    /// A stream that is Live by its state but whose publisher is not: it is
+    /// redialling or closed, or no session holds it. A live publisher is
+    /// never replaced.
+    fn stream_replaceable(&self) -> bool {
+        let session = self.state.stream_session.lock().unwrap();
+        if *self.state.stream_state.lock().unwrap() != StreamState::Live {
+            return false;
+        }
+        !matches!(
+            session.as_ref().map(|s| s.publisher_state()),
+            Some(crate::record::rtmp::PublisherState::Live)
+        )
+    }
+
     async fn on_stream_stop(&self, _d: &DirectiveFrame) -> Result<(), DirectiveError> {
         // Take the session under one short sync scope (state check + take
         // atomically, so concurrent stops cannot interleave); the guard is

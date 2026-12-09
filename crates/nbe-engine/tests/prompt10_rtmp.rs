@@ -2532,3 +2532,94 @@ async fn measure_loop_timed_region_by_output() {
     );
     audio.stop();
 }
+
+/// SPEC v0.4.40 row 5 (the operator's ruling of 2026-12-08: START on FAILED
+/// is a fresh start). §9.1's ceiling holds for a stream that is publishing: a
+/// second `stream.start` is refused and the live session is untouched. A
+/// stream that is Live by its state but whose publisher is not (its server
+/// went away, so it redials) is replaced: the old session closes and the new
+/// one publishes to the new endpoint. Still exactly one session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_on_a_publishing_stream_is_refused_and_one_not_publishing_is_replaced() {
+    let _serial = SERIAL.lock().await;
+    let (state, handler, _) = harness();
+    let Some(_render) = live_rig_or_skip(&state).await else {
+        return;
+    };
+    let first = TestDouble::start();
+    let (_pkg, pkg_path) = write_package(&first.url("live", "first"));
+    load_and_start(&handler, &pkg_path).await;
+    handler
+        .apply(&directive("stream.start", 3, serde_json::json!({})))
+        .await
+        .expect("stream.start must open on a machine with encoder + chain");
+    assert!(
+        poll_until(Duration::from_secs(5), || publisher_state_of(&state)
+            == PublisherState::Live)
+        .await,
+        "the first publisher goes live"
+    );
+    let endpoint = |s: &Arc<EngineState>| {
+        s.stream_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("one session")
+            .endpoint()
+            .to_string()
+    };
+    let first_endpoint = endpoint(&state);
+
+    let second = TestDouble::start();
+    let err = handler
+        .apply(&directive(
+            "stream.start",
+            4,
+            serde_json::json!({ "url": second.url("live", "second") }),
+        ))
+        .await
+        .expect_err("a start on a publishing stream is refused");
+    assert!(err.to_string().contains("E_FORBIDDEN_STATE"), "got: {err}");
+    assert_eq!(
+        endpoint(&state),
+        first_endpoint,
+        "the live session is untouched"
+    );
+    assert_eq!(publisher_state_of(&state), PublisherState::Live);
+
+    // The first server goes away: the publisher redials, not publishing.
+    drop(first);
+    assert!(
+        poll_until(Duration::from_secs(5), || publisher_state_of(&state)
+            != PublisherState::Live)
+        .await,
+        "the publisher leaves Live when its server is gone"
+    );
+    handler
+        .apply(&directive(
+            "stream.start",
+            5,
+            serde_json::json!({ "url": second.url("live", "second") }),
+        ))
+        .await
+        .expect("a start on a stream that is not publishing replaces it");
+    assert_ne!(
+        endpoint(&state),
+        first_endpoint,
+        "the new session holds the new endpoint"
+    );
+    assert!(
+        poll_until(Duration::from_secs(5), || publisher_state_of(&state)
+            == PublisherState::Live)
+        .await,
+        "the replacement publishes"
+    );
+    assert_eq!(
+        *state.stream_state.lock().unwrap(),
+        nbe_engine::state::StreamState::Live
+    );
+    handler
+        .apply(&directive("stream.stop", 6, serde_json::json!({})))
+        .await
+        .expect("stream.stop must succeed");
+}

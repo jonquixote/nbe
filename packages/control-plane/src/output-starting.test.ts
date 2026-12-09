@@ -200,9 +200,13 @@ const out = async (): Promise<{ stream: string; record: string; streamFailure: u
 
 test("the stream: STARTING while the engine's publisher dials, LIVE once it reports live; the commanded belief beside it", { skip: NO_PREFLIGHT }, async () => {
   const e = await engine();
-  e.set({ transport: "reconnecting" });
   const admin = await open("admin", ADMIN);
   await running(admin);
+  // The publisher dials from here, as stream.start goes out. Reported before
+  // the show runs, it is a stream the control plane did not start, which the
+  // belief correction (§10.1.4) adopts as live after its 2 s window: under a
+  // loaded suite the load and start outlast it and stream.start is refused.
+  e.set({ transport: "reconnecting" });
   assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
   await new Promise((r) => setTimeout(r, 300)); // applied, and several reports of a publisher still dialling
   const o = await out();
@@ -232,9 +236,13 @@ test("the stream: STARTING while the engine's publisher dials, LIVE once it repo
 test("the stream: FAILED with the reason when the publisher is not live by the start timeout (nothing listening)", { skip: NO_PREFLIGHT }, async () => {
   state.outputStartTimeoutMs = 400;
   const e = await engine();
-  e.set({ transport: "reconnecting" });
   const admin = await open("admin", ADMIN);
   await running(admin);
+  // The publisher dials from here, as stream.start goes out. Reported before
+  // the show runs, it is a stream the control plane did not start, which the
+  // belief correction (§10.1.4) adopts as live after its 2 s window: under a
+  // loaded suite the load and start outlast it and stream.start is refused.
+  e.set({ transport: "reconnecting" });
   assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
   assert.equal((await out()).stream, "starting");
   assert.ok(await eventually(async () => (await out()).stream === "failed"), "FAILED past the timeout");
@@ -436,4 +444,56 @@ test("compatibility: an engine frame kind this control plane does not know leave
   e.set({ transport: "live" });
   assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
   assert.ok(await eventually(async () => (await out()).stream === "live"), "the show goes on");
+});
+
+// SPEC v0.4.40 row 5 (the operator's ruling of 2026-12-08): START on an
+// output the operator is shown FAILED is a fresh start. A START while the
+// output is starting, live or recording is still refused by name.
+test("START on a FAILED stream is a fresh start; START while starting or live is refused", { skip: NO_PREFLIGHT }, async () => {
+  state.outputStartTimeoutMs = 400;
+  const e = await engine();
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  // The publisher dials from here, as stream.start goes out. Reported before
+  // the show runs, it is a stream the control plane did not start, which the
+  // belief correction (§10.1.4) adopts as live after its 2 s window: under a
+  // loaded suite the load and start outlast it and stream.start is refused.
+  e.set({ transport: "reconnecting" });
+  assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
+  const whileStarting = await send(admin, "stream.start", {});
+  assert.equal(whileStarting["status"], "error", "refused while starting");
+  assert.match(JSON.stringify(whileStarting), /stream already live/);
+  assert.ok(await eventually(async () => (await out()).stream === "failed"), "FAILED past the timeout");
+  const before = state.streamStart?.version;
+  const fresh = await send(admin, "stream.start", {});
+  assert.equal(fresh["status"], "ok", JSON.stringify(fresh));
+  assert.ok(state.streamStart !== null && state.streamStart.version > (before ?? 0), "the start is measured from the new command");
+  assert.equal((await out()).stream, "starting", "a fresh start is STARTING again, not FAILED");
+  e.set({ transport: "live" });
+  assert.ok(await eventually(async () => (await out()).stream === "live"));
+  const whileLive = await send(admin, "stream.start", {});
+  assert.equal(whileLive["status"], "error", "refused while live");
+  assert.match(JSON.stringify(whileLive), /stream already live/);
+});
+
+test("START on a FAILED record is a fresh start; START while starting or recording is refused", { skip: NO_PREFLIGHT }, async () => {
+  const e = await engine();
+  const admin = await open("admin", ADMIN);
+  await running(admin);
+  assert.equal((await send(admin, "record.start", {}))["status"], "ok");
+  const whileStarting = await send(admin, "record.start", {});
+  assert.equal(whileStarting["status"], "error");
+  assert.match(JSON.stringify(whileStarting), /already recording/);
+  e.set({ take: { state: "failed", reason: "the disk filled" } });
+  assert.ok(await eventually(async () => (await out()).record === "failed"));
+  // The engine reports the ended take "failed" until a start clears it
+  // (`record::feed::clear_ended_take`); the fresh start is accepted from
+  // FAILED, and the engine's new take then reads recording.
+  const fresh = await send(admin, "record.start", {});
+  assert.equal(fresh["status"], "ok", JSON.stringify(fresh));
+  e.set({ take: { state: "recording", reason: null } });
+  assert.ok(await eventually(async () => (await out()).record === "recording"));
+  const whileRecording = await send(admin, "record.start", {});
+  assert.equal(whileRecording["status"], "error");
+  assert.match(JSON.stringify(whileRecording), /already recording/);
 });

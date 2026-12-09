@@ -557,6 +557,30 @@ where
 ///
 /// Option B becomes attractive the day `record_tap_path` can carry a transition
 /// rather than a value. That is a wire change and belongs to whoever wants it.
+/// SPEC v0.4.40 row 5 (the operator's ruling of 2026-12-08: START on FAILED
+/// is a fresh start). A take whose record thread ended without a stop leaves
+/// the engine `Recording`, with the tick reading `failed`; a `record.start`
+/// would be refused "already recording". This clears that take first: the
+/// session is abandoned (its thread has already exited; the file is kept as
+/// it is), the tap detached, the state returned to Idle. Returns the take's
+/// own reason when it cleared one. A take that is still running is never
+/// touched: `None`, and the start's own refusal stands.
+pub fn clear_ended_take(state: &crate::state::EngineState) -> Option<String> {
+    // Lock order as `record.stop`: the session first, the state inside it.
+    let mut session_guard = state.record_session.lock().unwrap();
+    if *state.record_state.lock().unwrap() != crate::state::RecordState::Recording {
+        return None;
+    }
+    let reason = session_guard.as_ref().and_then(|s| s.ended_on_its_own())?;
+    if let Some(mut session) = session_guard.take() {
+        session.abandon();
+    }
+    *state.record_tap.lock().unwrap() = None;
+    *state.record_state.lock().unwrap() = crate::state::RecordState::Idle;
+    tracing::info!(%reason, "record.start: cleared a take that ended on its own (fresh start)");
+    Some(reason)
+}
+
 pub fn end_take_on_chain_loss(state: &crate::state::EngineState, cause: &str) -> String {
     *state.record_tap.lock().unwrap() = None;
     if let Some(mut session) = state.record_session.lock().unwrap().take() {

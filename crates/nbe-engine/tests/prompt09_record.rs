@@ -228,3 +228,91 @@ async fn record_start_into_unwritable_target_reports_e_disk() {
         "refused start must leave the state machine Idle"
     );
 }
+
+/// SPEC v0.4.40 row 5 (START on FAILED is a fresh start), through the
+/// directive: a take whose record thread ended on its own leaves the engine
+/// `Recording`; the next `record.start` clears it and opens a new take,
+/// where before it was refused "already recording".
+#[tokio::test]
+async fn a_start_after_a_take_ended_on_its_own_opens_a_fresh_take() {
+    if !hw_or_skip() {
+        return;
+    }
+    let (state, handler) = harness();
+    handler
+        .apply(&directive(
+            "show.start",
+            1,
+            serde_json::json!({}),
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("takes");
+    *state.record_dir.lock().unwrap() = Some(dir.clone());
+    handler
+        .apply(&directive(
+            "record.start",
+            2,
+            serde_json::json!({}),
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("the first start opens: {e}"));
+
+    // The take fails on its own: its directory becomes a file before the
+    // first content, so the writer cannot create the take's file.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(&dir, b"not a directory").unwrap();
+    state
+        .record_session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .expect("a session")
+        .frame_sender()
+        .send(nbe_engine::record::thread::RecordMsg::Unit(
+            nbe_engine::encode::EncodedUnit {
+                data: vec![0x00, 0x00, 0x00, 0x04, 0x65, 0x11, 0x22, 0x33],
+                pts_seconds: 0.0,
+                is_keyframe: true,
+            },
+        ))
+        .expect("the thread takes the unit");
+    let waited = std::time::Instant::now();
+    while nbe_engine::telemetry::record_take_line(&state).state != "failed" {
+        assert!(
+            waited.elapsed() < std::time::Duration::from_secs(5),
+            "the take fails"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(*state.record_state.lock().unwrap(), RecordState::Recording);
+
+    // The directory is writable again; START is a fresh start.
+    std::fs::remove_file(&dir).unwrap();
+    handler
+        .apply(&directive(
+            "record.start",
+            3,
+            serde_json::json!({}),
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("a start after a failed take opens a fresh one: {e}"));
+    assert_eq!(*state.record_state.lock().unwrap(), RecordState::Recording);
+    assert_eq!(
+        nbe_engine::telemetry::record_take_line(&state).state,
+        "recording",
+        "the new take runs"
+    );
+    let _ = handler
+        .apply(&directive(
+            "record.stop",
+            4,
+            serde_json::json!({}),
+            serde_json::json!({}),
+        ))
+        .await;
+}
