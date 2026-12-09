@@ -20,11 +20,14 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 v0.4.40 — **drafted by engineering under the operator's directive of
 2026-12-08 ("build NBE out to its full spec"; quick wins first: "preflight
-that refuses or warns on anything not yet built"); ratified by its merge.**
+that refuses or warns on anything not yet built"); each row ratified by the
+merge of the PR that built it.**
 
 | # | Change | Sections | Built by |
 |---|---|---|---|
 | 1 | **Preflight names what this build does not draw.** The schema accepts groups, sub-scene elements, plugin elements, chroma keys, scene extension, and wipe/sting/move/DVE transitions; the engine draws none of them, and nothing said so: a wipe aired as a cut and a group as nothing. Preflight now refuses what would draw nothing (`unbuiltElement`, `unbuiltChromaKey`, `unbuiltSceneBase`) and warns where something plainer airs (`unbuiltTransition`, `unbuiltPlugin`). Each row leaves §19.2.2's table when its feature is built. | 19.2.2 (new) | `nbe-preflight` `unbuilt_features`; `crates/nbe-preflight/tests/unbuilt.rs` |
+| 2 | **A take airs its preset's kind, and an unbuilt transition says it aired as a cut.** `view.take`'s payload defaulted `transition` to `cut` before the handler ran, so `payload.transition ?? preset.kind` always read `cut`: a `mix` preset took as a cut. The default now applies only when neither the payload nor the preset names a kind. A `wipe`, `sting`, `move` or `dve` take resolves as a `cut` with no transition length, which is what the engine already drew (it crossfades audio only under a mix), so the directive and the audit now say what aired; the result's `data.transition` carries `{ requested, aired, reason }`. | 16.2 | `commands/view.ts` `resolveTransition`; `protocol.ts` (`view.take`); `truthful-commands.test.ts` |
+| 3 | **`plugin.reload` and `ticker.refreshRss` answer what they did.** `plugin.reload` answered ok with no plugin runtime; it is refused `E_UNSUPPORTED_FEATURE` (an undeclared id stays `E_NOT_FOUND`). `ticker.refreshRss` answered `refreshed: true` and fetched nothing; it answers `refreshed: false` with the reason, still accepted and mutating nothing (§13.4.1's row). Each changes again when its feature is built. | 16.7, 16.12, 13.4.1 | `commands/state.ts`, `commands/ticker.ts`; `truthful-commands.test.ts` |
 
 v0.4.39 — **drafted by engineering under the operator's design ruling of
 2026-12-07 ("loudness target by destination profile"; fields, gates, caps
@@ -4382,7 +4385,7 @@ does. The trigger readings the cells assume:
 | `soundboard.play`, `soundboard.stop`, `soundboard.stopAll`, `audio.bus.set`, `audio.duck`, `audio.dynamics.set` (v0.4.32), `audio.compressor.set` (v0.4.34), `audio.analyzer.set` (v0.4.35), `guest.mute` | ~~yes~~ — the playback, bus, duck and mute changes their cells name; fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no — a soundboard clip is not a rundown item; `itemEvent` is rundown-only | no | `audioLevel`, **deferred** — each moves a bus's level, up or down, and the crossing arrives on a later engine frame. *Amended in WU5 (§2c): the cell did not say deferred* | §16.8, §16.9 cells; `commands/audio.ts`; `directive.rs` routing to `on_audio` |
 | `element.toggle`, `element.set`, `graphic.show`, `graphic.hide`, `graphic.update`, `breaking.show`, `breaking.hide`, `overlay.show`, `overlay.hide`, `clock.configure` | ~~yes~~ — visibility and property changes; fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | — | §16.5, §16.6, §16.13 cells; `commands/element.ts`, `commands/state.ts` |
 | `ticker.setSource`, `ticker.override`, `ticker.clearOverride` | ~~yes~~ — ticker source and queue; fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | not `rssKeyword` — manual items are not RSS items, and no RSS item is ever fetched | §16.7 cells; `commands/ticker.ts` |
-| `ticker.refreshRss` | **frame only** — the handler mutates nothing and returns `{ refreshed: true }` | no | no | **none today, and no rule to reach.** §16.7 says "RSS cache refreshed"; when a real fetch lands, `rssKeyword` becomes reachable from this command and this row changes. Until then preflight refuses every `rssKeyword` rule (v0.4.7, §13.2's params table). *Amended in Prompt 11 (§2c): the cell read* ~~"**none today.** §16.7 says "RSS cache refreshed"; when a real fetch lands, `rssKeyword` becomes reachable from this command and this row changes"~~ *— true of the command, silent on the rule, which the draft of Prompt 11 read as "available (per refresh)"* | §16.7 cell; `commands/ticker.ts` (`ticker.refreshRss`); `nbe-core` `automation.rs` `validate_rule` (`RssKeyword` arm) |
+| `ticker.refreshRss` | **frame only** — the handler mutates nothing and returns ~~`{ refreshed: true }`~~ `{ refreshed: false, reason }` *(v0.4.40 row 3)* | no | no | **none today, and no rule to reach.** §16.7 says "RSS cache refreshed"; when a real fetch lands, `rssKeyword` becomes reachable from this command and this row changes. Until then preflight refuses every `rssKeyword` rule (v0.4.7, §13.2's params table). *Amended in Prompt 11 (§2c): the cell read* ~~"**none today.** §16.7 says "RSS cache refreshed"; when a real fetch lands, `rssKeyword` becomes reachable from this command and this row changes"~~ *— true of the command, silent on the rule, which the draft of Prompt 11 read as "available (per refresh)"* | §16.7 cell; `commands/ticker.ts` (`ticker.refreshRss`); `nbe-core` `automation.rs` `validate_rule` (`RssKeyword` arm) |
 | `guest.connect`, `guest.disconnect`, `guest.setLayout`, `guest.placeholder`, `guest.configureReturn` | ~~yes~~ — the guest source and configuration changes their cells name; fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | — (guest audio reaches no engine bus today; when it does, connect and disconnect join `audioLevel`) | §16.9 cells; `commands/guest.ts`; `directive.rs` routing (only `guest.mute` is routed) |
 | `automation.enable`, `automation.disable`, `automation.hold` | `automation.hold`: yes — `automationHold`. `automation.enable`, `automation.disable`: ~~yes — a rule enabled or disabled~~ a rule enabled or disabled, which fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those). *Amended in Prompt 11 WU5 (§2c)* | no | no | — hold *suppresses* every trigger (§13.5), so it can remove firings and never adds a cycle edge | §16.10 cells; `commands/state.ts` |
 | `snapshot.save`, `marker.add`, `plugin.reload` | **frame only** — a store is updated (snapshots, markers) or a plugin reloaded; nothing on air and no §17, show or output transition | no | no | — | §16.11, §16.12 cells; `commands/state.ts` |
@@ -4719,6 +4722,8 @@ Defaults:
 }
 ```
 
+The `transition` default applies only when the payload names no transition **and** its `preset` names no kind: a preset's `kind` is the take's transition unless the payload names one (v0.4.40 row 2). A transition this build does not draw (§19.2.2: `wipe`, `sting`, `move`, `dve`) resolves as a `cut`, carries no transition length, and the result's `data.transition` says so: `{ requested, aired: "cut", reason }` (v0.4.40 row 2).
+
 If `transition == "mix"` and `audio.durationFrames` is absent, audio crossfade duration MUST equal video `durationFrames`.
 
 If `preset` is present, the named transition preset supplies kind, duration, easing, and per-element overrides; explicit fields in the payload override the preset.
@@ -4801,7 +4806,7 @@ directive`, `overlay.show on an on-air overlay is an idempotent noop`, and
 | `ticker.setSource` | `{ source: "manual"\|"rss"\|"mixed" }` | ticker element exists | ticker source changed | `E_NOT_FOUND` |
 | `ticker.override` | see below | ticker exists | ticker queue updated | `E_BAD_PAYLOAD`, `E_NOT_FOUND` |
 | `ticker.clearOverride` | `{}` | ticker exists | manual override cleared | `E_NOT_FOUND` |
-| `ticker.refreshRss` | `{ feedId?: string }` | RSS configured | RSS cache refreshed | `E_NETWORK`, `E_BAD_PAYLOAD` |
+| `ticker.refreshRss` | `{ feedId?: string }` | RSS configured | RSS cache refreshed. *In this build no feed is fetched: accepted, mutating nothing, answering `{ refreshed: false, reason }` (v0.4.40 row 3)* | `E_NETWORK`, `E_BAD_PAYLOAD` |
 
 `ticker.override` payload schema:
 
@@ -4935,7 +4940,7 @@ Response data schema:
 
 | Command | Payload schema | Preconditions | State transitions | Failure modes |
 |---|---|---|---|---|
-| `plugin.reload` | `{ pluginId: string }` | plugin exists | plugin reloaded | `E_ENGINE`, `E_AUTH` |
+| `plugin.reload` | `{ pluginId: string }` | plugin exists | plugin reloaded. *In this build: refused `E_UNSUPPORTED_FEATURE`, since there is no plugin runtime (§14); an undeclared id is `E_NOT_FOUND` first (v0.4.40 row 3)* | `E_ENGINE`, `E_AUTH`, `E_NOT_FOUND`, `E_UNSUPPORTED_FEATURE` |
 
 ## 16.13 Clock commands
 

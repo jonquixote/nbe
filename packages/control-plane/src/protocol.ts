@@ -189,7 +189,10 @@ export const CommandPayloadSchemas = {
   "preview.set": z.object({ itemRef: id }).strict(),
   "view.take": z
     .object({
-      transition: z.enum(["cut", "mix", "wipe", "sting", "move", "dve"]).default("cut"),
+      // No default here: an omitted transition takes the preset's kind, and
+      // only then "cut" (resolveTransition). A zod default made every
+      // preset-only take a cut.
+      transition: z.enum(["cut", "mix", "wipe", "sting", "move", "dve"]).optional(),
       preset: z.string().optional(),
       durationFrames: z.number().int().min(0).max(600).optional(),
       audio: z

@@ -45,13 +45,22 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       // Build and validate the directive BEFORE the take mutates anything
       // (the take invariant, on `takePayload` below). The transition resolves
       // first: explicit payload fields override the preset.
+      const note: TransitionNote = {};
       const directive = {
         command: "view.take",
         target: { itemRef: preview },
-        payload: takePayload(state, preview, resolveTransition(state, payload)),
+        payload: takePayload(state, preview, resolveTransition(state, payload, note)),
       };
       const next = state.take(preview);
-      return { data: { item: preview, state: next }, extraDirectives: [directive] };
+      const data: Record<string, unknown> = { item: preview, state: next };
+      if (note.notBuilt) {
+        data.transition = {
+          requested: note.notBuilt,
+          aired: "cut",
+          reason: `the ${note.notBuilt} transition is not built yet (SPEC §7.9); this take aired as a cut`,
+        };
+      }
+      return { data, extraDirectives: [directive] };
     },
   });
 
@@ -129,6 +138,14 @@ export function takePayload(
   );
 }
 
+/** Transition kinds the schema accepts and the engine does not draw (§19.2.2). */
+export const UNBUILT_TRANSITIONS: ReadonlySet<string> = new Set(["wipe", "sting", "move", "dve"]);
+
+/** What `resolveTransition` reports beyond the payload: a kind it downgraded. */
+export interface TransitionNote {
+  notBuilt?: string;
+}
+
 /**
  * A take's transition, resolved — the directive payload the engine applies
  * (never a preset name). Exported for `snapshot.recall`, whose cut-class
@@ -137,6 +154,7 @@ export function takePayload(
 export function resolveTransition(
   state: import("../state.js").ControlPlaneState,
   payload: Record<string, unknown>,
+  note: TransitionNote = {},
 ): Record<string, unknown> {
   // Preset lookup (payload fields win over preset, spec 16.2).
   let base: Record<string, unknown> = {};
@@ -154,6 +172,14 @@ export function resolveTransition(
   // pass, P1). The command schema is unchanged; the resolution is where the 0
   // becomes honest.
   if (transition === "mix" && durationFrames === 0) {
+    transition = "cut";
+    durationFrames = undefined;
+  }
+  // SPEC v0.4.40 row 2: the engine draws cut and mix; any other kind aired
+  // as a cut while the directive and the audit said otherwise. It resolves
+  // as the cut it is, and the caller is told (`note`).
+  if (typeof transition === "string" && UNBUILT_TRANSITIONS.has(transition)) {
+    note.notBuilt = transition;
     transition = "cut";
     durationFrames = undefined;
   }
