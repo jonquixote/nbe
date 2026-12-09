@@ -432,6 +432,15 @@ pub struct EngineState {
     /// without holding state locks across GPU work. Each skip is counted
     /// under the path that took it (R46).
     pub skipped_stream_frames: Arc<crate::record::SkipCount>,
+    /// SPEC §9.6.4 (v0.4.42 row 6): the Preview publish, a video-only
+    /// session the engine opens at start when `NBE_PREVIEW_PUBLISH` names a
+    /// local RTMP target, and holds for its lifetime. Untouched by
+    /// `stream.start`/`stream.stop` and by `show.stop`.
+    pub preview_publish: Mutex<Option<crate::record::stream::StreamSession>>,
+    /// Preview publish frames not handed on, by path: no surface, no Preview
+    /// draw this frame (rung >= 1 draws it every other frame), a full queue.
+    /// Never moves `droppedFramesTotal`.
+    pub skipped_preview_frames: Arc<crate::record::SkipCount>,
     /// Accumulated stream-feed cost in milliseconds (loop-updated, off the
     /// render budget by construction; observable to tests, no wire change
     /// beyond `streamBufferMs` which reads the transport counter).
@@ -584,6 +593,8 @@ impl EngineState {
             stream_tap_selection: Mutex::new(None),
             stream_transport_opened: AtomicBool::new(false),
             skipped_stream_frames: Arc::default(),
+            preview_publish: Mutex::new(None),
+            skipped_preview_frames: Arc::default(),
             stream_tap_ms: Mutex::new(0.0),
             degradation_rung: AtomicU64::new(0),
             loops_shed_total: AtomicU64::new(0),

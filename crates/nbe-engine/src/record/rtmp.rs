@@ -48,6 +48,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const VIDEO_BITRATE_BPS: u64 = 8_000_000;
 /// Audio bitrate of the §9.4 envelope (AAC 192 kbps).
 pub const AUDIO_BITRATE_BPS: u64 = 192_000;
+/// The Preview publish's video bitrate (v0.4.42 row 6): a monitor's picture.
+pub const PREVIEW_BITRATE_BPS: u32 = 2_500_000;
 /// Envelope the bytes→ms conversion divides by (video + audio).
 pub const ENVELOPE_BITRATE_BPS: u64 = VIDEO_BITRATE_BPS + AUDIO_BITRATE_BPS;
 

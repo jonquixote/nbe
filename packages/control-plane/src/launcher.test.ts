@@ -47,7 +47,7 @@ async function sandbox() {
   const engine = path.join(home, "fake-engine.sh");
   writeFileSync(
     engine,
-    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
+    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho \"NBE_PREVIEW_PUBLISH=${NBE_PREVIEW_PUBLISH:-}\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
   );
   chmodSync(engine, 0o755);
   const mediamtx = path.join(home, "fake-mediamtx.sh");
@@ -162,6 +162,7 @@ test("up starts the control plane with tokens it accepts and never prints; down 
     assert.match(mtxLog, /^config .*scripts\/mediamtx-first-show\.yml$/m);
     const engineLog = readFileSync(path.join(env.NBE_HOME, "run", "engine.log"), "utf8");
     assert.match(engineLog, new RegExp(`^NBE_MEDIA_RTSP_PORT=${env.NBE_RTSP_PORT}$`, "m"));
+    assert.match(engineLog, /^NBE_PREVIEW_PUBLISH=$/m, "no --lan: the engine publishes no Preview");
 
     const tok = path.join(env.NBE_HOME, "tokens");
     assert.equal(statSync(tok).mode & 0o777, 0o700);
@@ -264,12 +265,18 @@ test("up gives the control plane the program's WHEP feed; --lan adds the WHEP-on
   const up = nbe(["up", "--lan", "--no-deck", "--no-board", "--no-load", "--no-build"], lanEnv);
   try {
     assert.equal(up.code, 0, up.out);
-    assert.match(up.out, new RegExp(`the program over WHEP on this network: POST http://<this Mac's address>:${whepPort}/nbe/v0\\.3/whep/program`));
+    assert.match(
+      up.out,
+      new RegExp(`the program and the Preview over WHEP on this network: POST http://<this Mac's address>:${whepPort}/nbe/v0\\.3/whep/program \\(or /whep/preview\\)`),
+    );
+    // SPEC v0.4.42 row 6: the engine publishes its Preview to this MediaMTX, on loopback.
+    const engineLog = readFileSync(path.join(env.NBE_HOME, "run", "engine.log"), "utf8");
+    assert.match(engineLog, new RegExp(`^NBE_PREVIEW_PUBLISH=rtmp://127\\.0\\.0\\.1:${env.NBE_RTMP_PORT}/nbe/preview$`, "m"));
     const cpLog = readFileSync(path.join(env.NBE_HOME, "run", "cp.log"), "utf8");
     assert.match(cpLog, new RegExp(`WHEP only, on 127\\.0\\.0\\.1:${whepPort}`));
     const monitor = readFileSync(path.join(env.NBE_HOME, "tokens", "monitor.token"), "utf8").trim();
-    const offer = (port: string, token: string | null) =>
-      fetch(`http://127.0.0.1:${port}/nbe/v0.3/whep/program`, {
+    const offer = (port: string, token: string | null, feed = "program") =>
+      fetch(`http://127.0.0.1:${port}/nbe/v0.3/whep/${feed}`, {
         method: "POST",
         headers: { "content-type": "application/sdp", ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
         body: "v=0\r\n",
@@ -278,6 +285,9 @@ test("up gives the control plane the program's WHEP feed; --lan adds the WHEP-on
       assert.equal((await offer(port, null)).status, 401, port);
       const r = await offer(port, monitor);
       assert.equal(r.status, 502, `${port}: ${await r.text()}`);
+      // The Preview's feed is configured too: asked of the media server, not refused unasked.
+      const pv = await offer(port, monitor, "preview");
+      assert.equal(pv.status, 502, `${port} preview: ${await pv.text()}`);
     }
     assert.equal((await fetch(`http://127.0.0.1:${whepPort}/nbe/v0.3/status`)).status, 404, "the LAN listener serves WHEP only");
     assert.ok(!up.out.includes(monitor) && !cpLog.includes(monitor), "the token is never printed");

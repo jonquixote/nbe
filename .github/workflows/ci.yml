@@ -2095,6 +2095,30 @@ jobs:
           if [ "$ran" -lt 2 ]; then echo "FAIL whep e2e: expected at least 2 tests to run, got $ran"; exit 1; fi
           if [ "$exercised" -lt 2 ]; then echo "FAIL whep e2e: expected at least 2 tests to execute, got $exercised"; exit 1; fi
         timeout-minutes: 3
+      - name: "the Preview over WHEP ran (SPEC v0.4.42 row 6: the engine publishes its Preview; a remote viewer pulls it through the control plane's token check)"
+        if: ${{ !cancelled() }}
+        # The real engine (built above) with NBE_PREVIEW_PUBLISH on MediaMTX's
+        # RTMP listener, MediaMTX on the launcher's config, a second MediaMTX
+        # as the remote viewer on the control plane's WHEP-only listener with
+        # a monitor's token. Frames read back from the viewer crossed the
+        # whole path. Two floors, rule 8: ran = `# tests`, exercised = `# pass`.
+        env:
+          NBE_MEDIAMTX_BIN: ${{ runner.temp }}/mediamtx/mediamtx
+        run: |
+          set -u
+          out=$(node --import tsx --test src/whep-preview.e2e.ts 2>&1) && rc=0 || rc=$?
+          echo "$out" | grep -E "^(ok|not ok)|^# |PREVIEW_WHEP_STARTUP_MS" || true
+          if [ "$rc" -ne 0 ]; then echo "$out"; echo "FAIL whep-preview.e2e.ts: node exited $rc (the full output is above)"; exit "$rc"; fi
+          ran=$(echo "$out" | grep -E "^# tests " | awk '{print $3}')
+          exercised=$(echo "$out" | grep -E "^# pass " | awk '{print $3}')
+          failed=$(echo "$out" | grep -E "^# fail " | awk '{print $3}')
+          case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+          case "$exercised" in ''|*[!0-9]*) exercised=0 ;; esac
+          echo "whep preview e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=1 exercised>=1)"
+          if [ "${failed:-1}" -ne 0 ]; then echo "$out"; echo "FAIL whep preview e2e: expected 0 failures"; exit 1; fi
+          if [ "$ran" -lt 1 ]; then echo "FAIL whep preview e2e: expected at least 1 test to run, got $ran"; exit 1; fi
+          if [ "$exercised" -lt 1 ]; then echo "FAIL whep preview e2e: expected at least 1 test to execute, got $exercised"; exit 1; fi
+        timeout-minutes: 3
       - name: "the guest end-to-end's engine log, kept (one artifact per attempt)"
         # 2026-12-06: main 6deb1a9's guest picture froze with no engine log left
         # to say why. A rerun replaces same-named artifacts, so the name carries

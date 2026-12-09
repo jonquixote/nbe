@@ -22,8 +22,10 @@ import { performance } from "node:perf_hooks";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { AuditLog } from "./audit.js";
+import type { Role } from "./protocol.js";
 import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
+import type { WhepConfig } from "./whep.js";
 import { tempDir } from "./test-tmp.js";
 
 const ADMIN = "admin-token";
@@ -261,19 +263,28 @@ function operatorSocket(port: number): Promise<WebSocket> {
   });
 }
 
+/** The control plane's side of a stack, beyond the admin and render tokens (the WHEP end-to-ends'). */
+export interface StackServer {
+  tokens?: Record<string, Role>;
+  whep?: WhepConfig;
+  whepListen?: { host: string; port: number };
+}
+
 /** `env` adds to (or overrides) the engine's environment: a leg's seam. */
-export async function stack(env: Record<string, string> = {}): Promise<Stack> {
+export async function stack(env: Record<string, string> = {}, extra: StackServer = {}): Promise<Stack> {
   assert.ok(existsSync(ENGINE_BIN), `the engine binary must be built: ${ENGINE_BIN} (cargo build --release -p nbe-engine)`);
   const state = new ControlPlaneState();
   const warnings: string[] = [];
   const auditPath = join(tempDir("nbe-ssv-audit-"), "audit.jsonl");
   const server = await createControlPlaneServer({
     port: 0,
-    auth: { tokens: { [ADMIN]: "admin", [RENDER]: "render" } },
+    auth: { tokens: { ...extra.tokens, [ADMIN]: "admin", [RENDER]: "render" } },
     audit: new AuditLog(auditPath),
     state,
     persistence: { onDirty: () => {}, flushNow: () => {} },
     warn: (m) => warnings.push(m),
+    ...(extra.whep !== undefined ? { whep: extra.whep } : {}),
+    ...(extra.whepListen !== undefined ? { whepListen: extra.whepListen } : {}),
   });
   const tap = await startTap(server.port);
   const log: string[] = [];

@@ -3067,3 +3067,118 @@ async fn rtmps_stop_lands_while_the_tls_handshake_hangs() {
     assert!(t0.elapsed() < PublisherHandle::stop_timeout() + Duration::from_millis(200));
     mute.abort();
 }
+
+/// SPEC §9.6.4, AC-20 (v0.4.42 row 6; build order B3b): the Preview publish.
+/// With no stream running, the engine's Preview reaches an RTMP target as
+/// video only, at the Preview's size and a monitor's bitrate: the encoder's
+/// sequence header first, a keyframe, frames on the show's timeline, and no
+/// audio at all. Every tick ends in a handoff or a skip counted on the
+/// publish's own paths; a tick whose Preview did not draw hands nothing on
+/// (counted `NoDraw`), so an earlier frame's draw is never encoded again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_preview_publish_sends_the_preview_video_only_at_its_size() {
+    let _serial = SERIAL.lock().await;
+    let (state, handler, _) = harness();
+    let Some(mut render) = live_rig_or_skip(&state).await else {
+        return;
+    };
+    let dbl = TestDouble::start();
+    let (_pkg, pkg_path) = write_package(&dbl.url("live", "unused"));
+    load_and_start(&handler, &pkg_path).await;
+    nbe_engine::record::preview_publish::open(&state, &dbl.url("nbe", "preview"), 30)
+        .expect("the Preview publish opens on a machine with encoder + chain");
+    let params = state
+        .preview_publish
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .params();
+    assert_eq!((params.width, params.height, params.fps), (960, 540, 30));
+    assert!(params.video_only);
+    assert_eq!(params.video_bitrate_bps, 2_500_000);
+
+    let paths = [
+        nbe_engine::record::SkipPath::NoSurface,
+        nbe_engine::record::SkipPath::NoDraw,
+        nbe_engine::record::SkipPath::QueueFull,
+    ];
+    let skips = |state: &Arc<EngineState>| -> u64 {
+        paths
+            .iter()
+            .map(|&p| state.skipped_preview_frames.path(p))
+            .sum()
+    };
+    let before = skips(&state);
+    let reports = run_frames(&mut render, &state, 30, 75).await;
+    // Between frames the Preview is back on its own target: a frame that
+    // gets no publish surface draws there, never into a surface the encoder
+    // may still hold.
+    assert!(
+        std::ptr::eq(render.preview_target(), &render.targets.preview),
+        "the loop hands the Preview back to its own target after each draw"
+    );
+    let sent = reports.iter().filter(|r| r.preview_sent).count() as u64;
+    assert_eq!(
+        sent + skips(&state) - before,
+        reports.len() as u64,
+        "every tick's Preview publish work ends in a handoff or a counted skip ({})",
+        state.skipped_preview_frames.by_path()
+    );
+    assert!(
+        reports.iter().all(|r| !r.stream_sent),
+        "no stream: the View is handed to nothing"
+    );
+    let arrived = poll_until(Duration::from_secs(5), || {
+        dbl.with(|r| r.video_media().len() >= 45)
+    })
+    .await;
+    dbl.with(|r| {
+        assert_eq!(r.parse_error, None);
+        assert!(arrived, "video {} must arrive", r.video_media().len());
+        let first = r.first_video_on(1).expect("video arrived");
+        assert!(
+            Received::is_video_seq(first),
+            "the encoder's sequence header goes first"
+        );
+        assert!(
+            r.video_media()
+                .iter()
+                .any(|(_, _, p)| p.starts_with(&[0x17, 0x01])),
+            "a keyframe NALU arrives"
+        );
+        let ts: Vec<u32> = r.video_media().iter().map(|(_, t, _)| *t).collect();
+        assert_timeline_at(&ts, 30);
+        assert!(r.audio_media().is_empty(), "video only: no audio media");
+        assert_eq!(
+            r.audio_seq_payload(),
+            None,
+            "video only: no audio sequence header"
+        );
+    });
+
+    // A Preview that does not draw hands nothing on.
+    let no_draw = state
+        .skipped_preview_frames
+        .path(nbe_engine::record::SkipPath::NoDraw);
+    render.fail_preview = true;
+    let failed = run_frames(&mut render, &state, 30, 10).await;
+    render.fail_preview = false;
+    assert!(
+        failed.iter().all(|r| !r.preview_sent),
+        "an undrawn Preview is never handed on"
+    );
+    assert_eq!(
+        state
+            .skipped_preview_frames
+            .path(nbe_engine::record::SkipPath::NoDraw)
+            - no_draw,
+        10,
+        "each undrawn Preview is counted NoDraw"
+    );
+    eprintln!(
+        "PREVIEW PUBLISH: {} ticks, {sent} handed off, skips {}",
+        reports.len(),
+        state.skipped_preview_frames.by_path()
+    );
+}

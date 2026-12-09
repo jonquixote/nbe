@@ -22,6 +22,9 @@ interface Seen {
   body: string;
 }
 
+const PROGRAM_SESSION = "0b7e1c2a-55aa-4e0b-9d1e-6f1a2b3c4d5e";
+const PREVIEW_SESSION = "7d1e0c3b-21aa-4f9e-8c2d-1a2b3c4d5e6f";
+
 /** A media server answering as MediaMTX's WHEP endpoint does; `publishing` false makes the path unknown (404). */
 async function fakeMedia(): Promise<{
   base: string;
@@ -42,24 +45,28 @@ async function fakeMedia(): Promise<{
         res.writeHead(404);
         return res.end();
       }
-      if (req.method === "POST" && req.url === "/live/first-show/whep" && nameless) {
-        res.writeHead(201, { "content-type": "application/sdp", location: "/live/first-show/whep/../../x?y" });
+      // The program's path and the Preview's, each with its own session id.
+      const m = /^\/(live\/first-show|nbe\/preview)\/whep(\/.*)?$/.exec(req.url ?? "");
+      const feed = m?.[1] ?? "";
+      const sid = feed === "nbe/preview" ? PREVIEW_SESSION : PROGRAM_SESSION;
+      if (req.method === "POST" && m !== null && m[2] === undefined && nameless) {
+        res.writeHead(201, { "content-type": "application/sdp", location: `/${feed}/whep/../../x?y` });
         return res.end("v=0\r\n");
       }
-      if (req.method === "POST" && req.url === "/live/first-show/whep") {
+      if (req.method === "POST" && m !== null && m[2] === undefined) {
         res.writeHead(201, {
           "content-type": "application/sdp",
-          location: "/live/first-show/whep/0b7e1c2a-55aa-4e0b-9d1e-6f1a2b3c4d5e",
+          location: `/${feed}/whep/${sid}`,
           etag: '"abc"',
           "accept-patch": "application/trickle-ice-sdpfrag",
         });
         return res.end("v=0\r\no=answer\r\n");
       }
-      if (req.method === "PATCH" && req.url === "/live/first-show/whep/0b7e1c2a-55aa-4e0b-9d1e-6f1a2b3c4d5e") {
+      if (req.method === "PATCH" && m !== null && m[2] === `/${sid}`) {
         res.writeHead(204);
         return res.end();
       }
-      if (req.method === "DELETE" && req.url === "/live/first-show/whep/0b7e1c2a-55aa-4e0b-9d1e-6f1a2b3c4d5e") {
+      if (req.method === "DELETE" && m !== null && m[2] === `/${sid}`) {
         res.writeHead(200);
         return res.end();
       }
@@ -84,7 +91,7 @@ async function fakeMedia(): Promise<{
 
 const TOKENS = { "admin-tok": "admin", "mon-tok": "monitor", "render-tok": "render" } as const;
 
-async function serve(whep: { mediaBase: string; programPath: string } | null, lan = true) {
+async function serve(whep: { mediaBase: string; programPath: string | null; previewPath?: string } | null, lan = true) {
   const auditPath = `${tempDir("nbe-whep-audit-")}/audit.jsonl`;
   const server = await createControlPlaneServer({
     port: 0,
@@ -107,8 +114,8 @@ async function serve(whep: { mediaBase: string; programPath: string } | null, la
 
 const OFFER = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n";
 
-function offer(base: string, token: string | null, body = OFFER, type = "application/sdp") {
-  return fetch(`${base}/nbe/v0.3/whep/program`, {
+function offer(base: string, token: string | null, body = OFFER, type = "application/sdp", feed = "program") {
+  return fetch(`${base}/nbe/v0.3/whep/${feed}`, {
     method: "POST",
     headers: { "content-type": type, ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
     body,
@@ -251,6 +258,16 @@ test("the environment names the feed and the LAN listener", () => {
     mediaBase: "http://127.0.0.1:18889",
     programPath: "p",
   });
+  assert.deepEqual(whepConfig({ NBE_WHEP_PROGRAM_PATH: "live/first-show", NBE_WHEP_PREVIEW_PATH: "/nbe/preview/" }), {
+    mediaBase: "http://127.0.0.1:8889",
+    programPath: "live/first-show",
+    previewPath: "nbe/preview",
+  });
+  assert.deepEqual(whepConfig({ NBE_WHEP_PREVIEW_PATH: "nbe/preview" }), {
+    mediaBase: "http://127.0.0.1:8889",
+    programPath: null,
+    previewPath: "nbe/preview",
+  });
   assert.deepEqual(parseListen("0.0.0.0:8463"), { host: "0.0.0.0", port: 8463 });
   assert.deepEqual(parseListen("[::]:8463"), { host: "::", port: 8463 });
   for (const bad of [undefined, "", "8463", "host:", "host:0", "host:70000", "a:b"]) {
@@ -274,6 +291,80 @@ test("a session id is a plain token both ways: a request naming anything else is
     assert.match(await r.text(), /named no session/);
   } finally {
     await server.close();
+    await media.close();
+  }
+});
+
+test("the Preview over WHEP (v0.4.42 row 6): its own path on the media server, its sessions under /whep/preview, refused by name when it has none", async () => {
+  const media = await fakeMedia();
+  const { server, audit } = await serve({ mediaBase: media.base, programPath: "live/first-show", previewPath: "nbe/preview" });
+  const programOnly = await serve({ mediaBase: media.base, programPath: "live/first-show" }, false);
+  const previewOnly = await serve({ mediaBase: media.base, programPath: null, previewPath: "nbe/preview" }, false);
+  try {
+    for (const base of [`http://127.0.0.1:${server.port}`, `http://127.0.0.1:${server.whepPort}`]) {
+      const r = await offer(base, "mon-tok", OFFER, "application/sdp", "preview");
+      assert.equal(r.status, 201, base);
+      assert.equal(r.headers.get("location"), `/nbe/v0.3/whep/preview/${PREVIEW_SESSION}`);
+      assert.equal(await r.text(), "v=0\r\no=answer\r\n");
+    }
+    const post = media.seen.filter((x) => x.method === "POST");
+    assert.ok(post.length >= 2 && post.every((x) => x.url === "/nbe/preview/whep"), "the Preview's offers go to its own path");
+    assert.ok(post.every((x) => x.headers["authorization"] === undefined), "no token forwarded");
+    const base = `http://127.0.0.1:${server.port}`;
+    const patch = await fetch(`${base}/nbe/v0.3/whep/preview/${PREVIEW_SESSION}`, {
+      method: "PATCH",
+      headers: { authorization: "Bearer mon-tok", "content-type": "application/trickle-ice-sdpfrag" },
+      body: "a=candidate:1 1 UDP 1 127.0.0.1 9 typ host\r\n",
+    });
+    assert.equal(patch.status, 204);
+    const del = await fetch(`${base}/nbe/v0.3/whep/preview/${PREVIEW_SESSION}`, {
+      method: "DELETE",
+      headers: { authorization: "Bearer mon-tok" },
+    });
+    assert.equal(del.status, 200);
+    assert.deepEqual(
+      media.seen.filter((x) => x.method !== "POST").map((x) => `${x.method} ${x.url}`),
+      [`PATCH /nbe/preview/whep/${PREVIEW_SESSION}`, `DELETE /nbe/preview/whep/${PREVIEW_SESSION}`],
+    );
+    // The program's session id is not the Preview's: the media server says so (400 from the double).
+    const cross = await fetch(`${base}/nbe/v0.3/whep/preview/${PROGRAM_SESSION}`, {
+      method: "DELETE",
+      headers: { authorization: "Bearer mon-tok" },
+    });
+    assert.equal(cross.status, 400);
+    const rows = audit().filter((r) => (r["detail"] as Record<string, unknown>)["path"] === "/nbe/v0.3/whep/preview");
+    assert.ok(rows.length >= 2 && rows.every((r) => r["outcome"] === "ok" && r["role"] === "monitor"));
+    // The render node's token watches nothing here either.
+    assert.equal((await offer(base, "render-tok", OFFER, "application/sdp", "preview")).status, 401);
+
+    // A control plane with no Preview path: 503 by name, the media server unasked.
+    const before = media.seen.length;
+    const none = await offer(`http://127.0.0.1:${programOnly.server.port}`, "mon-tok", OFFER, "application/sdp", "preview");
+    assert.equal(none.status, 503);
+    assert.match(await none.text(), /no Preview feed.*NBE_WHEP_PREVIEW_PATH/);
+    const noneSession = await fetch(`http://127.0.0.1:${programOnly.server.port}/nbe/v0.3/whep/preview/${PREVIEW_SESSION}`, {
+      method: "DELETE",
+      headers: { authorization: "Bearer mon-tok" },
+    });
+    assert.equal(noneSession.status, 404);
+    // And one with no program path: the program is 503 by name, the Preview still served.
+    const noProgram = await offer(`http://127.0.0.1:${previewOnly.server.port}`, "mon-tok");
+    assert.equal(noProgram.status, 503);
+    assert.match(await noProgram.text(), /no program feed.*NBE_WHEP_PROGRAM_PATH/);
+    assert.equal(media.seen.length, before, "nothing configured, nothing asked");
+    assert.equal((await offer(`http://127.0.0.1:${previewOnly.server.port}`, "mon-tok", OFFER, "application/sdp", "preview")).status, 201);
+
+    // The Preview not publishing: 503, named.
+    media.setPublishing(false);
+    const off = await offer(base, "mon-tok", OFFER, "application/sdp", "preview");
+    assert.equal(off.status, 503);
+    assert.match(await off.text(), /the Preview is not publishing/);
+    // Routes beside the feeds are not WHEP's.
+    assert.equal((await fetch(`${base}/nbe/v0.3/whep/other`, { method: "POST" })).status, 404);
+  } finally {
+    await server.close();
+    await programOnly.server.close();
+    await previewOnly.server.close();
     await media.close();
   }
 });
