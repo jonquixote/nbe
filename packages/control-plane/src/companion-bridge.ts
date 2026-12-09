@@ -83,6 +83,7 @@ import {
 } from "./deck-guard.js";
 import { ARMED_PNG, IDLE_PNG } from "./armed-png.js";
 import { readDeckSpec, resolveDeckSpec, specHomeKeys, type ResolvedDeck } from "./deck-spec.js";
+import { playedItems, RESET_PLAYED_COMMAND, type PlayedView } from "./reset-played.js";
 import { formatSkipped, PREVIEW_STEP_COMMAND, PREVIEW_STEP_KEYS, previewStepTarget, type StepDirection, type StepView } from "./preview-step.js";
 import { intentToEnvelope, profileFromBindings, resolveIntent, type IntentProfile } from "./intent.js";
 import { CpError, DEFAULT_PORT, RoleSchema, WS_PATH, type Role } from "./protocol.js";
@@ -114,8 +115,8 @@ export function bridgeProfile(
     for (const bank of page.banks) {
       for (const b of bank.buttons) {
         if (b.bindingId !== null) continue;
-        // A spec's preview step keys are bridge-only, like the built-in ones below.
-        if (b.command === PREVIEW_STEP_COMMAND) continue;
+        // A spec's preview step keys and RESET PLAYED are bridge-only, like the built-in step keys below.
+        if (b.command === PREVIEW_STEP_COMMAND || b.command === RESET_PLAYED_COMMAND) continue;
         defaults.push({
           id: `default-${b.key}`,
           description: b.label,
@@ -163,6 +164,14 @@ function stepDirection(deck: Deck, button: CompanionButton): StepDirection | nul
     ?.buttons.find((x) => x.key === button.key && x.command === PREVIEW_STEP_COMMAND);
   const d = b?.payload["direction"];
   return d === "next" || d === "previous" ? d : null;
+}
+
+/** Whether the button is a RESET PLAYED key on the deck (`reset-played.ts`). */
+function isResetPlayed(deck: Deck, button: CompanionButton): boolean {
+  return deck.pages
+    .find((p) => p.page === button.page)
+    ?.banks.find((x) => x.bank === button.bank)
+    ?.buttons.some((x) => x.key === button.key && x.command === RESET_PLAYED_COMMAND) ?? false;
 }
 
 /** The `control.bindings` of a package's manifest.json (none when absent). */
@@ -355,6 +364,8 @@ export interface BridgeOptions {
   clock?: GuardClock;
   /** Test seam: runs between a preview step's rundown read and its preview.set. */
   afterStepRead?: () => Promise<void>;
+  /** Test seam: runs between RESET PLAYED's rundown read and its first item.reset. */
+  afterResetRead?: () => Promise<void>;
 }
 
 export { BOUNCE_MS, CONFIRM_MAX_MS, GUARDED_COMMANDS } from "./deck-guard.js";
@@ -416,10 +427,28 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
   );
   const stamp = (): string => new Date(clock.wallNow()).toISOString();
 
+  /** A guarded key's first press (armed) or a bounce (too fast): what the press answers; null when it sends. */
+  function guardHold(decided: { decision: string; sinceArmMs?: number | null }, command: string, intentSource: string): PressResult | null {
+    if (decided.decision === "armed") {
+      return {
+        httpStatus: 409,
+        body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM", message: `${command} not sent: press the key again within ${confirmMaxMs / 1000} s to confirm` } },
+      };
+    }
+    if (decided.decision === "rejected-too-fast") {
+      return {
+        httpStatus: 409,
+        body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM_TOO_FAST", message: `${command} not sent: the second press came ${Math.round(decided.sinceArmMs ?? 0)} ms after the first, under the ${confirmMinMs} ms bounce threshold; press again within ${confirmMaxMs} ms of the first` } },
+      };
+    }
+    return null;
+  }
+
   async function press(button: CompanionButton): Promise<PressResult> {
     const label = `${button.page}/${button.bank}/${button.key}`;
     const direction = stepDirection(deck, button);
     if (direction) return pressStep(label, button, direction);
+    if (isResetPlayed(deck, button)) return pressResetPlayed(label, button);
     const entry = findCompanionEntry(profile, button);
     if (!entry) {
       guard.press(label, null);
@@ -430,19 +459,8 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
     try {
       const resolved = resolveIntent(entry);
       command = resolved.command;
-      const decided = guard.press(label, command);
-      if (decided.decision === "armed") {
-        return {
-          httpStatus: 409,
-          body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM", message: `${command} not sent: press the key again within ${confirmMaxMs / 1000} s to confirm` } },
-        };
-      }
-      if (decided.decision === "rejected-too-fast") {
-        return {
-          httpStatus: 409,
-          body: { ok: false, command, intentSource, error: { code: "BRIDGE_CONFIRM_TOO_FAST", message: `${command} not sent: the second press came ${Math.round(decided.sinceArmMs ?? 0)} ms after the first, under the ${confirmMinMs} ms bounce threshold; press again within ${confirmMaxMs} ms of the first` } },
-        };
-      }
+      const held = guardHold(guard.press(label, command), command, intentSource);
+      if (held) return held;
       const envelope = intentToEnvelope(resolved);
       const r = await link.send({ ...envelope, intentSource });
       if (r.status === "ok") {
@@ -495,6 +513,51 @@ export async function startCompanionBridge(opts: BridgeOptions): Promise<Compani
       const message = err instanceof Error ? err.message : String(err);
       log(`result ${stamp()} ${label} ${command} failed code=${code}: ${message}`);
       return { httpStatus: HTTP_STATUS[code] ?? 500, body: { ok: false, command, intentSource, error: { code, message } } };
+    }
+  }
+
+  /**
+   * RESET PLAYED (`reset-played.ts`): guarded; read the rundown, then
+   * item.reset each played item in order, each at the version the one before
+   * it answered. A refusal stops the run and names what was already reset.
+   */
+  async function pressResetPlayed(label: string, button: CompanionButton): Promise<PressResult> {
+    const intentSource = companionIntentSource(profileId, `default-${button.key}`);
+    const held = guardHold(guard.press(label, RESET_PLAYED_COMMAND), RESET_PLAYED_COMMAND, intentSource);
+    if (held) return held;
+    let command = "show.getState";
+    const reset: string[] = [];
+    const resetTail = (): string => (reset.length > 0 ? ` reset=${reset.join(",")}` : "");
+    try {
+      const read = await link.send({ ...intentToEnvelope(resolveIntent({ action: "show.getState", payload: {} })), intentSource });
+      if (read.status !== "ok") {
+        log(`result ${stamp()} ${label} ${command} refused code=${read.error?.code}${refusalReason(read.error)}`);
+        return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: read.stateVersion, error: read.error } };
+      }
+      command = "item.reset";
+      const played = playedItems((read.data ?? {}) as PlayedView);
+      if (played.length === 0) {
+        log(`result ${stamp()} ${label} ${command} not sent code=BRIDGE_NO_ITEM: no played item to reset`);
+        return { httpStatus: 409, body: { ok: false, command, intentSource, error: { code: "BRIDGE_NO_ITEM", message: "reset played: no played item to reset" } } };
+      }
+      await opts.afterResetRead?.();
+      let version = read.stateVersion;
+      for (const itemId of played) {
+        const r = await link.send({ ...intentToEnvelope(resolveIntent({ action: "item.reset", payload: { itemId } }), version), intentSource });
+        if (r.status !== "ok") {
+          log(`result ${stamp()} ${label} ${command} refused code=${r.error?.code} itemId=${itemId}${resetTail()}${refusalReason(r.error)}`);
+          return { httpStatus: 409, body: { ok: false, command, intentSource, stateVersion: r.stateVersion, error: r.error, data: { reset: [...reset], refused: itemId } } };
+        }
+        reset.push(itemId);
+        version = r.stateVersion;
+      }
+      log(`result ${stamp()} ${label} ${command} ok stateVersion=${version}${resetTail()}`);
+      return { httpStatus: 200, body: { ok: true, command, intentSource, stateVersion: version, data: { reset } } };
+    } catch (err) {
+      const code = err instanceof CpError || err instanceof BridgeError ? err.code : "BRIDGE_INTERNAL";
+      const message = err instanceof Error ? err.message : String(err);
+      log(`result ${stamp()} ${label} ${command} failed code=${code}${resetTail()}: ${message}`);
+      return { httpStatus: HTTP_STATUS[code] ?? 500, body: { ok: false, command, intentSource, error: { code, message }, data: { reset: [...reset] } } };
     }
   }
 

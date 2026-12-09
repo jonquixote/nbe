@@ -3,7 +3,8 @@
 //!
 //! `record.stop` and `stream.stop` from a deck key need a second press of the
 //! same key, at least `confirmMinMs` and at most `confirmMaxMs` after the
-//! first. Every other command sends on its first press; no key is debounced
+//! first, and so does RESET PLAYED (`reset-played.ts`; the operator's ruling
+//! of 2026-12-08, 2). Every other command sends on its first press; no key is debounced
 //! (a debounce could swallow a real fast press). `view.fallback` (the slate)
 //! stays a single press: it is the operator's escape hatch (the user's lean,
 //! 2026-11-29).
@@ -40,8 +41,13 @@
 //! Companion's button sends the press only (`up: []`), so there is no release
 //! to make a hold-to-confirm from.
 
-/** Commands a deck key must press twice to send: they end a take or the stream. */
-export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(["record.stop", "stream.stop"]);
+import { RESET_PLAYED_COMMAND } from "./reset-played.js";
+
+/**
+ * Commands a deck key must press twice to send: the stops end a take or the
+ * stream; RESET PLAYED makes every played item pickable again.
+ */
+export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(["record.stop", "stream.stop", RESET_PLAYED_COMMAND]);
 /**
  * The default floor, a bounce / double-fire threshold: a second press sooner
  * than this is a duplicated event, not a confirmation (`rejected-too-fast`).

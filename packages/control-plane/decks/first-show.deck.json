@@ -6,6 +6,7 @@
     { "at": [0, 1], "press": "preview.previous" },
     { "at": [0, 2], "press": "preview.next" },
     { "at": [0, 4], "press": "view.take" },
+    { "at": [0, 7], "press": "rundown.resetPlayed" },
     { "at": [1, 1], "press": "record.start" },
     { "at": [1, 2], "press": "record.stop" },
     { "at": [2, 1], "press": "stream.start" },
