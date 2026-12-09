@@ -1,0 +1,282 @@
+#!/bin/bash
+# nbe: one command to run a show on this Mac.
+#
+#   scripts/nbe check            read-only pre-flight of the machine; changes nothing
+#   scripts/nbe up [options]     check, build if stale, then start everything and load the show
+#   scripts/nbe status           what is running, and the show's state
+#   scripts/nbe down             stop everything, delete this session's tokens
+#
+# up options:
+#   --show DIR        show package (default shows/first_show)
+#   --deck FILE       Stream Deck spec for the bridge (default the first show's deck)
+#   --audio device|null   engine audio sink (default device: you hear it)
+#   --preview PORT    the board's Preview thumbnails (loopback only)
+#   --no-build        never build, even when the engine is older than its sources
+#   --no-mediamtx     do not start the local stream target (MediaMTX)
+#   --no-deck         do not start the Companion bridge
+#   --no-board        do not open the board window
+#   --no-load         start everything but do not load the show
+#   --force           start even when a check FAILs
+#
+# The checks WARN and never change a setting: disk, power, lid, sleep, ports,
+# binaries. Fix what they name, or pass --force. Tokens are made fresh for each
+# session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
+# Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
+#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
+#   NBE_RTMP_PORT, NBE_DRY_RUN=1 (print what `up` would start; start nothing).
+# Runs under macOS's bash 3.2.
+
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+CP_DIR=$REPO/packages/control-plane
+NBE_HOME=${NBE_HOME:-$HOME/.nbe}
+RUN=$NBE_HOME/run
+TOK=$NBE_HOME/tokens
+CP_PORT=${NBE_CP_PORT:-8462}
+BRIDGE_PORT=${NBE_BRIDGE_PORT:-8470}
+RTMP_PORT=${NBE_RTMP_PORT:-19350}
+DRY=${NBE_DRY_RUN:-0}
+# The render node refuses a take under 2048 MiB free (SPEC §9.3.2, #268/#272);
+# below this the launcher WARNS that a show of any length will not fit.
+RECORD_REFUSE_MIB=2048
+RECORD_WARN_MIB=10240
+
+SHOW=$REPO/shows/first_show
+DECK=$CP_DIR/decks/first-show.deck.json
+AUDIO=device
+PREVIEW=
+BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0
+
+FAILS=0; WARNS=0
+ok()   { printf '  ok    %s\n' "$*"; }
+warn() { printf '  WARN  %s\n' "$*"; WARNS=$((WARNS + 1)); }
+fail() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+die()  { printf 'nbe: %s\n' "$*" >&2; exit 1; }
+
+port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+
+engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}"; }
+mediamtx_bin() {
+  if [ -n "${NBE_MEDIAMTX_BIN:-}" ]; then printf '%s' "$NBE_MEDIAMTX_BIN"; return; fi
+  command -v mediamtx 2>/dev/null && return
+  printf '%s' "$REPO/../nbe-spike/mediamtx-v1.21.3/mediamtx"
+}
+
+# The newest engine source, as a path, when it is newer than the binary.
+engine_stale() {
+  local bin; bin=$(engine_bin)
+  [ -n "${NBE_ENGINE_BIN:-}" ] && return 1   # a named binary is taken as given
+  [ -x "$bin" ] || return 0
+  [ -n "$(find "$REPO/crates" "$REPO/Cargo.lock" "$REPO/Cargo.toml" -newer "$bin" \
+      \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name '*.wgsl' \) \
+      -print -quit 2>/dev/null)" ]
+}
+
+# The record directory the show declares, resolved against the package.
+record_dir() {
+  node -e '
+    const f=require("fs"),p=require("path");
+    const m=JSON.parse(f.readFileSync(p.join(process.argv[1],"manifest.json"),"utf8"));
+    const d=m.show&&m.show.outputs&&m.show.outputs.record&&m.show.outputs.record.directory;
+    if(d) process.stdout.write(p.resolve(process.argv[1],d));' "$SHOW" 2>/dev/null
+}
+
+# Free MiB on the volume that holds $1 (its nearest existing ancestor).
+free_mib() {
+  local d=$1
+  while [ ! -d "$d" ] && [ "$d" != / ]; do d=$(dirname "$d"); done
+  df -Pk "$d" | awk 'NR==2 {printf "%d", $4/1024}'
+}
+
+check() {
+  echo "nbe check (read-only; nothing is changed)"
+  [ -f "$SHOW/manifest.json" ] && ok "show: $SHOW" || fail "show: no manifest.json in $SHOW"
+  command -v node >/dev/null && ok "node: $(node --version)" || fail "node is not installed"
+  [ -d "$CP_DIR/node_modules" ] && ok "control plane dependencies installed" \
+    || fail "control plane dependencies missing: (cd packages/control-plane && npm ci)"
+
+  local bin; bin=$(engine_bin)
+  if [ -x "$bin" ]; then
+    if engine_stale; then
+      if [ "$BUILD" = 1 ]; then warn "engine is older than its sources; up will rebuild it (cargo build --release)"
+      else warn "engine is older than its sources and --no-build was given"; fi
+    else ok "engine: $bin"; fi
+  elif [ "$BUILD" = 1 ] && [ -z "${NBE_ENGINE_BIN:-}" ]; then
+    warn "engine not built; up will build it (cargo build --release -p nbe-engine)"
+  else fail "engine binary not found: $bin"; fi
+
+  if [ "$MEDIAMTX" = 1 ]; then
+    local mtx; mtx=$(mediamtx_bin)
+    [ -x "$mtx" ] && ok "MediaMTX: $mtx" || fail "MediaMTX not found ($mtx); set NBE_MEDIAMTX_BIN or pass --no-mediamtx"
+  fi
+  if [ "$DECKON" = 1 ]; then
+    [ -f "$DECK" ] && ok "deck: $DECK" || fail "deck spec not found: $DECK (or pass --no-deck)"
+  fi
+
+  local p
+  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $([ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT"); do
+    port_busy "$p" && fail "port $p is already in use (scripts/nbe status; scripts/nbe down)" || ok "port $p free"
+  done
+
+  local rec; rec=$(record_dir)
+  if [ -n "$rec" ]; then
+    local mib; mib=$(free_mib "$rec")
+    if [ "$mib" -lt "$RECORD_REFUSE_MIB" ]; then
+      fail "disk: ${mib} MiB free for $rec; the engine refuses a recording under $RECORD_REFUSE_MIB MiB"
+    elif [ "$mib" -lt "$RECORD_WARN_MIB" ]; then
+      warn "disk: ${mib} MiB free for $rec; about $((mib / 60)) minutes of recording at 8 Mbps"
+    else ok "disk: ${mib} MiB free for $rec"; fi
+  else ok "disk: the show declares no record directory"; fi
+
+  # Power, lid and sleep are read, never set (the operating rule: lid open,
+  # on AC, sleep off, a fresh engine start).
+  if command -v pmset >/dev/null; then
+    pmset -g batt 2>/dev/null | grep -q "AC Power" && ok "power: on AC" || warn "power: on battery; a show needs AC"
+    local slp; slp=$(pmset -g 2>/dev/null | awk '$1=="sleep"{print $2; exit}')
+    [ "${slp:-0}" = 0 ] && ok "system sleep: off" \
+      || warn "system sleep: after ${slp} min; a sleeping Mac stalls the engine (turn sleep off for the show)"
+  fi
+  if command -v ioreg >/dev/null; then
+    ioreg -r -k AppleClamshellState 2>/dev/null | grep -q '"AppleClamshellState" = Yes' \
+      && warn "lid: closed; keep the lid open for a show" || ok "lid: open"
+  fi
+  echo "check: $FAILS fail, $WARNS warn"
+  [ "$FAILS" = 0 ]
+}
+
+# Start one component: name, ready pattern ("-" to not wait), then the command. In dry-run,
+# print it instead. A component that does not come up stops `up`.
+start() {
+  local name=$1 ready=$2; shift 2
+  if [ "$DRY" = 1 ]; then echo "  would start $name: $*"; return 0; fi
+  [ -s "$RUN/$name.log" ] && mv "$RUN/$name.log" "$RUN/$name.$(date +%Y%m%d-%H%M%S).log"
+  nohup "$@" > "$RUN/$name.log" 2>&1 &
+  echo $! > "$RUN/$name.pid"
+  [ "$ready" = - ] && { echo "  started $name"; return 0; }   # a window: nothing to wait for
+  local i
+  for i in $(seq 1 150); do grep -q "$ready" "$RUN/$name.log" 2>/dev/null && { echo "  started $name"; return 0; }
+    kill -0 "$(cat "$RUN/$name.pid")" 2>/dev/null || break; sleep 0.2; done
+  echo "  $name did not start; its log ($RUN/$name.log) ends:"; tail -15 "$RUN/$name.log"
+  return 1
+}
+
+abort_up() {
+  echo "nbe up failed; stopping what started"
+  [ "$DRY" = 1 ] || down >/dev/null 2>&1
+  exit 1
+}
+
+make_tokens() {
+  if [ "$DRY" = 1 ]; then echo "  would make fresh tokens in $TOK"; return 0; fi
+  [ -e "$TOK" ] && die "$TOK exists: a session is up, or its down did not finish (scripts/nbe down)"
+  ( umask 077; mkdir -p "$NBE_HOME"; mkdir -m 700 "$TOK" ) || die "cannot make $TOK"
+  node -e 'const c=require("crypto"),f=require("fs");for(const n of ["operator","admin","render","monitor"])f.writeFileSync(process.argv[1]+"/"+n+".token",c.randomBytes(32).toString("hex")+"\n",{mode:0o600})' "$TOK"
+}
+
+up() {
+  check || { [ "$FORCE" = 1 ] && echo "--force: starting despite the FAIL lines above" || die "fix the FAIL lines above, or pass --force"; }
+  if [ "$BUILD" = 1 ] && engine_stale; then
+    if [ "$DRY" = 1 ]; then echo "  would build: cargo build --release -p nbe-engine"
+    else echo "building the engine (cargo build --release -p nbe-engine)"; (cd "$REPO" && cargo build --release -p nbe-engine) || die "engine build failed"; fi
+  fi
+  [ "$DRY" = 1 ] || mkdir -p "$RUN" || die "cannot make $RUN"
+  make_tokens
+  local rec; rec=$(record_dir)
+  # The engine makes the record directory itself but never a parent (§9.3.2).
+  [ -n "$rec" ] && [ "$DRY" != 1 ] && mkdir -p "$(dirname "$rec")"
+
+  # Each component starts in a subshell holding its own environment. Tokens go
+  # from their files into that environment, never onto a command line or the
+  # screen. The first component that does not come up stops `up`, and what
+  # had started is stopped again.
+  if [ "$MEDIAMTX" = 1 ]; then
+    start mediamtx '\[RTMP\] started' "$(mediamtx_bin)" "$REPO/scripts/mediamtx-first-show.yml" || abort_up
+  fi
+  ( cd "$CP_DIR" || exit 1
+    export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
+      NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1
+    [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
+    start cp 'listening on' node --import tsx src/index.ts ) || abort_up
+  ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
+      RUST_LOG="${RUST_LOG:-info}"
+    [ -n "$PREVIEW" ] && export NBE_PREVIEW_THUMBS="$PREVIEW"
+    [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
+    start engine 'show.resync applied' "$(engine_bin)" ) || abort_up
+  if [ "$DECKON" = 1 ]; then
+    ( cd "$CP_DIR" || exit 1
+      start bridge 'control plane connected' node --import tsx src/companion-bridge.ts --port "$BRIDGE_PORT" \
+        --cp "ws://127.0.0.1:$CP_PORT/nbe/v0.3" --token-file "$TOK/operator.token" --deck "$DECK" --package "$SHOW" ) || abort_up
+  fi
+  if [ "$LOAD" = 1 ]; then
+    if [ "$DRY" = 1 ]; then echo "  would load the show: $SHOW"
+    else node "$REPO/scripts/nbe-helper.mjs" load "$SHOW" "$CP_PORT" "$TOK/admin.token" || abort_up; fi
+  fi
+  if [ "$BOARD" = 1 ]; then
+    if [ "$DRY" = 1 ]; then echo "  would open the board window (monitor role)"
+    else
+      # The board is a window, not the show: if it does not open, the show runs on.
+      ( cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-operator-shell \
+        && export NBE_SHELL_ROLE=monitor NBE_SHELL_TOKEN="$(cat "$TOK/monitor.token")" \
+        && { [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"; } \
+        && start board - "$(swift build --show-bin-path)/nbe-operator-shell" --board ) \
+        || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
+    fi
+  fi
+  echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
+}
+
+status() {
+  local n any=0
+  for n in mediamtx cp engine bridge board; do
+    if alive "$n"; then echo "  $n: running (pid $(cat "$RUN/$n.pid"))"; any=1
+    elif [ -f "$RUN/$n.pid" ]; then echo "  $n: stopped (its log: $RUN/$n.log)"; fi
+  done
+  [ "$any" = 0 ] && echo "  nothing is running"
+  if port_busy "$CP_PORT"; then
+    curl -fsS "http://127.0.0.1:$CP_PORT/nbe/v0.3/status" 2>/dev/null \
+      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log("  show: "+(j.showState??"?")+", stateVersion "+(j.stateVersion??"?"))}catch{}})'
+  fi
+  return 0
+}
+
+down() {
+  local n stopped=0
+  for n in board bridge engine cp mediamtx; do
+    if alive "$n"; then kill "$(cat "$RUN/$n.pid")" 2>/dev/null && { echo "  stopped $n"; stopped=1; }; fi
+    rm -f "$RUN/$n.pid"
+  done
+  [ "$stopped" = 0 ] && echo "  nothing was running"
+  rm -rf "$TOK"
+  sleep 1
+  local p busy=0
+  for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
+  [ "$busy" = 0 ] && echo "down: tokens deleted; logs kept in $RUN"
+  [ "$busy" = 0 ]
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+while [ $# -gt 0 ]; do
+  case $1 in
+    --show) SHOW=$(cd "$2" 2>/dev/null && pwd || echo "$2"); shift ;;
+    --deck) DECK=$2; shift ;;
+    --audio) AUDIO=$2; case $AUDIO in device|null) ;; *) die "--audio is device or null";; esac; shift ;;
+    --preview) PREVIEW=$2; shift ;;
+    --no-build) BUILD=0 ;;
+    --no-mediamtx) MEDIAMTX=0 ;;
+    --no-deck) DECKON=0 ;;
+    --no-board) BOARD=0 ;;
+    --no-load) LOAD=0 ;;
+    --force) FORCE=1 ;;
+    *) die "unknown option: $1 (scripts/nbe with no command prints the usage)" ;;
+  esac
+  shift
+done
+
+case $cmd in
+  check) check ;;
+  up) up ;;
+  status) status ;;
+  down) down ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
+esac
