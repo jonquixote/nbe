@@ -675,6 +675,10 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
         ));
     }
 
+    // U9, SPEC §12.4: the resident loops together, against the total budget.
+    let mut resident_loop_mib = 0.0_f64;
+    let mut resident_loops: Vec<String> = Vec::new();
+
     // SPEC §12.4: the absolute short-loop frame cap. Checked before the
     // resource arithmetic so a package past the bound is refused by name
     // rather than saturating into a number that means nothing.
@@ -725,6 +729,38 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
             let plan = loop_plan(asset, lm, &manifest_json, &report);
             let held = nbe_core::loop_cache::loop_held_frames(&plan, period);
             let freezes = period <= ABSOLUTE_LOOP_FRAME_CAP && held < period;
+            // U1, SPEC §12.10: the per-loop report, from the one plan both
+            // the checks below and the engine read. `cachePolicySelected`
+            // speaks the manifest's vocabulary (`vram`, `stream`); a loop the
+            // engine would freeze is refused below, and its reason says so.
+            report.loops.push(nbe_core::LoopReport {
+                asset_id: id.to_string(),
+                period_frames: Some(period.min(u64::from(u32::MAX)) as u32),
+                seamless: lm.get("seamless").and_then(|v| v.as_bool()),
+                selected_texture_format: serde_json::to_value(plan.selected_texture_format)
+                    .ok()
+                    .and_then(|v| v.as_str().map(String::from)),
+                frame_cost_mib: Some((plan.frame_cost_mib * 100.0).round() / 100.0),
+                effective_budget_mib: Some(plan.effective_budget_mib),
+                max_frames_by_budget: Some(plan.max_frames_by_budget),
+                cache_policy_selected: Some(
+                    match plan.cache_policy_selected {
+                        nbe_core::loop_cache::CachePolicy::Vram => "vram",
+                        nbe_core::loop_cache::CachePolicy::Streaming => "stream",
+                    }
+                    .to_string(),
+                ),
+                vram_resident: Some(plan.vram_resident),
+                reason: Some(if freezes {
+                    format!("refused: it {}", loop_freeze(&plan, period, held))
+                } else {
+                    plan.reason.clone()
+                }),
+            });
+            if !freezes && period <= ABSOLUTE_LOOP_FRAME_CAP {
+                resident_loop_mib += held as f64 * plan.frame_cost_mib;
+                resident_loops.push(id.to_string());
+            }
             if lm.get("cachePolicy").and_then(|v| v.as_str()) == Some("vram") {
                 if plan.cache_policy_selected != nbe_core::loop_cache::CachePolicy::Vram {
                     had_errors = true;
@@ -765,6 +801,23 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                 ));
             }
         }
+    }
+
+    // U9, SPEC §12.4: "a loop is VRAM-resident only if … totalShortLoopCache
+    // <= totalBudget". Past the total a loop must stream, and this engine
+    // does not stream loops (R23), so the package is refused by name, as a
+    // single loop over its own budget is.
+    let total = nbe_core::loop_cache::DEFAULT_TOTAL_LOOP_MIB;
+    if resident_loop_mib > f64::from(total) {
+        had_errors = true;
+        report.push_error(format!(
+            "loopTotalBudget: the package's {} looped assets ({}) hold {:.0} MiB together at RGBA8, \
+             over SPEC §12.4's total short-loop budget of {total} MiB; this engine does not stream \
+             loops (§12.8), so shorten or shrink a loop, or loop fewer assets",
+            resident_loops.len(),
+            resident_loops.join(", "),
+            resident_loop_mib
+        ));
     }
 
     // SPEC §12.11 (v0.4): package demand, always reported.

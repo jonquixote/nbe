@@ -921,3 +921,148 @@ fn a_loop_its_budget_cannot_hold_is_refused_naming_the_freeze_and_the_remedies()
         report["errors"]
     );
 }
+
+/// `n` copies of the 60-frame counter, assets `L1`..`Ln`, each looping with `lp`.
+fn loops_package(dir: &Path, name: &str, n: usize, lp: &str) -> std::path::PathBuf {
+    let assets: String = (1..=n)
+        .map(|i| {
+            format!(
+                r#", {{ "id": "L{i}", "kind": "video", "source": "media/loop{i}.mp4", "format": "h264",
+                       "loop": {lp} }}"#
+            )
+        })
+        .collect();
+    let root = package_at(dir, name, 1920, 1080, &assets);
+    let counter = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/dress_show/media/counter_60.mp4");
+    for i in 1..=n {
+        std::fs::copy(&counter, root.join(format!("media/loop{i}.mp4"))).unwrap();
+    }
+    root
+}
+
+fn errors_of(report: &serde_json::Value) -> Vec<String> {
+    report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn every_loop_is_reported_with_the_plan_the_engine_holds() {
+    // U1, SPEC §12.10: "Preflight MUST report per loop". The spec's example
+    // loop at a budget that holds it, and at the default, where it freezes.
+    let dir = tempfile::tempdir().unwrap();
+    let root = counter_loop_package(
+        dir.path(),
+        "fits",
+        r#"{ "periodFrames": 60, "vramBudgetMib": 512, "seamless": true }"#,
+    );
+    let (_, report) = run(&root, &[]);
+    let loops = report["loops"].as_array().expect("loops array");
+    assert_eq!(loops.len(), 1, "{loops:?}");
+    let l = &loops[0];
+    assert_eq!(l["assetId"], "L");
+    assert_eq!(l["periodFrames"], 60);
+    assert_eq!(l["seamless"], true);
+    assert_eq!(l["selectedTextureFormat"], "rgba8");
+    assert_eq!(l["frameCostMib"].as_f64(), Some(7.91));
+    assert_eq!(l["effectiveBudgetMib"], 512);
+    assert_eq!(l["maxFramesByBudget"], 64);
+    assert_eq!(l["cachePolicySelected"], "vram");
+    assert_eq!(l["vramResident"], true);
+
+    let root = counter_loop_package(dir.path(), "default", r#"{ "periodFrames": 60 }"#);
+    let (_, report) = run(&root, &[]);
+    let l = &report["loops"][0];
+    assert_eq!(l["effectiveBudgetMib"], 256);
+    assert_eq!(l["maxFramesByBudget"], 32);
+    assert_eq!(l["cachePolicySelected"], "stream");
+    assert_eq!(
+        l["vramResident"], false,
+        "a loop the engine freezes is not resident"
+    );
+    let reason = l["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.starts_with("refused: it loops 60 frames"),
+        "{reason:?}"
+    );
+}
+
+#[test]
+fn a_package_with_no_loop_reports_an_empty_loops_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = package_at(dir.path(), "none", 1920, 1080, "");
+    let (_, report) = run(&root, &[]);
+    assert_eq!(report["loops"], serde_json::json!([]));
+}
+
+#[test]
+fn resident_loops_over_the_total_budget_are_refused_by_name() {
+    // U9, SPEC §12.4: "totalShortLoopCache <= totalBudget" (512 MiB). The
+    // spec's 60-frame 1080p loop at `vramBudgetMib: 512` holds 475 MiB at
+    // RGBA8, inside its own budget: one fits the total, two (949 MiB) do not.
+    let dir = tempfile::tempdir().unwrap();
+    let lp = r#"{ "periodFrames": 60, "vramBudgetMib": 512 }"#;
+
+    let root = loops_package(dir.path(), "one", 1, lp);
+    let (code, report) = run(&root, &[]);
+    let errors = errors_of(&report);
+    assert!(
+        !errors.iter().any(|e| e.starts_with("loopTotalBudget")),
+        "one loop fits the total; got {errors:?}"
+    );
+    assert_eq!(code, 0, "{errors:?}");
+    assert_eq!(report["loops"].as_array().unwrap().len(), 1);
+
+    let root = loops_package(dir.path(), "two", 2, lp);
+    let (code, report) = run(&root, &[]);
+    let errors = errors_of(&report);
+    assert_eq!(report["loops"].as_array().unwrap().len(), 2);
+    let total = errors
+        .iter()
+        .find(|e| e.starts_with("loopTotalBudget"))
+        .unwrap_or_else(|| panic!("two loops exceed the total; got {errors:?}"));
+    for needle in ["2 looped assets", "L1, L2", "949 MiB", "512 MiB"] {
+        assert!(total.contains(needle), "must say {needle:?}; got {total:?}");
+    }
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn a_frozen_loop_is_not_charged_to_the_total() {
+    // A loop refused for freezing is named by its own error; it does not also
+    // count against the total. A resident loop (475 MiB) plus a frozen one
+    // (its 32 held frames would add 253 MiB, past 512) stays under the total.
+    let dir = tempfile::tempdir().unwrap();
+    let mut assets = String::new();
+    for (i, lp) in [
+        (1, r#"{ "periodFrames": 60, "vramBudgetMib": 512 }"#),
+        (3, r#"{ "periodFrames": 60 }"#),
+    ] {
+        assets.push_str(&format!(
+            r#", {{ "id": "L{i}", "kind": "video", "source": "media/loop{i}.mp4", "format": "h264",
+                   "loop": {lp} }}"#
+        ));
+    }
+    let root = package_at(dir.path(), "mixed", 1920, 1080, &assets);
+    let counter = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/dress_show/media/counter_60.mp4");
+    for i in [1, 3] {
+        std::fs::copy(&counter, root.join(format!("media/loop{i}.mp4"))).unwrap();
+    }
+    let (_, report) = run(&root, &[]);
+    let errors = errors_of(&report);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("loopFreeze") && e.contains("\"L3\"")),
+        "{errors:?}"
+    );
+    assert!(
+        !errors.iter().any(|e| e.starts_with("loopTotalBudget")),
+        "{errors:?}"
+    );
+}
