@@ -14,9 +14,9 @@ Hardware:
       Memory: 16 GB
       System Firmware Version: 2103.160.2.0.0 (iBridge: 23.16.16068.0.0,0)
       OS Loader Version: 583~2317
-      Serial Number (system): C02YX1SELVCH
-      Hardware UUID: E127B8AF-7B49-5F10-A474-7FD894CBFBD1
-      Provisioning UDID: E127B8AF-7B49-5F10-A474-7FD894CBFBD1
+      Serial Number (system): [redacted 2026-12-08: machine identifier]
+      Hardware UUID: [redacted 2026-12-08: machine identifier]
+      Provisioning UDID: [redacted 2026-12-08: machine identifier]
       Activation Lock Status: Enabled
 
 Graphics/Displays:
