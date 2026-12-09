@@ -81,14 +81,19 @@ pub enum RtmpError {
     Protocol(String),
 }
 
-/// An `rtmp://host[:port]/app/key` publish target. The key is everything past
-/// the first path segment, slashes included.
+/// An `rtmp://host[:port]/app/key` or `rtmps://host[:port]/app/key` publish
+/// target. The key is everything past the first path segment, slashes
+/// included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RtmpUrl {
-    /// TCP host (loopback in tests, platform host on air).
+    /// TCP host (loopback in tests, platform host on air). For `rtmps://`
+    /// also the name the server's certificate must carry (and the SNI).
     pub host: String,
-    /// TCP port (1935 when absent).
+    /// TCP port (1935 when absent; 443 for `rtmps://`).
     pub port: u16,
+    /// `rtmps://`: the RTMP session runs inside TLS (1.2 or 1.3), the
+    /// server's certificate verified against the system's trust store.
+    pub tls: bool,
     /// First path segment (the RTMP app).
     pub app: String,
     /// The remainder (the stream key, a credential — never logged).
@@ -96,11 +101,22 @@ pub struct RtmpUrl {
 }
 
 /// Parse an RTMP publish URL. Empty segments refuse loudly, never silently.
-/// The scheme matches case-insensitively (`RTMP://` is the same target).
+/// The scheme matches case-insensitively (`RTMP://` is the same target);
+/// `rtmps://` is RTMP over TLS (build order B1).
 pub fn parse_rtmp_url(url: &str) -> Result<RtmpUrl, RtmpError> {
-    let rest = (url.len() >= 7 && url[..7].eq_ignore_ascii_case("rtmp://"))
-        .then(|| &url[7..])
-        .ok_or_else(|| RtmpError::Parse(format!("not an rtmp:// URL: {url}")))?;
+    let scheme = |name: &str| {
+        url.get(..name.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(name))
+    };
+    let (rest, tls) = if scheme("rtmps://") {
+        (&url[8..], true)
+    } else if scheme("rtmp://") {
+        (&url[7..], false)
+    } else {
+        return Err(RtmpError::Parse(format!(
+            "not an rtmp:// or rtmps:// URL: {url}"
+        )));
+    };
     let (host_port, path) = rest
         .split_once('/')
         .ok_or_else(|| RtmpError::Parse(format!("rtmp URL has no app/key path: {url}")))?;
@@ -114,7 +130,7 @@ pub fn parse_rtmp_url(url: &str) -> Result<RtmpUrl, RtmpError> {
                 .map_err(|_| RtmpError::Parse(format!("rtmp URL has a bad port: {url}")))?;
             (h.to_string(), port)
         }
-        None => (host_port.to_string(), 1935),
+        None => (host_port.to_string(), if tls { 443 } else { 1935 }),
     };
     if host.is_empty() {
         return Err(RtmpError::Parse(format!("rtmp URL has no host: {url}")));
@@ -131,6 +147,7 @@ pub fn parse_rtmp_url(url: &str) -> Result<RtmpUrl, RtmpError> {
     Ok(RtmpUrl {
         host,
         port,
+        tls,
         app: app.to_string(),
         key: key.to_string(),
     })
@@ -426,6 +443,24 @@ pub fn spawn_publisher(url: RtmpUrl) -> PublisherHandle {
 /// [`spawn_publisher`] for a stream opened at `envelope_bps` (video + audio
 /// bits/s) — the bitrate `streamBufferMs` converts buffered bytes through.
 pub fn spawn_publisher_with_envelope(url: RtmpUrl, envelope_bps: u64) -> PublisherHandle {
+    spawn_publisher_inner(url, envelope_bps, None)
+}
+
+/// [`spawn_publisher_with_envelope`] whose `rtmps://` dial trusts `tls`'s
+/// roots instead of the system's: a test's own CA. The engine never calls it.
+pub fn spawn_publisher_with_tls(
+    url: RtmpUrl,
+    envelope_bps: u64,
+    tls: Arc<rustls::ClientConfig>,
+) -> PublisherHandle {
+    spawn_publisher_inner(url, envelope_bps, Some(tls))
+}
+
+fn spawn_publisher_inner(
+    url: RtmpUrl,
+    envelope_bps: u64,
+    tls: Option<Arc<rustls::ClientConfig>>,
+) -> PublisherHandle {
     let (tx, rx) = tokio::sync::mpsc::channel::<PublishFrame>(PUBLISH_CHANNEL_BOUND);
     let buffered = Arc::new(AtomicUsize::new(0));
     let shed = Arc::new(AtomicU64::new(0));
@@ -437,6 +472,7 @@ pub fn spawn_publisher_with_envelope(url: RtmpUrl, envelope_bps: u64) -> Publish
     let last_ts = Arc::new(AtomicU32::new(0));
     let args = PublisherTaskArgs {
         url,
+        tls,
         rx,
         buffered: buffered.clone(),
         shed: shed.clone(),
@@ -468,6 +504,8 @@ pub fn spawn_publisher_with_envelope(url: RtmpUrl, envelope_bps: u64) -> Publish
 /// stale-drain drop — exact by construction.
 struct PublisherTaskArgs {
     url: RtmpUrl,
+    /// `rtmps://`'s TLS client; `None` is the system trust store's.
+    tls: Option<Arc<rustls::ClientConfig>>,
     rx: tokio::sync::mpsc::Receiver<PublishFrame>,
     buffered: Arc<AtomicUsize>,
     shed: Arc<AtomicU64>,
@@ -518,6 +556,7 @@ const MSG_VIDEO: u8 = 0x09;
 async fn publisher_task(
     PublisherTaskArgs {
         url,
+        tls,
         mut rx,
         buffered,
         shed,
@@ -543,20 +582,17 @@ async fn publisher_task(
         }
         set_state(PublisherState::Reconnecting);
         let stream = match tokio::select! {
-            res = tokio::time::timeout(
-                CONNECT_TIMEOUT,
-                tokio::net::TcpStream::connect((url.host.as_str(), url.port)),
-            ) => res,
+            res = dial(&url, tls.as_ref()) => res,
             // A task mid-dial on a listenerless port must still answer a stop:
             // stop empties the bunker, and the teardown window (800 ms) sits
             // inside CONNECT_TIMEOUT, so without this arm the wait times the
             // dial out — never the shutdown.
-            _ = until_closed(&shutdown, &closed) => Ok(Err(std::io::Error::new(
+            _ = until_closed(&shutdown, &closed) => Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "shutdown during dial",
-            ))),
+            )),
         } {
-            Ok(Ok(s)) => s,
+            Ok(s) => s,
             _ => {
                 sleep_or_shutdown(&shutdown, &closed, pause).await;
                 if closed.load(Ordering::SeqCst) {
@@ -666,6 +702,67 @@ async fn publisher_task(
     *state.lock().unwrap_or_else(|e| e.into_inner()) = PublisherState::Closed;
 }
 
+/// The publisher's connection: TCP for `rtmp://`, TLS over TCP for
+/// `rtmps://`. The dialog and the live loop speak RTMP over either alike.
+trait RtmpIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> RtmpIo for T {}
+type RtmpStream = Box<dyn RtmpIo>;
+
+/// Dial the publish target: TCP within [`CONNECT_TIMEOUT`], then for
+/// `rtmps://` a TLS handshake within another. A certificate the trust store
+/// does not vouch for (or that does not name `url.host`) fails the dial like
+/// a refused connection: the task redials with its backoff and the stream is
+/// never shown live.
+async fn dial(
+    url: &RtmpUrl,
+    tls: Option<&Arc<rustls::ClientConfig>>,
+) -> std::io::Result<RtmpStream> {
+    let timed_out =
+        |what: &str| std::io::Error::new(std::io::ErrorKind::TimedOut, what.to_string());
+    let tcp = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect((url.host.as_str(), url.port)),
+    )
+    .await
+    .map_err(|_| timed_out("TCP connect timed out"))??;
+    if !url.tls {
+        return Ok(Box::new(tcp));
+    }
+    let config = match tls {
+        Some(c) => c.clone(),
+        None => system_tls().map_err(std::io::Error::other)?,
+    };
+    let name = rustls::pki_types::ServerName::try_from(url.host.clone())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let stream = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio_rustls::TlsConnector::from(config).connect(name, tcp),
+    )
+    .await
+    .map_err(|_| timed_out("TLS handshake timed out"))??;
+    Ok(Box::new(stream))
+}
+
+/// The TLS client every `rtmps://` dial uses: TLS 1.2 or 1.3 on aws-lc-rs,
+/// the server verified by the platform's verifier (on macOS, the system trust
+/// store and its revocation checks). Built once.
+fn system_tls() -> Result<Arc<rustls::ClientConfig>, String> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    static CONFIG: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
+        std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| format!("TLS: {e}"))?
+                .with_platform_verifier()
+                .map_err(|e| format!("TLS: the system trust store: {e}"))
+                .map(|b| Arc::new(b.with_no_client_auth()))
+        })
+        .clone()
+}
+
 async fn sleep_or_shutdown(
     shutdown: &Arc<tokio::sync::Notify>,
     closed: &Arc<AtomicBool>,
@@ -753,7 +850,7 @@ enum LoopEnd {
 /// (default 128, raised by the server's Set Chunk Size), and the stream id
 /// `createStream` returned (media + publish ride on it).
 struct LiveTransport {
-    stream: tokio::net::TcpStream,
+    stream: RtmpStream,
     /// The dialog's reader, carried into the live loop: the server's chunk
     /// streams continue (fmt 1–3 headers lean on this history, and its
     /// announced chunk size stays in force).
@@ -814,7 +911,9 @@ async fn live_loop(
         stream_id,
     } = live;
     let (out_chunk_size, stream_id) = (*out_chunk_size, *stream_id);
-    let (mut rd, mut wr) = stream.split();
+    // Either transport splits alike: the read side keeps parsing the server's
+    // messages while frames go out (a TLS stream's halves share its session).
+    let (mut rd, mut wr) = tokio::io::split(&mut **stream);
     let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::unbounded_channel::<PeerControl>();
     // The read side: one future for the connection's life (never recreated
     // per select iteration, so no partially read chunk is ever dropped).
@@ -919,6 +1018,12 @@ async fn live_loop(
 
 /// Write one RTMP message, chunked at `chunk_size`: first chunk fmt=0 with
 /// the full message header, continuations fmt=3 (basic header only).
+///
+/// The message is built whole and written with one `write_all`, then flushed
+/// (build order B1). Over TLS every write is its own record, so writing each
+/// chunk header apart (the earlier form) sent a 1-byte record per 4096-byte
+/// chunk; and a TLS stream may hold bytes until flushed. Over TCP the flush
+/// is a no-op.
 async fn write_chunked<W: tokio::io::AsyncWrite + Unpin>(
     stream: &mut W,
     csid: u32,
@@ -928,27 +1033,39 @@ async fn write_chunked<W: tokio::io::AsyncWrite + Unpin>(
     payload: &[u8],
     chunk_size: usize,
 ) -> std::io::Result<()> {
+    let out = chunk_message(csid, timestamp, msg_type, stream_id, payload, chunk_size);
+    stream.write_all(&out).await?;
+    stream.flush().await
+}
+
+/// One RTMP message as chunks: the bytes [`write_chunked`] writes.
+fn chunk_message(
+    csid: u32,
+    timestamp: u32,
+    msg_type: u8,
+    stream_id: u32,
+    payload: &[u8],
+    chunk_size: usize,
+) -> Vec<u8> {
     let chunk_size = chunk_size.max(1);
+    let extended = timestamp >= 0xFF_FF_FF;
+    let chunks = payload.len().div_ceil(chunk_size).max(1);
+    let mut out = Vec::with_capacity(payload.len() + 15 + chunks * 8);
     let mut offset = 0usize;
     let mut first = true;
     while offset < payload.len() || (payload.is_empty() && first) {
         let take = (payload.len() - offset).min(chunk_size);
         if first {
-            let mut hdr = encode_basic_header(0, csid);
-            let ts_field = if timestamp >= 0xFF_FF_FF {
-                0xFF_FF_FF
-            } else {
-                timestamp
-            };
+            out.extend_from_slice(&encode_basic_header(0, csid));
+            let ts_field = if extended { 0xFF_FF_FF } else { timestamp };
             let len = payload.len() as u32;
-            hdr.extend_from_slice(&ts_field.to_be_bytes()[1..4]);
-            hdr.extend_from_slice(&len.to_be_bytes()[1..4]);
-            hdr.push(msg_type);
-            hdr.extend_from_slice(&stream_id.to_le_bytes());
-            if timestamp >= 0xFF_FF_FF {
-                hdr.extend_from_slice(&timestamp.to_be_bytes());
+            out.extend_from_slice(&ts_field.to_be_bytes()[1..4]);
+            out.extend_from_slice(&len.to_be_bytes()[1..4]);
+            out.push(msg_type);
+            out.extend_from_slice(&stream_id.to_le_bytes());
+            if extended {
+                out.extend_from_slice(&timestamp.to_be_bytes());
             }
-            stream.write_all(&hdr).await?;
             first = false;
         } else {
             // RTMP §5.3.1.3: when the message header carried the 0xFFFFFF
@@ -957,20 +1074,19 @@ async fn write_chunked<W: tokio::io::AsyncWrite + Unpin>(
             // past 0xFFFFFF ms (4 h 39 m 37 s on one connection) every
             // chunked frame was malformed: a conforming reader took the next
             // four payload bytes as the timestamp and desynchronised.
-            let mut hdr = encode_basic_header(3, csid);
-            if timestamp >= 0xFF_FF_FF {
-                hdr.extend_from_slice(&timestamp.to_be_bytes());
+            out.extend_from_slice(&encode_basic_header(3, csid));
+            if extended {
+                out.extend_from_slice(&timestamp.to_be_bytes());
             }
-            stream.write_all(&hdr).await?;
         }
         if take > 0 {
-            stream.write_all(&payload[offset..offset + take]).await?;
+            out.extend_from_slice(&payload[offset..offset + take]);
             offset += take;
         } else {
             break;
         }
     }
-    Ok(())
+    out
 }
 
 fn encode_basic_header(fmt: u8, csid: u32) -> Vec<u8> {
@@ -1393,7 +1509,7 @@ async fn read_u32_le<R: tokio::io::AsyncRead + Unpin>(
 /// TCP connect is done by the caller; this runs the handshake + dialog and
 /// returns the live transport ready for media.
 async fn dialog(
-    mut stream: tokio::net::TcpStream,
+    mut stream: RtmpStream,
     url: &RtmpUrl,
     shutdown: &Arc<tokio::sync::Notify>,
 ) -> Result<LiveTransport, RtmpError> {
@@ -1448,7 +1564,8 @@ async fn dialog(
 
     // connect(app): tcUrl carries host+port+app; the key is a credential —
     // written inside publish args, never logged.
-    let tc_url = format!("rtmp://{}:{}/{}", url.host, url.port, url.app);
+    let scheme = if url.tls { "rtmps" } else { "rtmp" };
+    let tc_url = format!("{scheme}://{}:{}/{}", url.host, url.port, url.app);
     let connect_obj = amf0_object(&[
         ("app", amf0_string(&url.app)),
         ("flashVer", amf0_string("FMLE/3.0 (compatible; NBE)")),
@@ -1675,13 +1792,19 @@ fn amf0_payload_contains(payload: &[u8], needle: &str) -> bool {
         .any(|w| w == needle.as_bytes())
 }
 
-async fn write_or_shutdown(
-    stream: &mut tokio::net::TcpStream,
+async fn write_or_shutdown<W: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut W,
     shutdown: &Arc<tokio::sync::Notify>,
     bytes: &[u8],
 ) -> Result<(), RtmpError> {
+    // Flushed: a TLS stream may hold written bytes in its session until
+    // flushed, and the dialog then waits on the server's answer to them.
+    let write = async {
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    };
     tokio::select! {
-        res = stream.write_all(bytes) => res.map_err(|e| RtmpError::Io(e.to_string())),
+        res = write => res.map_err(|e| RtmpError::Io(e.to_string())),
         _ = shutdown.notified() => Err(RtmpError::Io("shutting down".into())),
     }
 }

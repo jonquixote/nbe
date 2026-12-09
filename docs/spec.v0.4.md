@@ -18,6 +18,14 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.42 — **drafted by engineering under the operator's directive of
+2026-12-08 ("build NBE out to its full spec"; build order phase B, getting a
+show out); each row ratified by the merge of the PR that built it.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **RTMPS (build order B1).** Platforms that take only RTMPS had no way in: the engine's RTMP client spoke plain TCP and refused any scheme but `rtmp://`. `rtmps://host[:port]/app/key` (port 443 when absent) now runs the same RTMP session inside TLS 1.2/1.3, the server's certificate verified against the system trust store and the URL's host, with no switch to skip it. A certificate that fails is a failed dial: redialled, never shown live. `outputs.stream.protocol` stays `"rtmp"`. Each RTMP message is now written whole (one TLS record, not one per chunk header) and flushed. | 9.4 | `record/rtmp.rs` (`parse_rtmp_url`, `dial`, `system_tls`, `chunk_message`); `directive.rs` (the refusal names `rtmp[s]://`); `tests/prompt10_rtmp.rs` +4 (the session and byte-exact media cross a TLS front; an untrusted and a misnamed certificate are refused with no RTMP byte sent; a stop lands while the TLS handshake hangs; the URL forms) |
+
 v0.4.41 — **drafted by engineering under the user's rulings of 2026-12-01
 and 2026-12-02 (opened as draft PR #273, not merged at the user's word), and
 folded in under the operator's directive of 2026-12-08 ("fold #273's content
@@ -2887,7 +2895,7 @@ revision closes.
 
 | Field | Meaning |
 |---|---|
-| `outputs.stream.url` | The RTMP publish target, complete. Optional: a package that declares no `url` is startable only by `stream.start` carrying one, and `stream.start` with neither is `E_BAD_PAYLOAD` |
+| `outputs.stream.url` | The RTMP (`rtmp://`) or RTMPS (`rtmps://`, v0.4.42 row 1) publish target, complete. Optional: a package that declares no `url` is startable only by `stream.start` carrying one, and `stream.start` with neither is `E_BAD_PAYLOAD` |
 
 **One field, deliberately, and a consequence stated plainly.** RTMP platforms
 issue a server URL and a stream key separately, and the key is a credential. The
@@ -2899,6 +2907,30 @@ credential in a shared artifact.** Operators who cannot accept that use
 `stream.start`'s `url` override and leave the manifest's field absent; the spec
 supports both and recommends neither, because which is right depends on how the
 package travels.
+
+### RTMPS (normative, new in v0.4.42)
+
+A publish target `rtmps://host[:port]/app/key` is RTMP inside TLS: the same
+session, dialog and media as `rtmp://`, carried over TLS 1.2 or 1.3. The port is
+443 when absent (the platforms' convention); `rtmp://` keeps 1935. The scheme
+matches case-insensitively, as `rtmp://` does.
+
+- **The server is verified, always.** Its certificate MUST chain to a root in the
+  system's trust store (on macOS, the roots the system itself trusts, through the
+  platform's verifier) and MUST name the URL's host, which the client also sends
+  as SNI. There is no switch that skips verification and no certificate pinned in
+  the package: a package is a file copied between machines (above), and a trust
+  decision carried in one would travel with it.
+- **A certificate that fails is a failed dial.** The publisher treats it as a
+  refused connection: it redials with its backoff, no RTMP byte is sent, and the
+  stream is never shown live, so §16.14's start timeout shows it FAILED. The
+  TLS failure's own reason does not yet travel past the engine: the operator sees
+  "not live", not "certificate". *(Known limit; a later row may carry it.)*
+- **`outputs.stream.protocol` stays `"rtmp"`.** RTMPS is RTMP's transport, chosen
+  by the URL's scheme; the enum does not widen (§9.4's refused-transports rule is
+  about transports, and this is not a new one).
+- The stream key travels inside TLS for `rtmps://`; what is said above about a
+  key in a manifest is unchanged.
 
 ### Refused transports fail schema validation (normative, new in v0.4.5)
 

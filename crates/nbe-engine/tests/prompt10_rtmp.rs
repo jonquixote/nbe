@@ -35,7 +35,8 @@ use std::time::{Duration, Instant};
 use nbe_engine::directive::DirectiveHandler;
 use nbe_engine::record::rtmp::{
     audio_sequence_header, parse_rtmp_url, spawn_publisher, spawn_publisher_with_envelope,
-    video_sequence_header, PublisherHandle, PublisherState, ENVELOPE_BITRATE_BPS,
+    spawn_publisher_with_tls, video_sequence_header, PublisherHandle, PublisherState,
+    ENVELOPE_BITRATE_BPS,
 };
 use nbe_engine::record::stream::{audio_ts_ms, StreamParams, StreamSession};
 use nbe_engine::render::RenderLoop;
@@ -500,6 +501,8 @@ impl Default for DoubleOpts {
 #[derive(Debug, Default)]
 struct Received {
     app: String,
+    /// The connect command's `tcUrl` (scheme, host, port, app; never the key).
+    tc_url: String,
     key: String,
     handshake_ok: bool,
     connect_ok: bool,
@@ -903,6 +906,9 @@ impl TestDouble {
                                         if let (true, DAmf::String(a)) = (k == "app", val) {
                                             received.lock().unwrap().app = a.clone();
                                         }
+                                        if let (true, DAmf::String(t)) = (k == "tcUrl", val) {
+                                            received.lock().unwrap().tc_url = t.clone();
+                                        }
                                     }
                                 }
                             }
@@ -1085,6 +1091,10 @@ async fn publisher_dialog_and_media_reach_a_conforming_server() {
             assert!(r.handshake_ok && r.connect_ok && r.publish_ok);
             assert_eq!(r.app, "live");
             assert_eq!(r.key, "key-one");
+            assert_eq!(
+                r.tc_url,
+                format!("rtmp://127.0.0.1:{}/live", dbl.addr.port())
+            );
             assert_eq!(
                 r.client_chunk_size,
                 Some(4096),
@@ -2622,4 +2632,405 @@ async fn a_start_on_a_publishing_stream_is_refused_and_one_not_publishing_is_rep
         .apply(&directive("stream.stop", 6, serde_json::json!({})))
         .await
         .expect("stream.stop must succeed");
+}
+
+// ---------------------------------------------------------------------------
+// RTMPS (build order B1): the publisher's RTMP session inside TLS.
+//
+// The TLS end is a front for the plain double above: it terminates TLS with a
+// certificate the test's own CA signed and pipes the plaintext to the double,
+// so every check the double makes of an RTMP session (dialog, chunking,
+// byte-exact media) holds for the session that crossed TLS. The CA and leaves
+// come from the openssl CLI (macOS ships LibreSSL as /usr/bin/openssl), RSA
+// and SHA-256.
+// ---------------------------------------------------------------------------
+
+struct TestPki {
+    dir: tempfile::TempDir,
+}
+
+impl TestPki {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        openssl(
+            dir.path(),
+            &[
+                // RSA: LibreSSL writes an EC key with explicit curve
+                // parameters, which webpki (rightly) does not accept.
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-sha256",
+                "-days",
+                "2",
+                "-subj",
+                "/CN=nbe-test-ca",
+                "-keyout",
+                "ca.key",
+                "-out",
+                "ca.pem",
+            ],
+        );
+        Self { dir }
+    }
+
+    fn ca(&self) -> std::path::PathBuf {
+        self.dir.path().join("ca.pem")
+    }
+
+    /// A server certificate the CA signs, naming `san` (an openssl
+    /// subjectAltName list): (certificate PEM, key PEM).
+    fn leaf(&self, name: &str, san: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let d = self.dir.path();
+        let (key, csr, cert, ext) = (
+            format!("{name}.key"),
+            format!("{name}.csr"),
+            format!("{name}.pem"),
+            format!("{name}.ext"),
+        );
+        std::fs::write(
+            d.join(&ext),
+            format!("subjectAltName={san}\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"),
+        )
+        .expect("ext file");
+        openssl(
+            d,
+            &[
+                "req",
+                "-new",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-subj",
+                "/CN=nbe-test-server",
+                "-keyout",
+                &key,
+                "-out",
+                &csr,
+            ],
+        );
+        openssl(
+            d,
+            &[
+                // -sha256: LibreSSL signs with SHA-1 by default, which
+                // rustls refuses (as it should).
+                "x509",
+                "-req",
+                "-sha256",
+                "-in",
+                &csr,
+                "-CA",
+                "ca.pem",
+                "-CAkey",
+                "ca.key",
+                "-CAcreateserial",
+                "-days",
+                "2",
+                "-extfile",
+                &ext,
+                "-out",
+                &cert,
+            ],
+        );
+        (d.join(cert), d.join(key))
+    }
+}
+
+fn openssl(dir: &std::path::Path, args: &[&str]) {
+    let bin = if std::path::Path::new("/usr/bin/openssl").exists() {
+        "/usr/bin/openssl"
+    } else {
+        "openssl"
+    };
+    let out = std::process::Command::new(bin)
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("the openssl CLI runs");
+    assert!(
+        out.status.success(),
+        "openssl {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+/// A TLS client that trusts the test CA and nothing else.
+fn client_trusting(ca: &std::path::Path) -> Arc<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls::pki_types::CertificateDer::pem_file_iter(ca).expect("CA PEM") {
+        roots
+            .add(cert.expect("CA cert"))
+            .expect("CA into the root store");
+    }
+    Arc::new(
+        rustls::ClientConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
+/// A TLS front for `backend`: each accepted handshake pipes to the backend.
+struct TlsFront {
+    addr: SocketAddr,
+    handshakes: Arc<AtomicU64>,
+    refused: Arc<AtomicU64>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl TlsFront {
+    async fn start(cert: &std::path::Path, key: &std::path::Path, backend: SocketAddr) -> Self {
+        use rustls::pki_types::pem::PemObject;
+        let certs = rustls::pki_types::CertificateDer::pem_file_iter(cert)
+            .expect("leaf PEM")
+            .map(|c| c.expect("leaf cert"))
+            .collect::<Vec<_>>();
+        let key = rustls::pki_types::PrivateKeyDer::from_pem_file(key).expect("leaf key");
+        let config = rustls::ServerConfig::builder_with_provider(tls_provider())
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("server cert");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handshakes = Arc::new(AtomicU64::new(0));
+        let refused = Arc::new(AtomicU64::new(0));
+        let (h, r) = (handshakes.clone(), refused.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let (acceptor, h, r) = (acceptor.clone(), h.clone(), r.clone());
+                tokio::spawn(async move {
+                    match acceptor.accept(tcp).await {
+                        Ok(mut tls) => {
+                            h.fetch_add(1, Ordering::SeqCst);
+                            if let Ok(mut plain) = tokio::net::TcpStream::connect(backend).await {
+                                let _ = tokio::io::copy_bidirectional(&mut tls, &mut plain).await;
+                            }
+                        }
+                        Err(_) => {
+                            r.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        Self {
+            addr,
+            handshakes,
+            refused,
+            task,
+        }
+    }
+}
+
+impl Drop for TlsFront {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[test]
+fn rtmps_urls_parse_with_tls_and_port_443_by_default() {
+    let u = parse_rtmp_url("rtmps://live.example/app/k").expect("rtmps parses");
+    assert!(u.tls);
+    assert_eq!(
+        (u.host.as_str(), u.port, u.app.as_str(), u.key.as_str()),
+        ("live.example", 443, "app", "k")
+    );
+    let u =
+        parse_rtmp_url("RTMPS://live.example:4443/app/a/b").expect("scheme is case-insensitive");
+    assert!(u.tls);
+    assert_eq!((u.port, u.key.as_str()), (4443, "a/b"));
+    let u = parse_rtmp_url("rtmp://live.example/app/k").expect("rtmp parses");
+    assert!(!u.tls, "rtmp:// stays plain");
+    assert_eq!(u.port, 1935);
+    for bad in [
+        "rtmpx://h/app/k",
+        "rtmps:/h/app/k",
+        "https://h/app/k",
+        "rtmps://h/app",
+        "rtmps:///app/k",
+    ] {
+        assert!(parse_rtmp_url(bad).is_err(), "{bad} is refused");
+    }
+}
+
+/// The whole session crosses TLS: the dialog lands, and media reassembles
+/// byte-exact on the far side of the TLS front.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rtmps_publisher_dialog_and_media_cross_tls() {
+    let _serial = SERIAL.lock().await;
+    let pki = TestPki::new();
+    let (cert, key) = pki.leaf("server", "DNS:localhost,IP:127.0.0.1");
+    let dbl = TestDouble::start();
+    let front = TlsFront::start(&cert, &key, dbl.addr).await;
+    let url = parse_rtmp_url(&format!(
+        "rtmps://127.0.0.1:{}/live/key-tls",
+        front.addr.port()
+    ))
+    .expect("url");
+    let p = spawn_publisher_with_tls(url, ENVELOPE_BITRATE_BPS, client_trusting(&pki.ca()));
+    assert!(
+        wait_publisher_live(&p).await,
+        "the publisher goes Live through TLS"
+    );
+    admit(&p, true, video_sequence_header(), 0).await;
+    admit(&p, false, audio_sequence_header(), 0).await;
+    let mut sent_video = Vec::new();
+    for i in 0..30u32 {
+        let v = patterned(&[0x27, 0x01, 0, 0, 0], 6000, i);
+        admit(&p, true, v.clone(), i * 33).await;
+        sent_video.push((i * 33, v));
+    }
+    let arrived = poll_until(Duration::from_secs(5), || {
+        dbl.with(|r| r.parse_error.is_some() || r.video_media().len() >= 30)
+    })
+    .await;
+    dbl.with(|r| {
+        assert_eq!(r.parse_error, None);
+        assert!(arrived, "all media crosses TLS");
+        assert!(r.handshake_ok && r.connect_ok && r.publish_ok);
+        assert_eq!((r.app.as_str(), r.key.as_str()), ("live", "key-tls"));
+        assert_eq!(
+            r.tc_url,
+            format!("rtmps://127.0.0.1:{}/live", front.addr.port()),
+            "the session names its own scheme in tcUrl"
+        );
+        let got: Vec<_> = r
+            .video_media()
+            .iter()
+            .map(|(_, t, p)| (*t, p.clone()))
+            .collect();
+        assert!(
+            got == sent_video,
+            "video byte-exact at its media ts after TLS"
+        );
+    });
+    assert_eq!(
+        front.handshakes.load(Ordering::SeqCst),
+        1,
+        "one TLS session carried it"
+    );
+    assert!(p.shutdown_and_wait(Duration::from_secs(2)).await);
+}
+
+/// A certificate the client may not trust is a failed dial: the TLS
+/// handshake is refused, no RTMP byte reaches the server, the publisher is
+/// never Live and keeps redialling. Two ways: the engine's own client (the
+/// system trust store) meets the test CA it has never seen; a client that
+/// trusts the CA meets a certificate naming another host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rtmps_refuses_an_untrusted_or_misnamed_certificate() {
+    let _serial = SERIAL.lock().await;
+    let pki = TestPki::new();
+    let (good_cert, good_key) = pki.leaf("server", "DNS:localhost,IP:127.0.0.1");
+    let (other_cert, other_key) = pki.leaf("other", "DNS:other.invalid");
+    let cases: [(
+        &str,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Option<Arc<rustls::ClientConfig>>,
+    ); 2] = [
+        (
+            "the system trust store does not hold the test CA",
+            good_cert,
+            good_key,
+            None,
+        ),
+        (
+            "the certificate names another host",
+            other_cert,
+            other_key,
+            Some(client_trusting(&pki.ca())),
+        ),
+    ];
+    for (why, cert, key, client) in cases {
+        let dbl = TestDouble::start();
+        let front = TlsFront::start(&cert, &key, dbl.addr).await;
+        let url = parse_rtmp_url(&format!("rtmps://127.0.0.1:{}/live/k", front.addr.port()))
+            .expect("url");
+        let p = match client {
+            Some(c) => spawn_publisher_with_tls(url, ENVELOPE_BITRATE_BPS, c),
+            None => spawn_publisher_with_envelope(url, ENVELOPE_BITRATE_BPS),
+        };
+        let redialled = poll_until(Duration::from_secs(5), || {
+            front.refused.load(Ordering::SeqCst) >= 2
+        })
+        .await;
+        assert!(redialled, "{why}: refused, and dialled again");
+        assert_ne!(
+            p.publisher_state(),
+            PublisherState::Live,
+            "{why}: never Live"
+        );
+        assert_eq!(
+            front.handshakes.load(Ordering::SeqCst),
+            0,
+            "{why}: no TLS session"
+        );
+        dbl.with(|r| assert!(!r.handshake_ok, "{why}: no RTMP byte reached the server"));
+        assert!(p.shutdown_and_wait(Duration::from_secs(2)).await);
+    }
+}
+
+/// A server that takes the TCP connection and never answers the TLS hello
+/// holds the dial in its handshake: the handshake times out and the
+/// publisher dials again, and a stop lands inside the publisher's stop bound,
+/// not after the handshake's timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rtmps_stop_lands_while_the_tls_handshake_hangs() {
+    let _serial = SERIAL.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let accepted = Arc::new(AtomicU64::new(0));
+    let a = accepted.clone();
+    let mute = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((tcp, _)) = listener.accept().await {
+            a.fetch_add(1, Ordering::SeqCst);
+            held.push(tcp); // never read, never written
+        }
+    });
+    let url = parse_rtmp_url(&format!("rtmps://127.0.0.1:{port}/live/k")).expect("url");
+    let pki = TestPki::new();
+    let p = spawn_publisher_with_tls(url, ENVELOPE_BITRATE_BPS, client_trusting(&pki.ca()));
+    assert!(
+        poll_until(Duration::from_secs(5), || accepted.load(Ordering::SeqCst)
+            >= 1)
+        .await,
+        "the dial reached the handshake"
+    );
+    // The handshake has its own timeout (3 s): a hung one is given up and
+    // dialled again, not waited on for ever.
+    assert!(
+        poll_until(Duration::from_secs(8), || accepted.load(Ordering::SeqCst)
+            >= 2)
+        .await,
+        "a hung handshake times out and the publisher dials again"
+    );
+    assert_ne!(p.publisher_state(), PublisherState::Live);
+    let t0 = Instant::now();
+    assert!(
+        p.shutdown_and_wait(PublisherHandle::stop_timeout()).await,
+        "the publisher stops inside its bound mid-handshake"
+    );
+    assert!(t0.elapsed() < PublisherHandle::stop_timeout() + Duration::from_millis(200));
+    mute.abort();
 }
