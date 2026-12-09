@@ -858,7 +858,14 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     const nodes = renderSessions();
     const applied = nodes.reduce<number | null>((m, n) => (n.render!.lastApplied === null ? m : Math.max(m ?? -1, n.render!.lastApplied)), null);
     const fresh = world.last !== null && Date.now() - world.last.receivedAt <= ENGINE_TELEMETRY_TTL_MS ? world.last.frame : null;
-    const outputs = fresh === null ? null : { streamTransportState: fresh.streamTransportState ?? "none", recordTake: fresh.recordTake ?? { state: "none", reason: null } };
+    const outputs =
+      fresh === null
+        ? null
+        : {
+            streamTransportState: fresh.streamTransportState ?? "none",
+            recordTake: fresh.recordTake ?? { state: "none", reason: null },
+            streamBaseFrame: fresh.streamBaseFrame ?? null,
+          };
     return { connected: nodes.length > 0, applied, outputs };
   };
 
@@ -1242,6 +1249,21 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   const http = createServer((req: IncomingMessage, res: ServerResponse) => {
     if (req.url === `${WS_PATH}/media/auth`) {
       mediaAuth(req, res);
+      return;
+    }
+    // SPEC §10.6, v0.4.42 row 3: the live caption sidecar, beside /status
+    // and as open as it (the control plane listens on loopback). 404 while no
+    // stream reports its first frame.
+    if (req.method === "GET" && req.url === `${WS_PATH}/captions.vtt`) {
+      const vtt = state.liveCaptionsVtt();
+      if (vtt === null) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      res.setHeader("content-type", "text/vtt; charset=utf-8");
+      res.setHeader("cache-control", "no-store");
+      res.end(vtt);
       return;
     }
     if (req.method === "GET" && req.url === `${WS_PATH}/status`) {

@@ -887,6 +887,12 @@ pub struct EngineTelemetry {
     pub vram_used_mib: f64,
     pub texture_cache_used_mib: f64,
     pub stream_buffer_ms: f64,
+    /// The master frame the live stream's video PTS count from (its first
+    /// video frame; PTS 0), while a stream session has one. The control
+    /// plane times the live caption sidecar from it (SPEC §10.6, v0.4.42
+    /// row 3). Absent with no stream session, and before its first frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_base_frame: Option<u64>,
     pub record_space_mib: f64,
     pub master_clock_drift_ms: f64,
     pub fallback_active: bool,

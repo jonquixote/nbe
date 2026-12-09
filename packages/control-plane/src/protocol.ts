@@ -612,6 +612,10 @@ export const EngineTelemetryFrameSchema = z
     vramUsedMib: z.number(),
     textureCacheUsedMib: z.number(),
     streamBufferMs: z.number(),
+    // SPEC §10.6, v0.4.42 row 3: the master frame the live stream's video PTS
+    // count from (its first frame). Absent with no stream session, and before
+    // its first frame; the live caption sidecar is timed from it.
+    streamBaseFrame: z.number().int().nonnegative().optional(),
     recordSpaceMib: z.number(),
     masterClockDriftMs: z.number(),
     fallbackActive: z.boolean(),
