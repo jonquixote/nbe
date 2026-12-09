@@ -2015,7 +2015,7 @@
         "keys": {
           "transition": {
             "required": false,
-            "hasDefault": true,
+            "hasDefault": false,
             "nullable": false,
             "value": {
               "type": "string",

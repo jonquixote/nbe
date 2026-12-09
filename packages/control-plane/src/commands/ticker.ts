@@ -92,7 +92,15 @@ export function tickerHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
     forward: false, // network fetch is async; the render node gets pushed via override
     handler: (ctx): HandlerOutput => {
       requireTicker(ctx);
-      return { data: { refreshed: true } };
+      // SPEC v0.4.40 row 3: no RSS feed is fetched in this build, so the
+      // answer says so. It answered `refreshed: true` while fetching nothing.
+      // Accepted, mutating nothing, as §13.4.1's row has it.
+      return {
+        data: {
+          refreshed: false,
+          reason: "no RSS feed is fetched in this build (SPEC §13.4.1); the ticker shows its declared text and override items",
+        },
+      };
     },
   });
 }

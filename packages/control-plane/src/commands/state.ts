@@ -147,7 +147,12 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (!ctx.state.requirePackage().plugins.has(pluginId)) {
         throw new CpError("E_NOT_FOUND", `no such plugin: ${pluginId}`);
       }
-      return {};
+      // SPEC v0.4.40 row 3: there is no plugin runtime, so nothing was ever
+      // reloaded; it answered ok. Preflight warns `unbuiltPlugin` at load.
+      throw new CpError(
+        "E_UNSUPPORTED_FEATURE",
+        `plugin ${pluginId} cannot be reloaded: the plugin system (SPEC §14) is not built yet`,
+      );
     },
   });
 
