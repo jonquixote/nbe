@@ -22,7 +22,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
@@ -41,6 +41,21 @@ const RTSP_PORT = 18554;
 const WEBRTC_PORT = 18889;
 const WHIP_URL = `http://127.0.0.1:${WEBRTC_PORT}/g1/whip`;
 const APPLY_MS = 20_000;
+
+/**
+ * The shipped MediaMTX config with the named top-level keys set to these
+ * values; every key named must be in the file, so a renamed listener fails
+ * here rather than silently keeping its shipped port.
+ */
+function moveListeners(text: string, values: Record<string, string>): string {
+  let out = text;
+  for (const [k, v] of Object.entries(values)) {
+    const re = new RegExp(`^${k}:.*$`, "m");
+    if (!re.test(out)) throw new Error(`scripts/mediamtx-first-show.yml has no top-level ${k}`);
+    out = out.replace(re, `${k}: ${v}`);
+  }
+  return out;
+}
 const W = 480;
 const H = 270;
 
@@ -49,6 +64,8 @@ let state: ControlPlaneState;
 let engine: ChildProcess;
 let mediamtx: ChildProcess;
 let guest: ChildProcess | null = null;
+/** The guest's link (SPEC §9.6.1): its WHIP publish is admitted with it. */
+let guestToken = "";
 const engineLog: string[] = [];
 const mtxLog: string[] = [];
 const pubLog: string[] = [];
@@ -161,6 +178,7 @@ function publisher(): ChildProcess {
       "-t", "60",
       "-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-bf", "0", "-g", "30", "-pix_fmt", "yuv420p", "-b:v", "2500k",
       "-c:a", "libopus", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+      "-authorization", guestToken,
       "-f", "whip", WHIP_URL,
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
@@ -265,6 +283,33 @@ function pcm(inputArgs: string[], extra: string[] = []): Float32Array {
   return new Float32Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 4));
 }
 
+/**
+ * `pcm` without blocking, for a read through MediaMTX: MediaMTX asks this
+ * process's control plane about every read (its auth hook, SPEC §9.6.1), so
+ * a spawnSync here starves the hook it waits on and the read is refused 401.
+ */
+function pcmAsync(inputArgs: string[], extra: string[] = []): Promise<Float32Array> {
+  return new Promise((res, rej) => {
+    const p = spawn(
+      FFMPEG,
+      ["-v", "error", ...inputArgs, ...extra, "-map", "0:a", "-af", "pan=mono|c0=c0", "-ar", "48000", "-f", "f32le", "-"],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const out: Buffer[] = [];
+    let err = "";
+    p.stdout.on("data", (b: Buffer) => out.push(b));
+    p.stderr.on("data", (b: Buffer) => (err += b.toString()));
+    const timer = setTimeout(() => p.kill("SIGKILL"), 30_000);
+    p.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return rej(new Error(`ffmpeg audio: ${err}`));
+      const buf = Buffer.concat(out);
+      const n = Math.floor(buf.length / 4);
+      res(new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + n * 4)));
+    });
+  });
+}
+
 function toneDbfs(x: Float32Array, f: number): number {
   const k = 2 * Math.cos((2 * Math.PI * f) / 48_000);
   let s1 = 0, s2 = 0;
@@ -296,44 +341,8 @@ before(async () => {
   assert.ok(/\bwhip\b/.test(muxers), "this ffmpeg must have its WHIP muxer");
   assert.equal(spawnSync(MEDIAMTX, ["--version"]).status, 0, `MediaMTX must run: ${MEDIAMTX} (NBE_MEDIAMTX_BIN)`);
 
-  // MediaMTX on its own ports, RTSP over TCP and WebRTC only.
-  const mtxDir = tempDir("nbe-mediamtx-");
-  const conf = join(mtxDir, "mediamtx.yml");
-  writeFileSync(
-    conf,
-    [
-      "logLevel: info",
-      "rtsp: true",
-      "rtspTransports: [tcp]",
-      // Loopback only: no listener on the LAN, and the one ICE candidate
-      // MediaMTX offers the WHIP publisher is 127.0.0.1. With every
-      // interface offered, the publisher's DTLS handshake timed out in 8 of
-      // 47 local runs (2026-12-01); a non-loopback candidate taken first is
-      // the suspected cause, not a confirmed one.
-      `rtspAddress: 127.0.0.1:${RTSP_PORT}`,
-      "rtmp: false",
-      "hls: false",
-      "srt: false",
-      "moq: false",
-      "webrtc: true",
-      `webrtcAddress: 127.0.0.1:${WEBRTC_PORT}`,
-      "webrtcLocalUDPAddress: 127.0.0.1:18189",
-      "webrtcIPsFromInterfaces: false",
-      "webrtcAdditionalHosts: [127.0.0.1]",
-      "paths:",
-      "  all_others:",
-      "",
-    ].join("\n"),
-  );
-  mediamtx = spawn(MEDIAMTX, [conf], { stdio: ["ignore", "pipe", "pipe"] });
-  mediamtx.stdout?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
-  mediamtx.stderr?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
-  const mtxDeadline = Date.now() + 15_000;
-  while (!mtxLog.join("").includes("[WebRTC] started")) {
-    if (mediamtx.exitCode !== null || Date.now() > mtxDeadline) throw new Error(`MediaMTX did not start:\n${mtxLog.join("")}`);
-    await sleep(100);
-  }
-
+  // The control plane first: MediaMTX asks it about every publish and
+  // read (its auth hook, `/nbe/v0.3/media/auth`; SPEC §9.6.1).
   state = new ControlPlaneState();
   server = await createControlPlaneServer({
     port: 0,
@@ -343,6 +352,48 @@ before(async () => {
     persistence: { onDirty: () => {}, flushNow: () => {} },
     warn: () => {},
   });
+
+  // MediaMTX runs the launcher's own config (scripts/mediamtx-first-show.yml;
+  // build order B0, 2026-12-09) with only its listeners moved to this
+  // test's ports, so this end-to-end proves the shipped file carries a
+  // guest: RTSP over TCP, WebRTC, every listener on 127.0.0.1. The auth hook
+  // and the four listeners scripts/nbe moves are moved the way it moves
+  // them, as MTX_ overrides of the file, so this run also proves the
+  // MediaMTX in use takes them (a hook left on the file's 8462 refuses the
+  // guest; an RTSP address left on 8554 starves the engine). Loopback
+  // matters here too: with every interface offered, the publisher's DTLS
+  // handshake timed out in 8 of 47 local runs (2026-12-01); a non-loopback
+  // candidate taken first is the suspected cause, not a confirmed one.
+  const mtxDir = tempDir("nbe-mediamtx-");
+  const conf = join(mtxDir, "mediamtx.yml");
+  writeFileSync(
+    conf,
+    moveListeners(readFileSync(join(REPO, "scripts/mediamtx-first-show.yml"), "utf8"), {
+      rtpAddress: "127.0.0.1:18000",
+      rtcpAddress: "127.0.0.1:18001",
+      webrtcLocalUDPAddress: "127.0.0.1:18189",
+    }),
+  );
+  mediamtx = spawn(MEDIAMTX, [conf], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      // scripts/nbe's set, in its form.
+      MTX_AUTHHTTPADDRESS: `http://127.0.0.1:${server.port}/nbe/v0.3/media/auth`,
+      MTX_RTMPADDRESS: "127.0.0.1:19351",
+      MTX_RTSPADDRESS: `127.0.0.1:${RTSP_PORT}`,
+      MTX_WEBRTCADDRESS: `127.0.0.1:${WEBRTC_PORT}`,
+      MTX_WEBRTCALLOWORIGINS: `http://127.0.0.1:${WEBRTC_PORT}`,
+    },
+  });
+  mediamtx.stdout?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
+  mediamtx.stderr?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
+  const mtxDeadline = Date.now() + 15_000;
+  while (!mtxLog.join("").includes("[WebRTC] started")) {
+    if (mediamtx.exitCode !== null || Date.now() > mtxDeadline) throw new Error(`MediaMTX did not start:\n${mtxLog.join("")}`);
+    await sleep(100);
+  }
+
   engine = spawn(ENGINE_BIN, [], {
     env: {
       ...process.env,
@@ -379,6 +430,23 @@ before(async () => {
   });
   assert.equal((await send("system.telemetry.subscribe", { intervalMs: 250 })).status, "ok");
 
+  // The guest's link (SPEC §9.6.1, B0): the media server admits a WHIP
+  // publish only with it. A publish with no token, or with a revoked link,
+  // is refused 401 before any media flows.
+  const whipStatus = (token: string | null): Promise<number> =>
+    fetch(WHIP_URL, {
+      method: "POST",
+      headers: { "content-type": "application/sdp", ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
+      body: "v=0\r\n",
+    }).then((r) => r.status);
+  const revoked = (await send("guest.link", { guestId: "g1" }))["data"] as { jti: string; token: string };
+  assert.equal((await send("guest.revokeLink", { jti: revoked.jti }))["status"], "ok");
+  assert.equal(await whipStatus(null), 401, "a WHIP publish with no link is refused");
+  assert.equal(await whipStatus(revoked.token), 401, "a revoked link is refused");
+  const link = await send("guest.link", { guestId: "g1", maxUses: 10 });
+  assert.equal(link["status"], "ok", JSON.stringify(link));
+  guestToken = (link["data"] as { token: string }).token;
+
   // The guest: a WHIP publisher, as the browser would be.
   guest = publisher();
 
@@ -407,7 +475,7 @@ before(async () => {
   stabAt = Date.now();
   await applied("soundboard.play", { assetId: "stab" });
   try {
-    returnPcm = pcm(["-rtsp_transport", "tcp", "-i", `rtsp://127.0.0.1:${RTSP_PORT}/g1-return`], ["-t", "4"]);
+    returnPcm = await pcmAsync(["-rtsp_transport", "tcp", "-i", `rtsp://127.0.0.1:${RTSP_PORT}/g1-return`], ["-t", "4"]);
   } catch (e) {
     console.log(`guest e2e: the return could not be read: ${String(e).slice(0, 300)}`);
   }

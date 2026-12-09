@@ -102,6 +102,8 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "guest.placeholder": { guestId: "remote_1", assetId: "fallback_slate" },
   "guest.configureReturn": { guestId: "remote_1", mode: "programMinusSelf" },
   "guest.getTurn": { guestId: "remote_1" },
+  "guest.link": { guestId: "remote_1", ttlSec: 900, maxUses: 2 },
+  "guest.revokeLink": { jti: "6f1c1b62-3f5a-4c55-9a7e-2a5bb7a1c0d4" },
   "automation.enable": { ruleId: "rule_1" },
   "automation.disable": { ruleId: "rule_1" },
   "automation.hold": { hold: true },

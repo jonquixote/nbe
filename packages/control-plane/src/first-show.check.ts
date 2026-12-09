@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
@@ -60,7 +60,15 @@ async function main(): Promise<void> {
   // parent refuses record.start, and /tmp does not survive a reboot.
   mkdirSync(dirname(recordDir), { recursive: true });
   const mtxLog: string[] = [];
-  const mtx: ChildProcess = spawn(MEDIAMTX, [MTX_CONF], { stdio: ["ignore", "pipe", "pipe"] });
+  // The shipped config asks the control plane on its default port (B0b,
+  // SPEC §9.6.1); this check's control plane is on a free one, so the hook's
+  // address moves with it. Nothing else in the file changes.
+  const mtxConf = join(tempDir("nbe-first-show-mtx-"), "mediamtx.yml");
+  writeFileSync(
+    mtxConf,
+    readFileSync(MTX_CONF, "utf8").replace(/^authHTTPAddress:.*$/m, `authHTTPAddress: http://127.0.0.1:${server.port}/nbe/v0.3/media/auth`),
+  );
+  const mtx: ChildProcess = spawn(MEDIAMTX, [mtxConf], { stdio: ["ignore", "pipe", "pipe"] });
   mtx.stdout?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
   mtx.stderr?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
   const mtxUp = Date.now() + 10_000;

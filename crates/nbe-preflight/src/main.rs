@@ -247,6 +247,8 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "guest.placeholder",
     "guest.configureReturn",
     "guest.getTurn",
+    "guest.link",
+    "guest.revokeLink",
     "automation.enable",
     "automation.disable",
     "automation.hold",
@@ -292,7 +294,9 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         | "guest.setLayout"
         | "guest.placeholder"
         | "guest.configureReturn"
-        | "guest.getTurn" => &["guestId"],
+        | "guest.getTurn"
+        | "guest.link" => &["guestId"],
+        "guest.revokeLink" => &["jti"],
         "automation.enable" | "automation.disable" => &["ruleId"],
         "snapshot.save" | "snapshot.recall" | "marker.add" => &["name"],
         "plugin.reload" => &["pluginId"],

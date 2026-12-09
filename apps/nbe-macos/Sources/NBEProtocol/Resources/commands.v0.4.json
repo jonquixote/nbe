@@ -971,6 +971,49 @@
       }
     },
     {
+      "name": "guest.link",
+      "roles": [
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "guestId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "ttlSec": {
+            "required": false,
+            "hasDefault": true,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 60,
+              "max": 86400
+            }
+          },
+          "maxUses": {
+            "required": false,
+            "hasDefault": true,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 1,
+              "max": 20
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "guest.mute",
       "roles": [
         "operator",
@@ -1018,6 +1061,28 @@
           },
           "assetId": {
             "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "guest.revokeLink",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "jti": {
+            "required": true,
             "hasDefault": false,
             "nullable": false,
             "value": {

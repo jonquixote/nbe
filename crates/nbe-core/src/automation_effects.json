@@ -74,6 +74,8 @@
     "marker.add": {},
     "plugin.reload": {},
     "guest.getTurn": {},
+    "guest.link": {},
+    "guest.revokeLink": {},
     "system.status": {},
     "system.telemetry.subscribe": {},
     "system.telemetry.unsubscribe": {}

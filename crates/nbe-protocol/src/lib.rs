@@ -232,6 +232,8 @@ pub mod command {
         "guest.placeholder",
         "guest.configureReturn",
         "guest.getTurn",
+        "guest.link",
+        "guest.revokeLink",
         // 16.10 automation
         "automation.enable",
         "automation.disable",

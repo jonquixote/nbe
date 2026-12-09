@@ -70,6 +70,27 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     },
   });
 
+  // SPEC §9.6.1, §10.7 item 1 (`guest-links.ts`): a guest link is the bearer
+  // token the guest's WHIP client publishes with. The token is in this reply
+  // only: the audit records no reply data, and no log line carries it.
+  reg.set("guest.link", {
+    forward: false,
+    handler: (ctx, payload): HandlerOutput => {
+      const guestId = String(payload.guestId);
+      const link = ctx.state.guestLinks.issue(guestId, { ttlSec: payload.ttlSec as number, maxUses: payload.maxUses as number });
+      return { data: { guestId, path: guestId, ...link } };
+    },
+  });
+
+  reg.set("guest.revokeLink", {
+    forward: false,
+    handler: (ctx, payload): HandlerOutput => {
+      const jti = String(payload.jti);
+      if (!ctx.state.guestLinks.revoke(jti)) throw new CpError("E_NOT_FOUND", `no guest link ${jti} was issued by this control plane`);
+      return { data: { jti, revoked: true } };
+    },
+  });
+
   reg.set("guest.getTurn", {
     forward: false,
     handler: (ctx, payload): HandlerOutput => {
