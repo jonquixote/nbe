@@ -1166,6 +1166,32 @@ fn unbuilt_features(manifest: &serde_json::Value, report: &mut PreflightReport) 
             id_of(&plugin)
         ));
     }
+
+    // §18.4: an asset's explicit pulldown is parsed and nothing consumes it,
+    // so the asset plays on the house rate's ordinary cadence. Something
+    // plainer airs: a warning (v0.4.40 row 6).
+    for asset in arr(manifest.get("assets")) {
+        if asset.get("pulldown").is_some() {
+            report.push_warning(format!(
+                "unbuiltPulldown: asset \"{}\" declares a pulldown, which this engine does not apply yet (SPEC §18.4); it plays on the house rate's ordinary cadence",
+                id_of(&asset)
+            ));
+        }
+    }
+    // §9.6.3: NDI output is a flag only. A package that turns it on would
+    // send nothing where it expects a feed: refused (v0.4.40 row 6).
+    let ndi_on = manifest
+        .get("features")
+        .and_then(|f| f.get("ndi"))
+        .and_then(|n| n.get("enabled"))
+        .and_then(|e| e.as_bool())
+        .unwrap_or(false);
+    if ndi_on {
+        had_errors = true;
+        report.push_error(
+            "unbuiltNdi: features.ndi.enabled is true; NDI output (SPEC §9.6.3) is not built yet, so no NDI feed would exist".to_string(),
+        );
+    }
     had_errors
 }
 

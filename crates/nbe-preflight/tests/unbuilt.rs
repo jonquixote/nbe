@@ -215,3 +215,42 @@ fn a_declared_plugin_warns_that_it_is_not_loaded() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_declared_pulldown_warns_that_it_is_not_applied() {
+    let pkg = package(|m| {
+        m["assets"][0]["pulldown"] = serde_json::json!({ "mode": "pattern", "pattern": [2, 3] });
+    });
+    let (code, errors, warnings) = run(pkg.path());
+    assert!(
+        has(&warnings, "unbuiltPulldown", "asset \"slate\""),
+        "{warnings:?}"
+    );
+    assert!(
+        !errors.iter().any(|e| e.starts_with("unbuilt")),
+        "{errors:?}"
+    );
+    assert_ne!(code, 2, "a pulldown warns, it does not refuse: {errors:?}");
+}
+
+#[test]
+fn ndi_turned_on_is_refused_and_ndi_off_is_not() {
+    let on = package(|m| m["features"] = serde_json::json!({ "ndi": { "enabled": true } }));
+    let (code, errors, _) = run(on.path());
+    assert!(
+        has(&errors, "unbuiltNdi", "features.ndi.enabled"),
+        "{errors:?}"
+    );
+    assert_eq!(code, 2);
+
+    let off = package(|m| m["features"] = serde_json::json!({ "ndi": { "enabled": false } }));
+    let (code, errors, warnings) = run(off.path());
+    assert!(
+        !errors
+            .iter()
+            .chain(&warnings)
+            .any(|m| m.starts_with("unbuiltNdi")),
+        "{errors:?} {warnings:?}"
+    );
+    assert_eq!(code, 0, "{errors:?} {warnings:?}");
+}
