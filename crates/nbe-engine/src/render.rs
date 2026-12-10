@@ -10,7 +10,7 @@ use crate::decode::DecodedFrame;
 use crate::gpu::Gpu;
 use crate::lock::LockExt;
 use crate::read_ahead::{Delivery, ReadAhead};
-use crate::scene::{Layer, LayerSource, ResolvedScene, TextLayer, TransitionKind};
+use crate::scene::{Layer, LayerSource, ResolvedScene, TextLayer};
 use crate::state::EngineState;
 use crate::watchdog::Watchdog;
 use nbe_decode::thread_time::thread_cpu_time;
@@ -40,10 +40,19 @@ struct LayerUniform {
     /// pixel of anything that existed before it. Only the ticker sets it, to
     /// slide a window across a raster wider than the band.
     uv: [f32; 4],
+    /// The part of the target the layer may cover, `[x0, y0, x1, y1]` in the
+    /// target's normalised coordinates (v0.4.43 row 1: a wipe's incoming
+    /// item). A fragment outside it is discarded. Every other layer passes
+    /// [`NO_CLIP`], which discards nothing, so this cannot move a pixel of
+    /// anything that existed before it.
+    clip: [f32; 4],
 }
 
 /// The whole-texture window. Anything that is not scrolling uses this.
 const UV_FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// No clip: bounds no layer's rect can reach.
+const NO_CLIP: [f32; 4] = [-1.0e6, -1.0e6, 1.0e6, 1.0e6];
 
 /// Uniform stride, aligned for per-draw offsets.
 const UNIFORM_STRIDE: u64 = 256;
@@ -58,6 +67,10 @@ pub struct BusScene {
     pub scene: ResolvedScene,
     pub alpha: f32,
     pub t0: u64,
+    /// The part of the frame it covers (a wipe's incoming item, an
+    /// interrupted wipe's frozen layer), `[x0, y0, x1, y1]` normalised;
+    /// `None` covers the whole frame (v0.4.43 row 1).
+    pub clip: Option<[f32; 4]>,
 }
 
 /// One video asset's resident frames, indexed by ring slot (SPEC §12.7).
@@ -1767,6 +1780,7 @@ impl RenderLoop {
                 scene: index.resolve(snapshot.preview_item.as_deref()),
                 alpha: 1.0,
                 t0: snapshot.preview_item_start_frame,
+                clip: None,
             }];
         }
         match snapshot.transition {
@@ -1777,10 +1791,15 @@ impl RenderLoop {
                     scene: index.resolve(t.from_item.as_deref()),
                     alpha: 1.0,
                     t0: t.from_start_frame,
+                    clip: None,
                 }]
             }
-            Some(t) if t.kind == TransitionKind::Mix && !t.is_complete(frame) => {
-                let alpha = t.progress(frame);
+            // A mix, or a wipe (v0.4.43 row 1): the same layering; only how
+            // the incoming item draws differs (`Transition::incoming_at`: a
+            // mix's alpha over the whole frame, a wipe's whole item over the
+            // part its edge has revealed).
+            Some(t) if t.kind.is_timed() && !t.is_complete(frame) => {
+                let (alpha, clip) = t.incoming_at(frame);
                 let mut out = Vec::new();
                 if let Some(u) = t.underlay.as_ref() {
                     // Mid-mix interrupt: the frozen layers composite beneath
@@ -1794,6 +1813,7 @@ impl RenderLoop {
                             scene: index.resolve(Some(&f.item)),
                             alpha: f.alpha,
                             t0: f.t0,
+                            clip: f.clip,
                         });
                     }
                 } else if let Some(from) = t.from_item.as_deref() {
@@ -1802,12 +1822,14 @@ impl RenderLoop {
                         scene: index.resolve(Some(from)),
                         alpha: 1.0,
                         t0: t.from_start_frame,
+                        clip: None,
                     });
                 }
                 out.push(BusScene {
                     scene: index.resolve(Some(&t.to_item)),
                     alpha,
                     t0: t.start_frame,
+                    clip,
                 });
                 out
             }
@@ -1826,6 +1848,7 @@ impl RenderLoop {
                     scene: index.resolve(snapshot.view_item.as_deref()),
                     alpha: 1.0,
                     t0,
+                    clip: None,
                 }]
             }
         }
@@ -2035,11 +2058,13 @@ impl RenderLoop {
                     color: [1.0, 1.0, 1.0, 1.0],
                     rect: crate::scene::FULL_RECT,
                     uv: UV_FULL,
+                    clip: NO_CLIP,
                 },
             ));
         } else {
             for bus_scene in self.scene_for(bus, frame) {
                 for layer in bus_scene.scene.layers {
+                    let first = draws.len();
                     self.push_layer(
                         bus,
                         &layer,
@@ -2048,6 +2073,11 @@ impl RenderLoop {
                         bus_scene.t0,
                         &mut draws,
                     );
+                    if let Some(clip) = bus_scene.clip {
+                        for (_, u) in &mut draws[first..] {
+                            u.clip = clip;
+                        }
+                    }
                 }
             }
             // §7.10: `View = overlay(transition(A, B))`. Overlay elements
@@ -2079,6 +2109,7 @@ impl RenderLoop {
                         color: [0.0, 0.0, 0.0, level],
                         rect: crate::scene::FULL_RECT,
                         uv: UV_FULL,
+                        clip: NO_CLIP,
                     },
                 );
                 ftb_draw = Some(quad.clone());
@@ -2288,6 +2319,7 @@ impl RenderLoop {
                     color: [*r, *g, *b, *a * layer.opacity * alpha],
                     rect: layer.rect,
                     uv: UV_FULL,
+                    clip: NO_CLIP,
                 },
             ));
         }
@@ -2411,7 +2443,15 @@ impl RenderLoop {
             LayerSource::Text(t) if t.scroll => self.ticker_window(t, frame, rect),
             _ => UV_FULL,
         };
-        Some((tex, LayerUniform { color, rect, uv }))
+        Some((
+            tex,
+            LayerUniform {
+                color,
+                rect,
+                uv,
+                clip: NO_CLIP,
+            },
+        ))
     }
 
     /// Read the View target back as RGBA8. Inspection and test path only.
@@ -3042,6 +3082,7 @@ struct Params {
   color: vec4<f32>,
   rect: vec4<f32>,
   uv: vec4<f32>,
+  clip: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -3050,6 +3091,8 @@ struct Params {
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
+  // Where on the target, normalised: what the clip is tested against.
+  @location(1) at: vec2<f32>,
 };
 
 @vertex
@@ -3066,11 +3109,17 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
   // uv = (0,0,1,1) reproduces `out.uv = c` exactly, which is what every
   // non-scrolling layer passes.
   out.uv = c * p.uv.zw + p.uv.xy;
+  out.at = vec2<f32>(x, y);
   return out;
 }
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-  return textureSample(tex, samp, in.uv) * p.color;
+  // Sampled first: a texture sample needs uniform control flow.
+  let c = textureSample(tex, samp, in.uv) * p.color;
+  if (in.at.x < p.clip.x || in.at.x >= p.clip.z || in.at.y < p.clip.y || in.at.y >= p.clip.w) {
+    discard;
+  }
+  return c;
 }
 "#;

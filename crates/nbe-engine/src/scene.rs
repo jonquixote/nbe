@@ -1178,6 +1178,55 @@ fn parse_quality(s: &str) -> Option<nbe_protocol::QualityProfile> {
 pub enum TransitionKind {
     Cut,
     Mix,
+    /// §7.9's "mask tween" (v0.4.43 row 1; build order C1): the incoming
+    /// item, whole, revealed by a hard edge crossing the frame in the
+    /// transition's [`WipeDirection`] over its duration.
+    Wipe,
+}
+
+impl TransitionKind {
+    /// A timed transition: it runs over `duration_frames`, both items on the
+    /// View while it does (a mix or a wipe; a cut snaps).
+    pub fn is_timed(self) -> bool {
+        matches!(self, Self::Mix | Self::Wipe)
+    }
+}
+
+/// Which way a wipe's edge travels (v0.4.43 row 1): `Right` reveals the
+/// incoming item from the left edge, the edge moving right; `Left` from the
+/// right edge; `Down` from the top; `Up` from the bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WipeDirection {
+    #[default]
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+impl WipeDirection {
+    /// The payload's word for it (`right`, `left`, `down`, `up`).
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "right" => Some(Self::Right),
+            "left" => Some(Self::Left),
+            "down" => Some(Self::Down),
+            "up" => Some(Self::Up),
+            _ => None,
+        }
+    }
+
+    /// The part of the frame the incoming item covers at `progress` (0..=1),
+    /// as `[x0, y0, x1, y1]` in the frame's normalised coordinates.
+    pub fn revealed(self, progress: f32) -> [f32; 4] {
+        let p = progress.clamp(0.0, 1.0);
+        match self {
+            Self::Right => [0.0, 0.0, p, 1.0],
+            Self::Left => [1.0 - p, 0.0, 1.0, 1.0],
+            Self::Down => [0.0, 0.0, 1.0, p],
+            Self::Up => [0.0, 1.0 - p, 1.0, 1.0],
+        }
+    }
 }
 
 /// An in-flight transition between two items on the View bus.
@@ -1189,6 +1238,8 @@ pub struct Transition {
     pub from_start_frame: u64,
     pub to_item: String,
     pub kind: TransitionKind,
+    /// A wipe's edge direction; read only when `kind` is `Wipe`.
+    pub direction: WipeDirection,
     pub duration_frames: u64,
     /// The first frame on which the transition is visible. A transition never
     /// begins mid-frame: the control plane's directive lands, and the next
@@ -1243,6 +1294,10 @@ pub struct FrozenLayer {
     pub item: String,
     pub alpha: f32,
     pub t0: u64,
+    /// The part of the frame it covered when frozen (an interrupted wipe's
+    /// incoming item, v0.4.43 row 1), `[x0, y0, x1, y1]` normalised; `None`
+    /// covers the whole frame.
+    pub clip: Option<[f32; 4]>,
 }
 
 impl Transition {
@@ -1265,6 +1320,17 @@ impl Transition {
 
     pub fn is_complete(&self, frame: u64) -> bool {
         self.progress(frame) >= 1.0
+    }
+
+    /// How the incoming item draws at `frame` while the transition runs: its
+    /// alpha and the part of the frame it covers. A mix: the progress, the
+    /// whole frame. A wipe: whole (alpha 1), over the revealed part.
+    pub fn incoming_at(&self, frame: u64) -> (f32, Option<[f32; 4]>) {
+        let p = self.progress(frame);
+        match self.kind {
+            TransitionKind::Wipe => (1.0, Some(self.direction.revealed(p))),
+            _ => (p, None),
+        }
     }
 }
 

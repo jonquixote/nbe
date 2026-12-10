@@ -1132,7 +1132,8 @@ const UNBUILT_ELEMENT_KINDS: &[(&str, &str)] =
 
 /// Transition kinds the schema accepts and the engine airs as a cut. A take
 /// still airs, so these warn rather than refuse.
-const UNBUILT_TRANSITION_KINDS: &[&str] = &["wipe", "sting", "move", "dve"];
+/// The wipe left this table in v0.4.43 row 1 (build order C1).
+const UNBUILT_TRANSITION_KINDS: &[&str] = &["sting", "move", "dve"];
 
 /// SPEC features the schema accepts and the engine does not build yet
 /// (SPEC v0.4.40 row 1). What would air as nothing is an error: an element of

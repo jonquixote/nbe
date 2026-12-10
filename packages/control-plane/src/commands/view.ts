@@ -143,8 +143,8 @@ export function takePayload(
   );
 }
 
-/** Transition kinds the schema accepts and the engine does not draw (§19.2.2). */
-export const UNBUILT_TRANSITIONS: ReadonlySet<string> = new Set(["wipe", "sting", "move", "dve"]);
+/** Transition kinds the schema accepts and the engine does not draw (§19.2.2). The wipe is drawn since v0.4.43 row 1. */
+export const UNBUILT_TRANSITIONS: ReadonlySet<string> = new Set(["sting", "move", "dve"]);
 
 /** What `resolveTransition` reports beyond the payload: a kind it downgraded. */
 export interface TransitionNote {
@@ -176,7 +176,8 @@ export function resolveTransition(
   // forbids, which the take payload's parse then refused (PR #37's two-key
   // pass, P1). The command schema is unchanged; the resolution is where the 0
   // becomes honest.
-  if (transition === "mix" && durationFrames === 0) {
+  // A 0-frame wipe is a cut too (v0.4.43 row 1).
+  if ((transition === "mix" || transition === "wipe") && durationFrames === 0) {
     transition = "cut";
     durationFrames = undefined;
   }
@@ -192,8 +193,12 @@ export function resolveTransition(
   const audioTransition = audio.transition ?? "follow";
   const resolved: Record<string, unknown> = { transition, audio: { ...audio, transition: audioTransition } };
   if (durationFrames !== undefined) resolved.durationFrames = durationFrames;
+  // v0.4.43 row 1: a wipe carries its edge direction, the payload's over the
+  // preset's, `right` when neither names one. Only a wipe carries one.
+  if (transition === "wipe") resolved.direction = payload.direction ?? base.direction ?? "right";
   // Section 16.2: mix without audio.durationFrames uses video durationFrames.
-  if (transition === "mix" && !(resolved.audio as Record<string, unknown>).durationFrames) {
+  // A wipe is timed as a mix is, and its audio follows the same way.
+  if ((transition === "mix" || transition === "wipe") && !(resolved.audio as Record<string, unknown>).durationFrames) {
     if (durationFrames !== undefined) {
       (resolved.audio as Record<string, unknown>).durationFrames = durationFrames;
     }

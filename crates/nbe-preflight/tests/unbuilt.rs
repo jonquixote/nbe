@@ -174,7 +174,7 @@ fn a_scene_extending_another_is_refused() {
 }
 
 #[test]
-fn an_unbuilt_transition_preset_warns_and_cut_and_mix_do_not() {
+fn an_unbuilt_transition_preset_warns_and_cut_mix_and_wipe_do_not() {
     let pkg = package(|m| {
         m["transitions"] = serde_json::json!([
             { "id": "T_CUT", "kind": "cut" },
@@ -186,13 +186,14 @@ fn an_unbuilt_transition_preset_warns_and_cut_and_mix_do_not() {
         ]);
     });
     let (code, errors, warnings) = run(pkg.path());
-    for id in ["T_WIPE", "T_STING", "T_MOVE", "T_DVE"] {
+    for id in ["T_STING", "T_MOVE", "T_DVE"] {
         assert!(
             has(&warnings, "unbuiltTransition", &format!("\"{id}\"")),
             "{id}: {warnings:?}"
         );
     }
-    for id in ["T_CUT", "T_MIX"] {
+    // The wipe is drawn since v0.4.43 row 1.
+    for id in ["T_CUT", "T_MIX", "T_WIPE"] {
         assert!(
             !warnings.iter().any(|w| w.contains(&format!("\"{id}\""))),
             "{id}: {warnings:?}"

@@ -335,6 +335,10 @@ export interface TransitionPreset {
   kind?: "cut" | "mix" | "wipe" | "sting" | "move" | "dve";
   durationFrames?: number;
   easing?: "linear" | "easeIn" | "easeOut" | "easeInOut" | "cubicBezier" | "spring";
+  /**
+   * A wipe's edge direction (SPEC v0.4.43 row 1): which way the edge travels. right reveals the incoming item from the left edge. Read only for kind wipe; absent means right.
+   */
+  direction?: "right" | "left" | "down" | "up";
   elementOverrides?: {
     [k: string]: unknown;
   };

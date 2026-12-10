@@ -124,6 +124,8 @@ export function errorResponse(
 
 const gainDb = z.number().min(-60).max(12);
 const rampMs = z.number().min(5).max(50);
+/** A wipe's edge direction (v0.4.43 row 1): which way the edge travels. */
+export const WipeDirectionSchema = z.enum(["right", "left", "down", "up"]);
 const id = z.string().min(1);
 
 /**
@@ -223,6 +225,9 @@ export const CommandPayloadSchemas = {
       transition: z.enum(["cut", "mix", "wipe", "sting", "move", "dve"]).optional(),
       preset: z.string().optional(),
       durationFrames: z.number().int().min(0).max(600).optional(),
+      // v0.4.43 row 1: a wipe's edge direction; the payload's wins over the
+      // preset's, and `right` when neither names one.
+      direction: WipeDirectionSchema.optional(),
       audio: z
         .object({
           transition: z.enum(["follow", "crossfade", "cut", "mute"]).default("follow"),
@@ -813,6 +818,7 @@ export const TakeDirectivePayloadSchema = z
   .object({
     transition: z.enum(["cut", "mix", "wipe", "sting", "move", "dve"]).optional(),
     durationFrames: z.number().int().min(0).max(600).optional(),
+    direction: WipeDirectionSchema.optional(),
     itemDurationFrames: z.number().int().min(1).optional(),
     audio: z
       .object({

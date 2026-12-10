@@ -931,17 +931,26 @@ impl DirectiveHandler {
             let previous = self.state.view_item.locked().clone();
             let kind = match p.transition.as_deref() {
                 Some("mix") => crate::scene::TransitionKind::Mix,
+                // v0.4.43 row 1 (build order C1).
+                Some("wipe") => crate::scene::TransitionKind::Wipe,
                 _ => crate::scene::TransitionKind::Cut,
+            };
+            // A wipe's edge direction; `right` when the payload names none
+            // (the control plane resolves the preset's).
+            let direction = match p.direction.as_deref() {
+                None => crate::scene::WipeDirection::default(),
+                Some(w) => crate::scene::WipeDirection::parse(w).ok_or_else(|| {
+                    DirectiveError::Invalid(format!(
+                        "{}: unknown wipe direction {w:?} (right, left, down, up)",
+                        d.command
+                    ))
+                })?,
             };
             // The TRANSITION's length. It is never the item's: that is
             // `item_duration_frames`, below (SPEC v0.4.8 row 2).
-            let transition_frames = p.transition_duration_frames.unwrap_or(
-                if kind == crate::scene::TransitionKind::Mix {
-                    15
-                } else {
-                    0
-                },
-            );
+            let transition_frames =
+                p.transition_duration_frames
+                    .unwrap_or(if kind.is_timed() { 15 } else { 0 });
             let start_frame = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
             // Step 1 mid-mix rule. UNRATIFIED spec-correction candidate: a
             // PROPOSED NEW ROW for §17.3 (draft, NOT in the spec file — §17.3
@@ -973,67 +982,74 @@ impl DirectiveHandler {
             // `scene::Underlay`), so they are dropped, not wrapped.
             let frozen_frame = start_frame.saturating_sub(1);
             let previous_transition = self.state.transition.locked().clone();
+            // v0.4.43 row 1: a wipe is timed as a mix is, and the same rule
+            // holds across the two: a mix or a wipe landing while a mix or a
+            // wipe is in flight starts from the displayed state. An
+            // interrupted wipe's incoming item freezes whole over the part
+            // of the frame it had revealed (its clip), not at an alpha.
             let underlay = match kind {
-                crate::scene::TransitionKind::Mix => match &previous_transition {
-                    Some(old)
-                        if old.kind == crate::scene::TransitionKind::Mix
-                            && !old.is_complete(frozen_frame) =>
-                    {
-                        // Collapse: reuse the already-frozen layers verbatim
-                        // (they ARE the displayed composite's base), then
-                        // append the outgoing transition's to_item at its
-                        // frozen α. When the old transition has no underlay
-                        // its from_item is the genuine base; when it HAS one
-                        // its from_item is stale (see the construction note
-                        // below) and the frozen layers already cover it.
-                        let mut layers = match &old.underlay {
-                            Some(u) => u.layers.clone(),
-                            None => old
-                                .from_item
-                                .as_deref()
-                                .map(|from| crate::scene::FrozenLayer {
-                                    item: from.to_string(),
-                                    alpha: 1.0,
-                                    t0: old.from_start_frame,
-                                })
-                                .into_iter()
-                                .collect(),
-                        };
-                        // Back-to-back take (old progress still 0.0): pushing the
-                        // to_item would carry a dead zero-alpha layer for the
-                        // whole new mix, so skip it. If nothing remains (no
-                        // from_item either — the interrupted transition had
-                        // rendered nothing yet), there is no underlay at all
-                        // and the new mix starts clean, exactly as a fresh
-                        // take would.
-                        let frozen = old.progress(frozen_frame);
-                        if frozen > 0.0 {
-                            layers.push(crate::scene::FrozenLayer {
-                                item: old.to_item.clone(),
-                                alpha: frozen,
-                                t0: old.start_frame,
-                            });
+                crate::scene::TransitionKind::Mix | crate::scene::TransitionKind::Wipe => {
+                    match &previous_transition {
+                        Some(old) if old.kind.is_timed() && !old.is_complete(frozen_frame) => {
+                            // Collapse: reuse the already-frozen layers verbatim
+                            // (they ARE the displayed composite's base), then
+                            // append the outgoing transition's to_item at its
+                            // frozen α. When the old transition has no underlay
+                            // its from_item is the genuine base; when it HAS one
+                            // its from_item is stale (see the construction note
+                            // below) and the frozen layers already cover it.
+                            let mut layers = match &old.underlay {
+                                Some(u) => u.layers.clone(),
+                                None => old
+                                    .from_item
+                                    .as_deref()
+                                    .map(|from| crate::scene::FrozenLayer {
+                                        item: from.to_string(),
+                                        alpha: 1.0,
+                                        t0: old.from_start_frame,
+                                        clip: None,
+                                    })
+                                    .into_iter()
+                                    .collect(),
+                            };
+                            // Back-to-back take (old progress still 0.0): pushing the
+                            // to_item would carry a dead zero-alpha layer for the
+                            // whole new mix, so skip it. If nothing remains (no
+                            // from_item either — the interrupted transition had
+                            // rendered nothing yet), there is no underlay at all
+                            // and the new mix starts clean, exactly as a fresh
+                            // take would.
+                            let frozen = old.progress(frozen_frame);
+                            if frozen > 0.0 {
+                                let (alpha, clip) = old.incoming_at(frozen_frame);
+                                layers.push(crate::scene::FrozenLayer {
+                                    item: old.to_item.clone(),
+                                    alpha,
+                                    t0: old.start_frame,
+                                    clip,
+                                });
+                            }
+                            // Bound: every chained interrupt appends exactly one
+                            // layer, so adversarial take rates grow the composite
+                            // linearly (and squeeze the shared MAX_LAYERS draw
+                            // budget overlays rely on). Past the cap, drop the
+                            // oldest NON-base layer — the base (index 0) is the
+                            // continuity anchor and is never the one to go. The
+                            // cap sits far above human rates (WS dispatch admits
+                            // ~5 takes/s; a 20-frame mix spans <1 s), so it fires
+                            // only as insurance, and the drop is logged loudly.
+                            const MAX_UNDERLAY_LAYERS: usize = 8;
+                            while layers.len() > MAX_UNDERLAY_LAYERS {
+                                layers.remove(1);
+                                tracing::warn!(
+                                    "underlay layer cap hit; dropping oldest non-base frozen layer"
+                                );
+                            }
+                            (!layers.is_empty()).then_some(crate::scene::Underlay { layers })
                         }
-                        // Bound: every chained interrupt appends exactly one
-                        // layer, so adversarial take rates grow the composite
-                        // linearly (and squeeze the shared MAX_LAYERS draw
-                        // budget overlays rely on). Past the cap, drop the
-                        // oldest NON-base layer — the base (index 0) is the
-                        // continuity anchor and is never the one to go. The
-                        // cap sits far above human rates (WS dispatch admits
-                        // ~5 takes/s; a 20-frame mix spans <1 s), so it fires
-                        // only as insurance, and the drop is logged loudly.
-                        const MAX_UNDERLAY_LAYERS: usize = 8;
-                        while layers.len() > MAX_UNDERLAY_LAYERS {
-                            layers.remove(1);
-                            tracing::warn!(
-                                "underlay layer cap hit; dropping oldest non-base frozen layer"
-                            );
-                        }
-                        (!layers.is_empty()).then_some(crate::scene::Underlay { layers })
+                        _ => None,
                     }
-                    _ => None,
-                },
+                }
                 // A cut landing mid-mix snaps: overwrite, no underlay (GAP-8).
                 crate::scene::TransitionKind::Cut => None,
             };
@@ -1056,6 +1072,7 @@ impl DirectiveHandler {
                 from_start_frame: previous_start,
                 to_item: r.to_string(),
                 kind,
+                direction,
                 duration_frames: transition_frames,
                 start_frame,
                 underlay,
@@ -1086,9 +1103,10 @@ impl DirectiveHandler {
                 .and_then(|a| a.transition.as_deref())
                 .unwrap_or("follow");
             let ramp_ms = p.audio.as_ref().and_then(|a| a.ramp_ms).unwrap_or(10.0) as f32;
-            // §8.7.5: a video mix crossfades audio over the same duration.
+            // §8.7.5: a video mix crossfades audio over the same duration;
+            // a wipe, timed as a mix is, does the same (v0.4.43 row 1).
             // §8.7.6: a video cut still ramps, never steps.
-            let crossfade_frames = if kind == crate::scene::TransitionKind::Mix {
+            let crossfade_frames = if kind.is_timed() {
                 p.audio
                     .as_ref()
                     .and_then(|a| a.duration_frames)
