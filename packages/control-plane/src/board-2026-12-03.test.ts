@@ -20,7 +20,7 @@ import { join } from "node:path";
 import WebSocket from "ws";
 
 import { AuditLog } from "./audit.js";
-import { packageShow, startCompanionBridge, type PressResult } from "./companion-bridge.js";
+import { packageShow, startCompanionBridge, type BridgeOptions, type PressResult } from "./companion-bridge.js";
 import { readDeckSpec, resolveDeckSpec } from "./deck-spec.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
@@ -82,7 +82,7 @@ function send(ws: WebSocket, command: string, payload: Record<string, unknown>):
   });
 }
 
-async function board(t: import("node:test").TestContext) {
+async function board(t: import("node:test").TestContext, extra: (admin: WebSocket) => Partial<BridgeOptions> = () => ({})) {
   const OP = `op-${randomUUID()}`;
   const ADMIN = `admin-${randomUUID()}`;
   const state = new ControlPlaneState();
@@ -107,7 +107,7 @@ async function board(t: import("node:test").TestContext) {
   const { show } = packageShow(FIRST_SHOW);
   const spec = resolveDeckSpec(readDeckSpec(DECK), show);
   const lines: string[] = [];
-  const bridge = await startCompanionBridge({ port: 0, cpUrl, token: OP, profileId: "bridge", show, spec, log: (l) => lines.push(l) });
+  const bridge = await startCompanionBridge({ port: 0, cpUrl, token: OP, profileId: "bridge", show, spec, log: (l) => lines.push(l), ...extra(admin) });
   t.after(() => bridge.close());
   for (let i = 0; i < 100 && !lines.some((l) => l.startsWith("control plane connected")); i++) await new Promise((r) => setTimeout(r, 20));
   assert.ok(lines.some((l) => l.startsWith("control plane connected")), lines.join("\n"));
@@ -305,4 +305,77 @@ test("board 12-03 defect 2: in fallback, a played timed item is refused with its
   await take();
   assert.equal(state.viewItem, "A2");
   assert.equal(state.fallbackActive, false, "a take leaves fallback");
+});
+
+// ---------------------------------------------------------------------------
+// Known limit 1 (2026-12-04), the operator's ruling of 2026-12-08 (2): a
+// guarded RESET PLAYED key on the first show's deck (`reset-played.ts`).
+// ---------------------------------------------------------------------------
+
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 40)); // past the 15 ms bounce threshold
+const code = (r: PressResult): string | undefined => (r.body["error"] as { code?: string } | undefined)?.code;
+
+test("known limit 1: RESET PLAYED arms on the first press, and the second resets every played item and nothing else", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
+  const { state, lines, press, take, ended } = await board(t);
+
+  // Nothing has played: the confirmed press sends nothing and says so.
+  assert.equal(code(await press("reset-played")), "BRIDGE_CONFIRM", "the first press arms");
+  await settle();
+  assert.equal(code(await press("reset-played")), "BRIDGE_NO_ITEM");
+  assert.ok(lines.some((l) => /0\/1\/reset-played item\.reset not sent code=BRIDGE_NO_ITEM: no played item to reset$/.test(l)), lines.join("\n"));
+
+  // A1 and C1 play to their ends; B3's media goes missing (a fault, not a play).
+  for (const id of ["A1", "C1"]) {
+    assert.equal((await press(`item-${id}`)).httpStatus, 200);
+    await take();
+    ended(id);
+  }
+  state.markMissing("B3");
+  const before = state.stateVersion;
+
+  // One press: armed, nothing sent.
+  const first = await press("reset-played");
+  assert.equal(first.httpStatus, 409);
+  assert.equal(code(first), "BRIDGE_CONFIRM");
+  assert.match((first.body["error"] as { message: string }).message, /rundown\.resetPlayed not sent: press the key again within 3 s to confirm/);
+  assert.equal(state.itemStateOf("A1"), "DONE", "an armed key changes nothing");
+  assert.equal(state.stateVersion, before);
+
+  // The second press: every DONE item back to READY, in rundown order; MISSING kept.
+  await settle();
+  const second = await press("reset-played");
+  assert.equal(second.httpStatus, 200, JSON.stringify(second.body));
+  assert.deepEqual((second.body["data"] as { reset: string[] }).reset, ["A1", "C1"]);
+  assert.equal(state.itemStateOf("A1"), "READY");
+  assert.equal(state.itemStateOf("C1"), "READY");
+  assert.equal(state.itemStateOf("B3"), "MISSING", "a fault is not a play: the reset leaves it for the operator to see");
+  assert.ok(lines.some((l) => /0\/1\/reset-played item\.reset ok stateVersion=\d+ reset=A1,C1$/.test(l)), lines.join("\n"));
+
+  // The played item can be picked and taken again: the limit is gone.
+  assert.equal((await press("item-A1")).httpStatus, 200);
+  await take();
+  assert.equal(state.viewItem, "A1");
+
+  // A third press re-arms rather than sending again.
+  assert.equal(code(await press("reset-played")), "BRIDGE_CONFIRM");
+});
+
+test("known limit 1: a RESET PLAYED whose rundown read went stale is refused, and resets nothing", { skip: NO_PREFLIGHT, timeout: 30000 }, async (t) => {
+  const { state, lines, press, take, ended } = await board(t, (admin) => ({
+    afterResetRead: async () => {
+      const r = await send(admin, "item.arm", { itemId: "A2" });
+      assert.equal(r["status"], "ok", JSON.stringify(r));
+    },
+  }));
+  assert.equal((await press("item-A1")).httpStatus, 200);
+  await take();
+  ended("A1");
+
+  assert.equal(code(await press("reset-played")), "BRIDGE_CONFIRM");
+  await settle();
+  const stale = await press("reset-played");
+  assert.equal(code(stale), "E_VERSION_CONFLICT", JSON.stringify(stale.body));
+  assert.deepEqual(stale.body["data"], { reset: [], refused: "A1" });
+  assert.equal(state.itemStateOf("A1"), "DONE", "the stale reset changed nothing");
+  assert.ok(lines.some((l) => /0\/1\/reset-played item\.reset refused code=E_VERSION_CONFLICT itemId=A1/.test(l)), lines.join("\n"));
 });

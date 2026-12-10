@@ -272,8 +272,20 @@ test("the first show's deck: every rundown item and sound placed, labelled by th
   const stop = r.keys.find((k) => k.command === "soundboard.stopAll")!;
   assert.equal(stop.text, "STOP\nSOUNDS");
   assert.equal(stop.guarded, false, "stopping sounds is one press");
-  const { deck } = bridgeProfile("bridge", bindings, show, r);
+  const reset = r.keys.find((k) => k.key === "reset-played")!;
+  assert.equal(reset.command, "rundown.resetPlayed");
+  assert.equal(reset.text, "RESET\nPLAYED");
+  assert.equal(reset.guarded, true, "RESET PLAYED needs its second press (the operator's ruling of 2026-12-08, 2)");
+  const { deck, profile } = bridgeProfile("bridge", bindings, show, r);
   assert.equal(deck.pages.flatMap((p) => p.banks.flatMap((b) => b.buttons)).length, r.keys.length, "the bridge maps exactly the spec's keys");
+  // The bridge-only keys (the preview step, RESET PLAYED) are on the deck but
+  // not in the profile: no control-plane command has their names.
+  assert.deepEqual(
+    profile.entries.filter((e) => e.action === "preview.step" || e.action === "rundown.resetPlayed").map((e) => e.action),
+    [],
+    "the profile holds control-plane commands only",
+  );
+  assert.equal(profile.entries.length, r.keys.length - 3, "every spec key but PVW PREV, PVW NEXT and RESET PLAYED");
 });
 
 test("a second spec for a different show (the dress fixture) builds from the same rules", () => {
@@ -292,7 +304,7 @@ test("a manifest without scene names still labels items by what they play", () =
 });
 
 test("the safety keys keep their own words: no label on a guarded key or the fallback", () => {
-  for (const press of ["record.stop", "stream.stop", "view.fallback"] as const) {
+  for (const press of ["record.stop", "stream.stop", "rundown.resetPlayed", "view.fallback"] as const) {
     const p = problems(() => resolveDeckSpec(spec({ keys: [{ at: [1, 1], press, label: "TAKE" }] })));
     assert.match(p[0]!, /keeps its own label/, press);
   }
