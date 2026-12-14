@@ -653,6 +653,7 @@ impl DirectiveHandler {
         *self.state.view_hold.locked() = None;
         *self.state.preview_item.locked() = None;
         *self.state.transition.locked() = None;
+        *self.state.sting.locked() = None;
         // Release parity (PR #34's fix round): the control plane's
         // `loadPackage` clears `fallbackActive`, so the engine lets go of the
         // operator's slate here too — a new show must not air under the old
@@ -822,6 +823,7 @@ impl DirectiveHandler {
                         self.state.clock.locked().stop();
                         self.state.sessions.release_all();
                         *self.state.transition.locked() = None;
+                        *self.state.sting.locked() = None;
                         return Err(e);
                     }
                 }
@@ -842,6 +844,7 @@ impl DirectiveHandler {
         // the next start, so in-flight t0s would resume stale. Start-without-
         // load re-arms from a clean slate; load replaces state wholesale.
         *self.state.transition.locked() = None;
+        *self.state.sting.locked() = None;
         // Outputs are stubs in this prompt; the protocol shape is the point.
         Ok(())
     }
@@ -933,6 +936,8 @@ impl DirectiveHandler {
                 Some("mix") => crate::scene::TransitionKind::Mix,
                 // v0.4.43 row 1 (build order C1).
                 Some("wipe") => crate::scene::TransitionKind::Wipe,
+                // v0.4.43 row 2 (build order C2).
+                Some("sting") => crate::scene::TransitionKind::Sting,
                 _ => crate::scene::TransitionKind::Cut,
             };
             // A wipe's edge direction; `right` when the payload names none
@@ -952,6 +957,45 @@ impl DirectiveHandler {
                 p.transition_duration_frames
                     .unwrap_or(if kind.is_timed() { 15 } else { 0 });
             let start_frame = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
+            // v0.4.43 row 2: a sting. Its clip is a plain clip of the
+            // package; it plays from `start_frame`, and the View cuts at its
+            // cut point, which is where the incoming item goes on air. A
+            // sting with no clip, one that is not a plain clip, or no cut
+            // point is refused before anything changes (the control plane
+            // refuses it first).
+            let sting = if kind == crate::scene::TransitionKind::Sting {
+                let asset = p.sting_asset_id.as_deref().ok_or_else(|| {
+                    DirectiveError::Invalid(format!("{}: a sting needs stingAssetId", d.command))
+                })?;
+                let length = self.sting_length_frames(asset).ok_or_else(|| {
+                    DirectiveError::Invalid(format!(
+                        "{}: sting asset {asset:?} is not a plain video clip of the package",
+                        d.command
+                    ))
+                })?;
+                // A cut point at or past the sting's end cuts on its last
+                // frame: the control plane cannot see a clip's length, and a
+                // refusal here would leave it believing a take that never
+                // aired. Preflight refuses a preset's (`badSting`).
+                let asked = p.cut_point_frame.ok_or_else(|| {
+                    DirectiveError::Invalid(format!("{}: a sting needs cutPointFrame", d.command))
+                })?;
+                let cut = asked.min(length - 1);
+                if cut != asked {
+                    tracing::warn!(
+                        asset,
+                        asked,
+                        length,
+                        "sting cut point past its end; cutting on its last frame"
+                    );
+                }
+                Some((asset.to_string(), cut))
+            } else {
+                None
+            };
+            // The frame the incoming item goes on air: the take's boundary,
+            // or a sting's cut point.
+            let on_air_frame = start_frame + sting.as_ref().map_or(0, |(_, cut)| *cut);
             // Step 1 mid-mix rule. UNRATIFIED spec-correction candidate: a
             // PROPOSED NEW ROW for §17.3 (draft, NOT in the spec file — §17.3
             // today has no mid-transition row at all: every row starts from a
@@ -1051,7 +1095,8 @@ impl DirectiveHandler {
                     }
                 }
                 // A cut landing mid-mix snaps: overwrite, no underlay (GAP-8).
-                crate::scene::TransitionKind::Cut => None,
+                // A sting is a cut at its cut point, under its clip.
+                crate::scene::TransitionKind::Cut | crate::scene::TransitionKind::Sting => None,
             };
             // SPEC §12.1: the incoming item's timeline starts at the frame it
             // goes on air, and the outgoing item keeps reading from its own
@@ -1060,6 +1105,16 @@ impl DirectiveHandler {
                 .state
                 .view_item_start_frame
                 .load(std::sync::atomic::Ordering::SeqCst);
+            // v0.4.43 row 2: a take landing before the previous take's
+            // transition has begun (a sting before its cut point; two takes
+            // in one frame) starts from what is displayed, the previous
+            // transition's outgoing item, not the item it never put on air.
+            let (previous, previous_start) = match &previous_transition {
+                Some(old) if frozen_frame < old.start_frame => {
+                    (old.from_item.clone(), old.from_start_frame)
+                }
+                _ => (previous, previous_start),
+            };
             *self.state.transition.locked() = Some(crate::scene::Transition {
                 // STALE-UNDER-UNDERLAY (harmless by construction): while the
                 // new transition carries an `underlay`, `scene_for` composites
@@ -1073,15 +1128,31 @@ impl DirectiveHandler {
                 to_item: r.to_string(),
                 kind,
                 direction,
-                duration_frames: transition_frames,
-                start_frame,
+                // A sting is a cut at its cut point: no length of its own.
+                duration_frames: if sting.is_some() {
+                    0
+                } else {
+                    transition_frames
+                },
+                start_frame: on_air_frame,
                 underlay,
             });
+            if let Some((asset_id, _)) = &sting {
+                *self.state.sting.locked() = Some(crate::scene::StingPlay {
+                    asset_id: asset_id.clone(),
+                    start_frame,
+                });
+                self.state
+                    .push_audio_command(crate::audio_control::AudioCommand::StingAudio {
+                        asset_id: asset_id.clone(),
+                        t0: start_frame,
+                    });
+            }
             self.state.set_view_item(Some(r.to_string()));
             self.state
                 .view_item_start_frame
-                .store(start_frame, std::sync::atomic::Ordering::SeqCst);
-            crate::record::captions::note_airing(Some(r), start_frame, start_frame);
+                .store(on_air_frame, std::sync::atomic::Ordering::SeqCst);
+            crate::record::captions::note_airing(Some(r), on_air_frame, on_air_frame);
             // §13.4.1's take/cut row, made true on the engine (PR #34's fix
             // round): a take clears the fallback flag, exactly as the control
             // plane's `take` clears `fallbackActive` — the operator's slate
@@ -1135,7 +1206,7 @@ impl DirectiveHandler {
                         .get(r)
                         .cloned()
                         .unwrap_or_default(),
-                    t0: start_frame,
+                    t0: on_air_frame,
                     mode: mode.to_string(),
                     ramp_ms,
                     crossfade_frames,
@@ -1152,11 +1223,29 @@ impl DirectiveHandler {
             // ended a timed item at the mix's length. An untimed item carries
             // no duration and never ends: nothing in the engine signals end of
             // file.
+            // A sting puts the item on air at its cut point (v0.4.43 row 2),
+            // so its duration counts from there.
             if let Some(frames) = p.item_duration_frames {
-                self.schedule_done(r.to_string(), frames as u32, generation);
+                let to_air = (on_air_frame - start_frame) as u32;
+                self.schedule_done(r.to_string(), frames as u32 + to_air, generation);
             }
         }
         Ok(())
+    }
+
+    /// A sting's length in house frames (v0.4.43 row 2): its clip's own
+    /// length at the house rate, rounded up. `None` when the asset is not a
+    /// resident plain clip (a loop, an image, an unknown id).
+    fn sting_length_frames(&self, asset_id: &str) -> Option<u64> {
+        let video = self.state.video.locked();
+        let asset = video.get(asset_id)?;
+        let clip = asset.clip.as_ref()?;
+        let source = asset.source_frame_rate as f64;
+        if source <= 0.0 || clip.length_frames == 0 {
+            return None;
+        }
+        let house = self.state.house_rate() as f64;
+        Some((clip.length_frames as f64 * house / source).ceil() as u64)
     }
 
     /// Audio directives (SPEC §16.8). The graph lives on the audio thread; the
@@ -2050,6 +2139,7 @@ impl DirectiveHandler {
         // an absent viewItem key means an empty bus, which holds no transition
         // either (and the old key-gated placement stranded one there).
         *self.state.transition.locked() = None;
+        *self.state.sting.locked() = None;
         if snapshot.get("previewItem").is_some() {
             let preview = snapshot
                 .get("previewItem")

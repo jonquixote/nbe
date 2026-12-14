@@ -2160,6 +2160,25 @@
               ]
             }
           },
+          "stingAssetId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "cutPointFrame": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 0,
+              "max": 600
+            }
+          },
           "audio": {
             "required": false,
             "hasDefault": false,

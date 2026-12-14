@@ -174,7 +174,7 @@ fn a_scene_extending_another_is_refused() {
 }
 
 #[test]
-fn an_unbuilt_transition_preset_warns_and_cut_mix_and_wipe_do_not() {
+fn an_unbuilt_transition_preset_warns_and_the_built_kinds_do_not() {
     let pkg = package(|m| {
         m["transitions"] = serde_json::json!([
             { "id": "T_CUT", "kind": "cut" },
@@ -186,13 +186,18 @@ fn an_unbuilt_transition_preset_warns_and_cut_mix_and_wipe_do_not() {
         ]);
     });
     let (code, errors, warnings) = run(pkg.path());
-    for id in ["T_STING", "T_MOVE", "T_DVE"] {
+    for id in ["T_MOVE", "T_DVE"] {
         assert!(
             has(&warnings, "unbuiltTransition", &format!("\"{id}\"")),
             "{id}: {warnings:?}"
         );
     }
-    // The wipe is drawn since v0.4.43 row 1.
+    // The wipe is drawn since v0.4.43 row 1, the sting since row 2 (this
+    // one names no clip, which `stingNoClip` reports, below).
+    assert!(
+        !has(&warnings, "unbuiltTransition", "\"T_STING\""),
+        "{warnings:?}"
+    );
     for id in ["T_CUT", "T_MIX", "T_WIPE"] {
         assert!(
             !warnings.iter().any(|w| w.contains(&format!("\"{id}\""))),
@@ -254,4 +259,93 @@ fn ndi_turned_on_is_refused_and_ndi_off_is_not() {
         "{errors:?} {warnings:?}"
     );
     assert_eq!(code, 0, "{errors:?} {warnings:?}");
+}
+
+/// SPEC v0.4.43 row 2: a sting preset's clip is a plain video clip the
+/// package declares, and its cut point falls within the clip's length at the
+/// house rate; a sting preset naming no clip or no cut point warns. `av_tone.mp4`: 640x360,
+/// 30 frames at 30 fps, the package's own format.
+#[test]
+fn a_sting_presets_clip_and_cut_point_are_checked() {
+    let pkg = package(|m| {
+        m["assets"].as_array_mut().unwrap().push(serde_json::json!(
+            { "id": "CLIP", "kind": "video", "source": "media/clip.mp4", "format": "h264" }
+        ));
+        m["transitions"] = serde_json::json!([
+            { "id": "T_OK", "kind": "sting", "stingAssetId": "CLIP", "cutPointFrame": 10 },
+            { "id": "T_EDGE", "kind": "sting", "stingAssetId": "CLIP", "cutPointFrame": 29 },
+            { "id": "T_HALF", "kind": "sting", "stingAssetId": "CLIP" },
+            { "id": "T_BARE", "kind": "sting" },
+            { "id": "T_NOPE", "kind": "sting", "stingAssetId": "NOPE" },
+            { "id": "T_IMG", "kind": "sting", "stingAssetId": "slate" },
+            { "id": "T_LATE", "kind": "sting", "stingAssetId": "CLIP", "cutPointFrame": 30 }
+        ]);
+    });
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/media/av_tone.mp4"),
+        pkg.path().join("media/clip.mp4"),
+    )
+    .unwrap();
+    let (code, errors, warnings) = run(pkg.path());
+    assert!(has(&warnings, "stingNoClip", "\"T_BARE\""), "{warnings:?}");
+    assert!(
+        has(&warnings, "stingNoCutPoint", "\"T_HALF\""),
+        "{warnings:?}"
+    );
+    assert!(has(&errors, "badSting", "\"T_NOPE\""), "{errors:?}");
+    assert!(has(&errors, "badSting", "\"T_IMG\""), "{errors:?}");
+    assert!(
+        has(
+            &errors,
+            "badSting",
+            "\"T_LATE\" cuts at frame 30, not within its sting's 30 frames"
+        ),
+        "{errors:?}"
+    );
+    for id in ["T_OK", "T_EDGE"] {
+        let named = format!("\"{id}\"");
+        assert!(
+            !errors.iter().chain(&warnings).any(|m| m.contains(&named)),
+            "{id}: {errors:?} {warnings:?}"
+        );
+    }
+    assert_eq!(code, 2, "{errors:?}");
+}
+
+/// The sting's length is counted in house frames: a 30-frame clip at 30 fps
+/// runs 60 frames of a 60 fps show, so a cut point of 30 is within it and 60
+/// is not.
+#[test]
+fn a_sting_presets_cut_point_counts_in_house_frames() {
+    let pkg = package(|m| {
+        m["show"]["video"]["frameRate"] = serde_json::json!(60);
+        m["assets"].as_array_mut().unwrap().push(serde_json::json!(
+            { "id": "CLIP", "kind": "video", "source": "media/clip.mp4", "format": "h264" }
+        ));
+        m["transitions"] = serde_json::json!([
+            { "id": "T_MID", "kind": "sting", "stingAssetId": "CLIP", "cutPointFrame": 30 },
+            { "id": "T_END", "kind": "sting", "stingAssetId": "CLIP", "cutPointFrame": 60 }
+        ]);
+    });
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/media/av_tone.mp4"),
+        pkg.path().join("media/clip.mp4"),
+    )
+    .unwrap();
+    let (_, errors, warnings) = run(pkg.path());
+    assert!(
+        has(
+            &errors,
+            "badSting",
+            "\"T_END\" cuts at frame 60, not within its sting's 60 frames"
+        ),
+        "{errors:?}"
+    );
+    assert!(
+        !errors
+            .iter()
+            .chain(&warnings)
+            .any(|m| m.contains("\"T_MID\"")),
+        "{errors:?} {warnings:?}"
+    );
 }

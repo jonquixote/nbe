@@ -305,6 +305,10 @@ struct Voice {
     peak_sample: i64,
     bus_at_peak: f32,
     peak_idx: Option<usize>,
+    /// The master sample its first sample falls on, when it was asked to
+    /// start at a frame (a sting's audio, v0.4.43 row 2); `None` once it has
+    /// started, or for a trigger, which starts at once.
+    start_sample: Option<i64>,
 }
 
 /// Why a soundboard voice ended.
@@ -686,6 +690,22 @@ impl AudioGraph {
         samples: std::sync::Arc<Vec<f32>>,
         gain_db: f32,
     ) -> u64 {
+        self.trigger_at(asset_id, samples, gain_db, None)
+    }
+
+    /// [`trigger`](Self::trigger), with its first sample on master frame
+    /// `t0` when given (a sting's audio, v0.4.43 row 2): silent and unramped
+    /// until then, and if `t0` has already passed it starts where it would
+    /// be by now, so it stays in step with the picture.
+    pub fn trigger_at(
+        &mut self,
+        asset_id: &str,
+        samples: std::sync::Arc<Vec<f32>>,
+        gain_db: f32,
+        t0: Option<u64>,
+    ) -> u64 {
+        let start_sample =
+            t0.map(|f| f as i64 * SAMPLE_RATE as i64 / self.house_frame_rate.max(1) as i64);
         let id = self.next_playback_id;
         self.next_playback_id += 1;
         let mut gain = Ramp::new(0.0);
@@ -703,6 +723,7 @@ impl AudioGraph {
             peak_sample: 0,
             bus_at_peak: 0.0,
             peak_idx: None,
+            start_sample,
         });
         id
     }
@@ -942,10 +963,23 @@ impl AudioGraph {
                 let vsum = &mut voice_scratch[..out.len()];
                 vsum.fill(0.0);
                 for v in voices.iter_mut() {
-                    for f in 0..frames {
+                    // A voice asked to start at a frame (v0.4.43 row 2):
+                    // nothing before its first sample; late, it starts where
+                    // it would be by now.
+                    let lead = match v.start_sample {
+                        Some(s) if s >= base + frames as i64 => continue,
+                        Some(s) if s >= base => (s - base) as usize,
+                        Some(s) => {
+                            v.position += (base - s) as usize * CHANNELS;
+                            0
+                        }
+                        None => 0,
+                    };
+                    v.start_sample = None;
+                    for f in lead..frames {
                         let g = v.gain.advance();
                         for c in 0..CHANNELS {
-                            let idx = v.position + f * CHANNELS + c;
+                            let idx = v.position + (f - lead) * CHANNELS + c;
                             if idx < v.samples.len() {
                                 let x = v.samples[idx] * g;
                                 vsum[f * CHANNELS + c] += x;
@@ -957,7 +991,7 @@ impl AudioGraph {
                             }
                         }
                     }
-                    v.position += frames * CHANNELS;
+                    v.position += (frames - lead) * CHANNELS;
                 }
                 for (s, v) in scratch.iter_mut().zip(vsum.iter()) {
                     *s += *v;

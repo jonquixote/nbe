@@ -800,6 +800,13 @@ pub struct TransitionPreset {
     /// A wipe's edge direction (SPEC v0.4.43 row 1); read only for `wipe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<WipeDirection>,
+    /// A sting's clip (SPEC v0.4.43 row 2); read only for `sting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sting_asset_id: Option<String>,
+    /// A sting's cut point, in house frames from its first (SPEC v0.4.43
+    /// row 2); read only for `sting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_point_frame: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_overrides: Option<HashMap<String, serde_json::Value>>,
 }

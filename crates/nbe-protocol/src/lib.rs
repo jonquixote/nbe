@@ -479,6 +479,16 @@ pub struct TakePayload {
     /// row 1). Absent means `right`; carried only with `transition: "wipe"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
+    /// A sting's clip: a plain (not looping) video asset of the package
+    /// (v0.4.43 row 2). Carried only with `transition: "sting"`, which needs
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sting_asset_id: Option<String>,
+    /// The sting's cut point: the frame of the sting, counted from its first
+    /// at the house rate, on which the View cuts to the incoming item (v0.4.43
+    /// row 2). Only with a sting, which needs one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_point_frame: Option<u64>,
     /// The item's own duration in frames, timed items only (v0.4.8 row 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_duration_frames: Option<u64>,

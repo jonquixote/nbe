@@ -12,6 +12,10 @@
   "valid": [
     { "name": "a cut to an untimed item", "payload": { "transition": "cut" } },
     {
+      "name": "a sting, its clip and its cut point (v0.4.43 row 2)",
+      "payload": { "transition": "sting", "stingAssetId": "STING", "cutPointFrame": 12, "audio": { "transition": "follow", "rampMs": 10 } }
+    },
+    {
       "name": "a wipe and its direction (v0.4.43 row 1)",
       "payload": {
         "transition": "wipe",
@@ -46,6 +50,7 @@
     { "name": "a transition length that is not a number", "payload": { "transition": "mix", "durationFrames": "fifteen" } },
     { "name": "overlays that are not a list", "payload": { "transition": "cut", "visibleOverlays": "lower_third" } },
     { "name": "a wipe direction that is not a word", "payload": { "transition": "wipe", "direction": 3 } },
+    { "name": "a cut point that is not a number", "payload": { "transition": "sting", "stingAssetId": "STING", "cutPointFrame": "half" } },
     { "name": "an unknown key: a misspelt item duration (the two-key pass's M8 class)", "payload": { "transition": "cut", "itemDuration": 150 } },
     { "name": "an unknown key in the audio object", "payload": { "transition": "mix", "durationFrames": 15, "audio": { "transition": "follow", "curve": "linear" } } }
   ]

@@ -1010,6 +1010,9 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
     if unbuilt_features(&manifest_json, &mut report) {
         had_errors = true;
     }
+    if sting_presets(&manifest_json, &mut report, house_frame_rate) {
+        had_errors = true;
+    }
 
     // Prompt 08 work item 5 (companion mapping): control.bindings reference
     // the registered §16 command list, and a present trigger must carry its
@@ -1132,8 +1135,91 @@ const UNBUILT_ELEMENT_KINDS: &[(&str, &str)] =
 
 /// Transition kinds the schema accepts and the engine airs as a cut. A take
 /// still airs, so these warn rather than refuse.
-/// The wipe left this table in v0.4.43 row 1 (build order C1).
-const UNBUILT_TRANSITION_KINDS: &[&str] = &["sting", "move", "dve"];
+/// The wipe left this table in v0.4.43 row 1 (build order C1), the sting in
+/// row 2 (C2).
+const UNBUILT_TRANSITION_KINDS: &[&str] = &["move", "dve"];
+
+/// A sting preset's clip and cut point (SPEC v0.4.43 row 2). Its clip must
+/// be a plain video clip the package declares (`video` or `alphaVideo`, no
+/// `loop`), and its cut point must fall within the clip's length at the house
+/// rate: errors, since the control plane refuses a take through the first and
+/// the engine would cut on the clip's last frame for the second. A sting
+/// preset that names no clip, or no cut point, warns: a take through it must
+/// name one. Returns true when it reported an error.
+fn sting_presets(
+    manifest: &serde_json::Value,
+    report: &mut PreflightReport,
+    house_rate: Option<u32>,
+) -> bool {
+    let mut had_errors = false;
+    let presets = manifest
+        .get("transitions")
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for preset in presets {
+        if preset.get("kind").and_then(|k| k.as_str()) != Some("sting") {
+            continue;
+        }
+        let pid = preset.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        let Some(asset_id) = preset.get("stingAssetId").and_then(|x| x.as_str()) else {
+            report.push_warning(format!(
+                "stingNoClip: transition preset \"{pid}\" is a sting with no stingAssetId; a take through it must name one"
+            ));
+            continue;
+        };
+        let declared = manifest
+            .get("assets")
+            .and_then(|a| a.as_array())
+            .and_then(|a| {
+                a.iter()
+                    .find(|x| x.get("id").and_then(|i| i.as_str()) == Some(asset_id))
+            })
+            .cloned();
+        let Some(asset) = declared else {
+            had_errors = true;
+            report.push_error(format!(
+                "badSting: transition preset \"{pid}\" plays asset \"{asset_id}\", which the package does not declare"
+            ));
+            continue;
+        };
+        let kind = asset.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        if !matches!(kind, "video" | "alphaVideo") || asset.get("loop").is_some() {
+            had_errors = true;
+            report.push_error(format!(
+                "badSting: transition preset \"{pid}\" plays asset \"{asset_id}\", which is not a plain video clip (video or alphaVideo, no loop)"
+            ));
+            continue;
+        }
+        let Some(cut) = preset.get("cutPointFrame").and_then(|c| c.as_u64()) else {
+            report.push_warning(format!(
+                "stingNoCutPoint: transition preset \"{pid}\" is a sting with no cutPointFrame; a take through it must name one"
+            ));
+            continue;
+        };
+        // The clip's length at the house rate, as the engine counts it, when
+        // the probe read one.
+        let probed = report.assets.iter().find(|a| a.id == asset_id);
+        let length = match (probed, house_rate) {
+            (Some(a), Some(house)) => match (a.duration_frames, a.frame_rate) {
+                (Some(n), Some(rate)) if rate > 0.0 && n > 0 => {
+                    Some((n as f64 * house as f64 / rate).ceil() as u64)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(length) = length {
+            if cut >= length {
+                had_errors = true;
+                report.push_error(format!(
+                    "badSting: transition preset \"{pid}\" cuts at frame {cut}, not within its sting's {length} frames"
+                ));
+            }
+        }
+    }
+    had_errors
+}
 
 /// SPEC features the schema accepts and the engine does not build yet
 /// (SPEC v0.4.40 row 1). What would air as nothing is an error: an element of
