@@ -18,6 +18,15 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.44 — **drafted by engineering under the operator's split-brain brief of
+2026-12-14 (the independent review's core findings C1–C6: "the control
+plane's belief can silently diverge from what is actually on air"); each row
+ratified by the merge of the PR that built it.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **A command the engine has no route for is refused, or forwards nothing** (review finding C1). Fifteen commands were forwarded to a render node that had no route for them: it logged each at debug and acknowledged it as applied, and the operator was told ok while nothing aired. Each is now one of three things. **Refused `E_UNSUPPORTED_FEATURE`, changing nothing** (an unknown id stays `E_NOT_FOUND` first, as `plugin.reload`'s does): `element.toggle`, `element.set` (and its `patch.chromaKey`: there is no keyer), `scene.arm`, `scene.apply`, `guest.setLayout`, `guest.placeholder`. Each changes when its route is built. **Kept in the control plane, forwarding nothing:** `item.arm`, `item.unarm`, `item.reset` (§17.3's item states are the control plane's) and `automation.enable`, `automation.disable`, `automation.hold` (the rules run in the control plane, §13). `plugin.reload`, already refused, no longer forwards either. **Narrowed to what airs:** `guest.configureReturn` keeps the one return the render node renders (the program without the guest, other guests in, at unity, unmuted: §8.6) and refuses any other mode, `includeOtherGuests: false`, a `gainDb` other than 0 or `muted: true`, naming each. `scene.arm` no longer writes `previewItem`, so §13.4.1's scene row loses its conditional edge. **The render node's half:** a directive it has no route for is refused (`directiveRefused`, `E_UNSUPPORTED`, "no engine route for … : nothing was applied") and never acknowledged. `show.unload` is the one command still forwarded with no route: §10.3's stated gap, so the render node now refuses it in the open. A test reads the render node's router and fails when the control plane sends a directive it does not route | 5.9.3, 13.4.1 (the scene row), 16.3, 16.4, 16.5, 16.9, 16.10 | `truthful-commands.test.ts` +12 (each refusal, with no bump, no directive and no state moved; the CP-only six; `guest.configureReturn`; the route guard); `directive_refused.rs` +1 (through the real channel: refused, never acknowledged); `automation.test.ts`, `effects-static.test.ts`, `nbe-preflight` `automation.rs` (the scene row's edge) |
+
 v0.4.42 — **drafted by engineering under the operator's directive of
 2026-12-08 ("build NBE out to its full spec"; build order phase B, getting a
 show out); each row ratified by the merge of the PR that built it.**
@@ -1578,6 +1587,13 @@ that predates the frame does not parse it as a render-node frame and answers
 `E_BAD_PAYLOAD` ("invalid envelope"); the render node logs that as an
 unparseable frame and carries on, and the connection stands. A render node that
 predates it sends nothing, and the start timeout of §10.1 stands in.
+
+**A directive with no route is refused (v0.4.44 row 1).** A render node that
+has no route for a directive's command refuses it, `E_UNSUPPORTED`, reason "no
+engine route for `<command>`: nothing was applied", and does not acknowledge
+it. It used to log it at debug and acknowledge it as applied. The control
+plane forwards only commands the render node routes; `show.unload` is the one
+recorded exception (§10.3).
 
 Without `itemEvent`, the `PLAYING → DONE` and `→ MISSING`/`ERROR` rows of Section 17.3 are unreachable: no other actor observes media completion or decode failure.
 
@@ -4489,8 +4505,8 @@ is derived from the tree by enumerating §16's 55 commands — the set
 `nbe-protocol`'s mirror test parses from §16's tables — and reading each one's
 §16 transition cell, its control-plane handler (`packages/control-plane/src/
 commands/`), and its engine directive route (`crates/nbe-engine/src/
-directive.rs`, `apply`'s match — a command absent from it is "directive ignored
-(no engine effect)").
+directive.rs`, `apply`'s match — a command absent from it ~~is "directive ignored
+(no engine effect)"~~ is refused, `directiveRefused`, v0.4.44 row 1).
 
 **Reading it.** A cell says whether executing the command can cause the trigger
 to fire. *Same dispatch* means within the command's own application; *deferred*
@@ -4528,7 +4544,7 @@ does. The trigger readings the cells assume:
 | `show.stop` | yes — show `RUNNING → STOPPED`, outputs quiesced: **`showState`, `streamState`, `recordState`**. The last two are set idle unconditionally (`commands/show.ts`), so they change whenever an output was active. *Amended in PR #34's fix round (§2c): the effects data listed `showState` only, and WU5's probe stopped a show whose outputs were already idle* *(v0.4.8 row 11: unacknowledged, a `live` stream's belief becomes `held`, not its prior state)* | no | no — pending ends are dropped while the show is not running | `streamHealth`, **deferred** — quiescence closes a live stream's transport (`streamTransportState` → `closed`, §10.1), observed on the next §10.1 tick (design note §5). *Amended in WU5 (§2c): the cell did not say deferred* | §16.1 cell; `commands/show.ts`; `directive.rs` `on_show_stop` (both quiescence arms), `schedule_done` (`if !state.is_running() return`) |
 | `show.load`, `show.unload`, `show.preflight` | `show.load`: yes — `→ LOADED` with item and scene states cleared, seen by the NEW package's rules (the evaluator loads them before the diff, `server.ts` `afterAccepted`). *Amended in Prompt 11 WU5 (§2c):* `show.unload` ~~yes — `→ UNLOADED`~~ **fires no `stateChange` rule** — the evaluator unloads the package's rules in the same turn, before the diff (`afterAccepted`: `automation.unload()`), so nothing is left to hear it; `show.preflight` ~~preflight state set~~ fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those) (it sets `preflightPassed` and `lastError`, `commands/show.ts`) | no | no | — | §16.1 cells; `commands/show.ts`; `state.ts` `loadPackage`, `unloadPackage` |
 | `preview.set`, `item.arm`, `item.unarm`, `item.reset` | yes — the §17 item transitions their cells name | no — nothing goes on air | no | — | §16.2, §16.4 cells; `commands/view.ts`, `commands/sequence.ts`; `state.ts` `armItem`, `unarmItem`, `resetItem` |
-| `scene.arm`, `scene.apply` | ~~yes~~ — scene `ARMED`, or applied to its target bus; ~~fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those)~~. *Amended in Prompt 11 WU5 (§2c); that amendment struck in PR #34's fix round:* **`scene.arm`: `previewItem`, only when the preview is empty** (`state.ts` `armScene`: `if (this.previewItem == null) this.previewItem = sceneId`). A conditional write is still an edge, because cycle detection asks what a command CAN cause. `scene.apply` changes scene states only, which no rule can name. *The two-key pass of 2026-09-29 found the WU5 wording wrong: WU5's probe ran with the preview already set* | no — a scene is not a timed item, and the engine does not route either command | no | — | §16.3 cells; `state.ts` `armScene` (~~scene states only~~ scene states, and an empty preview), `applyScene` (scene states only) |
+| `scene.arm`, `scene.apply` | ~~yes~~ — scene `ARMED`, or applied to its target bus; ~~fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those)~~. *Amended in Prompt 11 WU5 (§2c); that amendment struck in PR #34's fix round:* ~~**`scene.arm`: `previewItem`, only when the preview is empty** (`state.ts` `armScene`: `if (this.previewItem == null) this.previewItem = sceneId`). A conditional write is still an edge, because cycle detection asks what a command CAN cause. `scene.apply` changes scene states only, which no rule can name.~~ *The two-key pass of 2026-09-29 found the WU5 wording wrong: WU5's probe ran with the preview already set.* **In this build both are refused unbuilt and change nothing, so the row has no edge** *(v0.4.44 row 1, §2c: the struck edge was the control plane's alone; the render node's preview never changed)* | no — a scene is not a timed item, and the engine does not route either command | no | — | §16.3 cells; `state.ts` `armScene` (~~scene states only~~ scene states, and an empty preview), `applyScene` (scene states only) |
 | `snapshot.recall` | yes — view state, item states, overlays and `automationHold` restored wholesale | **no under B3** — it is not a take; but it can set `viewItem` without one, so an evaluator that keys `mediaStart` on `viewItem` would put it in this column. *(Unchanged by v0.4.8 row 1: the engine now airs the recalled item, but B3 keys `mediaStart` on the take, and a recall is not one)* | ~~no~~ **can, deferred** *(v0.4.8 row 1, §2c)* — the engine applies a recall through the take's own application, so the take's end scheduling runs: the outgoing item's pending end is cancelled, and an end is scheduled when the payload carries ~~`durationFrames`~~ `itemDurationFrames` *(§2c, v0.4.8 row 2: the old field was the transition's length)*. ~~A recall's resolved cut carries none in this tree, so the cell over-approximates;~~ *(§2c, v0.4.8 row 2: a recall of a timed item now carries the recalled item's own duration, so the edge is real. It over-approximates in ~~two ways only~~ three ways: a recall of an untimed item schedules no end, a recall to an empty View schedules none either (`clear_view`; §2c, PR #37's two-key pass), and)* no item is named in the payload (a snapshot is runtime state), so any item's end counts | ~~—~~ `audioLevel`, **deferred** *(v0.4.8 row 1)* — the recall swaps the clip bus's source, as a take does | §16.11 cell; `state.ts` `recallSnapshot`; ~~`directive.rs` routing (not routed)~~ *(§2c, v0.4.8 row 1: the engine did not route the command, so a recall moved the control plane's View while the old View stayed on air)* `commands/state.ts` (the resolved directive: `target.itemRef` only when the View changes, `resolveTransition`'s cut, `visibleOverlays`); `directive.rs` `on_recall` → `apply_take` **without** the release of `Held` — a recall does not clear `fallbackActive`, so release parity (§10.3) puts no release here — plus `replace_overlays` and `clear_view` |
 | `view.fallback` | yes — `fallbackActive` | no — the fallback slate is not an item | no | — | §16.2 cell; `commands/view.ts`; `directive.rs` `on_fallback` |
 | `view.ftb` | no — `ftbActive` is not a field a rule can name (§13.4.1); the change reaches clients in the state frame *(v0.4.20 row 1)* | no — a fade is not an item | no | — | §16.2 cell; `commands/view.ts`; `directive.rs` `on_ftb` |
@@ -4886,8 +4902,8 @@ If `preset` is present, the named transition preset supplies kind, duration, eas
 
 | Command | Payload schema | Preconditions | State transitions | Failure modes |
 |---|---|---|---|---|
-| `scene.arm` | `{ sceneId: string }` | scene exists | scene ARMED in preview | `E_NOT_FOUND`, `E_ASSET_MISSING` |
-| `scene.apply` | `{ sceneId: string, target: "view"\|"preview" }` | scene exists | scene applied to target bus | `E_NOT_FOUND`, `E_FORBIDDEN_STATE` |
+| `scene.arm` | `{ sceneId: string }` | scene exists | scene ARMED in preview. *In this build: refused `E_UNSUPPORTED_FEATURE`, changing nothing; the render node draws a scene only as an item's, through a take. An undeclared scene is `E_NOT_FOUND` first (v0.4.44 row 1)* | `E_NOT_FOUND`, `E_ASSET_MISSING`, `E_UNSUPPORTED_FEATURE` |
+| `scene.apply` | `{ sceneId: string, target: "view"\|"preview" }` | scene exists | scene applied to target bus. *In this build: refused as `scene.arm` is (v0.4.44 row 1)* | `E_NOT_FOUND`, `E_FORBIDDEN_STATE`, `E_UNSUPPORTED_FEATURE` |
 
 ## 16.4 Sequence/item commands
 
@@ -4897,6 +4913,8 @@ If `preset` is present, the named transition preset supplies kind, duration, eas
 | `item.unarm` | `{ itemId: string }` | armed | item `ARMED -> READY` | `E_NOT_FOUND`, `E_FORBIDDEN_STATE` |
 | `item.stop` | `{ itemId: string }` | playing | item `PLAYING -> READY` | `E_NOT_FOUND`, `E_FORBIDDEN_STATE` |
 | `item.reset` | `{ itemId: string }` | item in `DONE`, `MISSING`, or `ERROR` | item `-> READY` | `E_NOT_FOUND`, `E_FORBIDDEN_STATE` |
+
+`item.arm`, `item.unarm` and `item.reset` change §17.3's item states, which the control plane keeps; they send the render node nothing (v0.4.44 row 1). `item.stop` reaches it: it ends what is on air.
 
 `item.reset` is new in v0.3.2. Section 17.3 has always defined `reset` transitions out of `DONE`, `MISSING`, and `ERROR`, but no command produced that event, so those states were terminal for any client — an item that failed once could not be recovered without reloading the show. `item.reset` on an unrecoverable `ERROR` MUST leave the item in `ERROR` (the Section 17.3 "unrecoverable" row) and report `E_FORBIDDEN_STATE`.
 
@@ -4918,8 +4936,8 @@ Deleting a reserved hook is cheaper than maintaining a fiction. If nested rundow
 
 | Command | Payload schema | Preconditions | State transitions | Failure modes |
 |---|---|---|---|---|
-| `element.toggle` | `{ elementId: string, scope?: string, visible?: boolean }` | element exists | element visibility toggled | `E_NOT_FOUND` |
-| `element.set` | `{ elementId: string, patch: { visible?, opacity?, transform?, chromaKey? } }` | element exists | element properties updated | `E_BAD_PAYLOAD`, `E_NOT_FOUND` |
+| `element.toggle` | `{ elementId: string, scope?: string, visible?: boolean }` | element exists | element visibility toggled. *In this build: refused `E_UNSUPPORTED_FEATURE`, changing nothing: the render node has no route for it. An undeclared element is `E_NOT_FOUND` first (v0.4.44 row 1)* | `E_NOT_FOUND`, `E_UNSUPPORTED_FEATURE` |
+| `element.set` | `{ elementId: string, patch: { visible?, opacity?, transform?, chromaKey? } }` | element exists | element properties updated. *In this build: refused as `element.toggle` is; there is no keyer for `chromaKey` either (v0.4.44 row 1)* | `E_BAD_PAYLOAD`, `E_NOT_FOUND`, `E_UNSUPPORTED_FEATURE` |
 | `graphic.show` | `{ templateId: string, fields: object, elementId?: string, z?: integer }` | template exists | graphic element becomes visible | `E_NOT_FOUND`, `E_BAD_PAYLOAD` |
 | `graphic.hide` | `{ elementId?: string, templateId?: string }` | graphic visible/known | graphic hidden | `E_NOT_FOUND` |
 | `graphic.update` | `{ elementId: string, fields: object }` | graphic exists | graphic fields updated | `E_NOT_FOUND`, `E_BAD_PAYLOAD` |
@@ -5035,9 +5053,9 @@ If `bus == "guestReturn"`, `guestId` is REQUIRED. If `bus != "guestReturn"`, `gu
 |---|---|---|---|---|
 | `guest.connect` | `{ guestId: string, whipUrl: string, displayName?: string }` | guest not connected | guest source `READY` | `E_NETWORK`, `E_BAD_PAYLOAD` |
 | `guest.disconnect` | `{ guestId: string }` | guest exists | guest source disconnected | `E_NOT_FOUND` |
-| `guest.setLayout` | `{ guestId: string, layout: "pip"\|"full" }` | guest element exists | guest transform updated | `E_NOT_FOUND` |
-| `guest.placeholder` | `{ guestId: string, assetId?: string }` | guest exists | placeholder set | `E_NOT_FOUND` |
-| `guest.configureReturn` | see below | guest exists | guest return bus updated | `E_NOT_FOUND`, `E_AUDIO`, `E_BAD_PAYLOAD` |
+| `guest.setLayout` | `{ guestId: string, layout: "pip"\|"full" }` | guest element exists | guest transform updated. *In this build: refused `E_UNSUPPORTED_FEATURE`, changing nothing: the render node draws a guest where its scene's element puts it. An unknown guest is `E_NOT_FOUND` first (v0.4.44 row 1)* | `E_NOT_FOUND`, `E_UNSUPPORTED_FEATURE` |
+| `guest.placeholder` | `{ guestId: string, assetId?: string }` | guest exists | placeholder set. *In this build: refused as `guest.setLayout` is; an undeclared asset is `E_NOT_FOUND` first (v0.4.44 row 1)* | `E_NOT_FOUND`, `E_UNSUPPORTED_FEATURE` |
+| `guest.configureReturn` | see below | guest exists | guest return bus updated. *In this build the return is one fixed mix (§8.6): the program without the guest, other guests in, at unity, unmuted. A payload that asks for exactly that is kept, in the control plane, and sends nothing; any other `mode`, `includeOtherGuests: false`, a `gainDb` other than 0 or `muted: true` is refused `E_UNSUPPORTED_FEATURE`, naming each (v0.4.44 row 1)* | `E_NOT_FOUND`, `E_AUDIO`, `E_BAD_PAYLOAD`, `E_UNSUPPORTED_FEATURE` |
 | `guest.getTurn` | see below | control plane TURN vending enabled | none; returns credentials | `E_TURN`, `E_AUTH`, `E_NOT_FOUND` |
 | `guest.link` | `{ guestId: string, ttlSec?: integer 60–86400 (default 3600), maxUses?: integer 1–20 (default 3) }` | none *(v0.4.40 row 7)* | none; returns the link, `{ guestId, path, jti, token, expiresAt, maxUses }`, once (§9.6.1) | `E_BAD_PAYLOAD`, `E_AUTH` |
 | `guest.revokeLink` | `{ jti: string }` | the link was issued by this control plane *(v0.4.40 row 7)* | the link admits nothing more | `E_NOT_FOUND`, `E_AUTH` |
@@ -5083,6 +5101,8 @@ Response data schema:
 | `automation.enable` | `{ ruleId: string }` | rule exists | rule enabled | `E_NOT_FOUND` |
 | `automation.disable` | `{ ruleId: string }` | rule exists | rule disabled | `E_NOT_FOUND` |
 | `automation.hold` | `{ hold: boolean }` | always | global hold state set within 1 frame | none |
+
+The rules run in the control plane (§13), so these three send the render node nothing (v0.4.44 row 1).
 
 ## 16.11 Snapshot and marker commands
 

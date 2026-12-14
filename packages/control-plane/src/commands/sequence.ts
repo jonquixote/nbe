@@ -8,8 +8,13 @@ import { CpError } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 
 export function sequenceHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
+  // `item.arm`, `item.unarm` and `item.reset` move an item through §17.3's
+  // states, which the control plane keeps: the engine holds no item state
+  // and has no route for them, so they forward nothing (SPEC v0.4.44 row 1).
+  // They were forwarded and acknowledged as applied. `item.stop` reaches the
+  // engine: it ends what is on air.
   reg.set("item.arm", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       ctx.state.armItem(String(payload.itemId));
       return {};
@@ -17,7 +22,7 @@ export function sequenceHandlers(reg: CommandRegistry, _deps: DispatchDeps): voi
   });
 
   reg.set("item.unarm", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       ctx.state.unarmItem(String(payload.itemId));
       return {};
@@ -36,7 +41,7 @@ export function sequenceHandlers(reg: CommandRegistry, _deps: DispatchDeps): voi
   // Section 17.3 `reset` event. Without it DONE/MISSING/ERROR are terminal
   // for every client and a single failed item forces a show reload.
   reg.set("item.reset", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       const itemId = String(payload.itemId);
       ctx.state.resetItem(itemId);

@@ -51,9 +51,10 @@ pub struct CommandEffects {
     /// The payload key naming the one item whose start and end it can cause.
     #[serde(default)]
     pub item: Option<String>,
-    /// A condition on a cell, named (e.g. `scene.arm` sets `previewItem` only
-    /// when the preview is empty). Documentation only: a conditional write is
-    /// still an edge — cycle detection asks what a command CAN cause.
+    /// A condition on a cell, named (e.g. `show.stop` changes `streamState`
+    /// and `recordState` only when an output was active). Documentation only:
+    /// a conditional write is still an edge — cycle detection asks what a
+    /// command CAN cause.
     #[serde(default)]
     pub note: Option<String>,
 }

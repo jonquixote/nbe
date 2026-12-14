@@ -3,27 +3,38 @@
 import { CpError } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 
+/**
+ * The refusal of a command whose engine route is not built (SPEC v0.4.44
+ * row 1): what was asked cannot happen in this build, and nothing changed.
+ */
+export function notBuilt(command: string, what: string): CpError {
+  return new CpError(
+    "E_UNSUPPORTED_FEATURE",
+    `${what}: ${command} has no render route in this build, so nothing would air`,
+  );
+}
+
 export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
+  // SPEC v0.4.44 row 1: the engine has no route for either, and no keyer for
+  // `patch.chromaKey`. Both answered ok, recorded an override nothing read,
+  // and forwarded a directive the engine acknowledged and ignored: the
+  // operator was told the element changed and nothing aired. An undeclared
+  // element stays E_NOT_FOUND first; each changes when its route is built.
   reg.set("element.toggle", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
-      const existing = ctx.state.elementOverrides.get(elementId) ?? {};
-      const visible = (payload.visible as boolean | undefined) ?? !(existing.visible as boolean | undefined ?? true);
-      ctx.state.elementOverrides.set(elementId, { ...existing, visible });
-      return { data: { elementId, visible } };
+      throw notBuilt("element.toggle", `element ${elementId}'s visibility cannot be changed on air`);
     },
   });
 
   reg.set("element.set", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
-      const existing = ctx.state.elementOverrides.get(elementId) ?? {};
-      ctx.state.elementOverrides.set(elementId, { ...existing, ...(payload.patch as object) });
-      return {};
+      throw notBuilt("element.set", `element ${elementId}'s properties cannot be changed on air`);
     },
   });
 

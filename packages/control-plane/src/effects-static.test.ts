@@ -166,7 +166,9 @@ test("the scanner reads every registered handler and sees the writes it must (gu
   const must: Record<string, string[]> = {
     "automation.hold": ["automationHold"], // direct
     "view.take": ["viewItem", "previewItem", "fallbackActive", "itemState"], // state.take
-    "scene.arm": ["previewItem"], // state.armScene, conditional
+    // `scene.arm` (state.armScene, conditional) was the pass's other find;
+    // it is refused in this build (v0.4.44 row 1) and writes nothing, so
+    // view.take's conditional clear of `previewItem` stands for that path.
     "show.stop": ["showState", "streamState", "recordState"], // direct
     "snapshot.recall": ["viewItem", "previewItem", "automationHold", "itemState"], // state.recallSnapshot
   };

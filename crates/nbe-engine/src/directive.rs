@@ -248,7 +248,16 @@ impl DirectiveHandler {
             "guest.disconnect" => self.on_guest_disconnect(d),
             nbe_protocol::command::RESYNC => self.on_resync(d).await?,
             other => {
-                debug!(command = other, "directive ignored (no engine effect)");
+                // SPEC v0.4.44 row 1: a directive with no engine route is
+                // refused, never acknowledged. Before, it was logged at debug
+                // and acknowledged as applied, so the control plane's belief
+                // that it aired had nothing behind it. The control plane
+                // forwards only routed commands; this is the engine's half,
+                // and `directiveRefused` (§5.9.3) carries it back.
+                tracing::warn!(command = other, "directive refused: no engine route");
+                return Err(DirectiveError::Unsupported(format!(
+                    "no engine route for {other}: nothing was applied"
+                )));
             }
         }
         // Ack every applied directive (SPEC 5.9.3: appliedStateVersion is the

@@ -195,7 +195,9 @@ afterEach(async () => {
 test("an unacknowledged stream.start raises after the window, not before, on every shared surface alike", { skip: NO_PREFLIGHT }, async (t) => {
   // The engine refuses the start, and the probe command below too, so that no
   // later acknowledgement proves the start processed (that hands (b) to (a)).
-  const refuse = new Set(["stream.start", "automation.hold"]);
+  // The probe is a fade-from-black off (a routed command that changes nothing
+  // on air here); `automation.hold` forwards nothing since v0.4.44 row 1.
+  const refuse = new Set(["stream.start", "view.ftb"]);
   await engine(t, () => "none", refuse);
   const admin = conn("admin", ADMIN);
   t.after(() => admin.close());
@@ -213,7 +215,7 @@ test("an unacknowledged stream.start raises after the window, not before, on eve
   assert.deepEqual(before, [], "inside the window: nothing");
   assert.ok(await until(() => state.alerts.length > 0, 2000), "the window elapses and the alert raises");
   // Another command, so a stateChange frame is pushed after the raise.
-  await send(admin, "automation.hold", { hold: true });
+  await send(admin, "view.ftb", { on: false });
   await until(() => ticks.length > 0 && idsOf((ticks.at(-1)!.data as Record<string, unknown>).alerts).length > 0, 1000);
   const surfaces = {
     systemStatus: idsOf(((await send(admin, "system.status")).data as Record<string, unknown>).alerts),
@@ -254,8 +256,8 @@ test("an unacknowledged stream.start raises after the window, not before, on eve
   // proves the start was processed and clears (b), and the lane is empty.
   // The handoff itself stays guarded at unit level, in alerts.test.ts, where
   // the lane runs without corrections.)
-  refuse.delete("automation.hold");
-  await send(admin, "automation.hold", { hold: false });
+  refuse.delete("view.ftb");
+  await send(admin, "view.ftb", { on: false });
   assert.ok(await until(() => state.alerts.length === 0), "(b) clears on the later acknowledgement");
   assert.equal(state.streamState, "idle");
 });

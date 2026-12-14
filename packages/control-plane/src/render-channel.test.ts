@@ -546,8 +546,9 @@ test("show.stop: a later command's acknowledgement does not stand in for the sto
   // The engine never acknowledges show.stop (its quiesce failed), but a
   // second operator's command lands inside the window and IS acknowledged,
   // at a higher version. An "at or above" wait would take that as the stop's.
+  // (A routed command: `automation.hold` forwards nothing since v0.4.44 row 1.)
   let holdVersion: number | null = null;
-  ackOn(render, "automation.hold", 0, (sv) => {
+  ackOn(render, "view.ftb", 0, (sv) => {
     holdVersion = sv;
   });
   let fired = false;
@@ -555,7 +556,7 @@ test("show.stop: a later command's acknowledgement does not stand in for the sto
     const msg = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
     if (fired || msg.kind !== "directive" || msg.command !== "show.stop") return;
     fired = true;
-    void send(second, "automation.hold", { hold: true });
+    void send(second, "view.ftb", { on: false });
   });
 
   const r = await send(admin, "show.stop", { quiesceOutputs: true, force: false });
