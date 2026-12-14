@@ -13,8 +13,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync, statSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, statSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -34,7 +34,7 @@ async function freePort(): Promise<number> {
 }
 
 function nbe(args: string[], env: Record<string, string>) {
-  const r = spawnSync("bash", [NBE, ...args], {
+  const r = spawnSync("/bin/bash", [NBE, ...args], {
     env: { ...process.env, ...env },
     encoding: "utf8",
     timeout: 90_000,
@@ -294,5 +294,251 @@ test("up gives the control plane the program's WHEP feed; --lan adds the WHEP-on
   } finally {
     const down = nbe(["down"], lanEnv);
     assert.equal(down.code, 0, down.out);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Hardening (N2): a stale pid is never signalled, a TERM-proof component is
+// escalated to KILL before tokens are deleted, token generation failure
+// stops `up` by name, MediaMTX is a pinned fetch (never an unverified
+// sibling binary), and Ctrl-C during `up` stops what started.
+// ---------------------------------------------------------------------------
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(check: () => boolean, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (check()) return true;
+    await sleep(100);
+  }
+  return check();
+}
+
+test("down will not signal a pid that is not this session's", async () => {
+  const { env } = await sandbox();
+  const run = path.join(env.NBE_HOME, "run");
+  mkdirSync(run, { recursive: true });
+  const tok = path.join(env.NBE_HOME, "tokens");
+  mkdirSync(tok, { recursive: true });
+  writeFileSync(path.join(tok, "admin.token"), "x\n");
+  const innocent = spawn("sleep", ["600"], { stdio: "ignore" });
+  try {
+    assert.ok(innocent.pid, "the innocent process started");
+    // A legacy pid-only file naming a `sleep`, and a current-format file
+    // whose recorded start time is not this process's (a reused pid).
+    writeFileSync(path.join(run, "mediamtx.pid"), `${innocent.pid}\n`);
+    writeFileSync(path.join(run, "engine.pid"), `${innocent.pid}\nMon Jan  1 00:00:00 2000\n`);
+    const st = nbe(["status"], env);
+    assert.ok(!st.out.includes("mediamtx: running"), st.out);
+    const down = nbe(["down"], env);
+    assert.equal(down.code, 0, down.out);
+    assert.match(down.out, /not signalling|stale/i);
+    assert.ok(pidAlive(innocent.pid), "the innocent process was signalled");
+    assert.ok(!existsSync(path.join(run, "mediamtx.pid")), "stale pid file cleared");
+    assert.ok(!existsSync(tok), "tokens deleted once nothing of the session is alive");
+  } finally {
+    innocent.kill("SIGKILL");
+  }
+});
+
+test("down escalates TERM to KILL and deletes tokens only after the component is gone", async () => {
+  const { env } = await sandbox();
+  const engine = path.join(path.dirname(env.NBE_HOME), "fake-engine.sh");
+  writeFileSync(
+    engine,
+    "#!/bin/bash\ntrap '' TERM\necho 'show.resync applied (stand-in engine)'\nwhile true; do sleep 1; done\n",
+  );
+  chmodSync(engine, 0o755);
+  const up = nbe(["up", "--no-mediamtx", "--no-deck", "--no-board", "--no-load", "--no-build"], env);
+  let enginePid = -1;
+  try {
+    assert.equal(up.code, 0, up.out);
+    enginePid = Number(readFileSync(path.join(env.NBE_HOME, "run", "engine.pid"), "utf8").split("\n")[0]);
+    assert.ok(pidAlive(enginePid), "the TERM-proof engine is running");
+    const down = nbe(["down"], env);
+    assert.equal(down.code, 0, down.out);
+    assert.match(down.out, /KILL/);
+    assert.ok(await until(() => !pidAlive(enginePid), 5_000), "the engine survived down");
+    assert.ok(!existsSync(path.join(env.NBE_HOME, "tokens")), "tokens deleted after exit confirmed");
+  } finally {
+    if (enginePid > 0 && pidAlive(enginePid)) process.kill(enginePid, "SIGKILL");
+    nbe(["down"], env);
+  }
+});
+
+test("token generation failure stops up by name and leaves nothing half-made", async () => {
+  const { home, env } = await sandbox();
+  const stub = path.join(home, "stubbin");
+  mkdirSync(stub, { recursive: true });
+  writeFileSync(
+    path.join(stub, "node"),
+    `#!/bin/bash\ncase " $* " in *randomBytes*) echo "stub node: refusing" >&2; exit 3;; esac\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
+  );
+  chmodSync(path.join(stub, "node"), 0o755);
+  const r = nbe(["up", "--no-mediamtx", "--no-deck", "--no-board", "--no-load", "--no-build"], {
+    ...env,
+    PATH: `${stub}:${process.env.PATH ?? ""}`,
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /token generation failed/);
+  assert.ok(!existsSync(path.join(env.NBE_HOME, "tokens")), "the half-made token dir was cleaned up");
+  assert.ok(!existsSync(path.join(env.NBE_HOME, "run", "cp.pid")), "nothing was started");
+});
+
+test("without a MediaMTX binary, check names the pinned fetch, not a sibling spike path", async (t) => {
+  if (spawnSync("which", ["mediamtx"]).status === 0) {
+    t.skip("this machine has mediamtx on PATH, so the not-found line is unreachable");
+    return;
+  }
+  const { env } = await sandbox();
+  const bare: Record<string, string> = { ...env };
+  delete bare.NBE_MEDIAMTX_BIN;
+  const r = nbe(["check", "--no-deck"], bare);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /FAIL {2}MediaMTX not found/);
+  assert.match(r.out, /fetch-mediamtx/);
+  assert.ok(!r.out.includes("nbe-spike"), r.out);
+});
+
+test("fetch-mediamtx refuses a download whose sha256 is not the pinned one, installing nothing", async () => {
+  const { home, env } = await sandbox();
+  const stub = path.join(home, "stubbin");
+  mkdirSync(stub, { recursive: true });
+  writeFileSync(
+    path.join(stub, "curl"),
+    `#!/bin/bash\nout=""\nprev=""\nfor a in "$@"; do if [ "$prev" = "-o" ]; then out=$a; fi; prev=$a; done\nprintf 'not the pinned tarball' > "$out"\n`,
+  );
+  chmodSync(path.join(stub, "curl"), 0o755);
+  const r = nbe(["fetch-mediamtx"], { ...env, PATH: `${stub}:${process.env.PATH ?? ""}` });
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /sha256/i);
+  const cache = path.join(env.NBE_HOME, "cache");
+  const installed = existsSync(cache) ? readdirSync(cache, { recursive: true }) : [];
+  assert.ok(!installed.some((p) => String(p).endsWith("mediamtx")), `nothing installed: ${installed}`);
+});
+
+test("Ctrl-C during up stops what started and deletes the session tokens", async () => {
+  const { env } = await sandbox();
+  const engine = path.join(path.dirname(env.NBE_HOME), "fake-engine.sh");
+  writeFileSync(engine, "#!/bin/bash\necho 'stand-in engine starting'\nsleep 60\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n");
+  chmodSync(engine, 0o755);
+  const proc = spawn("/bin/bash", [NBE, "up", "--no-mediamtx", "--no-deck", "--no-board", "--no-load", "--no-build"], {
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let out = "";
+  proc.stdout?.on("data", (d: Buffer) => (out += d.toString()));
+  proc.stderr?.on("data", (d: Buffer) => (out += d.toString()));
+  const pids: number[] = [];
+  try {
+    const readPid = (n: string): number => {
+      try {
+        const pid = Number(readFileSync(path.join(env.NBE_HOME, "run", `${n}.pid`), "utf8").split("\n")[0]);
+        return Number.isInteger(pid) && pid > 0 ? pid : -1;
+      } catch {
+        return -1;
+      }
+    };
+    const started = await until(() => readPid("cp") > 0 && readPid("engine") > 0, 30_000);
+    assert.ok(started, `up never reached the slow engine:\n${out}`);
+    pids.push(readPid("cp"), readPid("engine"));
+    // A terminal Ctrl-C signals the whole foreground process group.
+    process.kill(-proc.pid!, "SIGINT");
+    const code = await Promise.race([
+      new Promise<number | null>((res) => proc.once("exit", (c) => res(c))),
+      sleep(30_000).then(() => -1),
+    ]);
+    assert.notEqual(code, 0, out);
+    assert.match(out, /interrupt/i);
+    assert.ok(await until(() => !existsSync(path.join(env.NBE_HOME, "tokens")), 5_000), "tokens survived Ctrl-C");
+    for (const pid of pids) {
+      assert.ok(await until(() => !pidAlive(pid), 5_000), `component ${pid} survived Ctrl-C`);
+    }
+  } finally {
+    if (proc.exitCode === null) proc.kill("SIGKILL");
+    for (const pid of pids) if (pidAlive(pid)) process.kill(pid, "SIGKILL");
+    nbe(["down"], env);
+  }
+});
+
+test("a legacy pid-only file naming an innocent node process is never signalled", async () => {
+  const { env } = await sandbox();
+  const run = path.join(env.NBE_HOME, "run");
+  mkdirSync(run, { recursive: true });
+  const innocent = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: "ignore" });
+  try {
+    assert.ok(innocent.pid, "the innocent node started");
+    // The shape every pid file written before start-times had: pid only.
+    writeFileSync(path.join(run, "cp.pid"), `${innocent.pid}\n`);
+    const st = nbe(["status"], env);
+    assert.ok(!st.out.includes("cp: running"), st.out);
+    const down = nbe(["down"], env);
+    assert.equal(down.code, 0, down.out);
+    assert.match(down.out, /not signalling/);
+    assert.ok(pidAlive(innocent.pid), "the innocent node was signalled");
+  } finally {
+    innocent.kill("SIGKILL");
+  }
+});
+
+test("up refuses when a token directory already exists, leaving it untouched", async () => {
+  const { env } = await sandbox();
+  const tok = path.join(env.NBE_HOME, "tokens");
+  mkdirSync(tok, { recursive: true });
+  writeFileSync(path.join(tok, "admin.token"), "keep-me\n");
+  const r = nbe(["up", "--no-mediamtx", "--no-deck", "--no-board", "--no-load", "--no-build"], env);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /exists: a session is up/);
+  assert.equal(readFileSync(path.join(tok, "admin.token"), "utf8"), "keep-me\n");
+});
+
+test("Ctrl-C during fetch-mediamtx removes its temp download", async () => {
+  const { home, env } = await sandbox();
+  const stub = path.join(home, "stubbin");
+  mkdirSync(stub, { recursive: true });
+  writeFileSync(path.join(stub, "curl"), "#!/bin/bash\nsleep 60\n");
+  chmodSync(path.join(stub, "curl"), 0o755);
+  const scratchTmp = path.join(home, "tmp");
+  mkdirSync(scratchTmp, { recursive: true });
+  const proc = spawn("/bin/bash", [NBE, "fetch-mediamtx"], {
+    env: { ...process.env, ...env, PATH: `${stub}:${process.env.PATH ?? ""}`, TMPDIR: scratchTmp },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let out = "";
+  proc.stdout?.on("data", (d: Buffer) => (out += d.toString()));
+  proc.stderr?.on("data", (d: Buffer) => (out += d.toString()));
+  try {
+    const started = await until(() => readdirSync(scratchTmp).some((n) => n.startsWith("nbe-mediamtx.")), 15_000);
+    assert.ok(started, `fetch never created its temp dir:\n${out}`);
+    process.kill(-proc.pid!, "SIGINT");
+    const code = await Promise.race([
+      new Promise<number | null>((res) => proc.once("exit", (c) => res(c))),
+      sleep(15_000).then(() => -1),
+    ]);
+    assert.notEqual(code, 0, out);
+    assert.ok(
+      await until(() => readdirSync(scratchTmp).length === 0, 5_000),
+      `temp download survived Ctrl-C: ${readdirSync(scratchTmp)}`,
+    );
+  } finally {
+    if (proc.exitCode === null) {
+      try {
+        process.kill(-proc.pid!, "SIGKILL");
+      } catch {
+        proc.kill("SIGKILL");
+      }
+    }
   }
 });
