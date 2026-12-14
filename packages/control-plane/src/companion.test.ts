@@ -128,7 +128,10 @@ beforeEach(async () => {
     return full;
   };
   // afterEach owns server close; closing here too double-closes.
-  server = await createControlPlaneServer({    port: 0,
+  server = await createControlPlaneServer({
+    // These tests are of other things than delivery: commands run with no
+    // render node connected, as before SPEC v0.4.44 row 2.
+    acceptCommandsWithoutRenderNode: true,    port: 0,
     auth: { tokens: { [TOKEN]: "admin" } },
     audit,
     state,

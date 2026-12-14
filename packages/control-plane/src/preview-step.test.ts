@@ -162,6 +162,9 @@ test("the deck's preview keys step the Preview through the loaded rundown, via t
     return full;
   };
   const server = await createControlPlaneServer({
+    // These tests are of other things than delivery: commands run with no
+    // render node connected, as before SPEC v0.4.44 row 2.
+    acceptCommandsWithoutRenderNode: true,
     port: 0,
     auth: { tokens: { [OP]: "operator", [ADMIN]: "admin" } },
     audit: log,

@@ -49,7 +49,7 @@ import type { JournalBody, PersistenceHooks } from "./persistence.js";
 import { indexPackage } from "./package.js";
 import { describeTarget, LoudnessTargetWatch } from "./loudness-target.js";
 import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, PeakCursor, type WorldTelemetry } from "./telemetry.js";
-import { AlertLane, OperatorSignals } from "./alerts.js";
+import { ALERT, AlertLane, OperatorSignals } from "./alerts.js";
 import { expireTickerItems, tickerDirectiveItems } from "./commands/ticker.js";
 
 // ---------------------------------------------------------------------------
@@ -135,6 +135,12 @@ interface Reissue {
 
 /** Review4: what a restarted control plane does with the engine's hello. */
 type RecoveryDecision = { kind: "adopt" } | { kind: "resync" } | { kind: "refuse"; reason: string };
+
+/**
+ * SPEC v0.4.44 row 2: how often a render connection that dropped a directive
+ * is checked for a drained socket, to send it the healing `show.resync`.
+ */
+export const DROP_RESYNC_POLL_MS = 100;
 
 interface ClientSession {
   /** Review4 step 7b: a render connection to a restarted control plane,
@@ -233,6 +239,21 @@ export interface ServerOptions {
   awaitFirstHello?: { helloWaitMs?: number };
   /** Inject a specific bridge (tests use MockRenderBridge); defaults to the production WsRenderBridge fan-out. */
   bridge?: RenderBridge;
+  /**
+   * Tests of something other than directive delivery only: accept a command
+   * that sends the render node a directive while none is connected, as
+   * before SPEC v0.4.44 row 2. Production (`index.ts`) never sets it, and a
+   * test reads `index.ts` to keep it so. An injected `bridge` implies it: the
+   * production fan-out's count says nothing about a mock.
+   */
+  acceptCommandsWithoutRenderNode?: boolean;
+  /**
+   * SPEC v0.4.44 row 2: whether a render connection is backed up, so that a
+   * directive to it is dropped, and the drop's resync waits. Production: over
+   * 256 KiB queued on the socket (§5.4.1). A test passes a predicate to drop
+   * a chosen directive; `frame` is null when the drop's resync asks.
+   */
+  renderBackpressured?: (bufferedAmount: number, frame: RenderDirective | null) => boolean;
   /** SPEC §16.1 graceful window; shortened in tests. Default 2000 ms. */
   showStopGraceMs?: number;
   /** Review4 step 7c: the bound on a re-issue's claim; shortened in tests. Default `REISSUE_WAIT_MS`. */
@@ -771,12 +792,48 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // others resolve on any version at or above theirs.
   const ackWaiters = new Set<{ version: number; exact: boolean; resolve: (acked: boolean) => void }>();
 
+  // -- SPEC v0.4.44 row 2 (split-brain finding C2): a dropped directive ------
+  // A connected render node whose socket is backed up does not take a
+  // directive (the bridge never blocks dispatch). The operator has been told
+  // ok, so the drop is counted, audited and raised, and the node is resynced
+  // (each connection's `onDrop`). The highest stateVersion dropped and not yet
+  // carried by an applied resync; the alert stands while it is set.
+  let dropUnhealed: number | null = null;
+  const backpressured = opts.renderBackpressured ?? ((bufferedAmount: number) => bufferedAmount > 256 * 1024);
+
+  function noteDropped(session: ClientSession, frame: RenderDirective): void {
+    state.directivesDropped += 1;
+    dropUnhealed = Math.max(dropUnhealed ?? 0, frame.stateVersion);
+    audit.tryRecord({
+      kind: "command",
+      outcome: "rejected",
+      role: session.role,
+      tokenId: session.tokenId,
+      command: frame.command,
+      event: "render.directiveDropped",
+      stateVersionBefore: frame.stateVersion,
+      stateVersionAfter: state.stateVersion,
+      detail: { seq: frame.seq, reason: "backpressure", droppedTotal: state.directivesDropped },
+    });
+    lane.raise(
+      ALERT.directiveDropped,
+      "warning",
+      `the render node did not take ${frame.command} (stateVersion ${frame.stateVersion}): its connection was backed up, so what is on air may not match this control plane until the node is resynced`,
+    );
+  }
+
   function noteApplied(session: ClientSession, version: number): void {
     if (!session.render) return;
     const prev = session.render.lastApplied;
     if (prev !== null && version <= prev) return; // stale ack: log and ignore
     session.render.lastApplied = version;
     const ownAck = !session.render.resyncs.includes(version);
+    // v0.4.44 row 2: a resync carries everything up to its stateVersion, so an
+    // applied one at or past the highest dropped version heals the drop.
+    if (!ownAck && dropUnhealed !== null && version >= dropUnhealed) {
+      dropUnhealed = null;
+      lane.clear(ALERT.directiveDropped.id, `the render node applied show.resync at stateVersion ${version}`);
+    }
     signals.onApplied(version, !ownAck);
     // Step 7c: the restarted engine applied its resync; send it the starts.
     if (!ownAck && reissueOwed) deliverReissue();
@@ -846,6 +903,8 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       });
     },
     waitForAck: (ms, stateVersion) => waitForGrace(ms, stateVersion, true),
+    // SPEC v0.4.44 row 2: a command that sends a directive needs a render node to reach.
+    ...(opts.acceptCommandsWithoutRenderNode || opts.bridge !== undefined ? {} : { renderNodeCount: () => wsBridge.renderNodeCount() }),
     onSent: (command, stateVersion) => signals.onAccepted(command, stateVersion),
     warn: opts.warn ?? ((m) => console.warn(m)),
   };
@@ -1415,13 +1474,35 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     if (session.role === "render") {
       const renderSender = (frame: RenderDirective): boolean => {
         if (session.closed) return false;
-        if (ws.bufferedAmount > 256 * 1024) return false; // backpressure: drop, never block dispatch
+        if (backpressured(ws.bufferedAmount, frame)) return false; // backpressure: drop, never block dispatch
         ws.send(JSON.stringify(frame));
         return true;
       };
+      // SPEC v0.4.44 row 2: a directive this node did not take. Counted,
+      // audited and raised at once; then the node is resynced as soon as its
+      // socket drains, through the engine-request path (its failure is
+      // audited the same way). The node would itself ask at its next
+      // directive's seq gap (§5.9.4 rule 5), but in a quiet show there may
+      // be no next directive.
+      let dropHealTimer: ReturnType<typeof setInterval> | null = null;
+      const onDrop = (frame: RenderDirective): void => {
+        // A closing connection's sends fail too: that directive is §5.9.4
+        // rule 4's (the next connection's resync carries it), not a backlog.
+        if (session.closed) return;
+        noteDropped(session, frame);
+        if (dropHealTimer !== null) return;
+        dropHealTimer = setInterval(() => {
+          if (!session.closed && session.render !== null && backpressured(ws.bufferedAmount, null)) return; // still backed up
+          clearInterval(dropHealTimer!);
+          dropHealTimer = null;
+          if (session.closed || session.render === null) return; // the next connection's handshake resyncs
+          resyncOnRequest("directiveDropped");
+        }, DROP_RESYNC_POLL_MS);
+        dropHealTimer.unref?.();
+      };
       const handshake = (adopted: boolean): void => {
       try {
-        session.render = { registration: wsBridge.register(renderSender), lastApplied: null, acked: [], resyncs: [] };
+        session.render = { registration: wsBridge.register(renderSender, onDrop), lastApplied: null, acked: [], resyncs: [] };
         if (!sendResync(session, adopted)) throw new Error("the socket did not accept show.resync (a failed or refused send)");
         engineResynced = true;
         signals.onRegistered();

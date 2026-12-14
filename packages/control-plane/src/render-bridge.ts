@@ -99,6 +99,8 @@ interface Session {
   send: RenderSender;
   seq: number;
   dropped: number;
+  /** Told of each fanned-out directive this session did not take (backpressure). */
+  onDrop: ((frame: RenderDirective) => void) | undefined;
 }
 
 /**
@@ -115,10 +117,17 @@ export class WsRenderBridge implements RenderBridge {
   private sessions = new Map<symbol, Session>();
   // counters for bookkeeping only; per-session seq lives in Session
   private droppedTotal = 0;
+  /** Directives a connected render node did not take (SPEC v0.4.44 row 2). */
+  private backpressureTotal = 0;
 
-  register(send: RenderSender): RenderRegistration {
+  /**
+   * `onDrop` hears each fanned-out directive this session did not take, so
+   * the server can say so and resync it (SPEC v0.4.44 row 2). Its `seq` is
+   * consumed, so the render node meets a gap at the next directive too.
+   */
+  register(send: RenderSender, onDrop?: (frame: RenderDirective) => void): RenderRegistration {
     const id = Symbol("render-session");
-    this.sessions.set(id, { send, seq: 0, dropped: 0 });
+    this.sessions.set(id, { send, seq: 0, dropped: 0, onDrop });
     let done = false;
     return {
       unregister: () => {
@@ -168,7 +177,9 @@ export class WsRenderBridge implements RenderBridge {
       if (!ok) {
         session.dropped += 1;
         this.droppedTotal += 1;
+        this.backpressureTotal += 1;
         console.warn(`render-bridge: dropping directive ${directive.command} (backpressure)`);
+        session.onDrop?.(frame);
       }
     }
   }
@@ -179,5 +190,15 @@ export class WsRenderBridge implements RenderBridge {
 
   droppedCount(): number {
     return this.droppedTotal;
+  }
+
+  /**
+   * Directives a connected render node did not take, since this control
+   * plane started: the divergence kind. A send with no node connected is not
+   * one: §5.9.4 rule 4 leaves it to the connect's resync, and dispatch
+   * refuses the commands that would need it (v0.4.44 row 2).
+   */
+  backpressureDroppedCount(): number {
+    return this.backpressureTotal;
   }
 }

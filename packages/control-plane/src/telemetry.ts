@@ -140,6 +140,8 @@ export interface TelemetryTick {
   alerts: Alert[];
   /** SPEC §10.1.2: R18's fallback flag. */
   health: { auditSinkOk: boolean };
+  /** SPEC v0.4.44 row 2: directives a connected render node did not take, since the control plane started. */
+  directivesDropped: number;
 }
 
 /** The stub a telemetry field carries before its subsystem has run (§10.1.1).
@@ -281,6 +283,7 @@ export function buildTick(
     // SPEC §10.1.2: the operator-signal lane, the same list `statusSnapshot` carries.
     alerts: state.alerts.map((a) => ({ ...a })),
     health: { ...state.health },
+    directivesDropped: state.directivesDropped,
     // Deprecation warnings are per-subscriber: the server fans each accepted
     // deprecated command into every subscriber's own cursor and fills this in.
     // A shared drain here would hand the warning to whichever tick fired first.

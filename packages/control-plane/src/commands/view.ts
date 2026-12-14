@@ -36,6 +36,7 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
 
   reg.set("view.take", {
     forward: false, // directives here are the resolved extraDirectives only
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       const state = ctx.state;
       const preview = state.previewItem;
@@ -66,6 +67,7 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
 
   reg.set("view.cut", {
     forward: false,
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       const state = ctx.state;
       const itemRef = String(payload.itemRef);

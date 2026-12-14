@@ -196,6 +196,13 @@ export class ControlPlaneState {
   alerts: Alert[] = [];
   /** SPEC §10.1.2: R18's fallback flag; false while the audit sink cannot be written. */
   health: { auditSinkOk: boolean } = { auditSinkOk: true };
+  /**
+   * SPEC v0.4.44 row 2: directives a connected render node did not take
+   * (backpressure), since this control plane started. Each one is audited
+   * (`render.directiveDropped`), raises the alert of that name, and is
+   * healed by a resync of that render node.
+   */
+  directivesDropped = 0;
 
   viewItem: string | null = null;
   /**
@@ -960,6 +967,7 @@ export class ControlPlaneState {
       preflightPassed: this.preflightPassed,
       masterClockState: renderNode.clockState,
       renderNode,
+      directivesDropped: this.directivesDropped,
       stateVersion: this.stateVersion,
       viewItem: this.viewItem,
       // SPEC §5.9.4's start frame, for an operator surface's on-air clock

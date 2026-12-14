@@ -50,6 +50,7 @@ export function tickerHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
     // the merge and the sort, and a second implementation of one rule is two
     // chances to disagree.
     forward: false,
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       requireTicker(ctx);
       const accepted = Date.now();

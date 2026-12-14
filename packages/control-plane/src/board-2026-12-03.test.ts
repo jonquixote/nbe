@@ -87,6 +87,9 @@ async function board(t: import("node:test").TestContext, extra: (admin: WebSocke
   const ADMIN = `admin-${randomUUID()}`;
   const state = new ControlPlaneState();
   const server = await createControlPlaneServer({
+    // These tests are of other things than delivery: commands run with no
+    // render node connected, as before SPEC v0.4.44 row 2.
+    acceptCommandsWithoutRenderNode: true,
     port: 0,
     auth: { tokens: { [OP]: "operator", [ADMIN]: "admin" } },
     audit: new AuditLog(join(tempDir("nbe-board-audit-"), "audit.jsonl")),

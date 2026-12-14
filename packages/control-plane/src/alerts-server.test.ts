@@ -394,6 +394,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       // 2026-12-01: the commanded belief beside the operator's output view.
       "commandedRecordState",
       "commandedStreamState",
+      // SPEC v0.4.44 row 2: directives a connected render node did not take.
+      "directivesDropped",
       // 2026-12-02: the engine's last refused directive, with its reason.
       "engineRefusal",
       "fallbackActive",
