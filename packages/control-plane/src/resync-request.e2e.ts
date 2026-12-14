@@ -75,7 +75,6 @@ interface Rig {
 
 async function rig(): Promise<Rig> {
   assert.ok(existsSync(ENGINE_BIN), `the engine binary must be built: ${ENGINE_BIN} (cargo build --release -p nbe-engine)`);
-  holdOn = false;
   const state = new FailingSnapshotState();
   const warnings: string[] = [];
   const auditPath = join(tempDir("nbe-rr-audit-"), "audit.jsonl");
@@ -169,10 +168,13 @@ async function rig(): Promise<Rig> {
   };
 }
 
-/** One engine-applied directive (`automation.hold` toggles, forwarded and acknowledged). */
-let holdOn = false;
+/**
+ * One engine-applied directive: `view.ftb {on: false}`, forwarded and
+ * acknowledged. ~~`automation.hold` toggles~~: it forwards nothing since
+ * v0.4.44 row 1 (the engine has no route for it), so a dropped one made no
+ * gap (§2c).
+ */
 async function directive(r: Rig): Promise<number> {
-  holdOn = !holdOn;
   const id = randomUUID();
   const reply = await new Promise<Record<string, unknown>>((res) => {
     const onMsg = (buf: Buffer) => {
@@ -182,7 +184,7 @@ async function directive(r: Rig): Promise<number> {
       res(msg);
     };
     r.ws.on("message", onMsg);
-    r.ws.send(JSON.stringify({ v: "0.3", id, command: "automation.hold", payload: { hold: holdOn } }));
+    r.ws.send(JSON.stringify({ v: "0.3", id, command: "view.ftb", payload: { on: false } }));
   });
   assert.equal(reply["status"], "ok", JSON.stringify(reply));
   return reply["stateVersion"] as number;
