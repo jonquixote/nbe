@@ -443,19 +443,215 @@ async fn g5b_a_failed_reload_never_leaves_the_previous_show_renderable() {
     );
 }
 
+/// A `show.resync` from a control plane that holds no package, as
+/// `state.ts` `resyncSnapshot` sends one after `unloadPackage`: the pair
+/// present and null, nothing on either bus, no slate, no fade.
+fn resync_unloaded(sv: u64) -> DirectiveFrame {
+    directive(
+        RESYNC,
+        sv,
+        serde_json::json!({}),
+        serde_json::json!({
+            "showState": "UNLOADED",
+            "packagePath": null,
+            "packageLoadStateVersion": null,
+            "viewItem": null,
+            "previewItem": null,
+            "visibleOverlays": [],
+            "fallbackActive": false,
+            "ftbActive": false,
+        }),
+    )
+}
+
+fn show_unload(sv: u64) -> DirectiveFrame {
+    directive(
+        "show.unload",
+        sv,
+        serde_json::json!({}),
+        serde_json::json!({}),
+    )
+}
+
+/// (path, a load that worked, an index): what of a package the engine holds.
+fn held(state: &EngineState) -> (bool, bool, bool) {
+    let path = state.package_path.lock().unwrap().is_some();
+    let loaded = state.loaded_package.lock().unwrap().is_some();
+    let index = state.package.lock().unwrap().is_some();
+    (path, loaded, index)
+}
+
 #[tokio::test]
-async fn a_resync_naming_no_package_leaves_the_engines_package_alone() {
-    // Out of row 5's scope: a snapshot with no package is the `show.unload`
-    // case, queued as its own item. The engine's package stays.
+async fn u1_show_unload_takes_the_show_off_air_and_a_new_load_airs() {
+    // SPEC v0.4.44 row 3. The engine had no route: after an unload the old
+    // View stayed on air under a control plane that said nothing was loaded.
     let dir = tempfile::tempdir().unwrap();
     write_package(dir.path(), "#ff0000");
     let mut e = loaded_engine(dir.path()).await;
-    e.handler.apply(&resync(3, None, None)).await.unwrap();
+    *e.state.preview_item.lock().unwrap() = Some("A1".into());
+    e.state.overlays.lock().unwrap().insert(
+        "lower".into(),
+        nbe_engine::state::OverlayRuntime {
+            on_air: true,
+            anim_start: 0,
+            duration_frames: 1,
+            phase: nbe_engine::state::OverlayPhase::Steady,
+        },
+    );
+    assert_eq!(view(&mut e).await, RED, "precondition: A1 on air");
+    // A decode lease the show still holds (a clip's): the unload releases it,
+    // as a load releases the previous show's first.
+    let lease = e.state.sessions.acquire().expect("a session under the cap");
+    assert_eq!(e.state.sessions.active(), 1, "precondition: one lease held");
+    e.handler.apply(&show_unload(4)).await.unwrap();
+    assert_eq!(
+        e.state.sessions.active(),
+        0,
+        "the unload released the show's decode sessions"
+    );
+    drop(lease);
+    let picture = view(&mut e).await;
+    let view_item = e.state.view_item.lock().unwrap().clone();
+    let preview = e.state.preview_item.lock().unwrap().clone();
+    let overlays = e.state.overlays.lock().unwrap().len();
+    assert_eq!(
+        (picture, view_item, preview, overlays),
+        (BLACK, None, None, 0),
+        "(the View, its item, the preview, overlays): nothing of the show"
+    );
+    assert_eq!(
+        (held(&e.state), e.state.is_running(), e.state.last_applied()),
+        ((false, false, false), false, 4),
+        "(package held, clock running, applied): none, stopped, acknowledged"
+    );
+    let other = tempfile::tempdir().unwrap();
+    write_package(other.path(), "#00ff00");
+    e.handler.apply(&show_load(5, other.path())).await.unwrap();
+    e.handler.apply(&take_a1(6)).await.unwrap();
+    assert_eq!(view(&mut e).await, GREEN, "a load after the unload airs");
+}
+
+#[tokio::test]
+async fn u2_show_unload_releases_the_operators_slate() {
+    // §10.3 release parity: the control plane clears `fallbackActive` in
+    // `unloadPackage`, and that clear now reaches the engine.
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path(), "#ff0000");
+    let mut e = loaded_engine(dir.path()).await;
+    e.handler
+        .apply(&directive(
+            "view.fallback",
+            3,
+            serde_json::json!({}),
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        (view(&mut e).await, tick_fallback(&e.state)),
+        (PACKAGED_SLATE, true),
+        "precondition: the operator's slate"
+    );
+    e.handler.apply(&show_unload(4)).await.unwrap();
+    let picture = view(&mut e).await;
+    assert_eq!(
+        (picture, tick_fallback(&e.state)),
+        (BLACK, false),
+        "(the View, the tick's fallbackActive): released, not the generated slate"
+    );
+}
+
+#[tokio::test]
+async fn u3_show_unload_lifts_the_fade_to_black() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path(), "#ff0000");
+    let e = loaded_engine(dir.path()).await;
+    // As a resync with `ftbActive: true` leaves it: black at once.
+    e.state.set_ftb(true);
+    assert_eq!(e.state.ftb_level(F), 1.0, "precondition: faded to black");
+    e.handler.apply(&show_unload(4)).await.unwrap();
+    assert_eq!(
+        e.state.ftb_level(F),
+        0.0,
+        "the control plane's unload clears ftbActive; so does the engine's"
+    );
+}
+
+#[tokio::test]
+async fn u4_a_resync_naming_no_package_unloads_the_engines() {
+    // The heal for an unload the engine missed: it was away, or the
+    // directive was dropped (v0.4.44 row 2 resyncs it). Before, a snapshot
+    // with no package left the engine's alone, and the old show stayed.
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path(), "#ff0000");
+    let mut e = loaded_engine(dir.path()).await;
+    e.handler.apply(&resync_unloaded(3)).await.unwrap();
+    let picture = view(&mut e).await;
+    assert_eq!(
+        (attempts(&e), picture, held(&e.state)),
+        (1, BLACK, (false, false, false)),
+        "(load attempts, the View, package held): no load tried, nothing on air, nothing held"
+    );
+}
+
+#[tokio::test]
+async fn u5_a_resync_naming_no_package_to_an_engine_holding_none_moves_nothing() {
+    // Every connect before a load sends this snapshot: no generation moves,
+    // so the render loop has nothing to drop and the resync waits on nothing.
+    let e = fresh_engine().await;
+    let before = e.state.package_generation.load(Ordering::SeqCst);
+    e.handler.apply(&resync_unloaded(3)).await.unwrap();
+    assert_eq!(e.state.package_generation.load(Ordering::SeqCst), before);
+    // A failed load leaves its path (and its packaged slate): that is held.
+    *e.state.package_path.lock().unwrap() = Some("/a/failed/load".into());
+    e.handler.apply(&resync_unloaded(4)).await.unwrap();
+    assert_eq!(
+        held(&e.state),
+        (false, false, false),
+        "a failed load's path goes too"
+    );
+}
+
+#[tokio::test]
+async fn u6_a_resync_with_a_path_but_no_generation_leaves_the_package_alone() {
+    // An older control plane names the package but not its generation:
+    // there is nothing to reconcile against, and the package stays.
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path(), "#ff0000");
+    let mut e = loaded_engine(dir.path()).await;
+    e.handler
+        .apply(&resync(3, Some(&dir.path().to_string_lossy()), None))
+        .await
+        .unwrap();
     let picture = view(&mut e).await;
     assert_eq!(
         (attempts(&e), picture),
         (1, RED),
         "(load attempts, the View): untouched"
+    );
+}
+
+#[tokio::test]
+async fn u7_a_resync_with_no_package_key_says_nothing_about_the_package() {
+    // The snapshot convention: an absent key leaves its state alone. Only a
+    // present null names "no package".
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path(), "#ff0000");
+    let mut e = loaded_engine(dir.path()).await;
+    e.handler
+        .apply(&directive(
+            RESYNC,
+            3,
+            serde_json::json!({}),
+            serde_json::json!({ "showState": "RUNNING", "viewItem": "A1", "viewItemStartFrame": 0 }),
+        ))
+        .await
+        .unwrap();
+    let picture = view(&mut e).await;
+    assert_eq!(
+        (held(&e.state), picture),
+        ((true, true, true), RED),
+        "(package held, the View): untouched"
     );
 }
 

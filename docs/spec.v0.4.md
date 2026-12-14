@@ -27,6 +27,7 @@ ratified by the merge of the PR that built it.**
 |---|---|---|---|
 | 1 | **A command the engine has no route for is refused, or forwards nothing** (review finding C1). Fifteen commands were forwarded to a render node that had no route for them: it logged each at debug and acknowledged it as applied, and the operator was told ok while nothing aired. Each is now one of three things. **Refused `E_UNSUPPORTED_FEATURE`, changing nothing** (an unknown id stays `E_NOT_FOUND` first, as `plugin.reload`'s does): `element.toggle`, `element.set` (and its `patch.chromaKey`: there is no keyer), `scene.arm`, `scene.apply`, `guest.setLayout`, `guest.placeholder`. Each changes when its route is built. **Kept in the control plane, forwarding nothing:** `item.arm`, `item.unarm`, `item.reset` (§17.3's item states are the control plane's) and `automation.enable`, `automation.disable`, `automation.hold` (the rules run in the control plane, §13). `plugin.reload`, already refused, no longer forwards either. **Narrowed to what airs:** `guest.configureReturn` keeps the one return the render node renders (the program without the guest, other guests in, at unity, unmuted: §8.6) and refuses any other mode, `includeOtherGuests: false`, a `gainDb` other than 0 or `muted: true`, naming each. `scene.arm` no longer writes `previewItem`, so §13.4.1's scene row loses its conditional edge. **The render node's half:** a directive it has no route for is refused (`directiveRefused`, `E_UNSUPPORTED`, "no engine route for … : nothing was applied") and never acknowledged. `show.unload` is the one command still forwarded with no route: §10.3's stated gap, so the render node now refuses it in the open. A test reads the render node's router and fails when the control plane sends a directive it does not route | 5.9.3, 13.4.1 (the scene row), 16.3, 16.4, 16.5, 16.9, 16.10 | `truthful-commands.test.ts` +12 (each refusal, with no bump, no directive and no state moved; the CP-only six; `guest.configureReturn`; the route guard); `directive_refused.rs` +1 (through the real channel: refused, never acknowledged); `automation.test.ts`, `effects-static.test.ts`, `nbe-preflight` `automation.rs` (the scene row's edge) |
 | 2 | **A directive that reaches no render node is refused, or said; never a silent ok** (review finding C2). Two ways a directive went nowhere after the operator was told ok. **No render node connected:** the bridge dropped it (§5.9.4 rule 4: never replayed), and the next connection's resync aired it later, unasked. A command that sends the render node a directive is now refused before it changes anything, `E_ENGINE` with `details.reason: "noRenderNode"` ("no render node is connected: … would reach nothing on air"). Seven are still accepted, because the control plane's belief is what the next render node is given: `show.load` and `show.unload` (the resync names the package, or none), and the stops, `show.stop`, `item.stop`, `record.stop`, `stream.stop` and `guest.disconnect`. A stop must hold while the engine is gone: a restarted render node is re-sent the starts and connects the control plane believes in (§5.9.4, v0.4.9 row 10), so a refused stop would let the re-issue undo it. A command that sends its directive as the handler's resolution (`view.take`, `view.cut`, `overlay.show`, `overlay.hide`, `snapshot.recall`, `ticker.override`) declares it, so it is refused the same way; an undeclared one is a control-plane fault (`E_ENGINE`). **A connected render node whose socket is backed up:** the directive was dropped with one stderr line. It is now counted (`directivesDropped` on the tick and in `system.status`, since the control plane started), audited (`render.directiveDropped`, with the command, its `stateVersion` and `seq`), and raised (`render.directiveDropped`, `warning`). The control plane resyncs that render node as soon as its socket drains (checked every 100 ms), through the path an engine's `resyncRequest` takes; the node would ask by itself at its next directive's seq gap (§5.9.4 rule 5), but a quiet show may have no next directive. The alert clears when a render node applies a resync at or past the highest dropped `stateVersion` | 5.9.4 (rule 4; a paragraph), 10.1 (the field block), 10.1.2 (the alert table), 16 (`E_ENGINE`'s causes) | `render-bridge.ts` (`renderNodeCount`, `onDrop`, `backpressureDroppedCount`); `dispatch.ts` (step 5b, `NODE_OPTIONAL`, `sends`); `server.ts` (`noteDropped`, the drop's resync, `renderBackpressured`, `acceptCommandsWithoutRenderNode`); `directive-delivery.test.ts` (new, 8: the no-node refusal and what it spares; the gate follows the node count; a drop counted, audited, raised, resynced with no further command and cleared on the resync's acknowledgement; no resync into a socket still backed up; the bridge's `onDrop`; the declaration rule; the registry guard; production sets neither seam); `output-starting.test.ts` (the no-engine start, rewritten, §2c); nine server test files of other features opt out of the gate |
+| 3 | **`show.unload` reaches the render node: an unloaded show goes off air** (the operator's ruling of 2026-12-14 on the split-brain brief's decision 3: fixed this round). The control plane's `unloadPackage` dropped its package, View, preview, overlays, `fallbackActive` and `ftbActive`, and forwarded `show.unload` to a render node that had no route for it (§10.3's stated gap; refused since row 1). The old View stayed on air, the operator's slate with it, under a control plane that said nothing was loaded. The render node now routes it. The package goes as a failed reload's does (§5.9.4 rule 4's "nothing of any previous package stays renderable"), with its decode sessions and its path; the View clears as a recall of an empty View does, so the clip bus goes silent; the preview and the overlays clear; the operator's slate is released (§10.3's fourth release point; never the watchdog's); the fade to black lifts; the clock stops. Outputs are not touched: they have their own stops. The acknowledgement waits, as a load's does, for the render loop to drop what it uploaded. **A resync that names no package unloads.** A snapshot whose `packagePath` is present and null (the control plane holds no package) makes a render node that still holds one unload it, first, as `show.unload` does. That heals an unload the render node missed: it was away (row 2 accepts `show.unload` with no node), or the directive was dropped (row 2 resyncs). A render node holding nothing moves no package generation. A path with no generation (an older control plane) still reconciles nothing, and an absent key says nothing, as everywhere in the snapshot. One consequence is deliberate: a control plane restarted with no adoptable show (case D, §5.9.4) is `UNLOADED`, and the render node it resyncs now unloads to match, where before it kept a package nothing could take from | 5.9.4 (rule 4's package bullet), 5.9.3 (the routing line), 10.3 (release parity: four release points; the gap closed) | `directive.rs` (`show.unload`'s route, `on_show_unload`, `unload_package`, `holds_a_package`; `on_resync`'s no-package branch); `package_reconcile.rs` (u1–u7, new: the unload takes the show off air and a new load airs; it releases the operator's slate; it lifts the fade; a resync naming no package unloads; one to an engine holding none moves nothing, and a failed load's path goes; a path with no generation, and an absent key, leave the package alone. The test that a no-package resync left the package alone is replaced, §2c); `directive_refused.rs` (its unrouted example is now `scene.apply`); `truthful-commands.test.ts` (no known unrouted command remains) |
 
 v0.4.42 — **drafted by engineering under the operator's directive of
 2026-12-08 ("build NBE out to its full spec"; build order phase B, getting a
@@ -1593,8 +1594,8 @@ predates it sends nothing, and the start timeout of §10.1 stands in.
 has no route for a directive's command refuses it, `E_UNSUPPORTED`, reason "no
 engine route for `<command>`: nothing was applied", and does not acknowledge
 it. It used to log it at debug and acknowledge it as applied. The control
-plane forwards only commands the render node routes; `show.unload` is the one
-recorded exception (§10.3).
+plane forwards only commands the render node routes. ~~`show.unload` is the one
+recorded exception (§10.3).~~ It has its route (v0.4.44 row 3).
 
 Without `itemEvent`, the `PLAYING → DONE` and `→ MISSING`/`ERROR` rows of Section 17.3 are unreachable: no other actor observes media completion or decode failure.
 
@@ -1630,7 +1631,7 @@ A bounded, fire-and-forget channel plus a reconnecting engine means directives i
    - **Different, none loaded, or a load that failed:** it runs the same load `show.load` runs, before anything else in the snapshot applies, because the View, the overlays and the end all reference the package's content. The content is trusted as-is, as `show.load` trusts it. A load that failed, by `show.load` or by an earlier resync, is never the load the render node holds, so a resync naming it loads again.
    - **A load that fails MUST NOT refuse the resync.** That would drop the connection, and every reconnect would retry the load. The rest of the snapshot applies, and nothing of any previous package stays renderable. With an item on air, the render node puts its slate on air and reports that item `missing` (§5.9.3), which the control plane turns into `MISSING` and `fallbackActive`; with none, nothing is reported and the slate stays as the snapshot set it.
    - **A later resync at the same identity retries the load** (the user's word of 2026-10-09). A package restored on disk therefore heals on the next resync, with no new `show.load` and no restart; the item comes back with the operator's `item.reset` and take. A failed load MUST NOT cause a `resyncRequest`: the render node retries only when a resync arrives (a connect, or rule 5 after a sequence gap), so each resync makes at most one attempt and the retry cannot loop.
-   - **A snapshot that names no package, or no generation, reconciles nothing.** Routing an unload to the render node is a separate item.
+   - ~~**A snapshot that names no package, or no generation, reconciles nothing.** Routing an unload to the render node is a separate item.~~ **A snapshot that names no package unloads** (v0.4.44 row 3). `packagePath` present and null is a control plane that holds no package: a render node that still holds one unloads it, before anything else in the snapshot applies, as `show.unload` does (§10.3). One that holds none moves nothing. **A path with no generation** (an older control plane) **reconciles nothing**, and an absent key says nothing about the package.
 
    **A resync re-establishes the on-air timed item's end** (v0.4.8 row 3): the snapshot carries the remaining time, and an item whose duration elapsed while the engine was disconnected ends immediately on resync. `viewItemEnd` is `{ itemRef, remainingFrames }`. `itemRef` MUST equal `viewItem`. `remainingFrames` is the item's `itemDurationFrames` (§5.9.1) less the wall-clock time since the control plane's take, rounded up to a whole frame and clamped to `[0, itemDurationFrames]`. It is present only while the item is timed and `PLAYING`; otherwise the key is absent. The engine schedules it as a take schedules an end, superseding any end still pending, so a resync never leaves two. Zero ends the item on receipt, late by the outage, on purpose. The count runs from the control plane's take, which precedes the engine's apply by a local hop, and the item airs at `master+1`, so the estimate is good to about a frame. An end that does not read, or that names another item than `viewItem`, refuses the resync before anything applies. Without it, an engine restart left a timed item on air for good, and autoFollow stopped there.
 
@@ -3672,29 +3673,36 @@ failure — stays on air through the watchdog's recovery.
 **Release parity (normative, new in v0.4.7, PR #34's fix round).** When the
 control plane clears `fallbackActive`, the operator's slate (`view.fallback`, a
 resync that says so, or a render failure) is released wherever that clear
-reaches the engine. The engine has three release points:
+reaches the engine. The engine has ~~three~~ four release points:
 
 1. a take or a cut (§13.4.1);
 2. a `show.load`;
-3. a resync that reports `false`.
+3. a resync that reports `false`;
+4. a `show.unload` (v0.4.44 row 3).
 
 A resync is a replay of the control plane's state, not a place where the
 control plane clears the flag. It is how a take or a load the engine missed
 reaches it.
 
-**The gap, stated.** The control plane also clears `fallbackActive` in
+~~**The gap, stated.** The control plane also clears `fallbackActive` in
 `unloadPackage` (`state.ts`, line 417 at `99586ee`, on `show.unload`), and that
 clear does not reach the engine: `show.unload` has no engine route, so the
-directive is ignored. After an unload with no following load:
+directive is ignored. After an unload with no following load:~~
 
-- The old View stays on air: the last item, or the slate if one was held.
-- The engine's tick keeps reporting its `fallbackActive`.
-- With no package loaded there is nothing to take. Recovery is the next
-  `show.load`, or a resync that reports `false`.
+- ~~The old View stays on air: the last item, or the slate if one was held.~~
+- ~~The engine's tick keeps reporting its `fallbackActive`.~~
+- ~~With no package loaded there is nothing to take. Recovery is the next
+  `show.load`, or a resync that reports `false`.~~
 
-Routing `show.unload` to the engine is queued (`docs/prompt-map-07-13.md`,
+~~Routing `show.unload` to the engine is queued (`docs/prompt-map-07-13.md`,
 Prompt 11): *"route `show.unload` to the engine, clearing its package, View,
-preview and `Held`, so an unloaded show goes off air."*
+preview and `Held`, so an unloaded show goes off air."*~~
+
+**The gap, closed (v0.4.44 row 3).** `show.unload` has its engine route: the
+engine drops its package, clears the View, the preview and the overlays,
+releases the operator's slate and lifts the fade, so an unloaded show goes off
+air. A resync that names no package does the same for an unload the engine
+missed.
 
 The watchdog's slate has exactly one release path, its recovery (K on-time
 frames), and none of the operator's releases touches it: new content does not

@@ -511,9 +511,8 @@ impl ResyncPackage {
     }
 
     /// The identity to reconcile against: `(path, generation)`, or `None` when
-    /// the snapshot names no package (outside row 5's scope: that is the
-    /// queued `show.unload` routing) or no generation (an older control
-    /// plane).
+    /// the snapshot names no package (the engine unloads instead: v0.4.44
+    /// row 3) or no generation (an older control plane).
     pub fn identity(&self) -> Option<(&str, u64)> {
         match (&self.package_path, self.package_load_state_version) {
             (Some(path), Some(version)) => Some((path.as_str(), version)),

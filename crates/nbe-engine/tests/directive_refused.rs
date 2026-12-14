@@ -130,7 +130,7 @@ async fn a_refused_directive_comes_back_as_directive_refused_through_the_channel
 /// acknowledged as applied, so the control plane believed it had aired.
 #[tokio::test]
 async fn a_directive_with_no_engine_route_is_refused_and_never_acknowledged() {
-    for command in ["element.toggle", "show.unload", "no.such"] {
+    for command in ["element.toggle", "scene.apply", "no.such"] {
         let (frame, acks, state) =
             refused_through_the_channel(command, serde_json::json!({ "elementId": "E1" })).await;
         let EngineFrame::DirectiveRefused {
