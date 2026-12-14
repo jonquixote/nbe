@@ -2898,7 +2898,7 @@ pub fn resolve_stream_url(
             other => other.to_string(),
         };
         return Err(DirectiveError::Invalid(format!(
-            "E_BAD_PAYLOAD: stream.start url is not a complete rtmp://host[:port]/app/key \
+            "E_BAD_PAYLOAD: stream.start url is not a complete rtmp[s]://host[:port]/app/key \
              publish target ({reason})"
         )));
     }
