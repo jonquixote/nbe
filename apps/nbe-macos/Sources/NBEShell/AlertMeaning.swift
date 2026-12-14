@@ -85,6 +85,10 @@ public enum AlertMeaning {
             title: "RECORDING STOPPED",
             meaning: "The take stopped recording on its own; the file keeps what was written before it stopped.",
             action: "Stop the take, check the record disk, then start a new take."),
+        "render.directiveDropped": Entry(
+            title: "ENGINE MISSED A COMMAND",
+            meaning: "A command did not reach the render engine; what is on air may differ from the control plane until it resyncs the engine.",
+            action: "Look at the programme output. The alert clears when the engine has resynced; if it stays, tell the engineer."),
     ]
 
     /// The entry for `id`, or one that names an id this shell does not know.
