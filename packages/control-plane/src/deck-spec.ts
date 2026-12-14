@@ -37,6 +37,7 @@ import {
 } from "./companion.js";
 import { GUARDED_COMMANDS } from "./deck-guard.js";
 import { PREVIEW_STEP_COMMAND } from "./preview-step.js";
+import { RESET_PLAYED_COMMAND } from "./reset-played.js";
 
 /** Stream Deck XL: rows 0-3, columns 1-7 (column 0 holds Companion's page up / number / down). */
 export const SPEC_GRID = Object.freeze({ minRow: 0, maxRow: 3, minColumn: 1, maxColumn: 7 });
@@ -64,6 +65,8 @@ export const DECK_ACTIONS = Object.freeze({
   "view.fallback": { key: "fallback", command: "view.fallback", payload: {}, text: "FALLBACK", label: "Fallback" },
   "breaking.hide": { key: "breaking-hide", command: "breaking.hide", payload: {}, text: "BREAKING\nHIDE", label: "Breaking hide" },
   "soundboard.stopAll": { key: "sfx-stop-all", command: "soundboard.stopAll", payload: {}, text: "STOP\nSOUNDS", label: "Stop all sounds" },
+  /** Bridge-only: resets every played (DONE) item; guarded (`reset-played.ts`). */
+  "rundown.resetPlayed": { key: "reset-played", command: RESET_PLAYED_COMMAND, payload: {}, text: "RESET\nPLAYED", label: "Reset played items" },
   /** Needs `item`: a rundown item's id. */
   "preview.set": { key: null, command: "preview.set", payload: null, text: null, label: null },
   /** Needs `sound`: an audio asset's id. */

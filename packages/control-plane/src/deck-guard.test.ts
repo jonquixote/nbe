@@ -391,7 +391,7 @@ test("the bridge takes a tuned floor and window from its options", async (t) => 
   g.advance(160);
   assert.equal(g.code(await g.press("rec-stop")), "BRIDGE_NOT_CONNECTED", "160 ms clears a 150 ms floor");
   assert.ok(
-    g.lines.includes("deck guard: record.stop, stream.stop need a second press of the same key within 1000 ms of the first; a second press under 150 ms is a bounce or double fire and does not confirm"),
+    g.lines.includes("deck guard: record.stop, stream.stop, rundown.resetPlayed need a second press of the same key within 1000 ms of the first; a second press under 150 ms is a bounce or double fire and does not confirm"),
     "the startup line names the tuned values",
   );
   await assert.rejects(startCompanionBridge({ port: 0, cpUrl: "ws://127.0.0.1:1/nbe/v0.3", token: "unused", log: () => {}, confirmMinMs: 500, confirmMaxMs: 400 }));
