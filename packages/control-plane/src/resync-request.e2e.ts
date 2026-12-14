@@ -174,7 +174,7 @@ async function rig(): Promise<Rig> {
  * v0.4.44 row 1 (the engine has no route for it), so a dropped one made no
  * gap (§2c).
  */
-async function directive(r: Rig): Promise<number> {
+async function directive(r: Rig, opts: { noRenderNodeIsOk?: boolean } = {}): Promise<number | null> {
   const id = randomUUID();
   const reply = await new Promise<Record<string, unknown>>((res) => {
     const onMsg = (buf: Buffer) => {
@@ -186,8 +186,19 @@ async function directive(r: Rig): Promise<number> {
     r.ws.on("message", onMsg);
     r.ws.send(JSON.stringify({ v: "0.3", id, command: "view.ftb", payload: { on: false } }));
   });
+  // v0.4.44 row 2: with no render node registered, it is refused before it
+  // changes anything. Only a leg that sends between registrations allows it.
+  const error = reply["error"] as { code?: string; details?: Record<string, unknown> } | undefined;
+  if (opts.noRenderNodeIsOk && error?.code === "E_ENGINE" && error.details?.["reason"] === "noRenderNode") return null;
   assert.equal(reply["status"], "ok", JSON.stringify(reply));
   return reply["stateVersion"] as number;
+}
+
+/** A directive the leg needs applied: accepted, with its version. */
+async function applied(r: Rig): Promise<number> {
+  const version = await directive(r);
+  assert.ok(version !== null);
+  return version;
 }
 
 const linesOf = (r: Rig, needle: string): number => r.log.filter((l) => l.includes(needle)).length;
@@ -201,9 +212,9 @@ test("[queue 4] snapshot: a re-resync that cannot be built closes 1011; the real
   const r = await rig();
   try {
     r.dropNext();
-    await directive(r); // dropped: the engine never sees it
+    await applied(r); // dropped: the engine never sees it
     r.state.failNext = 1;
-    const gapped = await directive(r); // the gap: the engine asks again, and the snapshot throws
+    const gapped = await applied(r); // the gap: the engine asks again, and the snapshot throws
     assert.ok(await waitFor(() => rows(r).length === 1, APPLY_MS), "the failed re-resync is audited");
     // The engine reconnects at its backoff; its handshake resyncs it.
     assert.ok(await waitFor(() => linesOf(r, "control plane connection dropped; reconnecting") >= 1, APPLY_MS), "the engine saw the close");
@@ -211,7 +222,7 @@ test("[queue 4] snapshot: a re-resync that cannot be built closes 1011; the real
     // so wait for the reconnect's registration first.
     assert.ok(await waitFor(() => r.server.wsBridge.renderNodeCount() === 1, APPLY_MS), "the engine reconnected");
     assert.ok(await r.server.awaitApplied(gapped, APPLY_MS), "the reconnect's handshake resync applies (it carries the gapped directive's state)");
-    const after = await directive(r);
+    const after = await applied(r);
     assert.ok(await r.server.awaitApplied(after, APPLY_MS), "directives apply again");
     const observed = {
       audited: rows(r),
@@ -240,13 +251,13 @@ test("[queue 4] send: a re-resync whose send is refused keeps the session; the e
   try {
     r.refuseDirect.add(2); // 1 is the handshake's resync; 2 is the first re-request's
     r.dropNext();
-    await directive(r); // dropped
-    const gapped = await directive(r); // the gap: the engine asks again, and the send is refused
+    await applied(r); // dropped
+    const gapped = await applied(r); // the gap: the engine asks again, and the send is refused
     assert.ok(await waitFor(() => rows(r).length === 1, APPLY_MS), "the refused re-resync is audited");
     const frozen = !(await r.server.awaitApplied(gapped, 1_000));
-    const unfreezing = await directive(r); // the next gap re-requests, and this resync goes out
+    const unfreezing = await applied(r); // the next gap re-requests, and this resync goes out
     assert.ok(await r.server.awaitApplied(unfreezing, APPLY_MS), "the next re-request's resync applies");
-    const after = await directive(r);
+    const after = await applied(r);
     assert.ok(await r.server.awaitApplied(after, APPLY_MS), "directives apply again");
     const observed = {
       audited: rows(r),
@@ -275,14 +286,17 @@ test("[queue 4] persistent: every snapshot throws; the failures are paced by the
   const WATCH_MS = 25_000;
   try {
     r.dropNext();
-    await directive(r);
+    await applied(r);
     r.state.failNext = Number.POSITIVE_INFINITY;
     const t0 = Date.now();
-    await directive(r); // the gap; from here every snapshot throws
+    await applied(r); // the gap; from here every snapshot throws
     await sleep(WATCH_MS);
-    // Directives sent meanwhile reach no engine (it holds no registration
-    // between attempts), so they add no rows: the pace is the engine's.
-    for (let i = 0; i < 5; i += 1) await directive(r);
+    // Directives sent meanwhile reach no engine, so they add no rows: the
+    // pace is the engine's. Between attempts it holds no registration, and
+    // since v0.4.44 row 2 such a directive is refused (`noRenderNode`) rather
+    // than accepted into nothing; one that lands on an attempt's registration
+    // is accepted.
+    for (let i = 0; i < 5; i += 1) await directive(r, { noRenderNodeIsOk: true });
     const handshakeRows = r.auditRows("resync.handshakeFailed").map((row) => (row["ts"] as number) - t0);
     const observed = {
       requestFailed: rows(r),
