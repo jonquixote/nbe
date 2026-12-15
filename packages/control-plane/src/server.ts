@@ -11,7 +11,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { Duplex } from "node:stream";
 
 import { AuditLog, ON_AIR_COMMANDS, auditReason } from "./audit.js";
-import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
+import { buildRegistry, dispatch, type DirectiveOutcome, type DispatchDeps } from "./dispatch.js";
 import {
   EngineFrameSchema,
   HELD_DETAIL_PREFIX,
@@ -19,6 +19,7 @@ import {
   EnvelopeSchema,
   type AudioLevelCrossingFrame,
   type Envelope,
+  type ErrorCode,
   WS_PATH,
   PROTOCOL_VERSION,
   CpError,
@@ -143,6 +144,13 @@ type RecoveryDecision = { kind: "adopt" } | { kind: "resync" } | { kind: "refuse
  */
 export const DROP_RESYNC_POLL_MS = 100;
 
+/**
+ * SPEC v0.4.44 row 7 (the operator's ruling of 2026-12-14): how long a
+ * command's reply waits for its directive's outcome. A local render node
+ * acknowledges in about 5-20 ms; 250 ms is about seven frames at 30.
+ */
+export const COMMAND_OUTCOME_WAIT_MS = 250;
+
 interface ClientSession {
   /** Review4 step 7b: a render connection to a restarted control plane,
    * holding its handshake until the engine's hello arrives (or a timeout). */
@@ -175,6 +183,8 @@ interface ClientSession {
     resyncs: number[];
     /** Review4 step 7a: this connection's `engineHello`, once it arrives. */
     hello?: EngineHelloFrame;
+    /** Resyncs this render node now, by the engine-request path (rule 5): its failure is audited the same way. */
+    resync: (reason: string) => void;
   } | null;
   /** Deprecation warnings this subscriber has not yet been shown. */
   pendingDeprecations: DeprecationRecord[];
@@ -259,6 +269,12 @@ export interface ServerOptions {
   renderBackpressured?: (bufferedAmount: number, frame: RenderDirective | null) => boolean;
   /** SPEC §16.1 graceful window; shortened in tests. Default 2000 ms. */
   showStopGraceMs?: number;
+  /**
+   * SPEC v0.4.44 row 7: how long a command's reply waits for its directive's
+   * outcome. Default `COMMAND_OUTCOME_WAIT_MS` (250 ms, the operator's ruling
+   * of 2026-12-14); production (`index.ts`) never sets it.
+   */
+  commandOutcomeWaitMs?: number;
   /** Review4 step 7c: the bound on a re-issue's claim; shortened in tests. Default `REISSUE_WAIT_MS`. */
   reissueWaitMs?: number;
   /**
@@ -805,6 +821,14 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // nothing about the stop, which the resync does not carry (§5.9.6). The
   // others resolve on any version at or above theirs.
   const ackWaiters = new Set<{ version: number; exact: boolean; resolve: (acked: boolean) => void }>();
+  // SPEC v0.4.44 row 7: replies waiting on their own directive's outcome, and
+  // the render nodes' recent refusals by stateVersion (a wait checks these
+  // first, as it checks the acknowledgements already in).
+  const outcomeWaiters = new Set<{ version: number; settle: (outcome: DirectiveOutcome) => void }>();
+  const recentRefusals = new Map<number, { code: ErrorCode; reason: string }>();
+  function settleOutcome(version: number, outcome: DirectiveOutcome): void {
+    for (const waiter of [...outcomeWaiters]) if (waiter.version === version) waiter.settle(outcome);
+  }
 
   // -- SPEC v0.4.44 row 2 (split-brain finding C2): a dropped directive ------
   // A connected render node whose socket is backed up does not take a
@@ -854,6 +878,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     if (ownAck) {
       session.render.acked.push(version);
       if (session.render.acked.length > 64) session.render.acked.shift();
+      settleOutcome(version, { kind: "applied" });
     }
     for (const waiter of [...ackWaiters]) {
       const met = waiter.exact ? ownAck && version === waiter.version : version >= waiter.version;
@@ -901,6 +926,32 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     });
   }
 
+  /**
+   * SPEC v0.4.44 row 7: what the render nodes did with the directive sent at
+   * exactly `version`, within `ms`: the first answer from any node, or
+   * `unconfirmed` when none answers in time or none is connected.
+   */
+  function awaitOutcome(version: number, ms: number): Promise<DirectiveOutcome> {
+    const nodes = renderSessions();
+    if (nodes.length === 0 || ms <= 0) return Promise.resolve({ kind: "unconfirmed" });
+    if (nodes.some((n) => n.render!.acked.includes(version))) return Promise.resolve({ kind: "applied" });
+    const refused = recentRefusals.get(version);
+    if (refused !== undefined) return Promise.resolve({ kind: "refused", ...refused });
+    return new Promise<DirectiveOutcome>((resolve) => {
+      const waiter = {
+        version,
+        settle: (outcome: DirectiveOutcome): void => {
+          clearTimeout(timer);
+          outcomeWaiters.delete(waiter);
+          resolve(outcome);
+        },
+      };
+      const timer = setTimeout(() => waiter.settle({ kind: "unconfirmed" }), ms);
+      timer.unref?.();
+      outcomeWaiters.add(waiter);
+    });
+  }
+
   const deps: DispatchDeps = {
     state,
     adoptHeld: () => adoptHeld(),
@@ -927,6 +978,24 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     // SPEC v0.4.44 row 2: a command that sends a directive needs a render node to reach.
     ...(opts.acceptCommandsWithoutRenderNode || opts.bridge !== undefined ? {} : { renderNodeCount: () => wsBridge.renderNodeCount() }),
     onSent: (command, stateVersion) => signals.onAccepted(command, stateVersion),
+    awaitOutcome: (stateVersion) => awaitOutcome(stateVersion, opts.commandOutcomeWaitMs ?? COMMAND_OUTCOME_WAIT_MS),
+    // SPEC v0.4.44 row 7: a refusal whose change something later changed
+    // again. The render nodes are resynced from the control plane's state as
+    // it stands, so the air converges on it; audited and warned.
+    onRefusalNotUndone: (command, stateVersion, conflicted) => {
+      audit.tryRecord({
+        kind: "command",
+        command: "engine:refused",
+        event: "directive.refusalNotUndone",
+        detail: { command, stateVersion, conflicted },
+        stateVersionBefore: state.stateVersion,
+        stateVersionAfter: state.stateVersion,
+      });
+      (opts.warn ?? ((m: string) => console.warn(m)))(
+        `the render node refused ${command} (stateVersion ${stateVersion}), and ${conflicted.join(", ")} changed again since, so they were not undone; the render nodes are resynced from the control plane's state`,
+      );
+      for (const node of renderSessions()) node.render!.resync("refusalNotUndone");
+    },
     warn: opts.warn ?? ((m) => console.warn(m)),
   };
   const registry = buildRegistry(deps);
@@ -958,7 +1027,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // decision of 2026-09-27). Automation has its own bounds: once per frame
   // per rule (§13.3 #3), preflight's cycle refusal (§13.4), and the runtime's
   // self-trigger suppression.
-  const { rateLimiter: _sessionsOnly, ...automationDeps } = deps;
+  // SPEC v0.4.44 row 7: nor does a rule's action wait for its directive's
+  // outcome: no operator waits on it.
+  const { rateLimiter: _sessionsOnly, awaitOutcome: _operatorsWait, ...automationDeps } = deps;
 
   async function runCommand(run: CommandRun): Promise<CommandResult> {
     const { envelope } = run;
@@ -987,11 +1058,19 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           { reason: "recovering" },
         );
       }
+      // What this command changed, for automation: read when its change is
+      // complete and before its reply waits on the render node (SPEC v0.4.44
+      // row 7). Read after that wait, it held whatever another connection's
+      // command changed inside it, and that command's triggers fired twice.
+      let snapAfter: Snapshot | undefined;
       const out = await dispatch(run.automation ? automationDeps : deps, registry, {
         connectionId: run.connectionId,
         role: run.role,
         envelope,
         ...(run.systemHooks ? { systemHooks: run.systemHooks } : {}),
+        beforeOutcome: () => {
+          snapAfter = snapshot(state);
+        },
       });
       const alias = resolveCommand(envelope.command);
       const command = alias?.command ?? envelope.command;
@@ -1017,7 +1096,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       // SPEC §5.4.1: exactly one stateChange per accepted command, carrying
       // the response's stateVersion and observable no later than it.
       broadcastStateChange(out.stateVersion, [command]);
-      afterAccepted(command, snapBefore, run.automation?.cause ?? NO_CAUSE);
+      afterAccepted(command, snapBefore, snapAfter ?? snapshot(state), run.automation?.cause ?? NO_CAUSE);
       rememberOutputStart(command, envelope.payload);
       if (command === "show.load" || command === "show.unload" || command === "show.adopt") releaseHeldHandshakes(command);
       // §5.9.5: a `show.stop` that returns with outputs still active was not
@@ -1041,6 +1120,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         stateVersionBefore: before,
         stateVersionAfter: state.stateVersion,
       });
+      // SPEC v0.4.44 row 7: a refusal by the render node undid the command's
+      // change after its bump; subscribers are told the state moved.
+      if (state.stateVersion !== before) broadcastStateChange(state.stateVersion, [resolveCommand(envelope.command)?.command ?? envelope.command]);
       // The binding fired whether or not the command it carried was accepted.
       hotkeyFired(run.intentSource);
       return { ok: false, error: e };
@@ -1088,7 +1170,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
    * and raise the triggers the change is. Runs in the same turn as the
    * acceptance, so a trigger is observed the moment its condition became true.
    */
-  function afterAccepted(command: string, before: Snapshot, cause: Cause): void {
+  function afterAccepted(command: string, before: Snapshot, after: Snapshot, cause: Cause): void {
     // v0.4.10 row 6: an adoption is not a transition on air (the show and its
     // item were already running), so no rule hears it, as the automatic
     // adoption, which is no command, fires none. adoptHeld loaded its rules.
@@ -1101,8 +1183,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     // whichever command engaged it (`automation.hold`, or a `snapshot.recall`
     // restoring a held snapshot).
     const observedAt = automation.now();
-    if (!before.automationHold && state.automationHold) automation.holdEngaged(observedAt);
-    const after = snapshot(state);
+    if (!before.automationHold && after.automationHold) automation.holdEngaged(observedAt);
     for (const e of stateChanges(before, after)) automation.fire(e, cause, observedAt);
     // B3: mediaStart is control-plane-side — the take whose item goes on air,
     // applied. Only a take puts an item on air (§13.4.1's rows: view.take,
@@ -1551,7 +1632,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       };
       const handshake = (adopted: boolean): void => {
       try {
-        session.render = { registration: wsBridge.register(renderSender, onDrop), lastApplied: null, acked: [], resyncs: [] };
+        session.render = { registration: wsBridge.register(renderSender, onDrop), lastApplied: null, acked: [], resyncs: [], resync: resyncOnRequest };
         if (!sendResync(session, adopted)) throw new Error("the socket did not accept show.resync (a failed or refused send)");
         engineResynced = true;
         signals.onRegistered();
@@ -1729,6 +1810,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // audit or the log see it (overnight 2026-12-03).
           const reason = auditReason(frame.reason, Object.keys(auth.tokens)) ?? "";
           state.noteEngineRefusal({ command: frame.command, stateVersion: frame.stateVersion, code: frame.code, reason, at: Date.now() });
+          // SPEC v0.4.44 row 7: the reply waiting on this directive is the refusal.
+          recentRefusals.set(frame.stateVersion, { code: frame.code, reason });
+          if (recentRefusals.size > 64) recentRefusals.delete(recentRefusals.keys().next().value!);
+          settleOutcome(frame.stateVersion, { kind: "refused", code: frame.code, reason });
           audit.tryRecord({
             kind: "command",
             command: "engine:refused",
