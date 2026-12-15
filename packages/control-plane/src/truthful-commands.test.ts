@@ -278,9 +278,10 @@ function engineRoutes(): Set<string> {
 /**
  * Commands the control plane still forwards with no engine route, each a
  * recorded gap: the engine refuses it (`directiveRefused`, v0.4.44 row 1).
- * `show.unload` is §10.3's stated gap: its routing is queued.
+ * None today: `show.unload`, §10.3's stated gap, has its route (v0.4.44 row
+ * 3). A new entry needs a spec line that states the gap.
  */
-const KNOWN_UNROUTED = new Set(["show.unload"]);
+const KNOWN_UNROUTED = new Set<string>([]);
 
 test("every directive the control plane sends has an engine route (or is a recorded gap)", () => {
   const routes = engineRoutes();

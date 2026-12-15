@@ -197,6 +197,12 @@ impl DirectiveHandler {
                 // show-load-ack.e2e.ts: 885 ms locally without this wait).
                 self.await_package_sync("show.load").await;
             }
+            // SPEC v0.4.44 row 3: an unloaded show goes off air. Acknowledged,
+            // as a load is, only once the render loop has dropped the package.
+            "show.unload" => {
+                self.on_show_unload();
+                self.await_package_sync("show.unload").await;
+            }
             "show.start" => self.on_show_start(d)?,
             "show.stop" => self.on_show_stop(d).await?,
             "view.take" | "view.cut" => self.on_take(d)?,
@@ -1836,7 +1842,23 @@ impl DirectiveHandler {
         // would drop the connection, and every reconnect would retry the load):
         // the rest of the snapshot still applies, and the on-air item is
         // reported missing below.
-        let unloadable = self.reconcile_package(&package).await;
+        // SPEC v0.4.44 row 3: a snapshot whose `packagePath` is null is a
+        // control plane that holds no package. It unloaded, perhaps while
+        // this engine was away or with its `show.unload` dropped, so an
+        // engine still holding one unloads it here, first, as `show.unload`
+        // does; the rest of the snapshot then clears the View. An absent key
+        // says nothing (the snapshot convention), and a path with no
+        // generation (an older control plane) reconciles nothing.
+        let names_no_package = snapshot.get("packagePath").is_some_and(|v| v.is_null());
+        let unloadable = if names_no_package {
+            if self.holds_a_package() {
+                info!("show.resync: the snapshot names no package; unloading the one held");
+                self.unload_package();
+            }
+            false
+        } else {
+            self.reconcile_package(&package).await
+        };
         self.await_package_sync("show.resync").await;
         let show_state = snapshot
             .get("showState")
@@ -1974,8 +1996,9 @@ impl DirectiveHandler {
     /// Reconcile the engine's package with the snapshot's (SPEC v0.4.8 row 5).
     /// Returns true when the package the snapshot names did not load.
     ///
-    /// - No identity (no package named, the `show.unload` case queued
-    ///   separately; or no generation, an older control plane): nothing.
+    /// - No identity (no generation, an older control plane): nothing. A
+    ///   snapshot naming no package never reaches here: it unloads
+    ///   (v0.4.44 row 3, in [`Self::on_resync`]).
     /// - Equal to the load the engine holds: nothing. A blip reconnect costs
     ///   zero and never touches media the engine is rendering.
     /// - Anything else (different, none loaded, or a load that failed, which
@@ -2092,6 +2115,48 @@ impl DirectiveHandler {
             path: path.to_string(),
             load_state_version,
         });
+    }
+
+    /// `show.unload` (SPEC v0.4.44 row 3; §10.3 release parity). The control
+    /// plane's `unloadPackage` drops its package, View, preview, overlays,
+    /// `fallbackActive` and `ftbActive`; this is the same on air. Until this
+    /// route the engine had none: it ignored the directive (later refused
+    /// it, v0.4.44 row 1), so after an unload the old View stayed on air,
+    /// the held slate with it, under a control plane that said nothing was
+    /// loaded.
+    ///
+    /// The package goes as a failed reload's does ([`Self::unload_package`]);
+    /// the View clears through a recall's cut to nothing, so the clip bus
+    /// goes silent; the operator's slate is released (never the watchdog's);
+    /// the clock stops, as the control plane's show is `UNLOADED`. Outputs
+    /// are not touched: they are their own commands.
+    fn on_show_unload(&self) {
+        self.unload_package();
+        self.clear_view(&TakePayload::default());
+        *self.state.preview_item.lock().unwrap() = None;
+        self.state.overlays.lock().unwrap().clear();
+        self.state
+            .release_fallback(crate::state::FallbackSource::Held);
+        self.state.set_ftb(false);
+        self.state.clock.lock().unwrap().stop();
+        info!("show.unload applied: no package is loaded and nothing of it is on air");
+    }
+
+    /// Whether the engine holds anything of a package. Every load sets the
+    /// path first (`load_package`), a failed one keeps it (with, perhaps, its
+    /// packaged slate), and only an unload clears it, so the path alone says.
+    fn holds_a_package(&self) -> bool {
+        self.state.package_path.lock().unwrap().is_some()
+    }
+
+    /// No package: `show.unload`'s, and a resync's that names none. The decode
+    /// sessions are released (as a load releases them first), everything a
+    /// package leaves renderable goes ([`Self::forget_package`]), and so does
+    /// its path, which record and stream read their show settings from.
+    fn unload_package(&self) {
+        self.state.sessions.release_all();
+        self.forget_package();
+        *self.state.package_path.lock().unwrap() = None;
     }
 
     /// After a failed reconciliation: nothing of any previous package stays
