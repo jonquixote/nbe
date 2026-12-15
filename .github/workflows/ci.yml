@@ -2311,6 +2311,13 @@ jobs:
           # not swallow the runner's status silently, but the summary below must
           # still be reached on failure — so the exit is noted and the explicit
           # checks below decide.
+          # The run's artifacts must be its own. target/ is saved and restored
+          # by the rust cache, and the harness only ever adds to this directory:
+          # main's dress cache of 2026-12-14 22:24Z carried a thumbs-on/, the
+          # thumbnails step's mv then nested its run one level down
+          # (thumbs-on/dress-on/), and the step read no engine log, so every
+          # dress run after it failed "sent no frame" with the path working.
+          rm -rf ../../target/dress-rehearsal
           npm run test:rehearsal 2>&1 | tee /tmp/dress.log || echo 'rehearsal exited non-zero'
           echo "::group::Dress rehearsal summary"
           grep -E "^# (tests|pass|fail) |^not ok " /tmp/dress.log || true
@@ -2407,6 +2414,8 @@ jobs:
           # Keep both runs' artifacts: thumbnails-on under thumbs-on/.
           mv ../../target/dress-rehearsal /tmp/dress-on
           if [ -d /tmp/dress-off ]; then mv /tmp/dress-off ../../target/dress-rehearsal; else mkdir -p ../../target/dress-rehearsal; fi
+          # mv into an existing directory nests instead of renaming: say so, never read a stale path.
+          if [ -e ../../target/dress-rehearsal/thumbs-on ]; then echo "FAIL: target/dress-rehearsal/thumbs-on already exists before the thumbnails-on run is moved there (a stale artifact; the show's step clears the directory)"; exit 1; fi
           mv /tmp/dress-on ../../target/dress-rehearsal/thumbs-on
           log=../../target/dress-rehearsal/thumbs-on/engine.log
           counts=$(sed 's/\x1b\[[0-9;]*m//g' "$log" 2>/dev/null | grep 'preview thumbnails: counts' | tail -1 || true)
