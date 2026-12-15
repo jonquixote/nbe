@@ -217,7 +217,8 @@ fn a_state_change_value_outside_its_field_domain_fails_preflight_by_name() {
 fn a_state_change_value_inside_its_field_domain_passes_preflight() {
     // `held` reads for the stream, and `previewItem` may name the package's
     // scene (`scene.arm` into an empty preview), so preflight passes the
-    // scene ids through.
+    // scene ids through. In this build `scene.arm` is refused unbuilt
+    // (v0.4.44 row 1); the domain keeps the scene ids for its route.
     let dir = tempfile::tempdir().unwrap();
     let root = package(
         dir.path(),
@@ -292,14 +293,11 @@ fn the_two_key_passes_missing_edges_are_refused_and_every_field_still_admits_a_c
     // PR #34's fix round. The pass of 2026-09-29 found preflight admitting two
     // self-cycles (exit 0): `scene.arm` writes `previewItem` when the preview is
     // empty, and `show.stop` writes `streamState` and `recordState`. Both edges
-    // are now in §13.4.1's data, and these pin the refusals.
+    // went into §13.4.1's data, and these pin the refusals. `scene.arm`'s edge
+    // left it with v0.4.44 row 1: refused unbuilt, it changes nothing, so a
+    // rule on `previewItem` that arms a scene cannot loop (pinned below).
     let dir = tempfile::tempdir().unwrap();
     for (rule, needle) in [
-        (
-            r#"{ "id": "arm", "trigger": { "kind": "stateChange", "params": { "field": "previewItem" } },
-                 "action": { "command": "scene.arm", "payload": { "sceneId": "SCN" } } }"#,
-            "`arm` → `arm` (`arm`: `scene.arm` changes `previewItem`)",
-        ),
         (
             r#"{ "id": "stop", "trigger": { "kind": "stateChange", "params": { "field": "streamState" } },
                  "action": { "command": "show.stop" } }"#,
@@ -358,6 +356,19 @@ fn the_two_key_passes_missing_edges_are_refused_and_every_field_still_admits_a_c
     assert_eq!(
         code, 0,
         "a clean rule on each of the eight fields passes; report {report}"
+    );
+
+    // v0.4.44 row 1: `scene.arm` is refused unbuilt and writes nothing, so
+    // the rule that was the pass's self-cycle has no edge back to itself.
+    let root = package(
+        dir.path(),
+        r#"{ "id": "arm", "trigger": { "kind": "stateChange", "params": { "field": "previewItem" } },
+             "action": { "command": "scene.arm", "payload": { "sceneId": "SCN" } } }"#,
+    );
+    let (code, report) = run(&root);
+    assert!(
+        errors(&report).iter().all(|e| !e.contains("`arm` → `arm`")),
+        "no cycle through a command that changes nothing; exit {code}, report {report}"
     );
 }
 

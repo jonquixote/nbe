@@ -366,8 +366,9 @@ test("G2: a re-resync whose send is refused is audited and warned, the session i
     admin.once("open", () => res());
     admin.once("error", rej);
   });
-  admin.send(JSON.stringify({ v: "0.3", id: "00000000-0000-0000-0000-000000000002", command: "automation.hold", payload: { hold: true } }));
-  assert.ok(await until(() => directives.some((d) => d.command === "automation.hold")), "directives flow on the kept session");
+  // (A routed command: `automation.hold` forwards nothing since v0.4.44 row 1.)
+  admin.send(JSON.stringify({ v: "0.3", id: "00000000-0000-0000-0000-000000000002", command: "view.ftb", payload: { on: false } }));
+  assert.ok(await until(() => directives.some((d) => d.command === "view.ftb")), "directives flow on the kept session");
   assert.equal(requestFailures().length, 1, "the successful re-request audited nothing");
   admin.close();
   render.close();

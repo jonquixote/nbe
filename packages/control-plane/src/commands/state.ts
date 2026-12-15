@@ -51,9 +51,11 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     },
   });
 
-  // automation
+  // automation: the rules run here, in the control plane (§13), and the
+  // engine has no route for any of the three, so nothing is forwarded
+  // (SPEC v0.4.44 row 1). They were forwarded and acknowledged as applied.
   reg.set("automation.enable", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       setRule(ctx, String(payload.ruleId), true);
       return {};
@@ -61,7 +63,7 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   });
 
   reg.set("automation.disable", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       setRule(ctx, String(payload.ruleId), false);
       return {};
@@ -69,7 +71,7 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   });
 
   reg.set("automation.hold", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       ctx.state.automationHold = payload.hold as boolean;
       return {};
@@ -141,7 +143,7 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
 
   // plugin
   reg.set("plugin.reload", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
       const pluginId = String(payload.pluginId);
       if (!ctx.state.requirePackage().plugins.has(pluginId)) {

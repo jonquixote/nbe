@@ -3,6 +3,7 @@
 import { CpError } from "../protocol.js";
 import { createHmac } from "node:crypto";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
+import { notBuilt } from "./element.js";
 
 export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   reg.set("guest.connect", {
@@ -34,38 +35,55 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     },
   });
 
+  // SPEC v0.4.44 row 1: the engine draws a guest where its scene's element
+  // puts it, and has no route for a layout or a placeholder. Both answered
+  // ok and forwarded a directive the engine acknowledged and ignored. An
+  // unknown guest (or placeholder asset) stays E_NOT_FOUND first.
   reg.set("guest.setLayout", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
-      const g = mustGuest(ctxStateOf(ctx), String(payload.guestId));
-      g.layout = payload.layout as "pip" | "full";
-      return {};
+      const guestId = String(payload.guestId);
+      mustGuest(ctxStateOf(ctx), guestId);
+      throw notBuilt("guest.setLayout", `guest ${guestId}'s layout cannot be changed on air`);
     },
   });
 
   reg.set("guest.placeholder", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
-      const g = mustGuest(ctxStateOf(ctx), String(payload.guestId));
+      const guestId = String(payload.guestId);
+      mustGuest(ctxStateOf(ctx), guestId);
       const assetId = payload.assetId as string | undefined;
       if (assetId && !ctx.state.requirePackage().assets.has(assetId)) {
         throw new CpError("E_NOT_FOUND", `no such asset: ${assetId}`);
       }
-      g.placeholderAssetId = assetId;
-      return {};
+      throw notBuilt("guest.placeholder", `guest ${guestId}'s placeholder cannot be set`);
     },
   });
 
+  // SPEC v0.4.44 row 1: the engine's return is one fixed mix, the program
+  // without the guest (§8.6; `audio.rs` `render_guest_return`), with the
+  // other guests in it, at unity, unmuted. A configuration that asks for
+  // exactly that is true and is kept; one that asks for anything else was
+  // answered ok while the return did not change, and is refused naming what
+  // cannot be done. Nothing is forwarded: the engine has no route for it.
   reg.set("guest.configureReturn", {
-    forward: true,
+    forward: false,
     handler: (ctx, payload): HandlerOutput => {
-      const g = mustGuest(ctxStateOf(ctx), String(payload.guestId));
-      g.returnConfig = {
-        mode: (payload.mode as "programMinusSelf" | "producerMix" | "mute") ?? "programMinusSelf",
-        includeOtherGuests: (payload.includeOtherGuests as boolean) ?? true,
-        gainDb: payload.gainDb as number | undefined,
-        muted: payload.muted as boolean | undefined,
-      };
+      const guestId = String(payload.guestId);
+      const g = mustGuest(ctxStateOf(ctx), guestId);
+      const unbuilt: string[] = [];
+      if (payload.mode !== undefined && payload.mode !== "programMinusSelf") unbuilt.push(`mode ${String(payload.mode)}`);
+      if (payload.includeOtherGuests === false) unbuilt.push("includeOtherGuests false");
+      if (payload.gainDb !== undefined && payload.gainDb !== 0) unbuilt.push(`gainDb ${String(payload.gainDb)}`);
+      if (payload.muted === true) unbuilt.push("muted true");
+      if (unbuilt.length > 0) {
+        throw notBuilt(
+          "guest.configureReturn",
+          `guest ${guestId}'s return is always the program without the guest, other guests in, at unity; ${unbuilt.join(", ")} cannot be set`,
+        );
+      }
+      g.returnConfig = { mode: "programMinusSelf", includeOtherGuests: true };
       return {};
     },
   });

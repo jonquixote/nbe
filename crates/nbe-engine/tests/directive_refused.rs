@@ -24,8 +24,13 @@ fn directive(seq: u64, sv: u64, command: &str, payload: serde_json::Value) -> Me
     Message::Text(serde_json::to_string(&d).unwrap().into())
 }
 
-#[tokio::test]
-async fn a_refused_directive_comes_back_as_directive_refused_through_the_channel() {
+/// Drives a real channel loop through its resync (stateVersion 3), then sends
+/// `command` at stateVersion 4 and returns the first `directiveRefused`, every
+/// acknowledgement seen, and the engine's state.
+async fn refused_through_the_channel(
+    command: &'static str,
+    payload: serde_json::Value,
+) -> (EngineFrame, Vec<u64>, Arc<EngineState>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let cp = tokio::spawn(async move {
@@ -57,8 +62,7 @@ async fn a_refused_directive_comes_back_as_directive_refused_through_the_channel
                     acks.push(state_version);
                     if state_version == 3 && !sent {
                         sent = true;
-                        // A running show with no record directory: refused.
-                        ws.send(directive(1, 4, "record.start", serde_json::json!({})))
+                        ws.send(directive(1, 4, command, payload.clone()))
                             .await
                             .unwrap();
                     }
@@ -86,6 +90,14 @@ async fn a_refused_directive_comes_back_as_directive_refused_through_the_channel
         .expect("a directiveRefused within 10 s")
         .unwrap();
     engine.abort();
+    (frame, acks, state)
+}
+
+#[tokio::test]
+async fn a_refused_directive_comes_back_as_directive_refused_through_the_channel() {
+    // A running show with no record directory: refused.
+    let (frame, acks, state) =
+        refused_through_the_channel("record.start", serde_json::json!({})).await;
     let EngineFrame::DirectiveRefused {
         state_version,
         command,
@@ -111,4 +123,33 @@ async fn a_refused_directive_comes_back_as_directive_refused_through_the_channel
         "no ack for a refused directive: {acks:?}"
     );
     assert_eq!(state.last_applied(), 3);
+}
+
+/// SPEC v0.4.44 row 1: a directive the engine has no route for is refused
+/// with `E_UNSUPPORTED` and never acknowledged. It was logged at debug and
+/// acknowledged as applied, so the control plane believed it had aired.
+#[tokio::test]
+async fn a_directive_with_no_engine_route_is_refused_and_never_acknowledged() {
+    for command in ["element.toggle", "show.unload", "no.such"] {
+        let (frame, acks, state) =
+            refused_through_the_channel(command, serde_json::json!({ "elementId": "E1" })).await;
+        let EngineFrame::DirectiveRefused {
+            state_version,
+            command: refused,
+            code,
+            reason,
+            ..
+        } = frame
+        else {
+            unreachable!()
+        };
+        assert_eq!((state_version, refused.as_str()), (4, command));
+        assert_eq!(code, "E_UNSUPPORTED", "{command}");
+        assert_eq!(
+            reason,
+            format!("no engine route for {command}: nothing was applied")
+        );
+        assert!(!acks.contains(&4), "{command}: no ack: {acks:?}");
+        assert_eq!(state.last_applied(), 3, "{command}");
+    }
 }

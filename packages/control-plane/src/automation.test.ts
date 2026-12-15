@@ -416,16 +416,19 @@ test("every field takes its whole domain and refuses a value outside it, misspel
   }
 });
 
-test("a previewItem rule naming a scene loads, and fires when the scene is armed into an empty preview", { skip: NO_PREFLIGHT }, async () => {
+test("a previewItem rule naming a scene loads, and does not fire: scene.arm is refused unbuilt", { skip: NO_PREFLIGHT }, async () => {
   // Both readers at load: preflight's (the package's scene ids) and the
   // control plane's own (package.ts passes them too). `scene.arm` into an
-  // empty preview writes the scene id to previewItem (state.ts, armScene).
+  // empty preview wrote the scene id to previewItem (state.ts, armScene)
+  // while the engine's preview did not change; it is refused in this build
+  // (v0.4.44 row 1), so nothing changes and the rule does not fire.
   const ws = await loadAndStart([markerRule("armed", { kind: "stateChange", params: { field: "previewItem", to: "SCN" } })]);
-  assert.equal((await send(ws, "scene.arm", { sceneId: "SCN" })).status, "ok");
+  const res = await send(ws, "scene.arm", { sceneId: "SCN" });
+  assert.equal(res.status, "error");
+  assert.equal((res.error as { code?: string } | undefined)?.code, "E_UNSUPPORTED_FEATURE");
   await server.automation.settled();
-  const rows = automationRows().filter((r) => r.event === "automation.action" && r.outcome === "ok");
-  assert.equal(rows.length, 1, "the rule fired once");
-  assert.deepEqual(rows[0]!.detail?.["trigger"], { kind: "stateChange", field: "previewItem", from: null, to: "SCN" });
+  const rows = automationRows().filter((r) => r.event === "automation.action");
+  assert.equal(rows.length, 0, "the rule did not fire");
   ws.close();
 });
 
@@ -1135,7 +1138,8 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
   await setup("view.cut", { itemRef: "A1" });
   assert.equal(state.previewItem, null, "precondition: the preview is empty for scene.arm");
   // The rows whose cells change nothing a stateChange rule can name — and
-  // `scene.arm`, first, whose one cell is conditional.
+  // `scene.arm`, first, whose one cell was conditional until it was refused
+  // unbuilt (v0.4.44 row 1).
   for (const [command, payload] of [
     ["scene.arm", { sceneId: "SCN" }],
     ["scene.apply", { sceneId: "SCN", target: "preview" }],
@@ -1208,11 +1212,15 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
   // One command per §13.4.1 row (19 rows) must be ACCEPTED, or its row is
   // checked against nothing: a refused command raises nothing and passes.
   const ONE_PER_ROW = [
-    "view.take", "item.stop", "show.start", "show.stop", "show.load", "preview.set", "scene.arm",
-    "snapshot.recall", "view.fallback", "stream.start", "record.start", "soundboard.play", "element.toggle",
+    "view.take", "item.stop", "show.start", "show.stop", "show.load", "preview.set",
+    "snapshot.recall", "view.fallback", "stream.start", "record.start", "soundboard.play", "graphic.show",
     "ticker.setSource", "ticker.refreshRss", "guest.connect", "automation.hold", "marker.add", "system.status",
   ];
   assert.deepEqual(ONE_PER_ROW.filter((c) => !accepted.get(c)), [], "a row with no accepted command is unchecked");
+  // The scene row (`scene.arm`, `scene.apply`) has no accepted command in
+  // this build: both are refused unbuilt (v0.4.44 row 1), change nothing and
+  // raise nothing, so the row's empty cells are what the probe checks.
+  assert.deepEqual(["scene.arm", "scene.apply"].map((c) => accepted.get(c)), [false, false], "the scene row is refused");
   console.log(`ROW CHECK: ${accepted.size} commands probed, ${accepted.size - refused.length} accepted; refused by their own preconditions: ${refused.join(", ") || "none"}`);
   assert.deepEqual(unnamed, [], "triggers raised that the command's §13.4.1 row does not name — missing edges");
   assert.deepEqual(
