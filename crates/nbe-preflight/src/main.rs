@@ -579,6 +579,45 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
         }
     }
 
+    // SPEC §10.6 (v0.4.42 row 4): an item's captions read as `caption.cue`'s
+    // text does (the control plane's `captionText`, protocol.ts) — one or two
+    // lines, each 1 to 42 characters once trimmed, no control character but
+    // the `\n` between them — or the cue would draw what the operator's
+    // command refuses. A cue at or past a timed item's end never airs.
+    for item in manifest_json
+        .get("rundown")
+        .and_then(|r| r.get("items"))
+        .and_then(|i| i.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<unnamed>");
+        let duration = item.get("durationFrames").and_then(|v| v.as_u64());
+        let captions = item
+            .get("captions")
+            .and_then(|c| c.as_array())
+            .into_iter()
+            .flatten();
+        for (n, cap) in captions.enumerate() {
+            let text = cap.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(why) = caption_text_problem(text) {
+                had_errors = true;
+                report.push_error(format!(
+                    "badCaption: item \"{id}\" caption {n}: {why} (SPEC §10.6)"
+                ));
+            }
+            let at = cap.get("atFrame").and_then(|v| v.as_u64()).unwrap_or(0);
+            if let Some(d) = duration.filter(|d| at >= *d) {
+                report.push_warning(format!(
+                    "captionAfterEnd: item \"{id}\" caption {n} at frame {at} is at or past the item's end ({d} frames): it never airs (SPEC §10.6)"
+                ));
+            }
+        }
+    }
+
     // Prompt 11 (WU1, and B1 before it): every automation rule must read. A
     // rule whose trigger params or conditions the evaluator cannot evaluate
     // — an unmetered bus, a typo'd key, a hotkey on a non-hotkey binding, an
@@ -1429,6 +1468,27 @@ fn main() -> ExitCode {
         );
         ExitCode::from(0)
     }
+}
+
+/// Why a caption's text cannot be shown, in `caption.cue`'s words
+/// (protocol.ts `captionText`), or `None` when it can.
+fn caption_text_problem(text: &str) -> Option<&'static str> {
+    if text.chars().any(|c| c != '\n' && c.is_control()) {
+        return Some(
+            "caption text carries a control character (only \\n, between two lines, is allowed)",
+        );
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() > 2 {
+        return Some("a caption is one or two lines");
+    }
+    if lines.iter().any(|l| l.trim().is_empty()) {
+        return Some("a caption line is empty");
+    }
+    if lines.iter().any(|l| l.trim().chars().count() > 42) {
+        return Some("a caption line is at most 42 characters");
+    }
+    None
 }
 
 #[cfg(test)]

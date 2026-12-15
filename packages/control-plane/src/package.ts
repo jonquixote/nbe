@@ -639,6 +639,7 @@ function indexSequence(
       durationFrames: item.durationFrames,
       autoFollow: item.autoFollow,
       audioPolicy: item.audioPolicy,
+      captions: item.captions?.map((c) => ({ atFrame: c.atFrame, text: c.text, durationFrames: c.durationFrames })),
     };
     items.set(item.id, pkgItem);
     // SPEC v0.4 retired `sequenceRef`. The gap the 02a addendum recorded here

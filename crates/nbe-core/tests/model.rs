@@ -239,3 +239,43 @@ fn stream_protocol_matches_the_manifest_schema_enum() {
          nothing can serve, or is refused for a transport the model supports"
     );
 }
+
+/// SPEC v0.4.42 row 4: an item's captions round-trip through the typed model
+/// and re-validate; the schema refuses a caption with a stray key, a negative
+/// frame, or no text.
+#[test]
+fn item_captions_round_trip_and_the_schema_bounds_them() {
+    let mut json = fixture_json();
+    json["rundown"]["items"][0]["captions"] = serde_json::json!([
+        { "atFrame": 0, "text": "Good evening" },
+        { "atFrame": 90, "text": "two\nlines", "durationFrames": 45 }
+    ]);
+    validate_manifest(&json).expect("captions are schema-valid");
+    let manifest: Manifest = serde_json::from_value(json.clone()).expect("typed");
+    let republished = serde_json::to_value(&manifest).expect("serialize");
+    assert_eq!(
+        republished["rundown"]["items"][0]["captions"],
+        json["rundown"]["items"][0]["captions"]
+    );
+    validate_manifest(&republished).expect("re-validates");
+    let no_captions = fixture_json();
+    let plain: Manifest = serde_json::from_value(no_captions).expect("typed");
+    assert!(
+        serde_json::to_value(&plain).expect("serialize")["rundown"]["items"][0]
+            .get("captions")
+            .is_none(),
+        "an item without captions serializes none"
+    );
+
+    for bad in [
+        serde_json::json!({ "atFrame": 0, "text": "x", "colour": "red" }),
+        serde_json::json!({ "atFrame": -1, "text": "x" }),
+        serde_json::json!({ "atFrame": 0 }),
+        serde_json::json!({ "atFrame": 0, "text": "" }),
+        serde_json::json!({ "atFrame": 0, "text": "x", "durationFrames": 0 }),
+    ] {
+        let mut j = fixture_json();
+        j["rundown"]["items"][0]["captions"] = serde_json::json!([bad.clone()]);
+        assert!(validate_manifest(&j).is_err(), "{bad} must be refused");
+    }
+}

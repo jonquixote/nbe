@@ -163,6 +163,7 @@ async fn a_new_take_and_a_load_start_with_no_cues() {
         text: "old show".into(),
         frame: 1,
         duration_ms: 1000,
+        until_frame: None,
     });
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("media")).unwrap();
@@ -262,6 +263,7 @@ async fn a_take_writes_its_cues_beside_it_timed_from_its_first_frame() {
             .expect("the take finishes")
     };
 
+    captions::set_package(None);
     let path = take(
         "20261209T000000Z",
         &[
@@ -269,16 +271,19 @@ async fn a_take_writes_its_cues_beside_it_timed_from_its_first_frame() {
                 text: "before the take".into(),
                 frame: 200,
                 duration_ms: 4000,
+                until_frame: None,
             },
             Cue {
                 text: "first".into(),
                 frame: 330,
                 duration_ms: 4000,
+                until_frame: None,
             },
             Cue {
                 text: "second\nline <b>".into(),
                 frame: 360,
                 duration_ms: 500,
+                until_frame: None,
             },
         ],
     );
@@ -294,10 +299,272 @@ async fn a_take_writes_its_cues_beside_it_timed_from_its_first_frame() {
         "the finish clears the take's cues"
     );
 
+    // v0.4.42 row 4: the package's cues for what aired in the take. Item a
+    // on air from 310, then timed item b (20 frames) from 350: a's cue at +5
+    // (315) is cut at 350 when b goes up; a's cue at +100 (410) would be after
+    // the take's last frame (389); b's cue at +0 (350) is cut at b's end
+    // (370) and its cue at +30 (380) is past it.
+    let mut package = std::collections::HashMap::new();
+    package.insert(
+        "a".to_string(),
+        captions::ItemCaptions {
+            cues: vec![
+                captions::PackageCue {
+                    at_frame: 5,
+                    text: "a5".into(),
+                    duration_frames: None,
+                },
+                captions::PackageCue {
+                    at_frame: 100,
+                    text: "a100".into(),
+                    duration_frames: None,
+                },
+            ],
+            item_duration_frames: None,
+        },
+    );
+    package.insert(
+        "b".to_string(),
+        captions::ItemCaptions {
+            cues: vec![
+                captions::PackageCue {
+                    at_frame: 0,
+                    text: "b0".into(),
+                    duration_frames: None,
+                },
+                captions::PackageCue {
+                    at_frame: 30,
+                    text: "b30".into(),
+                    duration_frames: None,
+                },
+            ],
+            item_duration_frames: Some(20),
+        },
+    );
+    captions::set_package(Some(package));
+    captions::note_airing(Some("a"), 310, 310);
+    captions::note_airing(Some("b"), 350, 350);
+    let packaged = take("20261209T000050Z", &[]);
+    let vtt = std::fs::read_to_string(packaged.with_extension("vtt"))
+        .expect("the package's cues are written beside the take");
+    assert_eq!(
+        vtt,
+        "WEBVTT\n\n1\n00:00:00.500 --> 00:00:01.666\na5\n\n2\n00:00:01.666 --> 00:00:02.333\nb0\n"
+    );
+    captions::set_package(None);
+
     let plain = take("20261209T000100Z", &[]);
     assert!(plain.exists());
     assert!(
         !plain.with_extension("vtt").exists(),
         "a take with no cue writes no .vtt"
     );
+}
+
+fn directive_to(
+    command: &str,
+    sv: u64,
+    payload: serde_json::Value,
+    target: serde_json::Value,
+) -> DirectiveFrame {
+    DirectiveFrame {
+        target,
+        ..directive(command, sv, payload)
+    }
+}
+
+/// SPEC v0.4.42 row 4: every change of what is on the View is noted for the
+/// package's captions — a take, the operator's fallback, `item.stop`, a
+/// resync — and a load starts the log over.
+#[tokio::test]
+async fn the_views_changes_are_noted_as_airings_and_a_load_starts_the_log_over() {
+    let _guard = SERIAL.lock().await;
+    let (state, handler) = harness();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("media")).unwrap();
+    std::fs::write(dir.path().join("media/fallback.png"), b"not-a-png").unwrap();
+    std::fs::write(
+        dir.path().join("manifest.json"),
+        serde_json::json!({
+            "manifestVersion": "0.3",
+            "network": { "id": "nbe", "name": "T" },
+            "show": {
+                "id":"s","title":"T",
+                "video":{"width":1920,"height":1080,"frameRate":30,"colorSpace":"rec709"},
+                "audio":{"sampleRate":48000,"loudnessTargetLufs":-16,"truePeakDbtp":-1.5},
+                "fallbackAssetId":"fallback"
+            },
+            "assets":[{"id":"fallback","kind":"image","source":"media/fallback.png"}],
+            "scenes":[{"id":"SCN_A1","elements":[]}],
+            "rundown":{"id":"R","items":[
+                {"id":"A1","kind":"sceneRef","sceneRef":"SCN_A1","durationFrames":300,
+                 "captions":[{"atFrame":0,"text":"one"},{"atFrame":45,"text":"two","durationFrames":20}]},
+                {"id":"A2","kind":"sceneRef","sceneRef":"SCN_A1"}
+            ]},
+            "control":{"bindings":[]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let load = |sv| {
+        directive(
+            "show.load",
+            sv,
+            serde_json::json!({ "packagePath": dir.path().to_string_lossy() }),
+        )
+    };
+    handler.apply(&load(1)).await.expect("show.load");
+    handler
+        .apply(&directive("show.start", 2, serde_json::json!({})))
+        .await
+        .unwrap();
+    assert!(
+        captions::airings().is_empty(),
+        "a load starts with no airing"
+    );
+    {
+        let package = state.package.lock().unwrap();
+        let index = package.as_ref().expect("loaded");
+        assert_eq!(
+            index.item_captions.get("A1"),
+            Some(&captions::ItemCaptions {
+                cues: vec![
+                    captions::PackageCue {
+                        at_frame: 0,
+                        text: "one".into(),
+                        duration_frames: None,
+                    },
+                    captions::PackageCue {
+                        at_frame: 45,
+                        text: "two".into(),
+                        duration_frames: Some(20),
+                    },
+                ],
+                item_duration_frames: Some(300),
+            }),
+            "the load indexes the item's captions and its length"
+        );
+        assert!(
+            !index.item_captions.contains_key("A2"),
+            "an item without captions"
+        );
+    }
+
+    let take = |sv, item: &str| {
+        directive_to(
+            "view.take",
+            sv,
+            serde_json::json!({ "transition": "cut" }),
+            serde_json::json!({ "itemRef": item }),
+        )
+    };
+    handler.apply(&take(3, "A1")).await.unwrap();
+    let first = captions::airings();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].item.as_deref(), Some("A1"));
+    assert_eq!(
+        first[0].start, first[0].from,
+        "a take starts the item's timeline where it goes on air"
+    );
+    let taken_at = first[0].from;
+    assert!(
+        taken_at >= 1,
+        "on the next frame boundary of a running show"
+    );
+
+    handler
+        .apply(&directive("view.fallback", 4, serde_json::json!({})))
+        .await
+        .unwrap();
+    handler.apply(&take(5, "A1")).await.unwrap();
+    handler
+        .apply(&directive(
+            "item.stop",
+            6,
+            serde_json::json!({ "itemId": "A1" }),
+        ))
+        .await
+        .unwrap();
+    let log = captions::airings();
+    let items: Vec<Option<&str>> = log.iter().map(|a| a.item.as_deref()).collect();
+    assert_eq!(items, vec![Some("A1"), None, Some("A1"), None], "{log:?}");
+    assert!(
+        log.windows(2).all(|w| w[0].from <= w[1].from),
+        "in master-frame order: {log:?}"
+    );
+
+    // A resync that leaves the stopped item held adds nothing; one that puts
+    // another item up notes it on the timeline the snapshot names.
+    let resync = |sv, item: &str| {
+        directive(
+            "show.resync",
+            sv,
+            serde_json::json!({
+                "showState": "RUNNING",
+                "viewItem": item,
+                "viewItemStartFrame": 7,
+                "previewItem": null,
+                "itemStates": {},
+                "sceneStates": {},
+                "visibleOverlays": [],
+                "automationHold": false,
+                "stateVersion": sv
+            }),
+        )
+    };
+    handler.apply(&resync(7, "A1")).await.unwrap();
+    assert_eq!(captions::airings().len(), 4, "the held item stays silent");
+    handler.apply(&resync(8, "A2")).await.unwrap();
+    let last = captions::airings().last().cloned().expect("an airing");
+    assert_eq!(last.item.as_deref(), Some("A2"));
+    assert_eq!(last.start, 7, "the snapshot's start frame");
+    assert!(last.from >= taken_at, "noted where the resync applied");
+
+    // A recall of a snapshot whose View was empty ends the item's captions.
+    handler
+        .apply(&directive_to(
+            "snapshot.recall",
+            9,
+            serde_json::json!({
+                "transition": "cut",
+                "audio": { "transition": "follow" },
+                "visibleOverlays": []
+            }),
+            serde_json::json!({ "itemRef": null }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        captions::airings().last().map(|a| a.item.clone()),
+        Some(None),
+        "an empty View"
+    );
+
+    // A resync whose package fails to load forgets the show's captions and
+    // its log; the View it names is noted afresh.
+    handler
+        .apply(&directive(
+            "show.resync",
+            10,
+            serde_json::json!({
+                "showState": "RUNNING",
+                "packagePath": dir.path().join("gone").to_string_lossy(),
+                "packageLoadStateVersion": 99,
+                "viewItem": "A1",
+                "viewItemStartFrame": 7,
+                "previewItem": null,
+                "visibleOverlays": [],
+                "fallbackActive": false
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(captions::airings().len(), 1, "{:?}", captions::airings());
+    assert!(
+        captions::aired_package_cues(30, u64::MAX).is_empty(),
+        "no package, no package cue"
+    );
+
+    handler.apply(&load(11)).await.expect("show.load again");
+    assert!(captions::airings().is_empty(), "a load starts the log over");
 }

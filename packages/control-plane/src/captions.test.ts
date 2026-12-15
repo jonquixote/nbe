@@ -17,11 +17,15 @@ import assert from "node:assert/strict";
 import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
-import { renderVtt, vttTimestamp } from "./captions.js";
+import { packageCues, pushAiring, renderVtt, vttTimestamp, type Airing, type ItemCaptions } from "./captions.js";
+import type { EngineHelloFrame } from "./protocol.js";
 import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
 import { ControlPlaneState, type PackageInfo } from "./state.js";
 import { MockRenderBridge } from "./render-bridge.js";
 import { createControlPlaneServer } from "./server.js";
+import { indexPackage } from "./package.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { tempDir } from "./test-tmp.js";
 
 const noPersist = { onDirty: () => {}, flushNow: () => {} };
@@ -287,4 +291,174 @@ test("caption.cue is for the operator, producer and admin; a monitor is refused"
   const { deps } = recording();
   for (const role of ["operator", "producer", "admin"]) await run(deps, { text: "ok" }, role);
   await assert.rejects(() => run(deps, { text: "ok" }, "monitor"), /E_AUTH|role/);
+});
+
+// v0.4.42 row 4: package cues. The engine derives the take's the same way
+// (`record/captions.rs`); these numbers are its unit test's.
+
+test("package cues follow each airing of their item and end with it, a timed item at its end", () => {
+  const captions = new Map<string, ItemCaptions>([
+    ["a", { cues: [{ atFrame: 0, text: "a0" }, { atFrame: 60, text: "a60", durationFrames: 15 }, { atFrame: 150, text: "a150" }] }],
+    ["timed", { cues: [{ atFrame: 10, text: "t10" }, { atFrame: 40, text: "t40" }], itemDurationFrames: 40 }],
+  ]);
+  const log: Airing[] = [
+    { from: 100, item: "a", start: 100 },
+    { from: 200, item: "timed", start: 200 },
+    { from: 400, item: "a", start: 400 },
+  ];
+  const got = packageCues(log, captions, 30, 10_000).map((c) => [c.text, c.frame, c.durationMs, c.untilFrame]);
+  assert.deepEqual(got, [
+    ["a0", 100, 4000, 200],
+    ["a60", 160, 500, 200],
+    ["t10", 210, 4000, 240],
+    ["a0", 400, 4000, undefined],
+    ["a60", 460, 500, undefined],
+    ["a150", 550, 4000, undefined],
+  ]);
+  assert.equal(packageCues(log, captions, 30, 459).at(-1)?.frame, 400, "nothing after now");
+  // Put back mid-run on its old timeline: what it missed is skipped.
+  const back: Airing[] = [
+    { from: 0, item: "a", start: 0 },
+    { from: 50, item: null, start: 50 },
+    { from: 80, item: "a", start: 0 },
+  ];
+  assert.deepEqual(
+    packageCues(back, new Map([["a", { cues: [{ atFrame: 10, text: "x" }, { atFrame: 100, text: "y" }] }]]), 30, 1000).map((c) => c.frame),
+    [10, 100],
+  );
+  // The airing's end cuts a cue's own length.
+  assert.equal(
+    renderVtt([{ frame: 30, text: "cut", durationMs: 4000, untilFrame: 60 }], 0, 30),
+    "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\ncut\n",
+  );
+  const l: Airing[] = [];
+  pushAiring(l, "a", 10, 10);
+  pushAiring(l, "a", 10, 40);
+  pushAiring(l, null, 50, 50);
+  pushAiring(l, null, 60, 60);
+  pushAiring(l, "a", 70, 70);
+  assert.deepEqual(l, [
+    { from: 10, item: "a", start: 10 },
+    { from: 50, item: null, start: 50 },
+    { from: 70, item: "a", start: 70 },
+  ]);
+});
+
+function captionedPkg(): PackageInfo {
+  const p = pkgInfo();
+  p.items.set("A1", { id: "A1", kind: "sceneRef", captions: [{ atFrame: 0, text: "one" }, { atFrame: 30, text: "two" }] });
+  p.items.set("A2", { id: "A2", kind: "clipRef", durationFrames: 60, captions: [{ atFrame: 0, text: "clip" }] });
+  return p;
+}
+
+test("the View's changes are noted as airings: a take, the fallback, a recall, a stop; an adoption starts with the engine's item; a load starts over", async () => {
+  const state = new ControlPlaneState();
+  state.loadPackage(captionedPkg());
+  state.showState = "RUNNING";
+  const deps: DispatchDeps = { state, bridge: new MockRenderBridge(), persistence: noPersist };
+  const at = (frame: number) => state.noteMasterFrame(frame, Date.now());
+  at(100);
+  state.armItem("A1");
+  state.take("A1");
+  at(130);
+  state.saveSnapshot("s1");
+  await dispatch(deps, buildRegistry(deps), {
+    connectionId: "c1",
+    role: "operator" as never,
+    envelope: { v: "0.3", id: "00000000-0000-0000-0000-000000000001", command: "view.fallback", payload: {} },
+  });
+  at(160);
+  state.armItem("A2");
+  state.take("A2");
+  at(170);
+  state.stopItem("A2");
+  at(200);
+  state.recallSnapshot("s1");
+  assert.deepEqual(state.airings, [
+    { from: 100, item: "A1", start: 100 },
+    { from: 130, item: null, start: 130 },
+    { from: 160, item: "A2", start: 160 },
+    { from: 170, item: null, start: 170 },
+    { from: 200, item: "A1", start: 200 },
+  ]);
+  state.loadPackage(captionedPkg());
+  assert.deepEqual(state.airings, [], "a load starts the log over");
+
+  const hello = {
+    v: "0.3",
+    kind: "engineHello",
+    engineInstanceId: "e",
+    startedAtMs: 0,
+    showRunning: true,
+    masterFrame: 500,
+    lastAppliedStateVersion: 1,
+    package: null,
+    viewItem: "A1",
+    viewItemStartFrame: 450,
+    previewItem: null,
+    visibleOverlays: [],
+    fallbackActive: false,
+    recording: false,
+    streamTransportState: "idle",
+  } as unknown as EngineHelloFrame;
+  state.adopt(captionedPkg(), hello, {}, Date.now());
+  assert.deepEqual(state.airings, [{ from: 450, item: "A1", start: 450 }], "the engine's item, on its own timeline");
+  state.unloadPackage();
+  assert.deepEqual(state.airings, []);
+});
+
+test("the live sidecar carries the package's cues that aired since the stream's base, cut where their item left", () => {
+  const state = new ControlPlaneState();
+  state.loadPackage(captionedPkg());
+  state.showState = "RUNNING";
+  state.engineStatus = () => ({ connected: true, applied: null, outputs: { streamTransportState: "live", recordTake: { state: "idle", reason: null }, streamBaseFrame: 90 } });
+  const at = (frame: number) => state.noteMasterFrame(frame, Date.now());
+  at(60);
+  state.armItem("A1");
+  state.take("A1"); // "one" at 60 is before the stream's base: left out
+  at(100);
+  state.addLiveCaption({ frame: 100, text: "operator", durationMs: 1000 });
+  at(105);
+  state.armItem("A2");
+  state.take("A2"); // A1's "two" at 90 is cut at 105 by the operator's cue at 100 first
+  at(400);
+  assert.equal(
+    state.liveCaptionsVtt(),
+    "WEBVTT\n\n1\n00:00:00.000 --> 00:00:00.333\ntwo\n\n2\n00:00:00.333 --> 00:00:00.500\noperator\n\n3\n00:00:00.500 --> 00:00:02.500\nclip\n",
+  );
+});
+
+test("a package's item captions are indexed with the item", () => {
+  const dir = tempDir("nbe-captions-pkg-");
+  mkdirSync(join(dir, "media"), { recursive: true });
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({
+      manifestVersion: "0.4",
+      network: { id: "n", name: "T" },
+      show: {
+        id: "s",
+        title: "T",
+        video: { width: 640, height: 360, frameRate: 30, colorSpace: "rec709" },
+        audio: { sampleRate: 48000, loudnessTargetLufs: -16, truePeakDbtp: -1.5 },
+        fallbackAssetId: "slate",
+      },
+      assets: [{ id: "slate", kind: "image", source: "media/slate.png", format: "png" }],
+      scenes: [{ id: "SCN", elements: [] }],
+      rundown: {
+        id: "R",
+        items: [
+          { id: "A1", kind: "sceneRef", sceneRef: "SCN", captions: [{ atFrame: 0, text: "one" }, { atFrame: 30, text: "two", durationFrames: 45 }] },
+          { id: "A2", kind: "sceneRef", sceneRef: "SCN" },
+        ],
+      },
+      control: { bindings: [] },
+    }),
+  );
+  const pkg = indexPackage(dir);
+  assert.deepEqual(pkg.items.get("A1")?.captions, [
+    { atFrame: 0, text: "one", durationFrames: undefined },
+    { atFrame: 30, text: "two", durationFrames: 45 },
+  ]);
+  assert.equal(pkg.items.get("A2")?.captions, undefined);
 });

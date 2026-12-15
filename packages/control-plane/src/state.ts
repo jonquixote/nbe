@@ -9,7 +9,16 @@
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
 import { GuestLinks } from "./guest-links.js";
-import { LIVE_CUES_MAX, renderVtt, type LiveCue } from "./captions.js";
+import {
+  LIVE_CUES_MAX,
+  packageCues,
+  pushAiring,
+  renderVtt,
+  type Airing,
+  type ItemCaptions,
+  type LiveCue,
+  type PackageCaption,
+} from "./captions.js";
 import {
   CpError,
   ResyncPackageSchema,
@@ -85,6 +94,8 @@ export interface PackageItem {
   durationFrames?: number | undefined;
   autoFollow?: boolean | undefined;
   audioPolicy?: string | undefined;
+  /** SPEC v0.4.42 row 4: the item's captions, in frames from its start. */
+  captions?: readonly PackageCaption[] | undefined;
 }
 
 export interface PackageElement {
@@ -494,10 +505,32 @@ export class ControlPlaneState {
    * or `null` while no stream reports one (no engine, a stale report, no
    * stream session, or none of its frames encoded yet).
    */
+  /**
+   * The show's airing log (v0.4.42 row 4): each change of what is on the
+   * View, for the package's item captions.
+   */
+  airings: Airing[] = [];
+
+  noteAiring(item: string | null, start: number, from: number): void {
+    pushAiring(this.airings, item, start, from);
+  }
+
+  /** The package cues that aired up to now (the estimated master frame). */
+  airedPackageCues(): LiveCue[] {
+    if (this.pkg === null) return [];
+    const captions = new Map<string, ItemCaptions>();
+    for (const [id, item] of this.pkg.items) {
+      if (item.captions !== undefined && item.captions.length > 0) {
+        captions.set(id, { cues: item.captions, itemDurationFrames: item.durationFrames });
+      }
+    }
+    return packageCues(this.airings, captions, this.pkg.houseRate, this.estimatedMasterFrame());
+  }
+
   liveCaptionsVtt(): string | null {
     const base = this.engineStatus?.()?.outputs?.streamBaseFrame ?? null;
     if (base === null || this.pkg === null) return null;
-    return renderVtt(this.liveCaptions, base, this.pkg.houseRate);
+    return renderVtt([...this.liveCaptions, ...this.airedPackageCues()], base, this.pkg.houseRate);
   }
 
   recordState: RecordState = "idle";
@@ -640,6 +673,7 @@ export class ControlPlaneState {
     this.viewItem = itemRef;
     this.viewItemStartFrame = this.estimatedMasterFrame();
     this.viewItemTakenAtMs = Date.now();
+    this.noteAiring(itemRef, this.viewItemStartFrame, this.viewItemStartFrame);
     if (this.previewItem === itemRef) this.previewItem = null;
     this.fallbackActive = false;
     return next;
@@ -651,6 +685,11 @@ export class ControlPlaneState {
     const cur = this.itemStateOf(itemRef);
     if (cur !== "PLAYING") throw new CpError("E_FORBIDDEN_STATE", `item ${itemRef} is ${cur}, cannot stop`);
     this.itemStates.set(itemRef, "READY");
+    // A stopped item's captions stop with it (v0.4.42 row 4).
+    if (this.viewItem === itemRef) {
+      const at = this.estimatedMasterFrame();
+      this.noteAiring(null, at, at);
+    }
   }
 
   /** PLAYING -> DONE (engine mediaEnd lifecycle event). */
@@ -818,6 +857,8 @@ export class ControlPlaneState {
     if (snap.viewItem !== this.viewItem) {
       this.viewItemStartFrame = snap.viewItem === null ? null : this.estimatedMasterFrame();
       this.viewItemTakenAtMs = snap.viewItem === null ? null : Date.now();
+      const at = this.estimatedMasterFrame();
+      this.noteAiring(snap.viewItem, at, at);
     }
     this.viewItem = snap.viewItem;
     this.previewItem = snap.previewItem;
@@ -844,6 +885,7 @@ export class ControlPlaneState {
     this.fallbackActive = false;
     this.ftbActive = false;
     this.liveCaptions = [];
+    this.airings = [];
     this.qualityProfile = pkg.qualityProfile ?? null;
     this.unrecoverableItems.clear();
     // `enabled` is honoured (Prompt 11 WU1). It used to be ignored: every
@@ -877,6 +919,10 @@ export class ControlPlaneState {
     // On air: the engine's.
     this.viewItem = hello.viewItem;
     this.viewItemStartFrame = hello.viewItem === null ? null : hello.viewItemStartFrame;
+    // v0.4.42 row 4: the log starts with the engine's item, on its own timeline.
+    if (hello.viewItem !== null && hello.viewItemStartFrame !== null) {
+      this.noteAiring(hello.viewItem, hello.viewItemStartFrame, hello.viewItemStartFrame);
+    }
     this.previewItem = hello.previewItem;
     this.visibleOverlays = new Set(hello.visibleOverlays);
     this.fallbackActive = hello.fallbackActive;
@@ -933,6 +979,7 @@ export class ControlPlaneState {
     this.pkg = null;
     this.showState = "UNLOADED";
     this.liveCaptions = [];
+    this.airings = [];
     this.viewItem = null;
     this.viewItemTakenAtMs = null;
     this.packageLoadStateVersion = null;

@@ -875,7 +875,15 @@ impl Drive {
     /// a cue on, and writes none. A failed write is `E_DISK`, as the markers
     /// sidecar's is.
     fn write_captions(&self, path: &std::path::Path) -> Result<(), RecordError> {
-        let cues = crate::record::captions::list();
+        let mut cues = crate::record::captions::list();
+        // v0.4.42 row 4: the package's cues for what aired up to the take's
+        // last frame.
+        if let Some(last) = self.last_frame {
+            cues.extend(crate::record::captions::aired_package_cues(
+                self.params.fps,
+                last,
+            ));
+        }
         if cues.is_empty() {
             return Ok(());
         }
