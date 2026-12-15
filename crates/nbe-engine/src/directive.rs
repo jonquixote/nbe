@@ -1712,18 +1712,22 @@ impl DirectiveHandler {
         Ok(())
     }
 
-    /// `caption.cue` (SPEC §16.11, v0.4.42 row 2): a caption for the take's
-    /// WebVTT sidecar (`record::captions`), starting on the next frame
-    /// boundary, as a marker does. It requires an active recording for the
-    /// marker's reason: while Idle the cue would be kept nowhere, so it is
-    /// refused `E_FORBIDDEN_STATE` rather than accepted and dropped. The
-    /// control plane validated the text (one or two lines) and the duration;
-    /// the engine needs text, and takes the duration it is given (4000 ms
-    /// when absent).
+    /// `caption.cue` (SPEC §16.11, v0.4.42 rows 2 and 3): a caption for the
+    /// take's WebVTT sidecar (`record::captions`), starting on the next frame
+    /// boundary, as a marker does. The live sidecar beside the stream is the
+    /// control plane's, timed from the stream's base frame this engine
+    /// reports (`streamBaseFrame`), so a cue while only a stream is live is
+    /// accepted and kept nowhere here. With neither a take nor a stream it
+    /// would be kept nowhere at all: refused `E_FORBIDDEN_STATE`, for the
+    /// marker's reason. The control plane validated the text (one or two
+    /// lines) and the duration; the engine needs text, and takes the duration
+    /// it is given (4000 ms when absent).
     fn on_caption_cue(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        if *self.state.record_state.lock().unwrap() != RecordState::Recording {
+        let recording = *self.state.record_state.lock().unwrap() == RecordState::Recording;
+        let streaming = *self.state.stream_state.lock().unwrap() == StreamState::Live;
+        if !recording && !streaming {
             return Err(DirectiveError::ForbiddenState(
-                "caption.cue requires an active recording".into(),
+                "caption.cue requires an active recording or a live stream".into(),
             ));
         }
         let text = d
@@ -1737,11 +1741,13 @@ impl DirectiveHandler {
             .get("durationMs")
             .and_then(|v| v.as_u64())
             .unwrap_or(4000);
-        crate::record::captions::add(crate::record::captions::Cue {
-            text: text.to_string(),
-            frame: self.state.master_frame().map(|f| f + 1).unwrap_or(0),
-            duration_ms,
-        });
+        if recording {
+            crate::record::captions::add(crate::record::captions::Cue {
+                text: text.to_string(),
+                frame: self.state.master_frame().map(|f| f + 1).unwrap_or(0),
+                duration_ms,
+            });
+        }
         Ok(())
     }
 

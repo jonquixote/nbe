@@ -282,7 +282,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // never waits on the socket. `streamTransportState` (§10.1, v0.4.6) is
     // read in the same scope: the publisher's own view of the socket, which
     // `streamState` ("as commanded") deliberately does not follow (§9.5).
-    let (stream_buffer_ms, transport) = {
+    let (stream_buffer_ms, transport, stream_base_frame) = {
         let session = state.stream_session.lock().unwrap();
         (
             session
@@ -290,6 +290,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
                 .map(|s| s.stream_buffer_ms())
                 .unwrap_or(nbe_protocol::STREAM_BUFFER_NO_SESSION_MS),
             session.as_ref().map(|s| s.publisher_state()),
+            session.as_ref().and_then(|s| s.base_frame()),
         )
     };
     // No session: `"closed"` once any stream has opened (the socket is gone),
@@ -338,6 +339,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         vram_used_mib: 0.0,
         texture_cache_used_mib: 0.0,
         stream_buffer_ms,
+        stream_base_frame,
         record_space_mib: state.record_space.read(record_dir),
         master_clock_drift_ms: 0.0,
         fallback_active: state.fallback_active(),

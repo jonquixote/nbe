@@ -12,7 +12,7 @@ use std::time::Duration;
 use nbe_engine::directive::{DirectiveError, DirectiveHandler};
 use nbe_engine::record::captions::{self, Cue};
 use nbe_engine::record::{AudioTap, RecordMsg, RecordSession};
-use nbe_engine::state::{EngineState, OutgoingQueue, RecordState};
+use nbe_engine::state::{EngineState, OutgoingQueue, RecordState, StreamState};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -97,11 +97,31 @@ async fn a_cue_is_kept_only_while_a_take_records_on_the_next_frame_boundary() {
         );
     }
 
+    // v0.4.42 row 3: a stream alone is a reason to accept (the control plane
+    // keeps the live sidecar), but the take's store keeps nothing.
+    *state.record_state.lock().unwrap() = RecordState::Idle;
+    *state.stream_state.lock().unwrap() = StreamState::Live;
+    handler
+        .apply(&directive(
+            "caption.cue",
+            5,
+            serde_json::json!({ "text": "streamed" }),
+        ))
+        .await
+        .expect("a live stream accepts a cue");
+    assert_eq!(
+        captions::list().len(),
+        2,
+        "no take: the take's store is unchanged"
+    );
+    *state.stream_state.lock().unwrap() = StreamState::Idle;
+    *state.record_state.lock().unwrap() = RecordState::Recording;
+
     // No text: refused, nothing added.
     let err = handler
         .apply(&directive(
             "caption.cue",
-            5,
+            6,
             serde_json::json!({ "text": "  " }),
         ))
         .await

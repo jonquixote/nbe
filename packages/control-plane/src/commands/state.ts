@@ -2,6 +2,7 @@
 //! clock. Small state-surface commands grouped here.
 
 import { CpError } from "../protocol.js";
+import { streamActive } from "../state.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 import { resolveTransition, takePayload } from "./view.js";
 
@@ -144,18 +145,30 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     },
   });
 
-  // v0.4.42 row 2 (the operator's ruling 8 of 2026-12-08): a caption for the
-  // take's WebVTT sidecar. The engine stamps it on the master clock and writes
-  // it beside the take; with no take recording it would be kept nowhere, so it
-  // is refused here, as the engine refuses it.
+  // v0.4.42 rows 2 and 3 (the operator's ruling 8 of 2026-12-08): a caption
+  // for the take's WebVTT sidecar, which the engine stamps and writes beside
+  // the take, and for the live sidecar beside the stream, which this control
+  // plane serves. With neither a take nor a stream it would be kept nowhere,
+  // so it is refused here, as the engine refuses it.
   reg.set("caption.cue", {
     forward: true,
-    handler: (ctx): HandlerOutput => {
+    handler: (ctx, payload): HandlerOutput => {
       if (ctx.state.showState !== "RUNNING") {
         throw new CpError("E_FORBIDDEN_STATE", "show is not running");
       }
-      if (ctx.state.recordState !== "recording") {
-        throw new CpError("E_FORBIDDEN_STATE", "no take is recording: a caption is written beside the take (SPEC §10.6)");
+      const streaming = streamActive(ctx.state.streamState);
+      if (ctx.state.recordState !== "recording" && !streaming) {
+        throw new CpError(
+          "E_FORBIDDEN_STATE",
+          "no take is recording and no stream is live: a caption is written beside the take or the stream (SPEC §10.6)",
+        );
+      }
+      if (streaming) {
+        ctx.state.addLiveCaption({
+          frame: ctx.state.estimatedMasterFrame(),
+          text: String(payload.text),
+          durationMs: Number(payload.durationMs),
+        });
       }
       return {};
     },

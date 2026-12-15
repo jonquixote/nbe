@@ -464,6 +464,11 @@ pub struct StreamStats {
     pub encode_us_total: AtomicU64,
     pub video_units_published: AtomicU64,
     pub audio_packets_published: AtomicU64,
+    /// The stream's base frame plus one, 0 until its first video frame: the
+    /// master frame its video PTS count from (PTS 0). The live caption
+    /// sidecar is timed from it (SPEC §10.6, v0.4.42 row 3); see
+    /// [`StreamStats::base_frame`].
+    base_frame_plus_one: AtomicU64,
     /// The teardown path's boundaries (R11's exit-path measurement).
     pub teardown: TeardownTimeline,
 }
@@ -476,6 +481,14 @@ impl StreamStats {
 
     fn set_phase(&self, phase: StreamThreadPhase) {
         self.phase.store(phase as u8, Ordering::SeqCst);
+    }
+
+    /// The master frame the stream's video PTS count from (its first video
+    /// frame), once it has one.
+    pub fn base_frame(&self) -> Option<u64> {
+        self.base_frame_plus_one
+            .load(Ordering::SeqCst)
+            .checked_sub(1)
     }
 
     /// The capture R11's resolution condition demands, as one line: where the
@@ -676,6 +689,12 @@ impl StreamSession {
     /// Transport liveness (`Live` / `Reconnecting` / `Closed`). The engine's
     /// `StreamState` stays `Live` while this reads `Reconnecting` — that
     /// split IS the survival guarantee (§9.5).
+    /// The master frame the stream's video PTS count from, once its first
+    /// frame is encoded (SPEC §10.6's live caption sidecar, v0.4.42 row 3).
+    pub fn base_frame(&self) -> Option<u64> {
+        self.stats.base_frame()
+    }
+
     pub fn publisher_state(&self) -> PublisherState {
         self.publisher
             .as_ref()
@@ -1037,7 +1056,12 @@ impl StreamThread {
             Self::drop_frame(a, SkipPath::NoEncoder, 1);
             return;
         };
-        let base = *self.base_frame.get_or_insert(frame);
+        let base = *self.base_frame.get_or_insert_with(|| {
+            a.stats
+                .base_frame_plus_one
+                .store(frame.saturating_add(1), Ordering::SeqCst);
+            frame
+        });
         let Some(pts_index) = frame.checked_sub(base) else {
             Self::drop_frame(a, SkipPath::BeforeFirst, 1);
             return;

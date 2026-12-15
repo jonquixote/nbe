@@ -199,6 +199,7 @@ fn render_channel_frames_round_trip() {
             vram_used_mib: 1830.0,
             texture_cache_used_mib: 512.0,
             stream_buffer_ms: 210.0,
+            stream_base_frame: Some(9000),
             record_space_mib: 512000.0,
             master_clock_drift_ms: 0.2,
             fallback_active: false,
@@ -514,6 +515,8 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         texture_cache_used_mib: 0.0,
         // The v0.4.6 NO-SESSION sentinel, sampled as a value (-1.0), not 0.0.
         stream_buffer_ms: nbe_protocol::STREAM_BUFFER_NO_SESSION_MS,
+        // Optional: sampled with a value, per the rule below (v0.4.42 row 3).
+        stream_base_frame: Some(9000),
         record_space_mib: 0.0,
         master_clock_drift_ms: 0.0,
         fallback_active: false,

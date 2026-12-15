@@ -9,6 +9,7 @@
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
 import { GuestLinks } from "./guest-links.js";
+import { LIVE_CUES_MAX, renderVtt, type LiveCue } from "./captions.js";
 import {
   CpError,
   ResyncPackageSchema,
@@ -250,7 +251,12 @@ export class ControlPlaneState {
         connected: boolean;
         applied: number | null;
         /** The engine's latest report while fresh (null when stale or absent): its own view of the outputs. */
-        outputs?: { streamTransportState: string; recordTake: { state: string; reason: string | null } } | null;
+        outputs?: {
+          streamTransportState: string;
+          recordTake: { state: string; reason: string | null };
+          /** v0.4.42 row 3: the master frame the stream's video PTS count from, once it has one. */
+          streamBaseFrame?: number | null;
+        } | null;
       })
     | null = null;
 
@@ -470,6 +476,29 @@ export class ControlPlaneState {
 
   snapshots = new Map<string, SnapshotState>();
   markers: Array<{ name: string; timecode?: string | undefined }> = [];
+  /**
+   * The live caption sidecar's cues (SPEC §10.6, v0.4.42 row 3): each
+   * `caption.cue` accepted while a stream is active, stamped with the
+   * estimated master frame. Per show (a load or unload empties it); not
+   * journaled, so a restarted control plane serves the cues since its start.
+   */
+  liveCaptions: LiveCue[] = [];
+
+  addLiveCaption(cue: LiveCue): void {
+    if (this.liveCaptions.length >= LIVE_CUES_MAX) this.liveCaptions.shift();
+    this.liveCaptions.push(cue);
+  }
+
+  /**
+   * The live caption sidecar as WebVTT, timed from the stream's first frame,
+   * or `null` while no stream reports one (no engine, a stale report, no
+   * stream session, or none of its frames encoded yet).
+   */
+  liveCaptionsVtt(): string | null {
+    const base = this.engineStatus?.()?.outputs?.streamBaseFrame ?? null;
+    if (base === null || this.pkg === null) return null;
+    return renderVtt(this.liveCaptions, base, this.pkg.houseRate);
+  }
 
   recordState: RecordState = "idle";
   streamState: StreamState = "idle";
@@ -814,6 +843,7 @@ export class ControlPlaneState {
     this.sceneStates.clear();
     this.fallbackActive = false;
     this.ftbActive = false;
+    this.liveCaptions = [];
     this.qualityProfile = pkg.qualityProfile ?? null;
     this.unrecoverableItems.clear();
     // `enabled` is honoured (Prompt 11 WU1). It used to be ignored: every
@@ -902,6 +932,7 @@ export class ControlPlaneState {
   unloadPackage(): void {
     this.pkg = null;
     this.showState = "UNLOADED";
+    this.liveCaptions = [];
     this.viewItem = null;
     this.viewItemTakenAtMs = null;
     this.packageLoadStateVersion = null;

@@ -197,6 +197,14 @@ fn tick_stream_buffer_ms(state: &Arc<EngineState>) -> f64 {
     }
 }
 
+/// `streamBaseFrame` as the §10.1 tick carries it (SPEC §10.6, v0.4.42 row 3).
+fn tick_stream_base_frame(state: &Arc<EngineState>) -> Option<u64> {
+    match nbe_engine::telemetry::build_tick_for_dir(state, None) {
+        EngineFrame::EngineTelemetry { fields, .. } => fields.stream_base_frame,
+        _ => panic!("build_tick_for_dir must emit engineTelemetry"),
+    }
+}
+
 /// `streamTransportState` as the §10.1 tick carries it (SPEC v0.4.6).
 fn tick_transport_state(state: &Arc<EngineState>) -> String {
     match nbe_engine::telemetry::build_tick_for_dir(state, None) {
@@ -1716,6 +1724,11 @@ async fn live_loop_publishes_encoded_video_and_engine_audio() {
     let dbl = TestDouble::start();
     let (_pkg, pkg_path) = write_package(&dbl.url("live", "loop"));
     load_and_start(&handler, &pkg_path).await;
+    assert_eq!(
+        tick_stream_base_frame(&state),
+        None,
+        "no stream session: no base frame"
+    );
     handler
         .apply(&directive("stream.start", 3, serde_json::json!({})))
         .await
@@ -1727,10 +1740,30 @@ async fn live_loop_publishes_encoded_video_and_engine_audio() {
         dbl.with(|r| r.video_media().len() >= 45 && r.audio_media().len() >= 60)
     })
     .await;
+    // SPEC §10.6, v0.4.42 row 3: the tick names the master frame the stream's
+    // PTS count from: the first surface the loop handed the stream.
+    let first_sent = reports
+        .iter()
+        .find(|r| r.stream_sent)
+        .and_then(|r| r.master_frame);
+    assert!(
+        first_sent.is_some(),
+        "a surface was handed off with its frame"
+    );
+    assert_eq!(
+        tick_stream_base_frame(&state),
+        first_sent,
+        "streamBaseFrame is the stream's first frame"
+    );
     handler
         .apply(&directive("stream.stop", 4, serde_json::json!({})))
         .await
         .expect("stream.stop must succeed");
+    assert_eq!(
+        tick_stream_base_frame(&state),
+        None,
+        "stopped: no base frame"
+    );
     audio.stop();
 
     let worst_stream = reports.iter().map(|r| r.stream).max().unwrap();
