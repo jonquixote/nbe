@@ -326,6 +326,25 @@ impl DirectiveHandler {
         self.state
             .package_load_attempts
             .fetch_add(1, Ordering::SeqCst);
+        // SPEC v0.4.44 row 4: the manifest is read and checked FIRST, before
+        // anything moves. "Validity was already decided by the control
+        // plane's preflight" held only for a load the control plane checked;
+        // a resync's reload of a package changed on disk since, or a control
+        // plane that skipped preflight, reached here unchecked, and its
+        // unbuilt parts aired as nothing. A package that does not pass is
+        // refused by preflight's own names (`E_PREFLIGHT_FAILED`, as the
+        // control plane refuses it), and the engine is left holding no
+        // package: the control plane believes in the one it named, so
+        // nothing of the previous show may stay on air in its place, and the
+        // next resync naming it retries (§5.9.4 rule 4).
+        let root = std::path::Path::new(path);
+        let manifest = match read_manifest(root).and_then(|m| check_load(path, &m).map(|()| m)) {
+            Ok(m) => m,
+            Err(e) => {
+                self.unload_package();
+                return Err(e);
+            }
+        };
         // [RI-8] release-then-rebuild, FIRST: a load→load with no stop in
         // between must not stack the previous show's sessions onto the cap.
         // Outstanding leases go stale (epoch bump) and their Drop is a no-op.
@@ -339,14 +358,8 @@ impl DirectiveHandler {
         *self.state.fallback.locked() = Some(fallback);
 
         // Prompt 04: index the package and decode its image assets here, at
-        // load time — never in the render loop (SPEC §7.13). Validity was
-        // already decided by the control plane's preflight.
-        let root = std::path::Path::new(path);
-        let manifest: serde_json::Value = serde_json::from_reader(
-            std::fs::File::open(root.join("manifest.json"))
-                .map_err(|e| DirectiveError::Invalid(format!("cannot open manifest: {e}")))?,
-        )
-        .map_err(|e| DirectiveError::Invalid(format!("manifest not valid JSON: {e}")))?;
+        // load time — never in the render loop (SPEC §7.13). The manifest
+        // passed the load check above.
         let index = crate::scene::PackageIndex::build(&manifest, root);
 
         // Record what the show asked for; the cap is applied at publish time
@@ -2194,7 +2207,9 @@ impl DirectiveHandler {
     ///   zero and never touches media the engine is rendering.
     /// - Anything else (different, none loaded, or a load that failed, which
     ///   the engine never holds): `show.load`'s own body, on the blocking
-    ///   pool. Content is trusted as-is, as `show.load` trusts it.
+    ///   pool, its load check included: a package that does not pass is
+    ///   refused by preflight's names, as `show.load` refuses it (v0.4.44
+    ///   row 4).
     ///
     /// The retry rule (the user's word of 2026-10-09): a resync at an identity
     /// whose load failed retries it, so a package put back on disk heals on
@@ -2972,6 +2987,39 @@ fn load_fallback_asset(package_path: &str) -> Result<FallbackSlate, DirectiveErr
     let bytes = std::fs::read(&path)
         .map_err(|e| DirectiveError::FallbackMissing(format!("{}: {e}", path.display())))?;
     Ok(FallbackSlate { path, bytes })
+}
+
+/// The package's `manifest.json`, parsed.
+fn read_manifest(root: &std::path::Path) -> Result<serde_json::Value, DirectiveError> {
+    serde_json::from_reader(
+        std::fs::File::open(root.join("manifest.json"))
+            .map_err(|e| DirectiveError::Invalid(format!("cannot open manifest: {e}")))?,
+    )
+    .map_err(|e| DirectiveError::Invalid(format!("manifest not valid JSON: {e}")))
+}
+
+/// The load check (SPEC v0.4.44 row 4): `nbe_core::unbuilt::load_refusals`,
+/// the table and the words preflight uses. Its warnings (what airs as
+/// something plainer) are logged and never refuse.
+fn check_load(path: &str, manifest: &serde_json::Value) -> Result<(), DirectiveError> {
+    for f in nbe_core::unbuilt::unbuilt_findings(manifest) {
+        if f.severity == nbe_core::unbuilt::Severity::Warning {
+            tracing::warn!(path, "{}", f.message);
+        }
+    }
+    let refused = nbe_core::unbuilt::load_refusals(manifest);
+    if refused.is_empty() {
+        return Ok(());
+    }
+    tracing::warn!(
+        path,
+        refusals = refused.len(),
+        "show.load refused: the package does not pass the load check"
+    );
+    Err(DirectiveError::Invalid(format!(
+        "E_PREFLIGHT_FAILED: {}",
+        refused.join("; ")
+    )))
 }
 
 /// A take's payload, typed (`nbe_protocol::TakePayload`). A payload that does

@@ -128,6 +128,7 @@ fn write_package(dir: &std::path::Path) {
             "audio": { "sampleRate": 48000, "loudnessTargetLufs": -16, "truePeakDbtp": -1.5 },
             "fallbackAssetId": "still"
         },
+        "control": { "bindings": [] },
         "assets": [ { "id": "still", "kind": "image", "source": "media/still.png" } ],
         "scenes": [
             { "id": "SCN_STILL", "elements": [

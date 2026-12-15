@@ -79,8 +79,8 @@ fn write_package(tap: Option<&str>) -> (tempfile::TempDir, tempfile::TempDir, st
             "assets": [
                 { "id": "slate", "kind": "image", "source": "media/slate.png", "format": "png" }
             ],
-            "scenes": [],
-            "rundown": { "id": "R", "items": [] },
+            "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+            "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
             "control": { "bindings": [] }
         })
         .to_string(),
@@ -332,8 +332,8 @@ fn tap_path_field_is_law_in_the_typed_model() {
             "outputs": { "record": { "directory": "./out", "tapPath": "cpuReadback" } }
         },
         "assets": [],
-        "scenes": [],
-        "rundown": { "id": "R", "items": [] },
+        "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+        "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
         "control": { "bindings": [] }
     }))
     .expect("the v0.4.5 field must parse in the typed model");
@@ -360,8 +360,8 @@ fn tap_path_field_is_law_in_the_typed_model() {
             "outputs": { "record": { "directory": "./out" } }
         },
         "assets": [],
-        "scenes": [],
-        "rundown": { "id": "R", "items": [] },
+        "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+        "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
         "control": { "bindings": [] }
     }))
     .expect("a manifest without tapPath must still parse");

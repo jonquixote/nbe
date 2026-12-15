@@ -679,3 +679,146 @@ async fn a_resync_whose_package_identity_does_not_read_is_refused_before_anythin
         "(the View, running, attempts): nothing applied"
     );
 }
+
+// ---------------------------------------------------------------------------
+// SPEC v0.4.44 row 4: the engine checks a package at load, before anything
+// moves, by preflight's own table and names (`nbe_core::unbuilt`).
+// ---------------------------------------------------------------------------
+
+/// `write_package`'s package, its manifest then changed by `edit`.
+fn write_package_with(dir: &std::path::Path, a1: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+    write_package(dir, a1);
+    let path = dir.join("manifest.json");
+    let mut m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    edit(&mut m);
+    std::fs::write(&path, m.to_string()).unwrap();
+}
+
+fn ndi_on(m: &mut serde_json::Value) {
+    m["features"] = serde_json::json!({ "ndi": { "enabled": true } });
+}
+
+#[tokio::test]
+async fn c4a_a_show_load_of_a_package_preflight_refuses_is_refused_by_its_names_and_the_previous_show_leaves_the_air(
+) {
+    let old = tempfile::tempdir().unwrap();
+    write_package(old.path(), "#ff0000");
+    let mut e = loaded_engine(old.path()).await;
+    assert_eq!(view(&mut e).await, RED, "precondition: the old show's A1");
+    // Two refusals, so the words between them are checked too.
+    let bad = tempfile::tempdir().unwrap();
+    write_package_with(bad.path(), "#00ff00", |m| {
+        m["scenes"][0]["elements"][0]["chromaKey"] =
+            serde_json::json!({ "enabled": true, "color": "green" });
+        ndi_on(m);
+    });
+    let refused = e
+        .handler
+        .apply(&show_load(3, bad.path()))
+        .await
+        .expect_err("a chroma key and NDI on air nothing: refused");
+    assert_eq!(refused.code(), "E_PREFLIGHT_FAILED");
+    assert_eq!(
+        refused.reason(),
+        nbe_core::unbuilt::load_refusals(
+            &serde_json::from_str(
+                &std::fs::read_to_string(bad.path().join("manifest.json")).unwrap()
+            )
+            .unwrap()
+        )
+        .join("; "),
+        "the refusal is preflight's words, word for word"
+    );
+    assert!(
+        refused.reason().starts_with("unbuiltChromaKey: ")
+            && refused.reason().contains("; unbuiltNdi: "),
+        "{}",
+        refused.reason()
+    );
+    let picture = view(&mut e).await;
+    assert_eq!(
+        (picture, held(&e.state)),
+        (BLACK, (false, false, false)),
+        "(the View, package held): the previous show is not left on air under a load the control plane believes in"
+    );
+    let good = tempfile::tempdir().unwrap();
+    write_package(good.path(), "#00ff00");
+    e.handler.apply(&show_load(4, good.path())).await.unwrap();
+    e.handler.apply(&take_a1(5)).await.unwrap();
+    assert_eq!(
+        view(&mut e).await,
+        GREEN,
+        "a package that passes then loads and airs"
+    );
+}
+
+#[tokio::test]
+async fn c4b_a_manifest_the_schema_refuses_is_refused_by_the_schemas_words() {
+    let old = tempfile::tempdir().unwrap();
+    write_package(old.path(), "#ff0000");
+    let e = loaded_engine(old.path()).await;
+    let bad = tempfile::tempdir().unwrap();
+    write_package_with(bad.path(), "#00ff00", |m| {
+        m.as_object_mut().unwrap().remove("control");
+    });
+    let refused = e
+        .handler
+        .apply(&show_load(3, bad.path()))
+        .await
+        .expect_err("no control: the schema refuses it");
+    assert_eq!(refused.code(), "E_PREFLIGHT_FAILED");
+    assert!(
+        refused
+            .reason()
+            .contains("\"control\" is a required property"),
+        "{}",
+        refused.reason()
+    );
+    assert_eq!(held(&e.state), (false, false, false));
+}
+
+#[tokio::test]
+async fn c4c_what_airs_as_something_plainer_never_refuses_a_load() {
+    // A `move` preset airs as a cut, and preflight only warns: so does the
+    // engine's check, and the package loads.
+    let dir = tempfile::tempdir().unwrap();
+    write_package_with(dir.path(), "#ff0000", |m| {
+        m["transitions"] = serde_json::json!([{ "id": "T_MOVE", "kind": "move" }]);
+    });
+    let mut e = loaded_engine(dir.path()).await;
+    assert_eq!(view(&mut e).await, RED);
+}
+
+#[tokio::test]
+async fn c4d_a_resync_reload_of_a_package_changed_on_disk_is_refused_reported_and_heals_when_put_back(
+) {
+    // The way a package reached the engine unchecked: preflight passed at the
+    // control plane's load, then the package changed on disk, and an engine
+    // restart reloaded it from the resync.
+    let dir = tempfile::tempdir().unwrap();
+    write_package_with(dir.path(), "#ff0000", ndi_on);
+    let path = dir.path().to_string_lossy().to_string();
+    let mut e = fresh_engine().await;
+    e.handler
+        .apply(&resync(5, Some(&path), Some(3)))
+        .await
+        .expect("a load failure never refuses the resync");
+    let frames = e.outgoing.drain();
+    let picture = view(&mut e).await;
+    assert_eq!(
+        (missing(&frames, "A1"), picture, held(&e.state)),
+        (1, GENERATED_SLATE, (false, false, false)),
+        "(A1 reported missing, the View, package held): the generated slate, never the package's parts"
+    );
+    write_package(dir.path(), "#ff0000");
+    e.handler
+        .apply(&resync_slate(6, Some(&path), Some(3), false))
+        .await
+        .unwrap();
+    assert_eq!(
+        view(&mut e).await,
+        RED,
+        "put back, the next resync loads it"
+    );
+}

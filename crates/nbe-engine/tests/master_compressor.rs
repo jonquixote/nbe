@@ -138,8 +138,9 @@ fn load_show(compressor: Option<serde_json::Value>) -> Vec<AudioCommand> {
             "fallbackAssetId": "slate"
         },
         "assets": [{ "id": "slate", "kind": "image", "source": "media/slate.png" }],
-        "scenes": [],
-        "rundown": { "id": "R", "items": [] }
+        "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+        "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
+        "control": { "bindings": [] }
     });
     std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
     let state = Arc::new(EngineState::new(30));

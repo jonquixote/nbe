@@ -610,7 +610,9 @@ fn write_graphics_package(dir: &Path) {
 
     let manifest = serde_json::json!({
         "manifestVersion": "0.4",
-        "show": { "id": "s", "title": "graphics", "fallbackAssetId": "slate", "video": { "frameRate": 30, "resolution": "1920x1080" } },
+        "network": { "id": "nbe", "name": "T" },
+        "show": { "id": "s", "title": "graphics", "fallbackAssetId": "slate",
+                  "audio": { "sampleRate": 48000, "loudnessTargetLufs": -16, "truePeakDbtp": -1.5 }, "video": { "width": 1920, "height": 1080, "frameRate": 30, "colorSpace": "rec709" } },
         "assets": [
             { "id": "amiri", "kind": "font", "source": "media/Amiri-Regular.ttf" },
             { "id": "slate", "kind": "image", "source": "media/slate.png", "format": "png" }
@@ -622,9 +624,9 @@ fn write_graphics_package(dir: &Path) {
               "fields": [{ "name": "headline" }] }
         ],
         "scenes": [
-            { "id": "SCN_A", "elements": [{ "id": "bg_a", "kind": "graphic", "z": 0,
+            { "id": "SCN_A", "elements": [{ "id": "bg_a", "kind": "graphic", "z": 0, "templateId": "t",
                 "fields": { "color": "#ff0000" }, "transform": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 } }] },
-            { "id": "SCN_B", "elements": [{ "id": "bg_b", "kind": "graphic", "z": 0,
+            { "id": "SCN_B", "elements": [{ "id": "bg_b", "kind": "graphic", "z": 0, "templateId": "t",
                 "fields": { "color": "#0000ff" }, "transform": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 } }] }
         ],
         "overlays": [
@@ -640,7 +642,8 @@ fn write_graphics_package(dir: &Path) {
                 "clock": { "mode": "showElapsed", "format": "HH:mm:ss", "blinkColon": true },
                 "transform": { "x": 0.0, "y": 0.0, "w": 0.2, "h": 0.08 } }] }
         ],
-        "rundown": { "items": [
+        "control": { "bindings": [] },
+        "rundown": { "id": "R", "items": [
             { "id": "A1", "kind": "sceneRef", "sceneRef": "SCN_A" },
             { "id": "A2", "kind": "sceneRef", "sceneRef": "SCN_B" }
         ] }

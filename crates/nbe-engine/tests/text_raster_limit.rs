@@ -185,8 +185,10 @@ fn write_package(dir: &Path) {
     std::fs::write(dir.join("media/slate.png"), &png).unwrap();
     let manifest = serde_json::json!({
         "manifestVersion": "0.4",
+        "network": { "id": "nbe", "name": "T" },
         "show": { "id": "s", "title": "ticker limit", "fallbackAssetId": "slate",
-                  "video": { "frameRate": 30, "resolution": "1920x1080" } },
+                  "audio": { "sampleRate": 48000, "loudnessTargetLufs": -16, "truePeakDbtp": -1.5 },
+                  "video": { "width": 1920, "height": 1080, "frameRate": 30, "colorSpace": "rec709" } },
         "assets": [
             { "id": "amiri", "kind": "font", "source": "media/Amiri-Regular.ttf" },
             { "id": "slate", "kind": "image", "source": "media/slate.png", "format": "png" }
@@ -195,7 +197,7 @@ fn write_package(dir: &Path) {
             { "id": "tpl_ticker", "kind": "ticker", "fontAssetIds": ["amiri"], "fields": [{ "name": "text" }] }
         ],
         "scenes": [
-            { "id": "SCN_A", "elements": [{ "id": "bg_a", "kind": "graphic", "z": 0,
+            { "id": "SCN_A", "elements": [{ "id": "bg_a", "kind": "graphic", "z": 0, "templateId": "t",
                 "fields": { "color": "#202020" }, "transform": { "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 } }] }
         ],
         "overlays": [
@@ -203,7 +205,8 @@ fn write_package(dir: &Path) {
                 "templateId": "tpl_ticker", "fields": { "text": "THE DECLARED TICKER" },
                 "transform": { "x": 0.0, "y": 0.92, "w": 1.0, "h": 0.08 } }] }
         ],
-        "rundown": { "items": [ { "id": "A1", "kind": "sceneRef", "sceneRef": "SCN_A" } ] }
+        "control": { "bindings": [] },
+        "rundown": { "id": "R", "items": [ { "id": "A1", "kind": "sceneRef", "sceneRef": "SCN_A" } ] }
     });
     std::fs::write(
         dir.join("manifest.json"),

@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use nbe_core::{AssetReport, PreflightReport, ValidationError};
+use nbe_core::{AssetReport, PreflightReport};
 use std::collections::HashSet;
 
 /// How many frames a preflight decode pass will read per asset. Preflight is
@@ -349,26 +349,8 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
         Err(e) => {
             report.manifest_valid = false;
             had_errors = true;
-            match &e {
-                ValidationError::MigrationRequired { .. } => {
-                    report.push_error(format!("migrationRequired: {e}"));
-                }
-                ValidationError::MissingVersion => {
-                    report.push_error(format!("malformedManifest: {e}"));
-                }
-                ValidationError::SchemaViolation { .. } => {
-                    report.push_error(e.to_string());
-                }
-                // SPEC v0.4.5: a transport §9 names but this build does not
-                // implement. Reported with its own prefix so an operator can
-                // tell "fix the manifest" from "the package is malformed".
-                ValidationError::RefusedTransport { .. } => {
-                    report.push_error(format!("refusedTransport: {e}"));
-                }
-                ValidationError::SchemaCompile(_) => {
-                    report.push_error(format!("internal: {e}"));
-                }
-            }
+            // The names the engine's load check uses too (v0.4.44 row 4).
+            report.push_error(nbe_core::unbuilt::validation_message(&e));
         }
     }
 
@@ -1126,19 +1108,6 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
     Ok((report, had_errors))
 }
 
-/// Element kinds the schema accepts and this engine does not draw, with the
-/// SPEC section that defines each. An element of one of these kinds would air
-/// as nothing, so the package is refused until the kind is built; the row
-/// leaves this table in the PR that builds it.
-const UNBUILT_ELEMENT_KINDS: &[(&str, &str)] =
-    &[("group", "§7.6"), ("sceneRef", "§7.7"), ("plugin", "§14")];
-
-/// Transition kinds the schema accepts and the engine airs as a cut. A take
-/// still airs, so these warn rather than refuse.
-/// The wipe left this table in v0.4.43 row 1 (build order C1), the sting in
-/// row 2 (C2).
-const UNBUILT_TRANSITION_KINDS: &[&str] = &["move", "dve"];
-
 /// A sting preset's clip and cut point (SPEC v0.4.43 row 2). Its clip must
 /// be a plain video clip the package declares (`video` or `alphaVideo`, no
 /// `loop`), and its cut point must fall within the clip's length at the house
@@ -1228,97 +1197,17 @@ fn sting_presets(
 /// airs as a cut, and a declared plugin is never loaded. Returns true when it
 /// reported an error.
 fn unbuilt_features(manifest: &serde_json::Value, report: &mut PreflightReport) -> bool {
+    // The table and the words are nbe-core's, so the engine's load check
+    // refuses by the same names (v0.4.44 row 4).
     let mut had_errors = false;
-    let arr = |v: Option<&serde_json::Value>| -> Vec<serde_json::Value> {
-        v.and_then(|x| x.as_array()).cloned().unwrap_or_default()
-    };
-    let id_of = |v: &serde_json::Value| -> String {
-        v.get("id")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-
-    let mut holders: Vec<(&str, serde_json::Value)> = Vec::new();
-    for scene in arr(manifest.get("scenes")) {
-        if scene.get("base").is_some() {
-            had_errors = true;
-            report.push_error(format!(
-                "unbuiltSceneBase: scene \"{}\" extends another scene (base); scene extension (SPEC §7.8) is not built yet",
-                id_of(&scene)
-            ));
-        }
-        holders.push(("scene", scene));
-    }
-    for overlay in arr(manifest.get("overlays")) {
-        holders.push(("overlay", overlay));
-    }
-    for (what, holder) in &holders {
-        let hid = id_of(holder);
-        for el in arr(holder.get("elements")) {
-            let eid = id_of(&el);
-            let kind = el.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-            if let Some((_, section)) = UNBUILT_ELEMENT_KINDS.iter().find(|(k, _)| *k == kind) {
+    for finding in nbe_core::unbuilt::unbuilt_findings(manifest) {
+        match finding.severity {
+            nbe_core::unbuilt::Severity::Error => {
                 had_errors = true;
-                report.push_error(format!(
-                    "unbuiltElement: {what} \"{hid}\" element \"{eid}\" is kind \"{kind}\", which this engine does not draw yet (SPEC {section})"
-                ));
+                report.push_error(finding.message);
             }
-            let keyed = el
-                .get("chromaKey")
-                .and_then(|k| k.get("enabled"))
-                .and_then(|e| e.as_bool())
-                .unwrap_or(false);
-            if keyed {
-                had_errors = true;
-                report.push_error(format!(
-                    "unbuiltChromaKey: {what} \"{hid}\" element \"{eid}\" enables chromaKey; the keyer (SPEC §7.11) is not built yet"
-                ));
-            }
+            nbe_core::unbuilt::Severity::Warning => report.push_warning(finding.message),
         }
-    }
-
-    for preset in arr(manifest.get("transitions")) {
-        let kind = preset.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-        if UNBUILT_TRANSITION_KINDS.contains(&kind) {
-            report.push_warning(format!(
-                "unbuiltTransition: transition preset \"{}\" is kind \"{kind}\", which airs as a cut until it is built (SPEC §7.9)",
-                id_of(&preset)
-            ));
-        }
-    }
-
-    for plugin in arr(manifest.get("plugins")) {
-        report.push_warning(format!(
-            "unbuiltPlugin: plugin \"{}\" is declared and will not be loaded; the plugin system (SPEC §14) is not built yet",
-            id_of(&plugin)
-        ));
-    }
-
-    // §18.4: an asset's explicit pulldown is parsed and nothing consumes it,
-    // so the asset plays on the house rate's ordinary cadence. Something
-    // plainer airs: a warning (v0.4.40 row 6).
-    for asset in arr(manifest.get("assets")) {
-        if asset.get("pulldown").is_some() {
-            report.push_warning(format!(
-                "unbuiltPulldown: asset \"{}\" declares a pulldown, which this engine does not apply yet (SPEC §18.4); it plays on the house rate's ordinary cadence",
-                id_of(&asset)
-            ));
-        }
-    }
-    // §9.6.3: NDI output is a flag only. A package that turns it on would
-    // send nothing where it expects a feed: refused (v0.4.40 row 6).
-    let ndi_on = manifest
-        .get("features")
-        .and_then(|f| f.get("ndi"))
-        .and_then(|n| n.get("enabled"))
-        .and_then(|e| e.as_bool())
-        .unwrap_or(false);
-    if ndi_on {
-        had_errors = true;
-        report.push_error(
-            "unbuiltNdi: features.ndi.enabled is true; NDI output (SPEC §9.6.3) is not built yet, so no NDI feed would exist".to_string(),
-        );
     }
     had_errors
 }
