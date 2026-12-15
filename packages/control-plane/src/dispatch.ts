@@ -25,7 +25,7 @@ import {
 } from "./protocol.js";
 import type { RenderBridge } from "./render-bridge.js";
 import type { BoundDecision } from "./package.js";
-import type { ControlPlaneState } from "./state.js";
+import type { ControlPlaneState, OnAirCapture } from "./state.js";
 
 export interface PersistHooks {
   onDirty(): void;
@@ -131,8 +131,27 @@ export interface DispatchDeps {
    * on air converges on what the control plane believes.
    */
   onRefusalNotUndone?: (command: string, stateVersion: number, conflicted: string[]) => void;
+  /**
+   * A command whose outcome did not come within the bound (`unconfirmed`)
+   * hands over what it needs to be undone, should the render node refuse it
+   * later (SPEC v0.4.44 row 9): the server keeps it, bounded, until that
+   * directive's outcome comes.
+   */
+  onUnconfirmed?: (pending: UnconfirmedCommand) => void;
   rateLimiter?: RateLimiter;
   warn?: (message: string) => void;
+}
+
+/** A command replied `applied: false`, kept until its directive's outcome comes (SPEC v0.4.44 row 9). */
+export interface UnconfirmedCommand {
+  command: string;
+  stateVersion: number;
+  /** The connection that sent it, and its request id: where its late outcome is pushed. */
+  connectionId: string;
+  requestId: string;
+  /** What the command's change was, read before and after it (row 7's undo). */
+  before: OnAirCapture;
+  after: OnAirCapture;
 }
 
 /** What the render node did with one command's directive (SPEC v0.4.44 row 7). */
@@ -576,6 +595,16 @@ export async function dispatch(
       });
     }
     applied = { applied: outcome.kind === "applied" };
+    if (outcome.kind === "unconfirmed") {
+      deps.onUnconfirmed?.({
+        command,
+        stateVersion: sv,
+        connectionId: opts.connectionId,
+        requestId: opts.envelope.id,
+        before: onAirBefore!,
+        after: onAirAfter!,
+      });
+    }
   }
 
   if (deps.persistence.onCommitted) await deps.persistence.onCommitted(command);

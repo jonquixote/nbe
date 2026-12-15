@@ -1032,6 +1032,24 @@ export interface ItemStatusFrame {
 }
 
 /**
+ * SPEC §5.4.1, v0.4.44 row 9: a command that replied `applied: false` got
+ * its directive's outcome after the reply; sent to its sender only.
+ * `forRequest` is the command's request id: no `requestId`, which would make
+ * it a response. Refused: the engine's `code` and redacted `reason`, and what
+ * was undone (`restored`) and left (`conflicted`).
+ */
+export type CommandOutcomeFrame = {
+  v: typeof PROTOCOL_VERSION;
+  kind: "commandOutcome";
+  forRequest: string;
+  command: string;
+  stateVersion: number;
+} & (
+  | { outcome: "applied" }
+  | { outcome: "refused"; code: ErrorCode; reason: string; restored: string[]; conflicted: string[] }
+);
+
+/**
  * SPEC §5.9.4: the directive-only command name that carries the full
  * snapshot. Deliberately absent from `CommandPayloadSchemas` — no client may
  * issue it.

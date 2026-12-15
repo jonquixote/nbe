@@ -11,7 +11,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { Duplex } from "node:stream";
 
 import { AuditLog, ON_AIR_COMMANDS, auditReason } from "./audit.js";
-import { buildRegistry, dispatch, type DirectiveOutcome, type DispatchDeps } from "./dispatch.js";
+import { buildRegistry, dispatch, type DirectiveOutcome, type DispatchDeps, type UnconfirmedCommand } from "./dispatch.js";
 import { CommandQueue } from "./command-queue.js";
 import {
   EngineFrameSchema,
@@ -21,6 +21,7 @@ import {
   type AudioLevelCrossingFrame,
   type Envelope,
   type ErrorCode,
+  type CommandOutcomeFrame,
   WS_PATH,
   PROTOCOL_VERSION,
   CpError,
@@ -151,6 +152,8 @@ export const DROP_RESYNC_POLL_MS = 100;
  * acknowledges in about 5-20 ms; 250 ms is about seven frames at 30.
  */
 export const COMMAND_OUTCOME_WAIT_MS = 250;
+/** SPEC v0.4.44 row 9: the unconfirmed commands kept for a late outcome (as many as the refusals kept). */
+export const LATE_OUTCOMES_KEPT = 64;
 
 interface ClientSession {
   /** Review4 step 7b: a render connection to a restarted control plane,
@@ -276,6 +279,8 @@ export interface ServerOptions {
    * of 2026-12-14); production (`index.ts`) never sets it.
    */
   commandOutcomeWaitMs?: number;
+  /** SPEC v0.4.44 row 9: how many unconfirmed commands are kept for a late outcome. Default `LATE_OUTCOMES_KEPT`; shortened in tests. */
+  lateOutcomesKept?: number;
   /** Review4 step 7c: the bound on a re-issue's claim; shortened in tests. Default `REISSUE_WAIT_MS`. */
   reissueWaitMs?: number;
   /**
@@ -831,6 +836,64 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     for (const waiter of [...outcomeWaiters]) if (waiter.version === version) waiter.settle(outcome);
   }
 
+  // -- SPEC v0.4.44 row 9 (C3b): an outcome that comes after the reply -------
+  // A command that replied `applied: false` (no outcome within the bound) is
+  // kept, the last LATE_OUTCOMES_KEPT of them, until its directive's outcome
+  // comes. Applied late: its sender is told. Refused late: undone as row 7
+  // undoes a refusal in time (three-way, one bump, one stateChange, the
+  // render nodes resynced when something later changed it again), audited
+  // `directive.refusedLate`, and its sender is told. The push carries no
+  // `requestId` (a frame with one is a response, §5.4): `forRequest` names it.
+  const unconfirmed = new Map<number, UnconfirmedCommand>();
+  function keepUnconfirmed(pending: UnconfirmedCommand): void {
+    unconfirmed.set(pending.stateVersion, pending);
+    if (unconfirmed.size > (opts.lateOutcomesKept ?? LATE_OUTCOMES_KEPT)) unconfirmed.delete(unconfirmed.keys().next().value!);
+  }
+  type LateOutcome =
+    | { outcome: "applied" }
+    | { outcome: "refused"; code: ErrorCode; reason: string; restored: string[]; conflicted: string[] };
+  function pushOutcome(pending: UnconfirmedCommand, outcome: LateOutcome): void {
+    const client = clients.get(pending.connectionId);
+    if (!client || client.closed || client.render !== null) return;
+    const frame: CommandOutcomeFrame = {
+      v: PROTOCOL_VERSION,
+      kind: "commandOutcome",
+      forRequest: pending.requestId,
+      command: pending.command,
+      stateVersion: pending.stateVersion,
+      ...outcome,
+    };
+    client.push(frame);
+  }
+  function lateApplied(version: number): void {
+    const pending = unconfirmed.get(version);
+    if (pending === undefined) return;
+    unconfirmed.delete(version);
+    pushOutcome(pending, { outcome: "applied" });
+  }
+  function lateRefused(version: number, code: ErrorCode, reason: string): void {
+    const pending = unconfirmed.get(version);
+    if (pending === undefined) return;
+    unconfirmed.delete(version);
+    const before = state.stateVersion;
+    const undo = state.restoreOnAir(pending.before, pending.after);
+    if (undo.restored.length > 0) {
+      state.bump();
+      opts.persistence.onDirty();
+      broadcastStateChange(state.stateVersion, [pending.command]);
+    }
+    if (undo.conflicted.length > 0) deps.onRefusalNotUndone?.(pending.command, pending.stateVersion, undo.conflicted);
+    audit.tryRecord({
+      kind: "command",
+      command: "engine:refused",
+      event: "directive.refusedLate",
+      detail: { command: pending.command, stateVersion: pending.stateVersion, code, reason, restored: undo.restored, conflicted: undo.conflicted },
+      stateVersionBefore: before,
+      stateVersionAfter: state.stateVersion,
+    });
+    pushOutcome(pending, { outcome: "refused", code, reason, restored: undo.restored, conflicted: undo.conflicted });
+  }
+
   // -- SPEC v0.4.44 row 2 (split-brain finding C2): a dropped directive ------
   // A connected render node whose socket is backed up does not take a
   // directive (the bridge never blocks dispatch). The operator has been told
@@ -880,6 +943,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       session.render.acked.push(version);
       if (session.render.acked.length > 64) session.render.acked.shift();
       settleOutcome(version, { kind: "applied" });
+      lateApplied(version);
     }
     for (const waiter of [...ackWaiters]) {
       const met = waiter.exact ? ownAck && version === waiter.version : version >= waiter.version;
@@ -980,6 +1044,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     ...(opts.acceptCommandsWithoutRenderNode || opts.bridge !== undefined ? {} : { renderNodeCount: () => wsBridge.renderNodeCount() }),
     onSent: (command, stateVersion) => signals.onAccepted(command, stateVersion),
     awaitOutcome: (stateVersion) => awaitOutcome(stateVersion, opts.commandOutcomeWaitMs ?? COMMAND_OUTCOME_WAIT_MS),
+    onUnconfirmed: (pending) => keepUnconfirmed(pending),
     // SPEC v0.4.44 row 7: a refusal whose change something later changed
     // again. The render nodes are resynced from the control plane's state as
     // it stands, so the air converges on it; audited and warned.
@@ -1030,7 +1095,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // self-trigger suppression.
   // SPEC v0.4.44 row 7: nor does a rule's action wait for its directive's
   // outcome: no operator waits on it.
-  const { rateLimiter: _sessionsOnly, awaitOutcome: _operatorsWait, ...automationDeps } = deps;
+  const { rateLimiter: _sessionsOnly, awaitOutcome: _operatorsWait, onUnconfirmed: _nothingToKeep, ...automationDeps } = deps;
 
   // SPEC v0.4.44 row 8 (split-brain finding C5): one command at a time,
   // across every connection and every rule, first come first served. A
@@ -1831,6 +1896,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           recentRefusals.set(frame.stateVersion, { code: frame.code, reason });
           if (recentRefusals.size > 64) recentRefusals.delete(recentRefusals.keys().next().value!);
           settleOutcome(frame.stateVersion, { kind: "refused", code: frame.code, reason });
+          lateRefused(frame.stateVersion, frame.code, reason);
           audit.tryRecord({
             kind: "command",
             command: "engine:refused",
