@@ -134,6 +134,7 @@ final class ShellModelTests: XCTestCase {
         private let queue = DispatchQueue(label: "nbe-test-model-pending")
         private var connections: [NWConnection] = []
         private var counts: [String: Int] = [:]
+        private var closed = 0
         private let slow: String
         private let delay: TimeInterval
 
@@ -147,11 +148,18 @@ final class ShellModelTests: XCTestCase {
         }
 
         func count(_ command: String) -> Int { queue.sync { counts[command] ?? 0 } }
+        func closedCount() -> Int { queue.sync { closed } }
 
         func start() async throws -> UInt16 {
             listener.newConnectionHandler = { [weak self] conn in
                 guard let self else { return }
                 self.connections.append(conn)
+                conn.stateUpdateHandler = { [weak self] state in
+                    switch state {
+                    case .cancelled, .failed: self?.queue.async { self?.closed += 1 }
+                    default: break
+                    }
+                }
                 conn.start(queue: self.queue)
                 self.serve(conn)
             }
@@ -199,6 +207,59 @@ final class ShellModelTests: XCTestCase {
             queue.sync { for c in connections { c.cancel() } }
             listener.cancel()
         }
+    }
+
+    /// Fail-closed startup (hardening N7): a model with no catalog loaded
+    /// refuses to connect at all, rather than sending unchecked.
+    func testAConnectionWithNoCatalogFailsClosed() throws {
+        let model = ShellModel(catalog: nil)
+        let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:8462/nbe/v0.3"))
+        model.connect(url: url, token: "t", role: .operator)
+        guard case .failed(let why) = model.connection else {
+            return XCTFail("expected .failed, got \(model.connection)")
+        }
+        XCTAssertTrue(why.contains("catalog"), why)
+    }
+
+    /// `NBE_SHELL_URL` parsing (hardening N7): unset is the default local
+    /// endpoint, a valid value parses, garbage is nil (handled as
+    /// `.failed` by the app, never force-unwrapped into a crash).
+    func testTheShellURLComesFromTheEnvironmentOrIsNil() {
+        XCTAssertEqual(ShellModel.connectionURL(nil)?.absoluteString, "ws://127.0.0.1:8462/nbe/v0.3")
+        XCTAssertEqual(ShellModel.connectionURL("ws://127.0.0.1:9999/nbe/v0.3")?.absoluteString, "ws://127.0.0.1:9999/nbe/v0.3")
+        XCTAssertNil(ShellModel.connectionURL("ws://ho st/x"))
+        XCTAssertNil(ShellModel.connectionURL("http://127.0.0.1:8462/nbe/v0.3"), "plain http is not a shell endpoint")
+        XCTAssertNil(ShellModel.connectionURL("ws:///nbe/v0.3"), "a URL with no host is not a shell endpoint")
+    }
+
+    /// Reconnecting the model stops the previous session (hardening N7):
+    /// the first socket is closed, not left folding frames into the model
+    /// beside its replacement.
+    func testConnectingAgainStopsThePreviousSession() async throws {
+        let server = try DelayingServer(slow: "", delay: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let model = ShellModel()
+        let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/nbe/v0.3"))
+        func waitConnected() async -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while Date() < deadline {
+                if case .connected = model.connection { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        model.connect(url: url, token: "t", role: .operator)
+        let firstConnected = await waitConnected()
+        XCTAssertTrue(firstConnected, "the first session connected: \(model.connection)")
+        model.connect(url: url, token: "t", role: .operator)
+        let secondConnected = await waitConnected()
+        XCTAssertTrue(secondConnected, "the second session connected: \(model.connection)")
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, server.closedCount() < 1 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(server.closedCount(), 1, "the previous session's socket was not closed")
     }
 
     /// Answers every command ok, sends one tick after the subscription, and

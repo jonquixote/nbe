@@ -54,6 +54,10 @@ public final class ArmedPoller: @unchecked Sendable {
     }
 
     public func start() {
+        // A second start must not orphan the first loop (hardening N7):
+        // overwriting `task` without cancelling it leaves two pollers
+        // running, both handing answers on.
+        guard task == nil else { return }
         let (url, onAnswer) = (self.url, self.onAnswer)
         task = Task.detached {
             var request = URLRequest(url: url)
@@ -61,6 +65,7 @@ public final class ArmedPoller: @unchecked Sendable {
             while !Task.isCancelled {
                 // Nil: no bridge answering (not started, or another deck).
                 let answer = try? await URLSession.shared.data(for: request)
+                guard !Task.isCancelled else { break }
                 onAnswer(answer.flatMap { Self.decode($0.0) })
                 try? await Task.sleep(for: Self.interval)
             }

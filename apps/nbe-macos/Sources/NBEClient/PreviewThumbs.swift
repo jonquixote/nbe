@@ -52,6 +52,10 @@ public final class PreviewThumbsClient: @unchecked Sendable {
     private let queue = DispatchQueue(label: "nbe.preview-thumbs")
     private var connection: NWConnection?
     private var stopped = false
+    /// Queue-confined: a connection attempt is already live. Without it a
+    /// second `start()` opens a second connection over the first
+    /// (hardening N7, the ArmedPoller double-start shape).
+    private var started = false
     private let onFrame: @Sendable (ThumbFrame) -> Void
     private let onStatus: @Sendable (Status) -> Void
 
@@ -69,12 +73,17 @@ public final class PreviewThumbsClient: @unchecked Sendable {
     }
 
     public func start() {
-        queue.async { self.connect() }
+        queue.async {
+            guard !self.started else { return }
+            self.started = true
+            self.connect()
+        }
     }
 
     public func stop() {
         queue.async {
             self.stopped = true
+            self.started = false
             self.connection?.cancel()
             self.connection = nil
         }
@@ -103,6 +112,12 @@ public final class PreviewThumbsClient: @unchecked Sendable {
     }
 
     private func retry(_ c: NWConnection) {
+        // One retry chain per connection: a state failure and a receive
+        // error can both fire for the same connection, and `connect`
+        // overwrites `connection` without cancelling its predecessor —
+        // a second timer would leak a live connection (review minor).
+        guard connection === c else { return }
+        connection = nil
         c.cancel()
         guard !stopped else { return }
         queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.connect() }

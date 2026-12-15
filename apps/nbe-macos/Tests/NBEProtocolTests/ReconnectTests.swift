@@ -151,8 +151,7 @@ final class ReconnectTests: XCTestCase {
         defer { server.stop() }
         let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/nbe/v0.3"))
         let session = ReconnectingSession(
-            config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5)),
-            catalog: nil
+            config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5))
         )
         let log = record(session)
         await session.start()
@@ -175,7 +174,6 @@ final class ReconnectTests: XCTestCase {
         // the session back in time.
         let session = ReconnectingSession(
             config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5)),
-            catalog: nil,
             backoff: { _ in .seconds(60) }
         )
         let log = record(session)

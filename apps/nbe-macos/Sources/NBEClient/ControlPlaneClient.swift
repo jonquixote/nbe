@@ -75,6 +75,11 @@ public actor ControlPlaneClient {
     }
 
     public func connect() async throws -> CommandResponse {
+        // Fail closed before the socket opens (hardening N7): with no
+        // catalog the `system.status` hello could only refuse anyway.
+        guard catalog != nil else {
+            throw ClientError.refusedByCatalog(["command catalog unavailable: refusing to send unchecked (SPEC §16)"])
+        }
         try Self.checkTransport(config.url)
         let task = URLSession.shared.webSocketTask(with: Self.handshake(config))
         self.task = task
@@ -101,15 +106,22 @@ public actor ControlPlaneClient {
 
     /// Send one bound command and await its response. The catalog check runs
     /// first: a command §16 would refuse by shape or by role never leaves.
+    /// Fail closed (hardening N7): with no catalog loaded the check cannot
+    /// run, and skipping it would send unchecked — so nothing is sent.
     public func send(_ command: ShellCommand, baseStateVersion: Int? = nil) async throws -> CommandResponse {
-        if let catalog {
-            let problems = catalog.problems(command: command.name, payload: command.payload, role: config.role)
-            if !problems.isEmpty { throw ClientError.refusedByCatalog(problems) }
+        guard let catalog else {
+            throw ClientError.refusedByCatalog(["command catalog unavailable: refusing to send unchecked (SPEC §16)"])
         }
+        let problems = catalog.problems(command: command.name, payload: command.payload, role: config.role)
+        if !problems.isEmpty { throw ClientError.refusedByCatalog(problems) }
         return try await send(command.envelope(baseStateVersion: baseStateVersion))
     }
 
-    public func send(_ envelope: CommandEnvelope) async throws -> CommandResponse {
+    /// Internal, not public: the catalog-checked `send(_:baseStateVersion:)`
+    /// above is the only supported way to send. This raw path exists for
+    /// that check (and `@testable` probes); leaving it public would be an
+    /// unchecked sending door around the catalog (hardening N7 review).
+    func send(_ envelope: CommandEnvelope) async throws -> CommandResponse {
         guard let task else { throw ClientError.notConnected }
         let text = String(decoding: try JSONEncoder().encode(envelope), as: UTF8.self)
         let id = envelope.id
