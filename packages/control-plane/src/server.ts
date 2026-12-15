@@ -12,6 +12,7 @@ import type { Duplex } from "node:stream";
 
 import { AuditLog, ON_AIR_COMMANDS, auditReason } from "./audit.js";
 import { buildRegistry, dispatch, type DirectiveOutcome, type DispatchDeps } from "./dispatch.js";
+import { CommandQueue } from "./command-queue.js";
 import {
   EngineFrameSchema,
   HELD_DETAIL_PREFIX,
@@ -1031,7 +1032,22 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // outcome: no operator waits on it.
   const { rateLimiter: _sessionsOnly, awaitOutcome: _operatorsWait, ...automationDeps } = deps;
 
+  // SPEC v0.4.44 row 8 (split-brain finding C5): one command at a time,
+  // across every connection and every rule, first come first served. A
+  // command holds its turn until its change is complete and gives it up
+  // before its reply waits on the render node (row 7), or as it fails.
+  const commandQueue = new CommandQueue();
+
   async function runCommand(run: CommandRun): Promise<CommandResult> {
+    const release = await commandQueue.acquire();
+    try {
+      return await runInTurn(run, release);
+    } finally {
+      release();
+    }
+  }
+
+  async function runInTurn(run: CommandRun, release: () => void): Promise<CommandResult> {
     const { envelope } = run;
     const before = state.stateVersion;
     const snapBefore = snapshot(state);
@@ -1070,6 +1086,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         ...(run.systemHooks ? { systemHooks: run.systemHooks } : {}),
         beforeOutcome: () => {
           snapAfter = snapshot(state);
+          release();
         },
       });
       const alias = resolveCommand(envelope.command);
