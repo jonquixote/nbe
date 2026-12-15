@@ -144,6 +144,23 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.42 row 2 (the operator's ruling 8 of 2026-12-08): a caption for the
+  // take's WebVTT sidecar. The engine stamps it on the master clock and writes
+  // it beside the take; with no take recording it would be kept nowhere, so it
+  // is refused here, as the engine refuses it.
+  reg.set("caption.cue", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      if (ctx.state.showState !== "RUNNING") {
+        throw new CpError("E_FORBIDDEN_STATE", "show is not running");
+      }
+      if (ctx.state.recordState !== "recording") {
+        throw new CpError("E_FORBIDDEN_STATE", "no take is recording: a caption is written beside the take (SPEC §10.6)");
+      }
+      return {};
+    },
+  });
+
   // plugin
   reg.set("plugin.reload", {
     forward: false,

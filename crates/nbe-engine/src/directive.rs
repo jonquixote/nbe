@@ -261,6 +261,7 @@ impl DirectiveHandler {
             }
             "stream.stop" => self.on_stream_stop(d).await?,
             "marker.add" => self.on_marker_add(d)?,
+            "caption.cue" => self.on_caption_cue(d)?,
             "snapshot.recall" => self.on_recall(d)?,
             "graphic.show" => self.on_graphic_show(d).await?,
             "graphic.update" => self.on_graphic_update(d).await?,
@@ -331,6 +332,7 @@ impl DirectiveHandler {
         // No cross-show pollution: a newly loaded show never inherits the
         // previous show's markers.
         crate::record::markers::clear();
+        crate::record::captions::clear();
         *self.state.package_path.lock().unwrap() = Some(path.to_string());
         let fallback = load_fallback_asset(path)?;
         *self.state.fallback.lock().unwrap() = Some(fallback);
@@ -735,6 +737,7 @@ impl DirectiveHandler {
                             s.abandon();
                         }
                         crate::record::markers::clear();
+                        crate::record::captions::clear();
                         tracing::warn!(
                             "show.stop: force stop, recording abandoned as-is (no finish)"
                         );
@@ -864,6 +867,7 @@ impl DirectiveHandler {
                 .map_err(session_err),
             None => {
                 crate::record::markers::clear();
+                crate::record::captions::clear();
                 Ok(())
             }
         };
@@ -872,6 +876,7 @@ impl DirectiveHandler {
         match &result {
             Ok(()) => {
                 crate::record::markers::clear();
+                crate::record::captions::clear();
                 info!("show.stop: recording quiesced");
             }
             Err(DirectiveError::Timeout(_)) => {
@@ -881,6 +886,7 @@ impl DirectiveHandler {
             }
             Err(e) => {
                 crate::record::markers::clear();
+                crate::record::captions::clear();
                 tracing::warn!(err = %e, "show.stop: recording finalize failed");
             }
         }
@@ -1185,6 +1191,7 @@ impl DirectiveHandler {
         // show runs — including a refused second start — and only there
         // (never while stopped).
         crate::record::markers::clear();
+        crate::record::captions::clear();
         // Defined behavior: a second start while Recording is refused — the
         // live pipeline is preserved.
         if *self.state.record_state.lock().unwrap() == RecordState::Recording {
@@ -1407,6 +1414,7 @@ impl DirectiveHandler {
         match &result {
             Ok(()) if owned => {
                 crate::record::markers::clear();
+                crate::record::captions::clear();
                 info!("record.stop: take finished");
             }
             Ok(()) => {
@@ -1422,6 +1430,7 @@ impl DirectiveHandler {
             }
             Err(e) => {
                 crate::record::markers::clear();
+                crate::record::captions::clear();
                 tracing::warn!(err = %e, "record.stop: take finalize failed");
             }
         }
@@ -1699,6 +1708,39 @@ impl DirectiveHandler {
             name: name.to_string(),
             frame: self.state.master_frame().map(|f| f + 1).unwrap_or(0),
             timecode,
+        });
+        Ok(())
+    }
+
+    /// `caption.cue` (SPEC §16.11, v0.4.42 row 2): a caption for the take's
+    /// WebVTT sidecar (`record::captions`), starting on the next frame
+    /// boundary, as a marker does. It requires an active recording for the
+    /// marker's reason: while Idle the cue would be kept nowhere, so it is
+    /// refused `E_FORBIDDEN_STATE` rather than accepted and dropped. The
+    /// control plane validated the text (one or two lines) and the duration;
+    /// the engine needs text, and takes the duration it is given (4000 ms
+    /// when absent).
+    fn on_caption_cue(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        if *self.state.record_state.lock().unwrap() != RecordState::Recording {
+            return Err(DirectiveError::ForbiddenState(
+                "caption.cue requires an active recording".into(),
+            ));
+        }
+        let text = d
+            .payload
+            .get("text")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| DirectiveError::Invalid("caption.cue missing text".into()))?;
+        let duration_ms = d
+            .payload
+            .get("durationMs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(4000);
+        crate::record::captions::add(crate::record::captions::Cue {
+            text: text.to_string(),
+            frame: self.state.master_frame().map(|f| f + 1).unwrap_or(0),
+            duration_ms,
         });
         Ok(())
     }

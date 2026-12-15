@@ -126,6 +126,27 @@ const gainDb = z.number().min(-60).max(12);
 const rampMs = z.number().min(5).max(50);
 const id = z.string().min(1);
 
+/**
+ * A caption cue's text (SPEC §16.11 `caption.cue`, v0.4.42 row 2): one or two
+ * lines split at "\n", each of 1 to 42 characters once trimmed (42 is the
+ * broadcast caption line), and no control character but that "\n". The
+ * engine escapes what WebVTT reads as markup; it is never refused for it.
+ */
+export const CAPTION_LINE_MAX = 42;
+export const CAPTION_MIN_MS = 500;
+export const CAPTION_MAX_MS = 15_000;
+export const CAPTION_DEFAULT_MS = 4000;
+const captionText = z
+  .string()
+  .refine((t) => !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(t), {
+    message: "caption text carries a control character (only \\n, between two lines, is allowed)",
+  })
+  .refine((t) => t.split("\n").length <= 2, { message: "a caption is one or two lines" })
+  .refine((t) => t.split("\n").every((l) => l.trim().length > 0), { message: "a caption line is empty" })
+  .refine((t) => t.split("\n").every((l) => [...l.trim()].length <= CAPTION_LINE_MAX), {
+    message: `a caption line is at most ${CAPTION_LINE_MAX} characters`,
+  });
+
 const transformSchema = z
   .object({
     x: z.number().optional(),
@@ -364,6 +385,12 @@ export const CommandPayloadSchemas = {
   "snapshot.save": z.object({ name: z.string().min(1) }).strict(),
   "snapshot.recall": z.object({ name: z.string().min(1) }).strict(),
   "marker.add": z.object({ name: z.string().min(1), timecode: z.string().optional() }).strict(),
+  "caption.cue": z
+    .object({
+      text: captionText,
+      durationMs: z.number().int().min(CAPTION_MIN_MS).max(CAPTION_MAX_MS).default(CAPTION_DEFAULT_MS),
+    })
+    .strict(),
 
   // 16.12 plugin
   "plugin.reload": z.object({ pluginId: id }).strict(),

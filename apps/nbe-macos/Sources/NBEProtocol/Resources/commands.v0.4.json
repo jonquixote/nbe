@@ -362,6 +362,39 @@
       }
     },
     {
+      "name": "caption.cue",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "text": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "durationMs": {
+            "required": false,
+            "hasDefault": true,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 500,
+              "max": 15000
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "clock.configure",
       "roles": [
         "operator",
