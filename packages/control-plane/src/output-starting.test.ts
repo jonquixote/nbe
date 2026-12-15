@@ -409,7 +409,7 @@ test("a refused record.start is FAILED at once with the engine's own reason, aud
     "status carries the last refusal",
   );
   // A refusal of another command does not change the record's reason.
-  state.noteEngineRefusal({ command: "overlay.show", stateVersion: 999, code: "E_INVALID", reason: "x", at: Date.now() });
+  state.noteEngineRefusal({ command: "overlay.show", stateVersion: 999, code: "E_BAD_PAYLOAD", reason: "x", at: Date.now() });
   assert.match(String((await out()).recordFailure), /refused record\.start: E_DISK/);
 });
 

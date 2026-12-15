@@ -4770,6 +4770,12 @@ Error code registry (normative):
 | `E_RATE_LIMITED` | The caller exceeded a rate limit (Section 10.7 flood protection). New in v0.3.2. |
 | `E_NO_ZEROCOPY` | No zero-copy frame chain on this machine. New in v0.4.5. |
 | `E_RECOVERING` | A restarted control plane whose journal says a show was running is waiting (at most 15 s) for the render node's hello to adopt it (§5.9.4). Every command other than `system.status`, `show.getState` and a telemetry subscription is refused with this code; `details.reason` is `"recovering"`. Retry after the hello. New in v0.4.12. |
+| `E_NO_PACKAGE` | `graphic.show`/`breaking.show` arrived with no show loaded; load one first. Distinct from `E_NOT_FOUND` (an entity the loaded package does not declare): the recovery differs. SPEC row: TBD (coder assigns at merge). |
+| `E_FALLBACK_MISSING` | The fallback asset could not be read into residency at `show.load`; the load is refused. SPEC row: TBD (coder assigns at merge). |
+| `E_IO` | An `io::Error` surfaced as the engine's `Io` refusal on the directive path. Distinct from `E_DISK`, which is a disk write/fullness failure. SPEC row: TBD (coder assigns at merge). |
+| `E_RECORD_TIMEOUT` | The record thread did not finish within its bounded stop wait; the file is kept as-is and the take force-abandoned. Distinct from `E_TIMEOUT`, which stays reserved for async network boundaries. SPEC row: TBD (coder assigns at merge). |
+| `E_AAC_UNAVAILABLE` | AAC encoding was refused or failed (probe, open, or mid-stream); there is no PCM-substitution path. Already a stable in-tree token, promoted here. SPEC row: TBD (coder assigns at merge). |
+| `E_RECORD_INPUT` | The inputs cannot become a recording (no units, no IDR, odd audio, absurd geometry). Already a stable in-tree token, promoted here. SPEC row: TBD (coder assigns at merge). |
 
 `E_NO_ZEROCOPY` is **reused, not invented**: the token already exists in the
 tree as the frame tap's refusal (`crates/nbe-decode/src/zerocopy.rs`) and
@@ -4780,6 +4786,41 @@ and still have no shareable-surface chain, and an operator told "no hardware
 encoder" would go looking for the wrong thing.
 
 `E_RATE_LIMITED` is distinct from `E_FORBIDDEN_STATE` and MUST NOT be substituted for it: an operator whose ticker injection is throttled needs to know the command was well-formed, permitted, and merely too frequent. A rate-limited command MUST NOT mutate state and MUST NOT bump `stateVersion`.
+
+The six codes appended after `E_RECOVERING` in the table's tail (`E_NO_PACKAGE` …
+`E_RECORD_INPUT`) are the engine's `directiveRefused` vocabulary,
+promoted to the registry ahead of ack semantics making engine refusal
+codes client-visible command codes. Two of them (`E_AAC_UNAVAILABLE`,
+`E_RECORD_INPUT`) already existed in-tree as stable tokens and are
+**promoted, not invented**, by the same principle as `E_NO_ZEROCOPY`
+above. Every token an engine refusal can emit is a registry code: an
+engine refusal whose words carry no registered leading token surfaces
+as `E_BAD_PAYLOAD` (there is no `E_INVALID` code), and the control
+plane's receiver maps any other unregistered engine word to `E_ENGINE`,
+preserving the original at the head of the reason (the server's usual
+reason redaction still bounds its length) — never an unregistered
+string onward, never a dropped refusal.
+
+`details.reason` values (normative; the machine-readable companion to
+the code, for a caller that must act rather than display). Only values
+riding *error* details are listed first; other `reason`-named fields
+are different carriers and are not error details:
+
+| Value | Rides with | Meaning |
+|---|---|---|
+| `"recovering"` | `E_RECOVERING` | The restarted control plane is waiting for the render node's hello (§5.9.4). |
+| `"noRenderNode"` | `E_ENGINE` | No render node is connected, so a directive-sending command was refused before anything changed (v0.4.44 row 2). |
+
+Audit-detail (not error-detail) reasons include `"backpressure"` — a
+directive was dropped toward a render node whose socket buffer was too
+far behind; the drop is counted, audited with this reason, and healed
+by resync (v0.4.44 row 2) — and `"the engine restarted"` (the
+`guest.reissued` audit row when a guest connect is re-sent after an
+engine restart). Frame-field reasons that are *not* details:
+`resyncRequest.reason` (`seqGap` | `reconnect` | `internal`, §5.9.3),
+carried into resync audit rows as they arrive.
+New `details.reason` values land with their code in the same change,
+in this table. SPEC row: TBD (coder assigns at merge).
 
 ## 16.0 Command authorization matrix (normative, new in v0.3.2)
 

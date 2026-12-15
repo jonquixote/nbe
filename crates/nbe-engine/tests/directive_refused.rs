@@ -153,3 +153,78 @@ async fn a_directive_with_no_engine_route_is_refused_and_never_acknowledged() {
         assert_eq!(state.last_applied(), 3, "{command}");
     }
 }
+
+/// The refusal-code registry (hardening N10 implementation): every token
+/// `code()` can emit is a registered `ErrorCode`, an unregistered leading
+/// token is never honoured (it surfaces as `E_BAD_PAYLOAD` with its words
+/// kept in the reason), and the retired `E_INVALID` is never emitted.
+#[test]
+fn refusal_codes_are_registered_and_unknown_tokens_are_not_honoured() {
+    use nbe_engine::directive::DirectiveError;
+    use nbe_protocol::ErrorCode;
+
+    let cases: Vec<(DirectiveError, &str)> = vec![
+        (
+            DirectiveError::NoPackage("show.load first".into()),
+            "E_NO_PACKAGE",
+        ),
+        (
+            DirectiveError::FallbackMissing("slate".into()),
+            "E_FALLBACK_MISSING",
+        ),
+        (
+            DirectiveError::Invalid("show.load missing packagePath".into()),
+            "E_BAD_PAYLOAD",
+        ),
+        (
+            DirectiveError::Invalid("E_BAD_PAYLOAD: stream.start url".into()),
+            "E_BAD_PAYLOAD",
+        ),
+        (
+            DirectiveError::Invalid("E_AAC_UNAVAILABLE: no aac".into()),
+            "E_AAC_UNAVAILABLE",
+        ),
+        (
+            DirectiveError::Invalid("E_RECORD_INPUT: no units".into()),
+            "E_RECORD_INPUT",
+        ),
+        (
+            DirectiveError::Invalid("E_BOGUS_THING: words".into()),
+            "E_BAD_PAYLOAD",
+        ),
+        (DirectiveError::Timeout("stop".into()), "E_RECORD_TIMEOUT"),
+        (DirectiveError::Disk("full".into()), "E_DISK"),
+        (
+            DirectiveError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")),
+            "E_IO",
+        ),
+        (
+            DirectiveError::ForbiddenState("already recording".into()),
+            "E_FORBIDDEN_STATE",
+        ),
+        (
+            DirectiveError::NoHardwareEncoder("none".into()),
+            "E_NO_HARDWARE_ENCODER",
+        ),
+        (
+            DirectiveError::Unsupported("no engine route".into()),
+            "E_UNSUPPORTED",
+        ),
+    ];
+    for (err, want) in &cases {
+        assert_eq!(&err.code(), want, "{err:?}");
+        assert!(
+            want.parse::<ErrorCode>().is_ok(),
+            "{want} is emitted but not in the registry"
+        );
+    }
+    // The unknown token's words survive in the reason (not stripped as if
+    // they had been a recognised code).
+    let bogus = DirectiveError::Invalid("E_BOGUS_THING: words".into());
+    assert!(
+        bogus.reason().contains("E_BOGUS_THING"),
+        "reason: {}",
+        bogus.reason()
+    );
+    assert_ne!(bogus.code(), "E_INVALID");
+}

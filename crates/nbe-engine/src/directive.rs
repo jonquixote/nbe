@@ -57,15 +57,20 @@ pub enum DirectiveError {
 }
 
 impl DirectiveError {
-    /// The refusal's error token, for `directiveRefused` (2026-12-02). An
-    /// `Invalid` whose message already starts with a token (`E_BAD_PAYLOAD:
-    /// ...`) keeps it; otherwise each variant names its own.
+    /// The refusal's error token, for `directiveRefused` (2026-12-02). Every
+    /// token this returns is a registered `ErrorCode`: an `Invalid` whose
+    /// message starts with a *registered* token (`E_BAD_PAYLOAD: ...`,
+    /// `E_AAC_UNAVAILABLE: ...` via `finish_err`) keeps it; an unregistered
+    /// leading word is not honoured and the refusal is `E_BAD_PAYLOAD`
+    /// (the retired `E_INVALID` spelling is gone — hardening N10).
     pub fn code(&self) -> String {
         match self {
             DirectiveError::NoPackage(_) => "E_NO_PACKAGE".into(),
             DirectiveError::FallbackMissing(_) => "E_FALLBACK_MISSING".into(),
             DirectiveError::Io(_) => "E_IO".into(),
-            DirectiveError::Invalid(m) => leading_token(m).unwrap_or("E_INVALID").to_string(),
+            DirectiveError::Invalid(m) => leading_registered_token(m)
+                .unwrap_or("E_BAD_PAYLOAD")
+                .to_string(),
             DirectiveError::ForbiddenState(_) => "E_FORBIDDEN_STATE".into(),
             DirectiveError::NoHardwareEncoder(_) => "E_NO_HARDWARE_ENCODER".into(),
             DirectiveError::Timeout(_) => "E_RECORD_TIMEOUT".into(),
@@ -87,7 +92,17 @@ impl DirectiveError {
             | DirectiveError::Unsupported(m)
             | DirectiveError::Disk(m) => m.clone(),
         };
-        match leading_token(&full) {
+        // Strip the token only for `Invalid`, whose messages carry tokens
+        // by convention, and only when registered (i.e. honoured as the
+        // code); an unregistered leading word stays in the reason, where
+        // its words are preserved verbatim. Other variants' words are
+        // theirs, leading token-shaped or not.
+        let token = if matches!(self, DirectiveError::Invalid(_)) {
+            leading_registered_token(&full)
+        } else {
+            None
+        };
+        match token {
             Some(t) => full[t.len()..]
                 .trim_start_matches(':')
                 .trim_start()
@@ -95,6 +110,14 @@ impl DirectiveError {
             None => full,
         }
     }
+}
+
+/// The leading token of `m`, only when it is a registered error code.
+fn leading_registered_token(m: &str) -> Option<&'static str> {
+    let t = leading_token(m)?;
+    t.parse::<nbe_protocol::ErrorCode>()
+        .ok()
+        .map(|c| c.as_str())
 }
 
 /// `E_SOMETHING` at the start of `m`, followed by `:`.
@@ -3048,4 +3071,57 @@ fn session_err(e: crate::record::session::SessionError) -> DirectiveError {
 /// (no dedicated variant; the token in the message is the contract).
 fn stream_err(e: crate::record::stream::StreamError) -> DirectiveError {
     DirectiveError::Invalid(e.to_string())
+}
+
+#[cfg(test)]
+mod err_mapping_tests {
+    use super::*;
+
+    /// `finish_err`/`stream_err`/`session_err` are the paths that carry
+    /// stable tokens verbatim into `Invalid`; now that `code()` only
+    /// honours registered tokens, pin that each survives as itself.
+    #[test]
+    fn mapped_session_and_stream_errors_keep_their_registered_tokens() {
+        use crate::record::session::SessionError;
+        use crate::record::stream::StreamError;
+        use crate::record::RecordError;
+
+        assert_eq!(
+            finish_err(RecordError::Aac("no aac".into())).code(),
+            "E_AAC_UNAVAILABLE"
+        );
+        assert_eq!(
+            finish_err(RecordError::Aac("no aac".into())).reason(),
+            "no aac",
+            "the honoured token is stripped from the reason"
+        );
+        assert_eq!(
+            finish_err(RecordError::Input("no units".into())).code(),
+            "E_RECORD_INPUT"
+        );
+        assert_eq!(
+            finish_err(RecordError::Disk("full".into())).code(),
+            "E_DISK"
+        );
+        assert_eq!(
+            stream_err(StreamError::NoChain("forced".into())).code(),
+            "E_NO_ZEROCOPY"
+        );
+        assert_eq!(
+            stream_err(StreamError::Teardown("gone".into())).code(),
+            "E_NETWORK"
+        );
+        assert_eq!(
+            session_err(SessionError::NoEncoder("none".into())).code(),
+            "E_NO_HARDWARE_ENCODER"
+        );
+        assert_eq!(
+            session_err(SessionError::Timeout("stop".into())).code(),
+            "E_RECORD_TIMEOUT"
+        );
+        assert_eq!(
+            session_err(SessionError::Record(RecordError::Aac("no aac".into()))).code(),
+            "E_AAC_UNAVAILABLE"
+        );
+    }
 }
