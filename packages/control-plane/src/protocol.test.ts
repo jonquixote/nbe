@@ -8,6 +8,8 @@ import { readFileSync } from "node:fs";
 import {
   CommandPayloadSchemas,
   CommandNames,
+  DirectiveRefusedFrameSchema,
+  EngineFrameSchema,
   ErrorCodeSchema,
   EnvelopeSchema,
   ResyncPackageSchema,
@@ -196,5 +198,49 @@ test("the resync package fixture, the control plane's half: valid pairs parse, i
   }
   for (const c of fixture.invalid) {
     assert.equal(ResyncPackageSchema.safeParse(c.pair).success, false, `${c.name}: must be refused`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// directiveRefused codes (hardening N10 implementation): the receiver
+// transforms, never drops. A registered engine code passes through; an
+// unregistered one becomes E_ENGINE with the original word preserved in
+// the reason — the frame still parses and the refusal still lands.
+// ---------------------------------------------------------------------------
+
+test("a directiveRefused frame with a registered code parses unchanged", () => {
+  const frame = {
+    v: "0.3",
+    kind: "directiveRefused",
+    stateVersion: 4,
+    command: "record.start",
+    code: "E_AAC_UNAVAILABLE",
+    reason: "no aac",
+  };
+  const r = DirectiveRefusedFrameSchema.safeParse(frame);
+  assert.ok(r.success, JSON.stringify(r.success ? null : r.error.issues));
+  if (r.success) {
+    assert.equal(r.data.code, "E_AAC_UNAVAILABLE");
+    assert.equal(r.data.reason, "no aac");
+  }
+});
+
+test("a directiveRefused frame with an unregistered code maps to E_ENGINE and keeps the word", () => {
+  const frame = {
+    v: "0.3",
+    kind: "directiveRefused",
+    stateVersion: 4,
+    command: "record.start",
+    code: "E_BOGUS_THING",
+    reason: "words",
+  };
+  const r = EngineFrameSchema.safeParse(frame);
+  assert.ok(r.success, JSON.stringify(r.success ? null : r.error.issues));
+  if (r.success && r.data.kind === "directiveRefused") {
+    assert.equal(r.data.code, "E_ENGINE");
+    assert.ok(r.data.reason.includes("E_BOGUS_THING"), r.data.reason);
+    assert.ok(r.data.reason.includes("words"), r.data.reason);
+  } else {
+    assert.fail(`expected a directiveRefused frame, got ${r.success ? JSON.stringify(r.data) : "unparseable"}`);
   }
 });

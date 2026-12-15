@@ -14,6 +14,7 @@ import {
   ResyncPackageSchema,
   ResyncViewItemEndSchema,
   type EngineHelloFrame,
+  type ErrorCode,
   type ResyncViewItemEnd,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
@@ -268,12 +269,12 @@ export class ControlPlaneState {
    * which stateVersion, its token and words, and when it arrived. Shown to
    * the operator (status, telemetry) and read by the output views below.
    */
-  engineRefusal: { command: string; stateVersion: number; code: string; reason: string; at: number } | null = null;
+  engineRefusal: { command: string; stateVersion: number; code: ErrorCode; reason: string; at: number } | null = null;
   /** The latest refusal per command, so one command's refusal never hides another's. */
-  readonly engineRefusals = new Map<string, { command: string; stateVersion: number; code: string; reason: string; at: number }>();
+  readonly engineRefusals = new Map<string, { command: string; stateVersion: number; code: ErrorCode; reason: string; at: number }>();
 
   /** Record an engine refusal (the server, on `directiveRefused`). */
-  noteEngineRefusal(r: { command: string; stateVersion: number; code: string; reason: string; at: number }): void {
+  noteEngineRefusal(r: { command: string; stateVersion: number; code: ErrorCode; reason: string; at: number }): void {
     this.engineRefusal = r;
     this.engineRefusals.set(r.command, r);
   }

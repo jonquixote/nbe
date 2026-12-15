@@ -407,6 +407,27 @@ fn error_registry_matches_the_spec_exactly() {
     assert_eq!(ours, spec_error_codes());
 }
 
+/// `from_str` is the registry membership test the engine's refusal
+/// codes are constrained by (hardening N10 implementation): every
+/// registered code parses back from its wire string, an unknown token
+/// does not, and the retired `E_INVALID` is not a code at all.
+#[test]
+fn error_code_from_str_round_trips_and_refuses_unknown() {
+    for code in ErrorCode::ALL {
+        assert_eq!(
+            code.as_str().parse::<ErrorCode>(),
+            Ok(*code),
+            "{}",
+            code.as_str()
+        );
+    }
+    assert!("E_BOGUS_THING".parse::<ErrorCode>().is_err());
+    assert!(
+        "E_INVALID".parse::<ErrorCode>().is_err(),
+        "E_INVALID is retired: Invalid refusals map to E_BAD_PAYLOAD at the engine"
+    );
+}
+
 #[test]
 fn error_code_serialization_matches_as_str() {
     // `as_str` and the serde rename are two hand-written lists of the same

@@ -4,7 +4,7 @@
 //! threshold — a stale report means stub values plus `engineConnected: false`.
 //! Field shape is always complete: consumers never see a missing field.
 
-import type { AutoLevelLine, CompressorLine, EngineTelemetryFrame, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
+import type { AutoLevelLine, CompressorLine, EngineTelemetryFrame, ErrorCode, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine } from "./protocol.js";
 import type { ControlPlaneState, ShowState } from "./state.js";
 import { recordMinutesLeft, type Alert } from "./alerts.js";
 
@@ -55,7 +55,7 @@ export interface TelemetryTick {
    *  rate, before the engine's stop floor; null with no fresh measurement. */
   recordMinutesLeft: number | null;
   /** The engine's last refused directive (2026-12-02): command, stateVersion, token, reason, when (ms); null with none. */
-  engineRefusal: { command: string; stateVersion: number; code: string; reason: string; at: number } | null;
+  engineRefusal: { command: string; stateVersion: number; code: ErrorCode; reason: string; at: number } | null;
   commandedStreamState: string;
   commandedRecordState: string;
   automationHold: boolean;

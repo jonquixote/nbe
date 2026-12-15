@@ -41,6 +41,12 @@ export const ErrorCodeSchema = z.enum([
   "E_RATE_LIMITED",
   "E_NO_ZEROCOPY",
   "E_RECOVERING",
+  "E_NO_PACKAGE",
+  "E_FALLBACK_MISSING",
+  "E_IO",
+  "E_RECORD_TIMEOUT",
+  "E_AAC_UNAVAILABLE",
+  "E_RECORD_INPUT",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 
@@ -901,17 +907,34 @@ export const DirectiveRefusedFrameSchema = z
     code: z.string(),
     reason: z.string(),
   })
-  .strict();
+  .strict()
+  // The receiver transform (hardening N10 implementation): a registered
+  // code passes through typed; an unregistered engine word maps to
+  // E_ENGINE with the original preserved at the head of the reason AT
+  // THIS LAYER — the server's usual reason redaction still bounds its
+  // length downstream. Never an unregistered string onward, never a
+  // dropped refusal. (A plain enum here would fail the whole frame
+  // parse and drop it.)
+  .transform((f) => {
+    const known = ErrorCodeSchema.safeParse(f.code);
+    if (known.success) return { ...f, code: known.data };
+    return { ...f, code: "E_ENGINE" as const, reason: `${f.code}: ${f.reason}` };
+  });
 export type DirectiveRefusedFrame = z.infer<typeof DirectiveRefusedFrameSchema>;
 
-export const EngineFrameSchema = z.discriminatedUnion("kind", [
-  EngineTelemetryFrameSchema,
-  AppliedStateVersionFrameSchema,
-  ItemLifecycleFrameSchema,
-  ResyncRequestFrameSchema,
-  AudioLevelCrossingFrameSchema,
-  EngineHelloFrameSchema,
+export const EngineFrameSchema = z.union([
+  // The refusing frame carries a transform (above), so it cannot sit in
+  // the discriminated union (zod rejects transform members there); it
+  // leads the union instead, the rest discriminate as before.
   DirectiveRefusedFrameSchema,
+  z.discriminatedUnion("kind", [
+    EngineTelemetryFrameSchema,
+    AppliedStateVersionFrameSchema,
+    ItemLifecycleFrameSchema,
+    ResyncRequestFrameSchema,
+    AudioLevelCrossingFrameSchema,
+    EngineHelloFrameSchema,
+  ]),
 ]);
 
 /**

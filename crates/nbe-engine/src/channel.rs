@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(
             (plain.code(), plain.reason()),
             (
-                "E_INVALID".into(),
+                "E_BAD_PAYLOAD".into(),
                 "record.start requires a running show".into()
             )
         );

@@ -106,6 +106,37 @@ pub enum ErrorCode {
     /// New in v0.4.12 (review4's §16 draft for #131's lock).
     #[serde(rename = "E_RECOVERING")]
     Recovering,
+    /// `graphic.show`/`breaking.show` arrived with no show loaded.
+    /// Distinct from `NotFound` (an entity the package does not declare):
+    /// the recovery is to load a show first. Registered in the N10
+    /// registry completion, ahead of C3's ack semantics making engine
+    /// refusal codes client-visible.
+    #[serde(rename = "E_NO_PACKAGE")]
+    NoPackage,
+    /// The fallback asset could not be read into residency at
+    /// `show.load`; the load is refused.
+    #[serde(rename = "E_FALLBACK_MISSING")]
+    FallbackMissing,
+    /// An `io::Error` surfaced as the engine's `Io` refusal on the
+    /// directive path. Distinct from `Disk`, the write/fullness
+    /// failure of recording and persistence.
+    #[serde(rename = "E_IO")]
+    Io,
+    /// The record thread did not finish within its bounded stop wait
+    /// (file kept as-is, take force-abandoned). Distinct from `Timeout`,
+    /// which the spec reserves for async network boundaries.
+    #[serde(rename = "E_RECORD_TIMEOUT")]
+    RecordTimeout,
+    /// AAC encoding was refused or failed (probe, open, or mid-stream);
+    /// there is no PCM-substitution path. Already a stable in-tree token
+    /// (`record/mod.rs` Display, `finish_err`), promoted to the registry.
+    #[serde(rename = "E_AAC_UNAVAILABLE")]
+    AacUnavailable,
+    /// The inputs cannot become a recording (no units, no IDR, odd
+    /// audio, absurd geometry). Already a stable in-tree token
+    /// (`record/mod.rs` Display, `finish_err`), promoted likewise.
+    #[serde(rename = "E_RECORD_INPUT")]
+    RecordInput,
 }
 
 impl ErrorCode {
@@ -132,6 +163,12 @@ impl ErrorCode {
         ErrorCode::RateLimited,
         ErrorCode::NoZeroCopy,
         ErrorCode::Recovering,
+        ErrorCode::NoPackage,
+        ErrorCode::FallbackMissing,
+        ErrorCode::Io,
+        ErrorCode::RecordTimeout,
+        ErrorCode::AacUnavailable,
+        ErrorCode::RecordInput,
     ];
 
     /// The wire string, e.g. `"E_BAD_PAYLOAD"`.
@@ -158,7 +195,27 @@ impl ErrorCode {
             ErrorCode::RateLimited => "E_RATE_LIMITED",
             ErrorCode::NoZeroCopy => "E_NO_ZEROCOPY",
             ErrorCode::Recovering => "E_RECOVERING",
+            ErrorCode::NoPackage => "E_NO_PACKAGE",
+            ErrorCode::FallbackMissing => "E_FALLBACK_MISSING",
+            ErrorCode::Io => "E_IO",
+            ErrorCode::RecordTimeout => "E_RECORD_TIMEOUT",
+            ErrorCode::AacUnavailable => "E_AAC_UNAVAILABLE",
+            ErrorCode::RecordInput => "E_RECORD_INPUT",
         }
+    }
+}
+
+impl std::str::FromStr for ErrorCode {
+    type Err = ();
+    /// The registry membership test: a wire string is a code only if it is
+    /// in `ALL`. The engine's refusal tokens are constrained by this, so
+    /// an unregistered word in a message can never become a wire code.
+    fn from_str(s: &str) -> Result<Self, ()> {
+        ErrorCode::ALL
+            .iter()
+            .copied()
+            .find(|c| c.as_str() == s)
+            .ok_or(())
     }
 }
 
