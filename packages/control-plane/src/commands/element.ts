@@ -1,6 +1,7 @@
 //! Section 16.5 — element/graphic commands.
 
-import { CpError } from "../protocol.js";
+import { CpError, ElementPatchSchema } from "../protocol.js";
+import { BOX_FIXED_KINDS } from "../package.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 
 /**
@@ -15,26 +16,72 @@ export function notBuilt(command: string, what: string): CpError {
 }
 
 export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
-  // SPEC v0.4.44 row 1: the engine has no route for either, and no keyer for
-  // `patch.chromaKey`. Both answered ok, recorded an override nothing read,
-  // and forwarded a directive the engine acknowledged and ignored: the
-  // operator was told the element changed and nothing aired. An undeclared
-  // element stays E_NOT_FOUND first; each changes when its route is built.
+  // SPEC v0.4.44 row 5: the route is built. Each changes a declared element
+  // from the next frame until the next load: the engine patches its index,
+  // so the picture, the overlays and the audio (a hidden clip is not heard)
+  // all read the change. Every element with the id changes. The directive is
+  // sent resolved (a toggle carries the `visible` decided here), so a replay
+  // or a resync can never flip it twice; `show.resync` carries the whole set.
+  // Row 1's refusal stands for what is still unbuilt: a `scope`, `chromaKey`
+  // (no keyer), `transform.crop` (nothing draws one) and the box of a
+  // graphic, ticker or clock. An undeclared element is E_NOT_FOUND first.
   reg.set("element.toggle", {
     forward: false,
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
-      throw notBuilt("element.toggle", `element ${elementId}'s visibility cannot be changed on air`);
+      if (payload.scope !== undefined) {
+        throw new CpError(
+          "E_UNSUPPORTED_FEATURE",
+          `element ${elementId}: a scoped toggle is not built in this build; toggle by element id, which changes it in every scene and overlay that declares it. Nothing changed`,
+        );
+      }
+      const visible = (payload.visible as boolean | undefined) ?? !ctx.state.elementVisible(elementId);
+      ctx.state.patchElement(elementId, { visible });
+      return {
+        data: { elementId, visible },
+        extraDirectives: [{ command: "element.toggle", payload: { elementId, visible } }],
+      };
     },
   });
 
   reg.set("element.set", {
     forward: false,
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
-      throw notBuilt("element.set", `element ${elementId}'s properties cannot be changed on air`);
+      const { chromaKey, ...rest } = payload.patch as Record<string, unknown>;
+      if (chromaKey !== undefined) {
+        throw new CpError(
+          "E_UNSUPPORTED_FEATURE",
+          `element ${elementId}: chromaKey cannot be changed, there is no keyer in this build. Nothing changed`,
+        );
+      }
+      const transform = rest.transform as Record<string, unknown> | undefined;
+      if (transform?.crop !== undefined) {
+        throw new CpError(
+          "E_UNSUPPORTED_FEATURE",
+          `element ${elementId}: transform.crop cannot be changed, nothing draws a crop in this build. Nothing changed`,
+        );
+      }
+      const el = ctx.state.requirePackage().elements.get(elementId)!;
+      if (transform !== undefined && (el.boxFixed ?? BOX_FIXED_KINDS.has(el.kind))) {
+        throw new CpError(
+          "E_UNSUPPORTED_FEATURE",
+          `element ${elementId} is a ${el.kind}, whose box cannot move on air in this build. Nothing changed`,
+        );
+      }
+      const parsed = ElementPatchSchema.safeParse(rest);
+      if (!parsed.success) {
+        throw new CpError("E_BAD_PAYLOAD", `element ${elementId}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+      }
+      ctx.state.patchElement(elementId, parsed.data);
+      return {
+        data: { elementId },
+        extraDirectives: [{ command: "element.set", payload: { elementId, patch: parsed.data } }],
+      };
     },
   });
 

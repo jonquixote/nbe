@@ -21,8 +21,10 @@ import {
 } from "./captions.js";
 import {
   CpError,
+  ElementPatchSchema,
   ResyncPackageSchema,
   ResyncViewItemEndSchema,
+  type ElementPatch,
   type EngineHelloFrame,
   type ErrorCode,
   type ResyncViewItemEnd,
@@ -101,6 +103,14 @@ export interface PackageItem {
 export interface PackageElement {
   id: string;
   kind: string;
+  /** SPEC v0.4.44 row 5: `visible` as declared (absent: true). */
+  visible?: boolean | undefined;
+  /**
+   * SPEC v0.4.44 row 5: an element with this id is a graphic, a ticker or a
+   * clock, whose box cannot move on air in this build (`element.set`'s
+   * `transform` is refused). Absent: read off `kind`.
+   */
+  boxFixed?: boolean | undefined;
   /** A camera element's live source (`camera:<id>` on the engine's lines). */
   cameraId?: string | undefined;
   /** A guest element's live source (`guest:<id>`). */
@@ -459,6 +469,13 @@ export class ControlPlaneState {
   heldFailures = new Map<string, string>();
   sceneStates = new Map<string, SceneState>();
   elementOverrides = new Map<string, Record<string, unknown>>();
+  /**
+   * SPEC v0.4.44 row 5: what `element.toggle` and `element.set` changed, by
+   * element id, until the next load or unload. Sent whole in every
+   * `show.resync` and journaled, so a restarted engine and an adopting
+   * control plane air the same picture.
+   */
+  elementPatches = new Map<string, ElementPatch>();
   graphics = new Map<string, { templateId: string; fields: Record<string, unknown> }>();
   breakingVisible = false;
   breakingFields: { headline: string; subhead?: string } | null = null;
@@ -583,6 +600,19 @@ export class ControlPlaneState {
     if (!this.requirePackage().elements.has(elementId)) {
       throw new CpError("E_NOT_FOUND", `no such element: ${elementId}`);
     }
+  }
+
+  /**
+   * SPEC v0.4.44 row 5: whether element `elementId` is visible now, as
+   * `element.toggle` or `element.set` left it, else as declared.
+   */
+  elementVisible(elementId: string): boolean {
+    return this.elementPatches.get(elementId)?.visible ?? this.requirePackage().elements.get(elementId)?.visible ?? true;
+  }
+
+  /** SPEC v0.4.44 row 5: lay `patch` over what element `elementId` already has changed. */
+  patchElement(elementId: string, patch: ElementPatch): void {
+    this.elementPatches.set(elementId, { ...this.elementPatches.get(elementId), ...patch });
   }
 
   requireOverlay(overlayId: string): void {
@@ -808,6 +838,9 @@ export class ControlPlaneState {
         animationState: this.overlayAnimation.get(id) ?? "steady",
       })),
       automationHold: this.automationHold,
+      // SPEC v0.4.44 row 5: the elements' on-air changes, the whole set: a
+      // present map (even an empty one) replaces what the engine holds.
+      elementPatches: Object.fromEntries(this.elementPatches),
       fallbackActive: this.fallbackActive,
       // SPEC §5.9.4, §7.16 (v0.4.20 row 1): a resynced render node lands at
       // the faded state at once, with no ramp.
@@ -888,6 +921,7 @@ export class ControlPlaneState {
     this.previewItem = null;
     this.itemStates.clear();
     this.sceneStates.clear();
+    this.elementPatches.clear();
     this.fallbackActive = false;
     this.ftbActive = false;
     this.liveCaptions = [];
@@ -958,6 +992,14 @@ export class ControlPlaneState {
     }
     const map = <V>(v: unknown): Map<string, V> => new Map(Object.entries((v ?? {}) as Record<string, V>));
     this.graphics = map(j.graphics);
+    // SPEC v0.4.44 row 5: the elements' on-air changes are the journal's (the
+    // hello does not carry them). The adopting resync sends them, so the
+    // engine keeps what it airs. One that does not read, or names an element
+    // this package does not declare, is dropped.
+    for (const [id, patch] of Object.entries((j.elementPatches ?? {}) as Record<string, unknown>)) {
+      const parsed = ElementPatchSchema.safeParse(patch);
+      if (parsed.success && pkg.elements.has(id)) this.elementPatches.set(id, parsed.data);
+    }
     this.breakingVisible = j.breakingVisible === true;
     this.ftbActive = j.ftbActive === true;
     this.breakingFields = (j.breakingFields ?? null) as typeof this.breakingFields;
@@ -993,6 +1035,7 @@ export class ControlPlaneState {
     this.itemStates.clear();
     this.sceneStates.clear();
     this.elementOverrides.clear();
+    this.elementPatches.clear();
     this.graphics.clear();
     this.visibleOverlays.clear();
     this.overlayAnimation.clear();

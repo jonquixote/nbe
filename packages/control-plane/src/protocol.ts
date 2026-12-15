@@ -167,6 +167,31 @@ const transformSchema = z
   })
   .strict();
 
+/**
+ * SPEC v0.4.44 row 5: what `element.toggle` and `element.set` changed on an
+ * element, as the control plane keeps it, journals it and sends it in
+ * `show.resync`'s `elementPatches`. `transform` is the element's whole box,
+ * in the manifest's ranges (`$defs.Transform`), absent keys at its defaults.
+ * `crop` and `chromaKey` are not here: nothing draws either in this build.
+ * The engine reads the same shape (`scene.rs` `ElementPatch::read`).
+ */
+export const ElementPatchSchema = z
+  .object({
+    visible: z.boolean().optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    transform: z
+      .object({
+        x: z.number().min(-2).max(3).optional(),
+        y: z.number().min(-2).max(3).optional(),
+        w: z.number().min(0).max(3).optional(),
+        h: z.number().min(0).max(3).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type ElementPatch = z.infer<typeof ElementPatchSchema>;
+
 const chromaKeyPatchSchema = z
   .object({
     enabled: z.boolean().optional(),

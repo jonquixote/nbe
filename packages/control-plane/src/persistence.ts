@@ -97,6 +97,8 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     itemStates: obj(state.itemStates),
     visibleOverlays: [...state.visibleOverlays],
     graphics: obj(state.graphics),
+    // SPEC v0.4.44 row 5: adoption restores them, and its resync sends them.
+    elementPatches: obj(state.elementPatches),
     breakingVisible: state.breakingVisible,
     breakingFields: state.breakingFields,
     tickerSource: state.tickerSource,

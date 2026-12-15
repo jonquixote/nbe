@@ -16,6 +16,15 @@ import { parseRules } from "./automation.js";
 import type { Manifest, Item, Scene, Asset } from "./generated/manifest-schema.js";
 import type { PackageInfo, PackageItem, PackageElement } from "./state.js";
 
+
+/**
+ * SPEC v0.4.44 row 5: the element kinds whose box cannot move on air in this
+ * build. A graphic, a ticker and a clock are drawn as text shaped to their
+ * declared box, or a fill beside such text, and nothing re-shapes them when
+ * the box changes (the engine's `ElementSpec::box_fixed_on_air`).
+ */
+export const BOX_FIXED_KINDS: ReadonlySet<string> = new Set(["graphic", "ticker", "clock"]);
+
 const execFileP = promisify(execFile);
 
 /**
@@ -548,14 +557,20 @@ export function indexPackage(packagePath: string): PackageInfo {
 
   const scenes = new Map<string, { elements: PackageElement[] }>();
   const elements = new Map<string, PackageElement>();
+  // SPEC v0.4.44 row 5: an id may be declared in more than one scene or
+  // overlay, and `element.set` changes every one: its box is fixed if any is.
+  const indexElement = (el: { id: string; kind: string; visible?: boolean | undefined }): void => {
+    const boxFixed = (elements.get(el.id)?.boxFixed ?? false) || BOX_FIXED_KINDS.has(el.kind);
+    elements.set(el.id, { id: el.id, kind: el.kind, visible: el.visible ?? true, boxFixed });
+  };
   for (const s of manifest.scenes as Scene[]) {
     scenes.set(s.id, { elements: s.elements });
-    for (const el of s.elements) elements.set(el.id, { id: el.id, kind: el.kind });
+    for (const el of s.elements) indexElement(el);
   }
   const overlays = new Set<string>();
   for (const o of manifest.overlays ?? []) {
     overlays.add(o.id);
-    for (const el of o.elements) elements.set(el.id, { id: el.id, kind: el.kind });
+    for (const el of o.elements) indexElement(el);
   }
 
   const allElements = [...elements.values()];
