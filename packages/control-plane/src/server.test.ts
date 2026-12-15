@@ -81,6 +81,9 @@ beforeEach(async () => {
     if (server) await server.close();
   })();
   server = await createControlPlaneServer({
+    // These tests are of other things than delivery: commands run with no
+    // render node connected, as before SPEC v0.4.44 row 2.
+    acceptCommandsWithoutRenderNode: true,
     port: 0,
     auth: { tokens: { [TOKEN]: "admin", "render-token-1": "render" } },
     audit: new AuditLog(join(tmp, "audit.jsonl")),

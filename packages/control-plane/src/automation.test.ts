@@ -52,6 +52,9 @@ beforeEach(async () => {
   state = new ControlPlaneState();
   auditPath = join(tempDir("nbe-auto-audit-"), "audit.jsonl");
   server = await createControlPlaneServer({
+    // These tests are of other things than delivery: commands run with no
+    // render node connected, as before SPEC v0.4.44 row 2.
+    acceptCommandsWithoutRenderNode: true,
     port: 0,
     auth: { tokens: { [ADMIN]: "admin", [OPERATOR]: "operator", [RENDER]: "render" } },
     audit: new AuditLog(auditPath),

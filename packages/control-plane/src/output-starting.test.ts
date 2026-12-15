@@ -282,17 +282,34 @@ test("the record: an engine that never applies record.start (it refused) is FAIL
   assert.match(String((await out()).recordFailure), /the engine has not applied record\.start \(stateVersion \d+\) after 0 s; it refused or is stuck/);
 });
 
-test("no engine connected: the outputs are never shown live; FAILED by the timeout", { skip: NO_PREFLIGHT }, async () => {
+// SPEC v0.4.44 row 2 (split-brain finding C2): with no render node connected
+// a start is refused at once, naming why, where it was accepted and shown
+// STARTING until the timeout said so (~~"no engine connected: the outputs are
+// never shown live; FAILED by the timeout"~~). The timeout's "no engine is
+// connected" reason stays, for a node that leaves after the start was sent.
+test("no engine connected: a start is refused at once, naming why, and changes nothing; a node that leaves after the start is FAILED by the timeout", { skip: NO_PREFLIGHT }, async () => {
   state.outputStartTimeoutMs = 400;
   const admin = await open("admin", ADMIN);
   await running(admin);
+  const before = await out();
+  for (const command of ["stream.start", "record.start"]) {
+    const reply = await send(admin, command, {});
+    assert.equal(reply["status"], "error", `${command}: refused`);
+    const error = reply["error"] as { code: string; message: string; details?: Record<string, unknown> };
+    assert.equal(error.code, "E_ENGINE", command);
+    assert.deepEqual(error.details, { reason: "noRenderNode" }, command);
+    assert.match(error.message, new RegExp(`no render node is connected: ${command.replace(".", "\\.")} would reach nothing on air`));
+  }
+  assert.deepEqual(await out(), before, "no output moved, and neither belief");
+
+  // A node connected at the start, gone before it was applied.
+  const node = await open("render", RENDER);
+  assert.ok(await eventually(() => server.wsBridge.renderNodeCount() === 1));
   assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
   assert.equal((await send(admin, "record.start", {}))["status"], "ok");
-  let o = await out();
-  assert.equal(o.stream, "starting");
-  assert.equal(o.record, "starting");
+  node.close();
   assert.ok(await eventually(async () => (await out()).stream === "failed" && (await out()).record === "failed"));
-  o = await out();
+  const o = await out();
   assert.match(String(o.streamFailure), /no engine is connected to publish the stream/);
   assert.match(String(o.recordFailure), /no engine is connected to record/);
 });

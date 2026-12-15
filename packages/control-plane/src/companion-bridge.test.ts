@@ -240,6 +240,9 @@ async function startCp(port = 0): Promise<void> {
     return full;
   };
   server = await createControlPlaneServer({
+    // These tests are of other things than delivery: commands run with no
+    // render node connected, as before SPEC v0.4.44 row 2.
+    acceptCommandsWithoutRenderNode: true,
     port,
     auth: { tokens: { [OP_TOKEN]: "operator", [ADMIN_TOKEN]: "admin" } },
     audit: log,

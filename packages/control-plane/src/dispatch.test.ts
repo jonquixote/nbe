@@ -321,6 +321,7 @@ test("a command emits at most one directive: a forward plus an extra, or two ext
   // And a non-forwarded command with two extras.
   registry.set("view.fallback", {
     forward: false,
+    sends: true,
     handler: () => ({
       extraDirectives: [
         { command: "record.stop", payload: {} },
@@ -342,6 +343,7 @@ test("a command emits at most one directive: a forward plus an extra, or two ext
   registry.set("automation.hold", { forward: true, handler: () => ({}) });
   registry.set("view.fallback", {
     forward: false,
+    sends: true,
     handler: () => ({ extraDirectives: [{ command: "view.fallback", payload: {} }] }),
   });
   const a = await run("automation.hold", { hold: true });

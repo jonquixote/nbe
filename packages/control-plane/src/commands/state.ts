@@ -12,6 +12,7 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     // the overlayId on `target` (mirroring view.take's `target: { itemRef }`),
     // which is what the engine's on_overlay reads.
     forward: false,
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       const overlayId = String(payload.overlayId);
       ctx.state.requireOverlay(overlayId);
@@ -32,6 +33,7 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
 
   reg.set("overlay.hide", {
     forward: false,
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       const overlayId = String(payload.overlayId);
       ctx.state.requireOverlay(overlayId);
@@ -94,6 +96,7 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     // nothing for it, so a recall moved `viewItem` here while the old View
     // stayed on air.
     forward: false,
+    sends: true,
     handler: (ctx, payload): HandlerOutput => {
       const state = ctx.state;
       const name = String(payload.name);

@@ -112,6 +112,9 @@ test("a refused command's audit row carries its reason next to its code; no toke
   const file = join(tempDir("nbe-audit-reason-"), "audit.jsonl");
   const state = new ControlPlaneState();
   const server = await createControlPlaneServer({
+    // These tests are of other things than delivery: commands run with no
+    // render node connected, as before SPEC v0.4.44 row 2.
+    acceptCommandsWithoutRenderNode: true,
     port: 0,
     auth: { tokens: { [OP]: "operator", [ADMIN]: "admin" } },
     audit: new AuditLog(file),

@@ -91,6 +91,11 @@ export const ALERT = {
   // now, but what happened at the restart is the operator's to know. The
   // adopted show's end (show.stop, show.load, show.unload) clears it.
   controlPlaneRestarted: { id: "controlPlane.restarted", auditEvent: "controlPlane.restarted" },
+  // SPEC v0.4.44 row 2 (split-brain finding C2): a connected render node did
+  // not take a directive (its socket was backed up), so what is on air may
+  // differ from what the control plane believes. The control plane resyncs
+  // that node; the alert clears when the node has applied the resync.
+  directiveDropped: { id: "render.directiveDropped", auditEvent: "render.directiveDropped" },
 } as const;
 
 /** The record volume's two low-space lines and the take's rate, mirrored from

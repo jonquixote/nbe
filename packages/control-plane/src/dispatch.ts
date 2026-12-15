@@ -69,6 +69,13 @@ export interface DispatchDeps {
    */
   adoptHeld?: () => Record<string, unknown>;
   bridge: RenderBridge;
+  /**
+   * How many render nodes a directive sent now would reach (SPEC v0.4.44
+   * row 2). Supplied by the server; absent, dispatch never refuses for want
+   * of a node (a unit test's mock bridge, or a server test of something
+   * other than delivery, `acceptCommandsWithoutRenderNode`).
+   */
+  renderNodeCount?: () => number;
   persistence: PersistHooks;
   /** how long show.stop waits for the engine's quiescence ack (SPEC §5.9.5) */
   showStopGraceMs?: number;
@@ -268,7 +275,37 @@ interface CommandDef {
   handler: Handler;
   /** send this command to the render bridge as a directive */
   forward: boolean;
+  /**
+   * Sends its directive as `extraDirectives` (forward false): a resolved
+   * take, an overlay, a recall. Declared, so that dispatch knows before the
+   * handler runs that the command needs a render node (v0.4.44 row 2).
+   */
+  sends?: true;
 }
+
+/**
+ * Commands accepted with no render node connected, though they send a
+ * directive (SPEC v0.4.44 row 2). Each is the control plane's to decide
+ * alone, and the connect's resync (§5.9.4) or the restart's re-issue carries
+ * it to the next render node: a load or unload (the snapshot names the
+ * package), the show's start, and the stops. A stop must hold while the engine is gone,
+ * because a restarted engine is re-sent the starts and connects the control
+ * plane believes in (§5.9.4, v0.4.9 row 10); refused, the re-issue would
+ * undo the operator's stop.
+ */
+export const NODE_OPTIONAL: ReadonlySet<string> = new Set([
+  "show.load",
+  "show.unload",
+  // #262: a render node that joins later is sent the running show by its
+  // resync, so a start with none connected is not refused (start gates only
+  // on a connected node's load).
+  "show.start",
+  "show.stop",
+  "item.stop",
+  "record.stop",
+  "stream.stop",
+  "guest.disconnect",
+]);
 
 // ---------------------------------------------------------------------------
 // Handlers (Section 16 families, wired in commands/ modules)
@@ -366,6 +403,19 @@ export async function dispatch(
     throw new CpError("E_RATE_LIMITED", `rate limited: ${command}`);
   }
 
+  // 5b. a command that sends the render node a directive needs one to send it
+  // to (SPEC v0.4.44 row 2). With none connected it was accepted and its
+  // directive dropped: the operator was told ok and nothing aired, and the
+  // next connect's resync aired it late, unasked. Refused before anything
+  // changes, unless the resync is how it is meant to arrive (NODE_OPTIONAL).
+  if ((def.forward || def.sends) && !NODE_OPTIONAL.has(command) && deps.renderNodeCount?.() === 0) {
+    throw new CpError(
+      "E_ENGINE",
+      `no render node is connected: ${command} would reach nothing on air, so it was not accepted`,
+      { reason: "noRenderNode" },
+    );
+  }
+
   // 6. handler: preconditions + mutation (mutations happen inside; guards first)
   const out = await def.handler(
     {
@@ -384,6 +434,12 @@ export async function dispatch(
   // tree trips this; one that does is a programming error, refused loudly
   // here, before the bump and before anything reaches the wire.
   const directiveCount = (def.forward ? 1 : 0) + (out.extraDirectives?.length ?? 0);
+  if ((out.extraDirectives?.length ?? 0) > 0 && !def.forward && !def.sends) {
+    throw new CpError(
+      "E_ENGINE",
+      `${command} sends a directive it does not declare (sends: true), so a missing render node would not refuse it (SPEC v0.4.44 row 2)`,
+    );
+  }
   if (directiveCount > 1) {
     throw new CpError(
       "E_ENGINE",
