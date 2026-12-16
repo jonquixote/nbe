@@ -20,6 +20,7 @@ use crate::audio::{AudioGraph, CHANNELS, SAMPLE_RATE};
 use crate::audio_clock::{DeviceMarks, Feeder};
 use crate::audio_control::{self, AudioCommand};
 use crate::audio_ring::RingProducer;
+use crate::lock::LockExt;
 use crate::state::{SharedEngineState, SharedOutgoing};
 use nbe_core::automation::{AudioLevelWatch, CrossingDirection, LEVEL_FLOOR_DBFS};
 use nbe_protocol::EngineFrame;
@@ -408,8 +409,7 @@ impl AudioDriver {
         self.last_underrun = None;
         self.device_skew_ms = None;
         self.reopens += 1;
-        *self.state.audio_device.lock().unwrap() =
-            nbe_protocol::AudioDeviceLine::open(&name, rate_hz);
+        *self.state.audio_device.locked() = nbe_protocol::AudioDeviceLine::open(&name, rate_hz);
         tracing::info!(
             device = %name,
             rate_hz,
@@ -450,7 +450,7 @@ impl AudioDriver {
                     if flag.load(Ordering::SeqCst) {
                         return;
                     }
-                    let opened = (opener.lock().unwrap())(block);
+                    let opened = (opener.locked())(block);
                     match opened {
                         Ok(sink) => {
                             let _ = tx.send(Reopened {
@@ -506,7 +506,7 @@ impl AudioDriver {
         }
         self.library_generation = generation;
         self.library.clear();
-        let audio = self.state.audio_assets.lock().unwrap();
+        let audio = self.state.audio_assets.locked();
         for (id, samples) in audio.iter() {
             self.library.insert(id.clone(), samples.clone());
         }
@@ -521,7 +521,7 @@ impl AudioDriver {
     /// lock held across the render, no deadline change (the tap's `push` is
     /// lock-free by contract — atomic publish, no contention shed).
     fn sync_record_tap(&mut self) {
-        let wanted = self.state.record_tap.lock().unwrap().clone();
+        let wanted = self.state.record_tap.locked().clone();
         if tap_changed(&self.attached_tap, &wanted) {
             match &wanted {
                 Some(tap) => self.graph.set_record_tap(tap.clone()),
@@ -534,7 +534,7 @@ impl AudioDriver {
     /// Attach/detach the live stream's tap (`state.stream_tap`), the record
     /// tap's discipline: pointer-compared once per cycle.
     fn sync_stream_tap(&mut self) {
-        let wanted = self.state.stream_tap.lock().unwrap().clone();
+        let wanted = self.state.stream_tap.locked().clone();
         if tap_changed(&self.attached_stream_tap, &wanted) {
             match &wanted {
                 Some(tap) => self.graph.set_stream_tap(tap.clone()),
@@ -551,7 +551,7 @@ impl AudioDriver {
     /// render: one atomic read while it is off.
     fn feed_analyzer(&mut self) {
         if self.state.analyzer_on.load(Ordering::Relaxed) {
-            self.state.analyzer_ring.lock().unwrap().push(&self.block);
+            self.state.analyzer_ring.locked().push(&self.block);
         }
     }
 
@@ -603,7 +603,7 @@ impl AudioDriver {
     /// move them out — the directive thread is never blocked behind a render.
     fn drain_commands(&mut self) {
         let batch: Vec<AudioCommand> = {
-            let mut pending = self.state.audio_commands.lock().unwrap();
+            let mut pending = self.state.audio_commands.locked();
             let take = pending.len().min(MAX_COMMANDS_PER_CYCLE);
             pending.drain(..take).collect()
         };
@@ -621,7 +621,7 @@ impl AudioDriver {
                 ..
             } = cmd
             {
-                let mut line = self.state.audio_auto_level.lock().unwrap();
+                let mut line = self.state.audio_auto_level.locked();
                 line.source = (*source).to_string();
                 line.profile = profile.map(str::to_string);
                 line.target_source = (*target_source).to_string();
@@ -631,10 +631,10 @@ impl AudioDriver {
             if let AudioCommand::SetDynamicsActive { processor, active } = cmd {
                 match processor {
                     audio_control::DynamicsProcessor::Compressor => {
-                        self.state.audio_compressor.lock().unwrap().bypassed = !*active;
+                        self.state.audio_compressor.locked().bypassed = !*active;
                     }
                     audio_control::DynamicsProcessor::AutoLevel => {
-                        self.state.audio_auto_level.lock().unwrap().source = "operator".to_string();
+                        self.state.audio_auto_level.locked().source = "operator".to_string();
                     }
                 }
             }
@@ -642,12 +642,12 @@ impl AudioDriver {
             // ring, so the first spectra read nothing from before.
             if let AudioCommand::SetAnalyzer { active } = cmd {
                 if *active && !self.state.analyzer_on.load(Ordering::Relaxed) {
-                    self.state.analyzer_ring.lock().unwrap().clear();
+                    self.state.analyzer_ring.locked().clear();
                 }
                 self.state.analyzer_on.store(*active, Ordering::Relaxed);
             }
             if let AudioCommand::SetCompressor { settings, source } = cmd {
-                *self.state.audio_compressor.lock().unwrap() = nbe_protocol::CompressorLine {
+                *self.state.audio_compressor.locked() = nbe_protocol::CompressorLine {
                     preset: settings.preset.clone(),
                     source: (*source).to_string(),
                     threshold_dbfs: settings.threshold_dbfs,
@@ -659,11 +659,10 @@ impl AudioDriver {
                 };
             }
             if let AudioCommand::SetLimiterCeiling { dbtp, source } = cmd {
-                *self.state.audio_limiter_ceiling.lock().unwrap() =
-                    nbe_protocol::LimiterCeilingLine {
-                        dbtp: *dbtp,
-                        source: (*source).to_string(),
-                    };
+                *self.state.audio_limiter_ceiling.locked() = nbe_protocol::LimiterCeilingLine {
+                    dbtp: *dbtp,
+                    source: (*source).to_string(),
+                };
             }
         }
         let adjusted = batch
@@ -674,7 +673,7 @@ impl AudioDriver {
         // in force, read from the graph, with source `operator`.
         if adjusted {
             let s = self.graph.compressor_settings();
-            let mut line = self.state.audio_compressor.lock().unwrap();
+            let mut line = self.state.audio_compressor.locked();
             line.preset = s.preset.clone();
             line.source = "operator".to_string();
             line.threshold_dbfs = s.threshold_dbfs;
@@ -698,7 +697,7 @@ impl AudioDriver {
         self.drain_commands();
         self.collect_device_events();
 
-        let epoch = self.state.clock.lock().unwrap().epoch();
+        let epoch = self.state.clock.locked().epoch();
         let block = self.block_frames() as u64;
         let mut rendered = 0;
         while let Some(dev) = self.sink.device() {
@@ -810,7 +809,7 @@ impl AudioDriver {
             reopening = self.opener.is_some(),
             "audio device lost (E_AUDIO): program audio continues silent"
         );
-        *self.state.audio_device.lock().unwrap() = line;
+        *self.state.audio_device.locked() = line;
         let block = self.block_frames();
         self.sink = Box::new(NullSink::new(block));
         self.device_skew_ms = None;
@@ -857,15 +856,15 @@ impl AudioDriver {
         self.detect_crossings(&block_peaks, master_frame);
         // U7's meter: the program's loudness now, and its true peak merged
         // by max until the tick takes it.
-        *self.state.program_loudness.lock().unwrap() = self.graph.program_loudness();
+        *self.state.program_loudness.locked() = self.graph.program_loudness();
         {
             let tp = self.graph.take_program_true_peak_dbtp();
-            let mut slot = self.state.program_true_peak.lock().unwrap();
+            let mut slot = self.state.program_true_peak.locked();
             slot.0 = Some(slot.0.map_or(tp, |p| p.max(tp)));
         }
         {
             let al = self.graph.auto_level();
-            let mut line = self.state.audio_auto_level.lock().unwrap();
+            let mut line = self.state.audio_auto_level.locked();
             line.enabled = al.enabled();
             line.target_lufs = al.target_lufs();
             line.gain_db = al.gain_db();
@@ -920,7 +919,7 @@ impl AudioDriver {
         // the elapsed time.
         let window_ends = self.window_blocks + 1 >= self.blocks_per_window;
         {
-            let mut voices = self.state.soundboard_voices.lock().unwrap();
+            let mut voices = self.state.soundboard_voices.locked();
             if window_ends || !self.graph.voices_match(&voices) {
                 *voices = self.graph.voice_lines();
             }
@@ -942,7 +941,7 @@ impl AudioDriver {
             // Held for the tick until it reads it, merged with any other
             // window that closes first (`EngineState::bus_peaks_unread`).
             {
-                let mut unread = self.state.bus_peaks_unread.lock().unwrap();
+                let mut unread = self.state.bus_peaks_unread.locked();
                 for (bus, peak) in &window {
                     let slot = unread.entry(bus.clone()).or_insert(f64::NEG_INFINITY);
                     if *peak > *slot {
@@ -950,7 +949,7 @@ impl AudioDriver {
                     }
                 }
             }
-            *self.state.bus_peaks.lock().unwrap() = window;
+            *self.state.bus_peaks.locked() = window;
             self.window_blocks = 0;
         }
     }
@@ -965,7 +964,7 @@ impl AudioDriver {
     /// block it changes side, and the evaluator's once-per-frame limiter
     /// (§13.3 #3) is what bounds the firing, not a band invented here.
     fn detect_crossings(&mut self, block_peaks: &BTreeMap<String, f64>, master_frame: u64) {
-        let current = self.state.audio_level_watches.lock().unwrap().clone();
+        let current = self.state.audio_level_watches.locked().clone();
         if !Arc::ptr_eq(&current, &self.watches) {
             self.above = vec![false; current.len()];
             self.watches = current;
@@ -1105,7 +1104,7 @@ pub fn open_sink(
             "audio runs silent: no output device carries program audio"
         );
     }
-    *state.audio_device.lock().unwrap() = line;
+    *state.audio_device.locked() = line;
     sink
 }
 

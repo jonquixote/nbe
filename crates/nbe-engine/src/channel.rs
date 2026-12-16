@@ -4,6 +4,7 @@
 //! never let channel I/O sit on the same task as the master clock or telemetry.
 
 use crate::directive::DirectiveHandler;
+use crate::lock::LockExt;
 use crate::state::{EngineState, SharedEngineState, SharedOutgoing};
 use crate::telemetry::build_tick_for_dir;
 use futures_util::{SinkExt, StreamExt};
@@ -109,24 +110,21 @@ impl ConnectionGate {
 /// snapshot for the control plane to compare, not a transaction.
 pub fn hello(state: &EngineState) -> nbe_protocol::EngineFrame {
     use std::sync::atomic::Ordering;
-    let view_item = state.view_item.lock().unwrap().clone();
+    let view_item = state.view_item.locked().clone();
     let view_item_start_frame = view_item
         .as_ref()
         .map(|_| state.view_item_start_frame.load(Ordering::SeqCst));
-    let package =
-        state
-            .loaded_package
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|p| nbe_protocol::HelloPackage {
-                path: p.path.clone(),
-                load_state_version: p.load_state_version,
-            });
+    let package = state
+        .loaded_package
+        .locked()
+        .as_ref()
+        .map(|p| nbe_protocol::HelloPackage {
+            path: p.path.clone(),
+            load_state_version: p.load_state_version,
+        });
     let mut visible_overlays: Vec<String> = state
         .overlays
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .filter(|(_, o)| o.on_air)
         .map(|(id, _)| id.clone())
@@ -134,8 +132,7 @@ pub fn hello(state: &EngineState) -> nbe_protocol::EngineFrame {
     visible_overlays.sort();
     let transport = state
         .stream_session
-        .lock()
-        .unwrap()
+        .locked()
         .as_ref()
         .map(|s| s.publisher_state());
     nbe_protocol::EngineFrame::EngineHello {
@@ -149,10 +146,10 @@ pub fn hello(state: &EngineState) -> nbe_protocol::EngineFrame {
             package,
             view_item,
             view_item_start_frame,
-            preview_item: state.preview_item.lock().unwrap().clone(),
+            preview_item: state.preview_item.locked().clone(),
             visible_overlays,
             fallback_active: state.fallback_active(),
-            recording: *state.record_state.lock().unwrap() == crate::state::RecordState::Recording,
+            recording: *state.record_state.locked() == crate::state::RecordState::Recording,
             stream_transport_state: crate::telemetry::transport_token(state, transport),
         }),
     }
@@ -174,7 +171,7 @@ pub fn refusal_frame(
 }
 
 pub fn pump_tick(state: &EngineState) -> nbe_protocol::EngineFrame {
-    let dir = state.record_dir.lock().unwrap().clone();
+    let dir = state.record_dir.locked().clone();
     build_tick_for_dir(state, dir.as_deref())
 }
 
@@ -247,7 +244,7 @@ impl RenderChannel {
                 // Item events the render loop observed (a clip given up on,
                 // review4 step 8): onto the wire with the queued frames, at
                 // the latest one telemetry interval after they happened.
-                let observed: Vec<_> = std::mem::take(&mut *pump_state.item_events.lock().unwrap());
+                let observed: Vec<_> = std::mem::take(&mut *pump_state.item_events.locked());
                 for (item_ref, event, detail) in observed {
                     pump_outgoing.push(nbe_protocol::EngineFrame::ItemEvent {
                         v: nbe_protocol::PROTOCOL_VERSION.to_string(),
@@ -514,7 +511,7 @@ mod tests {
         assert_eq!(tick_space(&pump_tick(&state)), 0.0);
         // A loaded package's record target: the pump measures the real volume.
         let dir = tempfile::tempdir().expect("tempdir must succeed");
-        *state.record_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+        *state.record_dir.locked() = Some(dir.path().to_path_buf());
         // Measured off the runtime (R36): within moments, never on the tick.
         let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut space = tick_space(&pump_tick(&state));

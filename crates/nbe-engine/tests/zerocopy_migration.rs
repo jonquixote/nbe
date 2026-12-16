@@ -197,7 +197,7 @@ async fn run_take(
                 readback_awaited.store(true, Ordering::SeqCst);
                 let t = Instant::now();
                 let rgba = render.readback_view().await;
-                (rgba, t.elapsed())
+                (Ok(rgba), t.elapsed())
             },
         )
         .await;
@@ -602,7 +602,7 @@ async fn losing_the_chain_mid_take_ends_the_take_loudly_and_writes_no_further_fr
             || async {
                 let t = Instant::now();
                 let rgba = render.readback_view().await;
-                (rgba, t.elapsed())
+                (Ok(rgba), t.elapsed())
             },
         )
         .await;

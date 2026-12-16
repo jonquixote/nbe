@@ -26,6 +26,7 @@
 //! [`end_tap_frame`]: crate::record::end_tap_frame
 //! [`hand_off_stream_surface`]: crate::record::stream::hand_off_stream_surface
 
+use crate::lock::LockExt;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -541,10 +542,10 @@ pub async fn run_tick(
 
     // One lock acquisition resolves the take's pool and handoff endpoint, so
     // they cannot describe different takes.
-    let recording = *state.record_state.lock().unwrap() == RecordState::Recording;
+    let recording = *state.record_state.locked() == RecordState::Recording;
     let (pool, endpoint) = match recording {
         true => {
-            let g = state.record_session.lock().unwrap();
+            let g = state.record_session.locked();
             match g.as_ref() {
                 Some(s) => (s.surface_pool(), Some(s.frame_sender())),
                 None => (None, None),
@@ -558,7 +559,7 @@ pub async fn run_tick(
     // the file, and the loop draws while it does (R37; `show.stop`'s finish
     // alike). That take is ending, and it has lost nothing.
     let claims_zero_copy = matches!(
-        *state.record_tap_selection.lock().unwrap(),
+        *state.record_tap_selection.locked(),
         Some(sel) if sel.path == crate::record::tap_path::TapPath::ZeroCopy
     ) && endpoint.is_some();
     // SPEC §9.6 (v0.4.22 row 1): a clean take's frame also draws the clean
@@ -583,10 +584,10 @@ pub async fn run_tick(
     // Stream, before the draw. One short lock scope clones the session's
     // endpoints; nothing below holds a session lock.
     let stream_started = Instant::now();
-    let streaming = *state.stream_state.lock().unwrap() == StreamState::Live;
+    let streaming = *state.stream_state.locked() == StreamState::Live;
     let (stream_tx, stream_pool, stream_stats) = match streaming {
         true => {
-            let g = state.stream_session.lock().unwrap();
+            let g = state.stream_session.locked();
             match g.as_ref() {
                 Some(s) => (s.frame_sender(), s.surface_pool(), Some(s.stats())),
                 None => (None, None, None),
@@ -673,18 +674,18 @@ pub async fn run_tick(
                     // path): its cost belongs to the record counter.
                     let started = Instant::now();
                     let rgba = match clean_readback {
-                        true => render.readback_clean().await,
-                        false => render.readback_view().await,
+                        true => render.try_readback_clean().await,
+                        false => render.try_readback_view().await,
                     };
                     (rgba, started.elapsed())
                 },
             )
             .await;
-            *state.record_tap_ms.lock().unwrap() += feed_ms;
+            *state.record_tap_ms.locked() += feed_ms;
         }
         report.record = record_started.elapsed();
         tracing::debug!(
-            record_tap_ms = *state.record_tap_ms.lock().unwrap(),
+            record_tap_ms = *state.record_tap_ms.locked(),
             skipped_record_frames = state.skipped_record_frames.load(Ordering::SeqCst),
             "record handoff tick"
         );
@@ -711,7 +712,7 @@ pub async fn run_tick(
             );
         }
         report.stream += handoff_started.elapsed();
-        *state.stream_tap_ms.lock().unwrap() += report.stream.as_secs_f64() * 1000.0;
+        *state.stream_tap_ms.locked() += report.stream.as_secs_f64() * 1000.0;
     }
     report.total = tick_started.elapsed();
     report
@@ -875,7 +876,7 @@ pub async fn run_loop(
                 (stopped_frame, None)
             }
         };
-        let recording = *state.record_state.lock().unwrap() == RecordState::Recording;
+        let recording = *state.record_state.locked() == RecordState::Recording;
         cadence.tick(state, master, recording, woke_late, frame_budget);
         if let Some((first, last)) = start_edge {
             cadence.edge(state, first, last, "at the run's start", woke_late);

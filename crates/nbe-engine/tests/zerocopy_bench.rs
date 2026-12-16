@@ -127,7 +127,7 @@ async fn before_and_after_the_migration() {
             || async {
                 let t = Instant::now();
                 let rgba = render.readback_view().await;
-                (rgba, t.elapsed())
+                (Ok(rgba), t.elapsed())
             },
         )
         .await;

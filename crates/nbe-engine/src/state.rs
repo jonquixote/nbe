@@ -3,6 +3,7 @@
 //! holding pen.
 
 use crate::clock::{ClockState, MasterClock};
+use crate::lock::LockExt;
 use nbe_protocol::EngineFrame;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -459,7 +460,7 @@ impl EngineState {
     /// is refused, counted in `audio_commands_refused_total`, logged on the
     /// first refusal, and this returns false.
     pub fn push_audio_command(&self, cmd: crate::audio_control::AudioCommand) -> bool {
-        let mut pending = self.audio_commands.lock().unwrap();
+        let mut pending = self.audio_commands.locked();
         if pending.len() >= AUDIO_COMMANDS_CAP {
             drop(pending);
             if self
@@ -597,19 +598,19 @@ impl EngineState {
     /// than at load time, so a later GPU re-init (device loss) that re-probes
     /// cannot silently drop the cap.
     pub fn publish_quality_profile(&self) {
-        let probed = *self.probed_quality.lock().unwrap();
-        let requested = *self.requested_quality.lock().unwrap();
+        let probed = *self.probed_quality.locked();
+        let requested = *self.requested_quality.locked();
         let effective = match (probed, requested) {
             (Some(p), Some(r)) => Some(p.capped_by(r)),
             (Some(p), None) => Some(p),
             _ => None,
         };
-        *self.quality_profile.lock().unwrap() = effective;
+        *self.quality_profile.locked() = effective;
     }
 
     /// Record what the hardware probe found, then republish.
     pub fn set_probed_quality(&self, probed: nbe_protocol::QualityProfile) {
-        *self.probed_quality.lock().unwrap() = Some(probed);
+        *self.probed_quality.locked() = Some(probed);
         self.publish_quality_profile();
     }
 
@@ -619,7 +620,7 @@ impl EngineState {
     /// handle at the same point the quality probe is re-applied, so the two
     /// GPU-derived facts cannot drift apart.
     pub fn set_render_device(&self, device: std::sync::Arc<wgpu::Device>) {
-        *self.render_device.lock().unwrap() = Some(device);
+        *self.render_device.locked() = Some(device);
     }
 
     /// The device the render loop opened, if one has been published.
@@ -629,17 +630,17 @@ impl EngineState {
     /// `MutexGuard` across that would put GPU work inside a lock the render
     /// loop also takes.
     pub fn render_device(&self) -> Option<std::sync::Arc<wgpu::Device>> {
-        self.render_device.lock().unwrap().clone()
+        self.render_device.locked().clone()
     }
 
     /// The text worker, if the render loop has published one.
     pub fn text_prep(&self) -> Option<Arc<crate::text_prep::TextPrep>> {
-        self.text_prep.lock().unwrap().clone()
+        self.text_prep.locked().clone()
     }
 
     /// Record what the manifest asked for, then republish.
     pub fn set_requested_quality(&self, requested: Option<nbe_protocol::QualityProfile>) {
-        *self.requested_quality.lock().unwrap() = requested;
+        *self.requested_quality.locked() = requested;
         self.publish_quality_profile();
     }
 
@@ -649,9 +650,9 @@ impl EngineState {
     /// the lookup runs on `items_with_own_audio`, which the render loop never
     /// takes.
     pub fn set_view_item(&self, item: Option<String>) {
-        let _writer = self.view_item_audio_writer.lock().unwrap();
+        let _writer = self.view_item_audio_writer.locked();
         let published = self.view_audio_for(item.as_deref());
-        *self.view_item.lock().unwrap() = item;
+        *self.view_item.locked() = item;
         self.view_item_has_audio.store(published, Ordering::SeqCst);
     }
 
@@ -659,9 +660,9 @@ impl EngineState {
     /// cleared when a package is forgotten), and republish the View's answer
     /// against it.
     pub fn set_items_with_own_audio(&self, items: std::collections::BTreeSet<String>) {
-        let _writer = self.view_item_audio_writer.lock().unwrap();
-        *self.items_with_own_audio.lock().unwrap() = items;
-        let view = self.view_item.lock().unwrap().clone();
+        let _writer = self.view_item_audio_writer.locked();
+        *self.items_with_own_audio.locked() = items;
+        let view = self.view_item.locked().clone();
         let published = self.view_audio_for(view.as_deref());
         self.view_item_has_audio.store(published, Ordering::SeqCst);
     }
@@ -669,9 +670,7 @@ impl EngineState {
     fn view_audio_for(&self, item: Option<&str>) -> u8 {
         match item {
             None => VIEW_AUDIO_NONE,
-            Some(item) if self.items_with_own_audio.lock().unwrap().contains(item) => {
-                VIEW_AUDIO_YES
-            }
+            Some(item) if self.items_with_own_audio.locked().contains(item) => VIEW_AUDIO_YES,
             Some(_) => VIEW_AUDIO_NO,
         }
     }
@@ -692,11 +691,11 @@ impl EngineState {
     /// observed halfway.
     pub fn frame_snapshot(&self) -> FrameSnapshot {
         FrameSnapshot {
-            view_item: self.view_item.lock().unwrap().clone(),
+            view_item: self.view_item.locked().clone(),
             view_item_start_frame: self.view_item_start_frame.load(Ordering::SeqCst),
             preview_item_start_frame: self.preview_item_start_frame.load(Ordering::SeqCst),
-            preview_item: self.preview_item.lock().unwrap().clone(),
-            transition: self.transition.lock().unwrap().clone(),
+            preview_item: self.preview_item.locked().clone(),
+            transition: self.transition.locked().clone(),
             fallback_active: self.fallback_active(),
         }
     }
@@ -753,7 +752,7 @@ impl EngineState {
     /// generated slate, because "no picture" is not an option on air
     /// (SPEC §7.14).
     pub fn fallback_image(&self) -> crate::scene::DecodedImage {
-        let guard = self.fallback.lock().unwrap();
+        let guard = self.fallback.locked();
         let decoded = guard
             .as_ref()
             .and_then(|f| crate::scene::DecodedImage::decode(&f.bytes));
@@ -777,19 +776,19 @@ impl EngineState {
     /// The house rate this show runs at. The renderer needs it to map show
     /// time onto source time for non-house-rate assets (SPEC §18).
     pub fn house_rate(&self) -> u32 {
-        self.clock.lock().unwrap().house_rate()
+        self.clock.locked().house_rate()
     }
 
     pub fn clock_state(&self) -> ClockState {
-        self.clock.lock().unwrap().state()
+        self.clock.locked().state()
     }
 
     pub fn is_running(&self) -> bool {
-        self.clock.lock().unwrap().state() == ClockState::Running
+        self.clock.locked().state() == ClockState::Running
     }
 
     pub fn master_frame(&self) -> Option<u64> {
-        self.clock.lock().unwrap().frame()
+        self.clock.locked().frame()
     }
 
     /// Start the master clock and end the render loop's stopped sleep, so the
@@ -799,13 +798,13 @@ impl EngineState {
     /// nothing.
     /// SPEC §7.16: the View's black level at `frame` (0 clear, 1 black).
     pub fn ftb_level(&self, frame: u64) -> f32 {
-        self.ftb.lock().unwrap().level(frame)
+        self.ftb.locked().level(frame)
     }
 
     /// `view.ftb`: ramp to black (`on`) or back over `frames`, from the level
     /// the View shows at `now`.
     pub fn fade_to_black(&self, on: bool, frames: u64, now: u64) {
-        let mut ftb = self.ftb.lock().unwrap();
+        let mut ftb = self.ftb.locked();
         let from = ftb.level(now);
         *ftb = FtbRamp {
             from,
@@ -818,7 +817,7 @@ impl EngineState {
     /// A resync's `ftbActive`, or a load: the level at once, with no ramp.
     pub fn set_ftb(&self, on: bool) {
         let level = if on { 1.0 } else { 0.0 };
-        *self.ftb.lock().unwrap() = FtbRamp {
+        *self.ftb.locked() = FtbRamp {
             from: level,
             to: level,
             start: 0,
@@ -827,7 +826,7 @@ impl EngineState {
     }
 
     pub fn start_clock(&self) {
-        self.clock.lock().unwrap().start();
+        self.clock.locked().start();
         self.clock_started.notify_one();
     }
 
@@ -835,39 +834,39 @@ impl EngineState {
     /// been running (SPEC §5.9.4, v0.4.16 row 1); a running clock is left as
     /// it is.
     pub fn start_clock_at(&self, frame: u64, at: std::time::Instant) {
-        self.clock.lock().unwrap().start_at(frame, at);
+        self.clock.locked().start_at(frame, at);
         self.clock_started.notify_one();
     }
 
     /// The running clock's epoch and current master frame, read under one
     /// lock so they belong to the same run; None while STOPPED (R33).
     pub fn clock_reading(&self) -> Option<(std::time::Instant, u64)> {
-        let clock = self.clock.lock().unwrap();
+        let clock = self.clock.locked();
         Some((clock.epoch()?, clock.frame()?))
     }
 
     /// The master frame at instant `t`; None while STOPPED. The null sink
     /// renders each block at the frame due at its own deadline.
     pub fn master_frame_at(&self, t: std::time::Instant) -> Option<u64> {
-        self.clock.lock().unwrap().frame_at(t)
+        self.clock.locked().frame_at(t)
     }
 
     /// [`master_frame_at`](Self::master_frame_at), signed: negative before the
     /// clock's epoch ([`MasterClock::frame_at_signed`](crate::clock::MasterClock::frame_at_signed)).
     pub fn master_frame_signed_at(&self, t: std::time::Instant) -> Option<i64> {
-        self.clock.lock().unwrap().frame_at_signed(t)
+        self.clock.locked().frame_at_signed(t)
     }
 
     /// The run that last stopped: its epoch and the master frame it read at
     /// its stop (R33's run edge).
     pub fn last_stopped_run(&self) -> Option<(std::time::Instant, u64)> {
-        self.clock.lock().unwrap().last_run()
+        self.clock.locked().last_run()
     }
 
     /// The instant master frame `frame` begins on the running clock; None
     /// while STOPPED (R33).
     pub fn frame_boundary(&self, frame: u64) -> Option<std::time::Instant> {
-        self.clock.lock().unwrap().boundary(frame)
+        self.clock.locked().boundary(frame)
     }
 
     /// Seconds since engine boot — used by telemetry so a control plane can
@@ -937,12 +936,12 @@ pub struct OutgoingQueue {
 
 impl OutgoingQueue {
     pub fn push(&self, frame: EngineFrame) {
-        self.inner.lock().unwrap().push_back(frame);
+        self.inner.locked().push_back(frame);
         self.ready.notify_one();
     }
 
     pub fn drain(&self) -> Vec<EngineFrame> {
-        let mut q = self.inner.lock().unwrap();
+        let mut q = self.inner.locked();
         q.drain(..).collect()
     }
 
@@ -957,7 +956,7 @@ impl OutgoingQueue {
     /// Acks and `itemEvent`s are kept — they report states (`DONE`, applied),
     /// which are still true on reconnect.
     pub fn discard_stale_crossings(&self) -> usize {
-        let mut q = self.inner.lock().unwrap();
+        let mut q = self.inner.locked();
         let before = q.len();
         q.retain(|f| !matches!(f, EngineFrame::AudioLevelCrossing { .. }));
         before - q.len()

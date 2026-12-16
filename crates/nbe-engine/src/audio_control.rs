@@ -8,6 +8,7 @@
 
 use crate::audio::{db_to_linear, AudioGraph, BusId, DEFAULT_RAMP_MS};
 use crate::directive::DirectiveError;
+use crate::lock::LockExt;
 use nbe_protocol::DirectiveFrame;
 
 /// One audio intent, parsed from a Section 16.8 directive.
@@ -512,7 +513,7 @@ pub fn apply(
                         gain: 1.0,
                     }],
                 );
-                if let Some(producer) = feed.0.lock().unwrap().take() {
+                if let Some(producer) = feed.0.locked().take() {
                     graph.set_guest_return(&guest_id, producer);
                 }
                 tracing::info!(guest = %guest_id, "guest bus and return feed in the graph");

@@ -8,6 +8,7 @@
 
 use crate::decode::DecodedFrame;
 use crate::gpu::Gpu;
+use crate::lock::LockExt;
 use crate::read_ahead::{Delivery, ReadAhead};
 use crate::scene::{Layer, LayerSource, ResolvedScene, TextLayer, TransitionKind};
 use crate::state::EngineState;
@@ -718,7 +719,7 @@ impl RenderLoop {
     pub async fn new(state: Arc<EngineState>) -> anyhow::Result<Self> {
         let gpu = Gpu::init().await?;
         // SPEC v0.4.27 row 1: which GPU, on the tick.
-        *state.gpu_line.lock().unwrap() = gpu.line.clone();
+        *state.gpu_line.locked() = gpu.line.clone();
         // The probe result is published here, in production, so telemetry
         // reports it because the engine put it there. Publishing (not
         // assigning) means a re-probe after device loss re-applies the
@@ -774,7 +775,7 @@ impl RenderLoop {
             VIEW_W,
             VIEW_H,
         );
-        *state.text_prep.lock().unwrap() = Some(text_prep.clone());
+        *state.text_prep.locked() = Some(text_prep.clone());
 
         let mut me = Self {
             gpu,
@@ -851,7 +852,7 @@ impl RenderLoop {
         // A new package means new faces and stale pixels. Both are rebuilt at
         // this boundary and never during a frame.
         {
-            let index = self.state.package.lock().unwrap();
+            let index = self.state.package.locked();
             let faces: Vec<Vec<u8>> = index
                 .as_ref()
                 .map(|i| {
@@ -862,14 +863,14 @@ impl RenderLoop {
                 })
                 .unwrap_or_default();
             self.text_prep.set_fonts(generation, faces.clone());
-            *self.fonts.lock().unwrap() = crate::text::FontBook::from_packaged(faces);
+            *self.fonts.locked() = crate::text::FontBook::from_packaged(faces);
         }
-        self.text_cache.lock().unwrap().clear();
-        self.text_refused.lock().unwrap().clear();
+        self.text_cache.locked().clear();
+        self.text_refused.locked().clear();
         self.sync_live_uploaders();
 
         {
-            let index = self.state.package.lock().unwrap();
+            let index = self.state.package.locked();
             if let Some(index) = index.as_ref() {
                 for (asset_id, img) in &index.images {
                     let tex = self.gpu.make_texture(img.width, img.height, asset_id);
@@ -883,15 +884,7 @@ impl RenderLoop {
         // load boundary. `textureSlot = sourceIndex mod P` indexes them.
         self.video_rings.clear();
         self.loop_cache_events.clear();
-        let ids: Vec<String> = self
-            .state
-            .video
-            .lock()
-            .unwrap()
-            .assets
-            .keys()
-            .cloned()
-            .collect();
+        let ids: Vec<String> = self.state.video.locked().assets.keys().cloned().collect();
         for asset_id in ids {
             self.upload_ring(&asset_id);
         }
@@ -932,7 +925,7 @@ impl RenderLoop {
     /// At load for every asset; again when ladder rung 2 shed it and a take
     /// or a preroll needs it back. `false` if the asset is not in the library.
     fn upload_ring(&mut self, asset_id: &str) -> bool {
-        let mut library = self.state.video.lock().unwrap();
+        let mut library = self.state.video.locked();
         let Some(asset) = library.assets.get_mut(asset_id) else {
             return false;
         };
@@ -1367,7 +1360,7 @@ impl RenderLoop {
         } else {
             "E_CLIP_MISSING"
         };
-        let item = self.state.view_item.lock().unwrap().clone();
+        let item = self.state.view_item.locked().clone();
         let Some(item) = item.filter(|_| view_assets.contains(asset)) else {
             tracing::warn!(
                 asset,
@@ -1378,7 +1371,7 @@ impl RenderLoop {
             return;
         };
         tracing::error!(asset, item = %item, frame = at, code, "clip given up on after its retries; the View holds its last frame");
-        self.state.failed_items.lock().unwrap().insert(item.clone());
+        self.state.failed_items.locked().insert(item.clone());
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::TakeItem {
                 item_ref: String::new(),
@@ -1388,7 +1381,7 @@ impl RenderLoop {
                 ramp_ms: 500.0,
                 crossfade_frames: 0,
             });
-        self.state.item_events.lock().unwrap().push((
+        self.state.item_events.locked().push((
             item,
             nbe_protocol::ItemEvent::DecodeError,
             Some(format!(
@@ -1728,7 +1721,7 @@ impl RenderLoop {
     /// moment decode threads started writing to the same state.
     pub fn scene_for(&self, bus: Bus, frame: u64) -> Vec<BusScene> {
         let snapshot = self.state.frame_snapshot();
-        let index = self.state.package.lock().unwrap();
+        let index = self.state.package.locked();
         let Some(index) = index.as_ref() else {
             return Vec::new();
         };
@@ -1790,7 +1783,7 @@ impl RenderLoop {
                 // master clock keeps every source index (§12.1: a function of
                 // `frame - t0`) where it was at the stop frame.
                 let mut t0 = snapshot.view_item_start_frame;
-                if let Some((item, at)) = self.state.view_hold.lock().unwrap().as_ref() {
+                if let Some((item, at)) = self.state.view_hold.locked().as_ref() {
                     if snapshot.view_item.as_deref() == Some(item.as_str()) && frame > *at {
                         t0 += frame - *at;
                     }
@@ -1913,15 +1906,23 @@ impl RenderLoop {
     /// The clean feed's pixels, as `readback_view` reads the View's: a CPU
     /// clean take's record frame.
     pub async fn readback_clean(&self) -> Vec<u8> {
+        self.try_readback_clean()
+            .await
+            .expect("readback: the clean feed's copy was mapped")
+    }
+
+    /// `readback_clean`, an error and never a panic when the copy is not
+    /// mapped: the record path's call (SPEC v0.4.44 row 10).
+    pub async fn try_readback_clean(&self) -> Result<Vec<u8>, crate::gpu::ReadbackError> {
         let target = self.clean_target();
         let bgra = target.format() == wgpu::TextureFormat::Bgra8Unorm;
-        let mut px = self.gpu.readback_rgba(target).await;
+        let mut px = self.gpu.try_readback_rgba(target).await?;
         if bgra {
             for p in px.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
         }
-        px
+        Ok(px)
     }
 
     fn render_bus(
@@ -2344,15 +2345,23 @@ impl RenderLoop {
     /// Nothing in production calls this during a zero-copy take — that is the
     /// point of the take — so the cost is paid only by inspection and tests.
     pub async fn readback_view(&self) -> Vec<u8> {
+        self.try_readback_view()
+            .await
+            .expect("readback: the View's copy was mapped")
+    }
+
+    /// `readback_view`, an error and never a panic when the copy is not
+    /// mapped: the record path's call (SPEC v0.4.44 row 10).
+    pub async fn try_readback_view(&self) -> Result<Vec<u8>, crate::gpu::ReadbackError> {
         let target = self.view_target();
         let bgra = target.format() == wgpu::TextureFormat::Bgra8Unorm;
-        let mut px = self.gpu.readback_rgba(target).await;
+        let mut px = self.gpu.try_readback_rgba(target).await?;
         if bgra {
             for p in px.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
         }
-        px
+        Ok(px)
     }
 
     /// The on-air overlay draws for this frame, appended after the transition
@@ -2361,7 +2370,7 @@ impl RenderLoop {
     fn overlay_draws(&self, frame: u64, draws: &mut Vec<(wgpu::Texture, LayerUniform)>) {
         let mut to_drop = Vec::new();
         let on_air: Vec<(String, f32, u64)> = {
-            let mut overlays = self.state.overlays.lock().unwrap();
+            let mut overlays = self.state.overlays.locked();
             let mut out = Vec::new();
             for (id, rt) in overlays.iter() {
                 let alpha = overlay_alpha(*rt, frame);
@@ -2379,7 +2388,7 @@ impl RenderLoop {
         if on_air.is_empty() {
             return;
         }
-        let index = self.state.package.lock().unwrap();
+        let index = self.state.package.locked();
         let Some(index) = index.as_ref() else {
             return;
         };
@@ -2494,7 +2503,7 @@ impl RenderLoop {
             published.push((id.clone(), (sync.clone(), up.ring.clone())));
         }
         if !published.is_empty() && !self.injected_live_publish_hold {
-            let mut out = self.state.live.sync.lock().unwrap();
+            let mut out = self.state.live.sync.locked();
             for (id, v) in published {
                 out.insert(id, v);
             }
@@ -2552,7 +2561,7 @@ impl RenderLoop {
     /// [`crate::graphics`]), after the declared overlays: the overlay level,
     /// View only, covered by a fallback slate like every overlay.
     fn graphic_draws(&self, frame: u64, draws: &mut Vec<(wgpu::Texture, LayerUniform)>) {
-        let layers = self.state.graphics.lock().unwrap().layers();
+        let layers = self.state.graphics.locked().layers();
         for layer in layers {
             self.push_layer(Bus::View, &layer, 1.0, frame, 0, draws);
         }
@@ -2648,7 +2657,7 @@ impl RenderLoop {
         let spec = crate::text_prep::spec_for(&content, t.color, t.scroll, w, h, rect);
         let key = crate::text_prep::key_for(&t.element_id, &spec);
 
-        if let Some(hit) = self.text_cache.lock().unwrap().get(&key) {
+        if let Some(hit) = self.text_cache.locked().get(&key) {
             return Some(hit.tex.clone());
         }
 
@@ -2674,11 +2683,11 @@ impl RenderLoop {
         // on the frame its content first appears, as before this worker. A
         // text that cannot become a texture is drawn as nothing and
         // remembered, so this frame path does not reshape it every frame.
-        if self.text_refused.lock().unwrap().contains(&key) {
+        if self.text_refused.locked().contains(&key) {
             return None;
         }
         let shaped = {
-            let mut book = self.fonts.lock().unwrap();
+            let mut book = self.fonts.locked();
             crate::text::TextRaster::rasterize_checked(&mut book, &spec)
         };
         let raster = match shaped {
@@ -2686,7 +2695,7 @@ impl RenderLoop {
             Err(crate::text::TextRefusal::Nothing) => return None,
             Err(too_large) => {
                 tracing::warn!(element = %t.element_id, reason = %too_large, "declared text refused; the layer draws nothing");
-                self.text_refused.lock().unwrap().insert(key);
+                self.text_refused.locked().insert(key);
                 return None;
             }
         };
@@ -2703,7 +2712,7 @@ impl RenderLoop {
             Ok(tex) => tex,
             Err(why) => {
                 tracing::warn!(element = %t.element_id, reason = %why, "declared text refused; the layer draws nothing");
-                self.text_refused.lock().unwrap().insert(key);
+                self.text_refused.locked().insert(key);
                 return None;
             }
         };
@@ -2729,7 +2738,7 @@ impl RenderLoop {
         width: u32,
     ) {
         let prefix = format!("{element_id}|");
-        let mut cache = self.text_cache.lock().unwrap();
+        let mut cache = self.text_cache.locked();
         cache.retain(|k, _| !k.starts_with(&prefix));
         cache.insert(
             key,
@@ -2750,15 +2759,14 @@ impl RenderLoop {
     fn resolve_text(&self, t: &crate::scene::TextLayer, frame: u64) -> Option<(String, bool)> {
         match &t.content {
             crate::scene::TextContent::Static(s) if t.scroll && !t.prepared_only => {
-                Some(self.state.graphics.lock().unwrap().ticker_text(s))
+                Some(self.state.graphics.locked().ticker_text(s))
             }
             crate::scene::TextContent::Static(s) => Some((s.clone(), false)),
             crate::scene::TextContent::Clock(c) => {
                 let over = self
                     .state
                     .graphics
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .clock_overrides
                     .get(&t.element_id)
                     .cloned();
@@ -2782,7 +2790,7 @@ impl RenderLoop {
     /// raster starting at `offset_u`, so a band showing 1920 px of a 6000 px
     /// item samples a third of it, and the start slides with the master frame.
     fn ticker_window(&self, t: &crate::scene::TextLayer, frame: u64, rect: [f32; 4]) -> [f32; 4] {
-        let cache = self.text_cache.lock().unwrap();
+        let cache = self.text_cache.locked();
         let Some(entry) = cache
             .iter()
             .find(|(k, _)| k.starts_with(&format!("{}|", t.element_id)))

@@ -557,6 +557,7 @@ fn wait_for_audio_reader_restart(gid: &str, stop: &AtomicBool, stats: &GuestStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lock::LockExt;
 
     #[test]
     fn a_whip_url_names_its_media_server_path() {
@@ -599,12 +600,12 @@ mod tests {
 
     impl Reap for LateChild {
         fn kill(&mut self) -> std::io::Result<()> {
-            *self.killed.lock().unwrap() = Some(Instant::now());
+            *self.killed.locked() = Some(Instant::now());
             Ok(())
         }
         fn exited(&mut self) -> std::io::Result<bool> {
             self.polls.fetch_add(1, Ordering::SeqCst);
-            let killed = *self.killed.lock().unwrap();
+            let killed = *self.killed.locked();
             Ok(
                 matches!((killed, self.exits_after), (Some(at), Some(after)) if at.elapsed() >= after),
             )
@@ -613,7 +614,7 @@ mod tests {
 
     fn wait_for_kill(killed: &Mutex<Option<Instant>>) {
         let t = Instant::now();
-        while killed.lock().unwrap().is_none() {
+        while killed.locked().is_none() {
             assert!(
                 t.elapsed() < Duration::from_secs(2),
                 "the child was never killed"
@@ -625,7 +626,7 @@ mod tests {
     fn poison<C: Send + 'static>(slot: &Arc<Mutex<Option<C>>>) {
         let s = slot.clone();
         let _ = std::thread::spawn(move || {
-            let _held = s.lock().unwrap();
+            let _held = s.locked();
             panic!("poisoning the slot on purpose");
         })
         .join();
@@ -704,7 +705,7 @@ mod tests {
             "reap returns once the child exits"
         );
         assert!(polls.load(Ordering::SeqCst) > 1, "the wait polls");
-        assert!(slot.lock().unwrap().is_none());
+        assert!(slot.locked().is_none());
 
         // keep, while the session stops: the child is not stored, and is
         // killed and waited for with the lock released.
@@ -731,7 +732,7 @@ mod tests {
             Ok(false),
             "a stopping session keeps nothing"
         );
-        assert!(slot.lock().unwrap().is_none());
+        assert!(slot.locked().is_none());
     }
 
     /// Item 4a's bound: a child that never exits after its kill is given up
@@ -771,7 +772,7 @@ mod tests {
         poison(&slot);
         reap(&slot);
         assert!(
-            killed.lock().unwrap().is_some(),
+            killed.locked().is_some(),
             "reap killed the child in a poisoned slot"
         );
         assert!(lock(&slot).is_none());

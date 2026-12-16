@@ -3,6 +3,7 @@
 //! control plane's. Emit an `engineTelemetry` frame at the cadence Step 5
 //! sets.
 
+use crate::lock::LockExt;
 use crate::state::EngineState;
 use nbe_protocol::{EngineFrame, EngineTelemetry};
 use std::path::{Path, PathBuf};
@@ -72,7 +73,7 @@ impl RecordSpace {
     pub fn read(&self, dir: Option<&Path>) -> f64 {
         let Some(dir) = dir else { return 0.0 };
         let (slot, wake) = &*self.shared;
-        let mut s = slot.lock().unwrap();
+        let mut s = slot.locked();
         if s.want.as_deref() != Some(dir) {
             s.want = Some(dir.to_path_buf());
             wake.notify_one();
@@ -98,7 +99,7 @@ impl RecordSpace {
 /// `RecordSpace`.
 fn measure(shared: Weak<(Mutex<SpaceSlot>, Condvar)>, probe: fn(&Path) -> f64) {
     loop {
-        let Some(want) = shared.upgrade().map(|s| s.0.lock().unwrap().want.clone()) else {
+        let Some(want) = shared.upgrade().map(|s| s.0.locked().want.clone()) else {
             return;
         };
         let measured = want.as_deref().map(probe);
@@ -106,7 +107,7 @@ fn measure(shared: Weak<(Mutex<SpaceSlot>, Condvar)>, probe: fn(&Path) -> f64) {
             return;
         };
         let (slot, wake) = &*strong;
-        let mut s = slot.lock().unwrap();
+        let mut s = slot.locked();
         if let (Some(dir), Some(mib)) = (&want, measured) {
             s.have = Some((dir.clone(), mib));
         }
@@ -123,9 +124,9 @@ fn measure(shared: Weak<(Mutex<SpaceSlot>, Condvar)>, probe: fn(&Path) -> f64) {
 /// so a meter holds rather than blanks while the audio thread is behind.
 /// Takes what it reads: the tick is the one consumer of the unread windows.
 pub fn bus_peaks_for_tick(state: &EngineState) -> std::collections::BTreeMap<String, f64> {
-    let unread = std::mem::take(&mut *state.bus_peaks_unread.lock().unwrap());
+    let unread = std::mem::take(&mut *state.bus_peaks_unread.locked());
     if unread.is_empty() {
-        state.bus_peaks.lock().unwrap().clone()
+        state.bus_peaks.locked().clone()
     } else {
         unread
     }
@@ -136,7 +137,7 @@ pub fn bus_peaks_for_tick(state: &EngineState) -> std::collections::BTreeMap<Str
 /// last value again, so the reading holds rather than blanks while the audio
 /// thread is behind (`bus_peaks_for_tick`'s rule).
 pub fn program_true_peak_for_tick(state: &EngineState) -> f64 {
-    let mut slot = state.program_true_peak.lock().unwrap();
+    let mut slot = state.program_true_peak.locked();
     if let Some(peak) = slot.0.take() {
         slot.1 = peak;
     }
@@ -154,12 +155,12 @@ pub fn master_spectrum_for_tick(state: &EngineState) -> Option<Vec<f64>> {
     }
     // The audio sample rate (one second of it), not the house rate.
     let rate = crate::audio::SAMPLE_RATE;
-    let samples = state.analyzer_ring.lock().unwrap().latest(rate as usize);
+    let samples = state.analyzer_ring.locked().latest(rate as usize);
     Some(crate::analyzer::third_octave_dbfs(&samples, rate))
 }
 
 pub fn compressor_reduction_for_tick(state: &EngineState) -> f64 {
-    let mut slot = state.compressor_reduction.lock().unwrap();
+    let mut slot = state.compressor_reduction.locked();
     if let Some(gr) = slot.0.take() {
         slot.1 = gr;
     }
@@ -189,7 +190,7 @@ pub fn engine_cpu_percent(
     now: std::time::Instant,
     cpu: std::time::Duration,
 ) -> f64 {
-    let mut sample = state.cpu_sample.lock().unwrap();
+    let mut sample = state.cpu_sample.locked();
     let prev = sample.replace((now, cpu));
     match prev {
         Some((t0, c0)) if now > t0 => {
@@ -209,7 +210,7 @@ pub fn engine_cpu_percent(
 /// A contended session reads `"recording"`: the state says a take is on, and
 /// the next tick reads it again.
 pub fn record_take_line(state: &EngineState) -> nbe_protocol::RecordTakeLine {
-    let recording = *state.record_state.lock().unwrap() == crate::state::RecordState::Recording;
+    let recording = *state.record_state.locked() == crate::state::RecordState::Recording;
     if !recording {
         return nbe_protocol::RecordTakeLine::none();
     }
@@ -252,7 +253,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // enclosing statement, so the first `MutexGuard` is still held when the
     // second `lock()` runs, on a non-reentrant `Mutex`. Found by
     // `pump_tick_wires_the_loaded_record_dir` hanging rather than failing.
-    let tap = *state.record_tap_selection.lock().unwrap();
+    let tap = *state.record_tap_selection.locked();
     // The spectrum (v0.4.35), computed HERE, before the struct literal: inside
     // it, the guards of the literal's earlier `lock().unwrap().clone()` fields
     // would be held through the FFT, and the audio driver takes those locks
@@ -283,7 +284,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // read in the same scope: the publisher's own view of the socket, which
     // `streamState` ("as commanded") deliberately does not follow (§9.5).
     let (stream_buffer_ms, transport, stream_base_frame) = {
-        let session = state.stream_session.lock().unwrap();
+        let session = state.stream_session.locked();
         (
             session
                 .as_ref()
@@ -300,19 +301,19 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     let stream_transport_state = transport_token(state, transport);
     let record_take = record_take_line(state);
     let (frame_work_ms_max, frame_work_ms_mean) = frame_work_for_tick(state);
-    let loudness = *state.program_loudness.lock().unwrap();
+    let loudness = *state.program_loudness.locked();
     // Every lock the audio thread also takes is read HERE, one at a time,
     // each guard dropped at its own statement's end. Inside the literal
     // below, a `lock().unwrap().clone()` guard would live to the end of the
     // whole literal: held through every later field (a CPU-time syscall
     // among them) while the audio driver waits for it on its next block.
-    let quality_profile = *state.quality_profile.lock().unwrap();
-    let audio_device = state.audio_device.lock().unwrap().clone();
-    let audio_limiter_ceiling = state.audio_limiter_ceiling.lock().unwrap().clone();
-    let soundboard_voices = state.soundboard_voices.lock().unwrap().clone();
-    let gpu = state.gpu_line.lock().unwrap().clone();
-    let audio_compressor = state.audio_compressor.lock().unwrap().clone();
-    let audio_auto_level = state.audio_auto_level.lock().unwrap().clone();
+    let quality_profile = *state.quality_profile.locked();
+    let audio_device = state.audio_device.locked().clone();
+    let audio_limiter_ceiling = state.audio_limiter_ceiling.locked().clone();
+    let soundboard_voices = state.soundboard_voices.locked().clone();
+    let gpu = state.gpu_line.locked().clone();
+    let audio_compressor = state.audio_compressor.locked().clone();
+    let audio_auto_level = state.audio_auto_level.locked().clone();
     // v0.4.39: one decision on this report's reading, sent as both answers,
     // so the alerts and the auto-level cannot disagree on what counts.
     let reading_gate =
@@ -445,8 +446,8 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
 /// directory out of engine state and calls [`build_tick_for_dir`] with it.
 /// The on-air line: what the engine itself is drawing above the program.
 fn overlay_state(state: &EngineState) -> nbe_protocol::OverlayStateLine {
-    let overlays = state.overlays.lock().unwrap().keys().cloned().collect();
-    let g = state.graphics.lock().unwrap().clone();
+    let overlays = state.overlays.locked().keys().cloned().collect();
+    let g = state.graphics.locked().clone();
     nbe_protocol::OverlayStateLine {
         overlays,
         graphics: g.on_air_ids(),
@@ -454,7 +455,7 @@ fn overlay_state(state: &EngineState) -> nbe_protocol::OverlayStateLine {
         ticker_override_items: g.ticker_override.len() as u32,
         ticker_source: g.ticker_source.clone(),
         clocks_configured: g.clock_overrides.keys().cloned().collect(),
-        preview_item: state.preview_item.lock().unwrap().clone(),
+        preview_item: state.preview_item.locked().clone(),
         text_prep_misses_total: state
             .text_prep()
             .map(|p| p.misses_total.load(std::sync::atomic::Ordering::SeqCst))
@@ -470,6 +471,7 @@ pub fn build_tick(state: &EngineState) -> EngineFrame {
 mod load_tests {
     //! SPEC v0.4.26 row 1: the health panel's load fields.
     use super::{engine_cpu_percent, frame_work_for_tick};
+    use crate::lock::LockExt;
     use crate::state::EngineState;
     use std::time::{Duration, Instant};
 
@@ -513,7 +515,7 @@ mod load_tests {
         };
         let gpu = fields.gpu.expect("always emitted");
         assert_eq!((gpu.adapter.as_str(), gpu.kind.as_str()), ("none", "none"));
-        *s.gpu_line.lock().unwrap() = nbe_protocol::GpuLine {
+        *s.gpu_line.locked() = nbe_protocol::GpuLine {
             setting: "integrated".into(),
             source: "NBE_GPU".into(),
             adapter: "Intel(R) UHD Graphics 630".into(),
@@ -559,6 +561,7 @@ mod load_tests {
 
 #[cfg(test)]
 mod program_true_peak_tests {
+    use crate::lock::LockExt;
     use crate::state::EngineState;
 
     /// The tick takes the highest true peak since the last tick, and holds
@@ -571,14 +574,14 @@ mod program_true_peak_tests {
             -1.0,
             "before any block"
         );
-        *s.program_true_peak.lock().unwrap() = (Some(-3.5), -1.0);
+        *s.program_true_peak.locked() = (Some(-3.5), -1.0);
         assert_eq!(super::program_true_peak_for_tick(&s), -3.5);
         assert_eq!(
             super::program_true_peak_for_tick(&s),
             -3.5,
             "held, not blanked"
         );
-        s.program_true_peak.lock().unwrap().0 = Some(-9.0);
+        s.program_true_peak.locked().0 = Some(-9.0);
         assert_eq!(
             super::program_true_peak_for_tick(&s),
             -9.0,
@@ -592,14 +595,14 @@ mod program_true_peak_tests {
     fn the_tick_takes_the_compressor_reduction_and_holds_it() {
         let s = EngineState::new(30);
         assert_eq!(super::compressor_reduction_for_tick(&s), 0.0);
-        s.compressor_reduction.lock().unwrap().0 = Some(4.25);
+        s.compressor_reduction.locked().0 = Some(4.25);
         assert_eq!(super::compressor_reduction_for_tick(&s), 4.25);
         assert_eq!(
             super::compressor_reduction_for_tick(&s),
             4.25,
             "held, not blanked"
         );
-        s.compressor_reduction.lock().unwrap().0 = Some(0.0);
+        s.compressor_reduction.locked().0 = Some(0.0);
         assert_eq!(super::compressor_reduction_for_tick(&s), 0.0);
     }
 }

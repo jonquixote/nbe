@@ -224,9 +224,20 @@ impl Gpu {
         );
     }
 
-    /// Copy a 32-bit RGBA texture back to CPU memory.
-    /// Caller is responsible for awaiting completion (poll + map callback).
+    /// Copy a 32-bit RGBA texture back to CPU memory, panicking if the copy
+    /// cannot be mapped. For tests and tools; the engine's own paths call
+    /// [`Gpu::try_readback_rgba`] (SPEC v0.4.44 row 10).
     pub async fn readback_rgba(&self, tex: &wgpu::Texture) -> Vec<u8> {
+        self.try_readback_rgba(tex)
+            .await
+            .expect("readback: the copy was mapped")
+    }
+
+    /// Copy a 32-bit RGBA texture back to CPU memory. Each wait is bounded
+    /// (5 s); a copy that is still not mapped after them is an error, never a
+    /// panic: on the render thread a panic is a black show (SPEC v0.4.44 row
+    /// 10; split-brain finding C6).
+    pub async fn try_readback_rgba(&self, tex: &wgpu::Texture) -> Result<Vec<u8>, ReadbackError> {
         let width = tex.width();
         let height = tex.height();
         let row_bytes = aligned_bytes_per_row(width * 4);
@@ -275,16 +286,31 @@ impl Gpu {
             submission_index: None,
             timeout: Some(std::time::Duration::from_secs(5)),
         });
-        let data = slice.get_mapped_range().expect("buffer mapped after Wait");
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| ReadbackError(format!("{e:?}")))?;
         let row_bytes_out = (width * 4) as usize;
         let mut out = Vec::with_capacity(row_bytes_out * height as usize);
         for row in 0..height as usize {
             let off = row * row_bytes as usize;
             out.extend_from_slice(&data[off..off + row_bytes_out]);
         }
-        out
+        Ok(out)
     }
 }
+
+/// A readback whose copy was not mapped within its bounded waits: the GPU
+/// was stalled, or the device was lost (SPEC v0.4.44 row 10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadbackError(pub String);
+
+impl std::fmt::Display for ReadbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the readback's copy was not mapped: {}", self.0)
+    }
+}
+
+impl std::error::Error for ReadbackError {}
 
 /// Read-ahead stage (a3), log-only: where one stage's time went. `create`
 /// is the staging buffer's creation when the pool grows (0 otherwise),
