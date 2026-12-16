@@ -5,7 +5,7 @@
 #
 #   scripts/soak-r42-check.sh
 #
-# Each case runs soak-r42.sh once (with --stub, but for the case that runs it
+# Each case runs soak-r42.sh once (with --stub, but for the cases that run it
 # without) under a kill timer and checks its exit code,
 # one line its output must hold, one it must not, and that no nbe-engine is
 # left when it ends. It proves how the script classifies what a harness hands
@@ -51,16 +51,20 @@ ok=0; bad=0
 # | the script's arguments (--stub when left out)
 check() {
   local name=$1 kase=$2 extra=$3 want=$4 must=$5 mustnt=$6 args=${7---stub} out="$WORK/$1"
-  local log="$out.log" rc left
+  local log="$out.log" rc
   # shellcheck disable=SC2086 # $extra is a list of NAME=value words; $args is empty or --stub
   # Run from $WORK, so a case's relative SOAK_OUT lands there.
   (cd "$WORK" && env SOAK_FFPROBE="$GOODPROBE" SOAK_HARNESS="$STUB" SOAK_STUB_CASE="$kase" SOAK_OUT="$out" SOAK_ADMIT=1000 SOAK_KEEP=1000 $extra \
     perl -e 'alarm 180; exec @ARGV' bash "$SCRIPT" $args) > "$log" 2>&1
   rc=$?
+  judge "$name" "$rc" "$want" "$must" "$mustnt" "$log"
+}
+# name | exit | expected exit | a line the file must hold | a line it must not ("" for none) | the file (a case's output)
+judge() {
+  local name=$1 rc=$2 want=$3 must=$4 mustnt=$5 log=$6 left why=""
   left="$(engines)"
   # shellcheck disable=SC2086 # one word per pid
   [ -z "$left" ] || kill -KILL ${left//,/ } 2>/dev/null
-  local why=""
   [ "$rc" = "$want" ] || why="exit $rc, expected $want"
   grep -qF -- "$must" "$log" || why="${why:+$why; }no line \"$must\""
   [ -z "$mustnt" ] || ! grep -qF -- "$mustnt" "$log" || why="${why:+$why; }a line \"$mustnt\""
@@ -118,7 +122,58 @@ check short-mode-pass pass "" 0 "STUB SHORT SOAK: PASS (3 shows x 30 min; a shor
 check short-mode-not-all-kept pass "SOAK_STUB_LOADS=0,0,0,5000,0,5000,0,0" 2 "STUB SHORT SOAK: VOID: only 2 of 3 shows kept (a short soak keeps every show)" "PASS" "--stub --short"
 check short-mode-finding short "" 1 "STUB SHORT SOAK: FAIL" "PASS" "--short --stub"
 check sysmon-off pass "SOAK_SHOWS=1 NBE_SYSMON=0" 0 "STUB SHORT SOAK: sysmon: off (NBE_SYSMON=0); no sampler process in this run" "FINDING" "--stub --short"
-check bad-arg pass "" 2 "usage: scripts/soak-r42.sh [--stub] [--short]" "STUB" "--long"
+check bad-arg pass "" 2 "usage: scripts/soak-r42.sh [--stub] [--short] [--tree-check]" "STUB" "--long"
+
+# The tree guard (2026-12-16): the operator's soak of 2026-12-15, pinned to
+# a548590 with origin/main at 62e38b5, voided at "HEAD is not origin/main".
+# SOAK_PIN pins a run to one commit: it voids unless HEAD is that commit, and
+# an unpinned run still voids unless HEAD is origin/main. These cases run the
+# script against a throwaway origin (c1, then c2, its main) and a clone of it
+# with the script copied in untracked (the guard ignores untracked files):
+# --tree-check, the guard alone, and the full pre-flight without --stub, which
+# stops at the guard or, past it, at the next check (no release binary in the
+# clone, or not the normative machine), so no show runs.
+T="$WORK/tree"; mkdir -p "$T"
+G() { git -c user.name=soak-check -c user.email=soak-check@localhost -c commit.gpgsign=false "$@"; }
+{ git init -q "$T/seed" && git -C "$T/seed" symbolic-ref HEAD refs/heads/main &&
+  echo 1 > "$T/seed/f" && git -C "$T/seed" add f && G -C "$T/seed" commit -qm c1 &&
+  echo 2 > "$T/seed/f" && G -C "$T/seed" commit -qam c2 &&
+  git clone -q --bare "$T/seed" "$T/origin.git" && git clone -q "$T/origin.git" "$T/repo" &&
+  echo 3 > "$T/repo/f" && G -C "$T/repo" commit -qam "c3, not pushed" &&
+  mkdir -p "$T/repo/scripts" && cp "$SCRIPT" "$T/repo/scripts/soak-r42.sh"; } > "$WORK/tree-setup.log" 2>&1 \
+  || { echo "soak-r42-check: could not make the tree cases' repo (see $WORK/tree-setup.log)" >&2; exit 2; }
+C1="$(git -C "$T/repo" rev-parse HEAD~2)"; C2="$(git -C "$T/repo" rev-parse HEAD~1)"; C3="$(git -C "$T/repo" rev-parse HEAD)"
+at() { git -C "$T/repo" checkout -q main && git -C "$T/repo" reset -q --hard "$1"; }
+# name | SOAK_PIN ("" for unset) | the script's arguments | expected exit | a line the output must hold | a line it must not ("" for none)
+tcase() {
+  local name=$1 pin=$2 args=$3 want=$4 must=$5 mustnt=$6 log="$WORK/$1.log"
+  # shellcheck disable=SC2086 # $args is empty or one flag
+  (cd "$WORK" && env -u SOAK_HARNESS -u SOAK_PIN ${pin:+"SOAK_PIN=$pin"} SOAK_FFPROBE="$GOODPROBE" SOAK_OUT="$WORK/$name" \
+    perl -e 'alarm 60; exec @ARGV' bash "$T/repo/scripts/soak-r42.sh" $args) > "$log" 2>&1
+  judge "$name" "$?" "$want" "$must" "$mustnt" "$log"
+}
+at "$C1"
+tcase tree-pinned "${C1:0:7}" --tree-check 0 "tree: main, clean, HEAD $C1 = the pin (SOAK_PIN=${C1:0:7}), in origin/main's history; origin/main $C2 (fetched now), not required" "VOID"
+if [ -e "$WORK/tree-pinned" ]; then bad=$((bad + 1)); echo "FAIL tree-check-writes-nothing: $WORK/tree-pinned exists"
+else ok=$((ok + 1)); echo "ok   tree-check-writes-nothing: no artifacts folder"; fi
+tcase tree-pinned-wrong-head "${C2:0:7}" --tree-check 2 "VOID: HEAD $C1 is not the pin $C2 (SOAK_PIN=${C2:0:7})" "tree:"
+tcase tree-pin-unknown no-such-ref --tree-check 2 "VOID: SOAK_PIN=no-such-ref names no commit here" "tree:"
+tcase tree-unpinned-behind "" --tree-check 2 "VOID: HEAD is not origin/main" "tree:"
+tcase full-pinned "${C1:0:7}" "" 2 "tree: main, clean, HEAD $C1 = the pin (SOAK_PIN=${C1:0:7})" "HEAD is not"
+judge full-pinned-header 0 0 "head $C1; pinned to SOAK_PIN=${C1:0:7}" "" "$WORK/full-pinned.log"
+judge full-pinned-tree.txt 0 0 "$(printf 'pin\t%s' "$C1")" "" "$WORK/full-pinned/tree.txt"
+tcase full-pinned-wrong-head "${C2:0:7}" "" 2 "VOID: HEAD $C1 is not the pin $C2" "tree:"
+tcase full-unpinned-behind "" "" 2 "VOID: HEAD is not origin/main" "tree:"
+at "$C2"
+tcase tree-unpinned "" --tree-check 0 "tree: main, clean, HEAD $C2 = origin/main (unpinned)" "VOID"
+tcase full-unpinned "" "" 2 "tree: main, clean, HEAD $C2 = origin/main (unpinned)" "HEAD is not"
+judge full-unpinned-header 0 0 "head $C2; unpinned (HEAD must be origin/main)" "" "$WORK/full-unpinned.log"
+at "$C1"; echo changed > "$T/repo/f"
+tcase tree-pinned-dirty "${C1:0:7}" --tree-check 2 "VOID: the tree has changes" "tree:"
+at "$C1"; git -C "$T/repo" checkout -q --detach
+tcase tree-pinned-detached "${C1:0:7}" --tree-check 2 "VOID: not on main" "tree:"
+at "$C3"
+tcase tree-pinned-unpushed "${C3:0:7}" --tree-check 0 "= the pin (SOAK_PIN=${C3:0:7}), NOT in origin/main's history" "VOID"
 
 echo "soak-r42-check: $ok of $((ok + bad)) as expected"
 if [ "$bad" = 0 ]; then rm -rf "$WORK"; exit 0; fi

@@ -384,7 +384,8 @@ by mix and cut, one take every 20 s (the harness of R42's sightings, kept as
 - The whole run is under `caffeinate -i -s`; any `Sleep` or battery line in
   the power log from the first show to the last voids it.
 - Output lands in `target/soak-r42.noindex/<UTC stamp>/`: `soak.log`,
-  `table.tsv`, `power-events.txt`, and per show its `result.json`,
+  `table.tsv`, `power-events.txt`, `tree.txt` (the commit the run proves:
+  `head`, `pin`, `soak_pin`, `origin_main`), and per show its `result.json`,
   `engine.log`, `audit.jsonl`, the recording and `stream/stream.flv`.
 - **Pass:** 600 show-minutes kept, zero panics, `droppedFramesTotal` 0 in
   every show, and every recording and stream as long as its span. **Fail:** any
@@ -397,7 +398,18 @@ miss; the rest is ticked by hand before it starts):
       ruling of 2026-11-08, 03:45, have reported.
 - [ ] **Main, clean, at the commit to be soaked**: `git checkout main`,
       `git pull --ff-only`, `git status` clean. The script refuses any other
-      head (it compares `HEAD` with `origin/main`).
+      head (it compares `HEAD` with `origin/main`). A soak of an earlier
+      commit of main names it, `SOAK_PIN=<commit>`: the script then refuses
+      any head but that commit, records `origin/main` beside it without
+      requiring it, and names the pin in the log's first line, its `tree:`
+      line, its closing line and `tree.txt`. (2026-12-16: the operator's soak
+      of 2026-12-15, pinned to `a548590` while `origin/main` was `62e38b5`,
+      voided at this check, which had no pin.) `scripts/soak-r42.sh
+      --tree-check` runs this check alone and writes nothing: a launcher runs
+      it before its build, so a pin has one check. The script that runs is
+      the soaked tree's own, so a pin needs a commit that carries `SOAK_PIN`:
+      an older commit's script answers `--tree-check` with its usage line,
+      and the launcher refuses before its build.
 - [ ] **A release build of that commit**: `cargo build --release -p nbe-engine
       -p nbe-preflight` after the pull. The script refuses a binary older than
       any `.rs`, `Cargo.toml` or `Cargo.lock` in the tree, and records both

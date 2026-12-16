@@ -40,9 +40,21 @@
 # fell in is not read (a show that slept measured the sleep), and the run is a
 # VOID unless an earlier show made a finding, which stands (a FAIL), as a
 # finding does before an admission timeout.
+#
+# The tree (2026-12-16): a soak proves one commit. Unpinned, that is
+# origin/main's head, and the run voids unless HEAD is it. SOAK_PIN=<commit>
+# pins the run to that commit instead: it voids unless HEAD is exactly the pin,
+# records origin/main beside it without requiring it, and names the pin in the
+# log's first line, its tree line, its closing line and $OUT/tree.txt. (The
+# operator's soak of 2026-12-15, pinned to a548590 with origin/main at 62e38b5,
+# voided here: its launcher checked out the pin, and this script compared HEAD
+# with origin/main.) `scripts/soak-r42.sh --tree-check` runs that guard alone,
+# writes nothing and exits 0 or 2: a launcher calls it before its build, so a
+# pin has one check, this one.
 set -uo pipefail
 
 STUB_RUN=0
+TREE_CHECK=0
 # --short (the operator's request of 2026-12-06, before the GPU soaks): a
 # short soak, 3 shows by default (SOAK_SHOWS), every one of which must be
 # kept; every line says SHORT SOAK, and it is never R42's closure soak (that
@@ -53,7 +65,8 @@ for arg in "$@"; do
   case "$arg" in
     --stub) STUB_RUN=1 ;;
     --short) SHORT=1 ;;
-    *) echo "usage: scripts/soak-r42.sh [--stub] [--short]" >&2; exit 2 ;;
+    --tree-check) TREE_CHECK=1 ;;
+    *) echo "usage: scripts/soak-r42.sh [--stub] [--short] [--tree-check]" >&2; exit 2 ;;
   esac
 done
 
@@ -87,8 +100,8 @@ case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 BIN="$REPO/target/release/nbe-engine"
 PREFLIGHT_BIN="$REPO/target/release/nbe-preflight"
 cd "$REPO" || { echo "VOID: cannot cd to $REPO" >&2; exit 2; }
-mkdir -p "$OUT"
-LOG="$OUT/soak.log"
+# --tree-check writes nothing: no artifacts folder, no log.
+if [ "$TREE_CHECK" = 1 ]; then LOG=/dev/null; else mkdir -p "$OUT"; LOG="$OUT/soak.log"; fi
 void() { echo "${STUB}VOID: $*" | tee -a "$LOG" >&2; exit 2; }
 say()  { echo "${STUB}$*" | tee -a "$LOG"; }
 load1() {
@@ -114,8 +127,31 @@ quiet_check() {
 }
 engines() { pgrep -x nbe-engine | paste -sd, -; }
 
+# The tree (section 8): main, clean, and at the commit this run proves:
+# origin/main's head, or exactly SOAK_PIN's commit when one is given (see the
+# top). Sets TREE, the line that names what the run proved, and ORIGIN_MAIN.
 HEAD="$(git rev-parse HEAD)"
-say "=== R42 soak $(date -u +%Y-%m-%dT%H:%M:%SZ): $SHOWS shows x $MINUTES min; record source $RECORD_SOURCE; head $HEAD"
+PIN_GIVEN="${SOAK_PIN:-}"; PIN=""; ORIGIN_MAIN=""; TREE=""
+tree_guard() {
+  [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] || void "not on main"
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || void "the tree has changes"
+  if [ -z "$PIN_GIVEN" ]; then
+    git fetch -q origin main && [ "$HEAD" = "$(git rev-parse origin/main)" ] || void "HEAD is not origin/main"
+    ORIGIN_MAIN="$HEAD"; TREE="main, clean, HEAD $HEAD = origin/main (unpinned)"
+    return 0
+  fi
+  PIN="$(git rev-parse -q --verify "$PIN_GIVEN^{commit}")" || void "SOAK_PIN=$PIN_GIVEN names no commit here"
+  [ "$HEAD" = "$PIN" ] || void "HEAD $HEAD is not the pin $PIN (SOAK_PIN=$PIN_GIVEN)"
+  local fetched="fetched now" on="NOT in origin/main's history"
+  git fetch -q origin main 2>/dev/null || fetched="the fetch failed: as last fetched"
+  ORIGIN_MAIN="$(git rev-parse -q --verify origin/main || echo none)"
+  git merge-base --is-ancestor "$PIN" origin/main 2>/dev/null && on="in origin/main's history"
+  TREE="main, clean, HEAD $HEAD = the pin (SOAK_PIN=$PIN_GIVEN), $on; origin/main $ORIGIN_MAIN ($fetched), not required"
+}
+if [ "$TREE_CHECK" = 1 ]; then tree_guard; say "tree: $TREE"; exit 0; fi
+
+pinned="${PIN_GIVEN:+pinned to SOAK_PIN=$PIN_GIVEN}"
+say "=== R42 soak $(date -u +%Y-%m-%dT%H:%M:%SZ): $SHOWS shows x $MINUTES min; record source $RECORD_SOURCE; head $HEAD; ${pinned:-unpinned (HEAD must be origin/main)}"
 say "=== artifacts: $OUT"
 
 # --- Pre-flight (section 8's checklist; each failure is a VOID) ---------------
@@ -156,10 +192,10 @@ if [ "$STUB_RUN" = 1 ]; then
   say "pre-flight skipped: SOAK_HARNESS=$HARNESS (a stub run, never a soak); the indexer check reads SOAK_STUB_PS"
   quiet_check
 else
-# The tree: main, clean, at the commit the release build was made from.
-[ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] || void "not on main"
-[ -z "$(git status --porcelain --untracked-files=no)" ] || void "the tree has changes"
-git fetch -q origin main && [ "$HEAD" = "$(git rev-parse origin/main)" ] || void "HEAD is not origin/main"
+# The tree: main, clean, at the commit this run proves (tree_guard, above).
+tree_guard
+say "tree: $TREE"
+printf 'head\t%s\npin\t%s\nsoak_pin\t%s\norigin_main\t%s\n' "$HEAD" "${PIN:--}" "${PIN_GIVEN:--}" "$ORIGIN_MAIN" > "$OUT/tree.txt"
 # The normative machine (section 2, item 1).
 case "$(sysctl -n machdep.cpu.brand_string)" in *"i7-9750H"*) : ;; *) void "not the normative machine" ;; esac
 # A release build of main at this commit, newer than every source file.
@@ -342,7 +378,7 @@ for i in $(seq 1 "$SHOWS"); do
 done
 power_events "$SHOWS" > "$OUT/power-events.txt" || true
 say "power events in the window: $(wc -l < "$OUT/power-events.txt" | tr -d ' ') (any Sleep or Using Batt stops the run; a finding before it stands)"
-say "=== kept $kept of $SHOWS shows, $((kept * MINUTES)) show-minutes; findings $findings"
+say "=== kept $kept of $SHOWS shows, $((kept * MINUTES)) show-minutes; findings $findings${TREE:+; tree: $TREE}"
 # A finding made before a sleep stands: the shows before it were measured.
 [ "$findings" -gt 0 ] && { say "FAIL"; exit 1; }
 [ -s "$OUT/power-events.txt" ] && void "a sleep or battery event in the window${POWER:+ (in $POWER)}"
