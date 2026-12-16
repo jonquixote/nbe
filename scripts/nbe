@@ -13,6 +13,10 @@
 #   --preview PORT    the board's Preview thumbnails (loopback only)
 #   --no-build        never build, even when the engine is older than its sources
 #   --no-mediamtx     do not start the local stream target (MediaMTX)
+#   --lan             serve the program over WHEP to this network, behind a
+#                     controller token (SPEC §9.6.4): the control plane's
+#                     WHEP-only listener and MediaMTX's WebRTC media port open
+#                     to the LAN; macOS may ask to allow incoming connections
 #   --no-deck         do not start the Companion bridge
 #   --no-board        do not open the board window
 #   --no-load         start everything but do not load the show
@@ -23,7 +27,7 @@
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
 #   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
-#   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT,
+#   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST,
 #   NBE_DRY_RUN=1 (print what `up` would start; start nothing).
 # Runs under macOS's bash 3.2.
 
@@ -38,6 +42,11 @@ BRIDGE_PORT=${NBE_BRIDGE_PORT:-8470}
 RTMP_PORT=${NBE_RTMP_PORT:-19350}
 RTSP_PORT=${NBE_RTSP_PORT:-8554}       # MediaMTX: the engine reads guests here
 WEBRTC_PORT=${NBE_WEBRTC_PORT:-8889}   # MediaMTX: guests publish here (WHIP)
+WHEP_PORT=${NBE_WHEP_PORT:-8463}       # control plane, --lan only: the program over WHEP
+WHEP_HOST=${NBE_WHEP_HOST:-0.0.0.0}    # (tests keep it on loopback)
+# The stream's path on the local MediaMTX: what the board plays and what
+# /nbe/v0.3/whep/program serves.
+PROGRAM_PATH=live/first-show
 DRY=${NBE_DRY_RUN:-0}
 # The render node refuses a take under 2048 MiB free (SPEC §9.3.2, #268/#272);
 # below this the launcher WARNS that a show of any length will not fit.
@@ -48,7 +57,7 @@ SHOW=$REPO/shows/first_show
 DECK=$CP_DIR/decks/first-show.deck.json
 AUDIO=device
 PREVIEW=
-BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0
+BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0
 
 FAILS=0; WARNS=0
 ok()   { printf '  ok    %s\n' "$*"; }
@@ -122,9 +131,13 @@ check() {
   fi
 
   local p
-  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports); do
+  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports) $([ "$LAN" = 1 ] && echo "$WHEP_PORT"); do
     port_busy "$p" && fail "port $p is already in use (scripts/nbe status; scripts/nbe down)" || ok "port $p free"
   done
+  # --lan's WHEP listener is plain HTTP (TLS for --lan is not built), so a
+  # viewer's bearer token crosses the network as it was typed. Said every
+  # time, never a FAIL: the operator decides the network is trusted.
+  [ "$LAN" = 1 ] && warn "--lan: the WHEP listener on port $WHEP_PORT is plain HTTP, not TLS: each viewer's controller token crosses this network in cleartext, and anyone on it can read it and use it. Give a remote viewer the monitor token (it can watch, not command), and use --lan only on a network you trust"
 
   local rec; rec=$(record_dir)
   if [ -n "$rec" ]; then
@@ -201,16 +214,22 @@ up() {
   # hook, SPEC §9.6.1), so the hook follows the control plane's port; its
   # listeners follow theirs. Each goes in as an MTX_ override of the shipped
   # file (MediaMTX takes MTX_<PARAM> over the file), shown in a dry run.
+  # --lan (SPEC §9.6.4): MediaMTX's WebRTC media (ICE, UDP) opens to every
+  # interface; its HTTP side stays on loopback, reached only through the
+  # control plane's token check.
   if [ "$MEDIAMTX" = 1 ]; then
     start mediamtx '\[RTMP\] started' env \
       "MTX_AUTHHTTPADDRESS=http://127.0.0.1:$CP_PORT/nbe/v0.3/media/auth" \
       "MTX_RTMPADDRESS=127.0.0.1:$RTMP_PORT" "MTX_RTSPADDRESS=127.0.0.1:$RTSP_PORT" \
       "MTX_WEBRTCADDRESS=127.0.0.1:$WEBRTC_PORT" "MTX_WEBRTCALLOWORIGINS=http://127.0.0.1:$WEBRTC_PORT" \
+      $([ "$LAN" = 1 ] && echo "MTX_WEBRTCLOCALUDPADDRESS=:8189") \
       "$(mediamtx_bin)" "$REPO/scripts/mediamtx-first-show.yml" || abort_up
   fi
   ( cd "$CP_DIR" || exit 1
     export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
       NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1
+    [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
+    [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT"
     [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
     start cp 'listening on' node --import tsx src/index.ts ) || abort_up
   ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
@@ -238,6 +257,7 @@ up() {
         || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
     fi
   fi
+  [ "$LAN" = 1 ] && echo "  the program over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program, Authorization: Bearer <a controller token from $TOK>"
   echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
 }
 
@@ -279,6 +299,7 @@ while [ $# -gt 0 ]; do
     --preview) PREVIEW=$2; shift ;;
     --no-build) BUILD=0 ;;
     --no-mediamtx) MEDIAMTX=0 ;;
+    --lan) LAN=1 ;;
     --no-deck) DECKON=0 ;;
     --no-board) BOARD=0 ;;
     --no-load) LOAD=0 ;;
@@ -288,10 +309,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+[ "$LAN" = 1 ] && [ "$MEDIAMTX" = 0 ] && die "--lan serves the program from MediaMTX: it cannot go with --no-mediamtx"
+
 case $cmd in
   check) check ;;
   up) up ;;
   status) status ;;
   down) down ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
+  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
 esac

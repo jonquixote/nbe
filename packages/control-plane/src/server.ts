@@ -4,6 +4,7 @@
 //! endpoint, full stop. No second transport.
 
 import { linkTokenId, mediaAuthDecision, type MediaAuthRequest } from "./guest-links.js";
+import { handleWhep, isWhepPath, type WhepConfig, type WhepDeps } from "./whep.js";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -209,6 +210,8 @@ export interface ControlPlaneServer {
   onEngineEvent(listener: (frame: AudioLevelCrossingFrame) => void): () => void;
   /** The automation evaluator (Prompt 11): tests await `settled()` on it. */
   automation: AutomationEvaluator;
+  /** The WHEP-only listener's port, when `whepListen` started one. */
+  whepPort?: number;
   close(): Promise<void>;
 }
 
@@ -276,6 +279,17 @@ export interface ServerOptions {
    * rely on wall time never crossing a 33 ms boundary between them.
    */
   automationClock?: () => number;
+  /**
+   * SPEC §9.6.4 (v0.4.42 row 5): the program's WHEP feed on the media
+   * server. Absent: `POST /nbe/v0.3/whep/program` answers 503.
+   */
+  whep?: WhepConfig | null;
+  /**
+   * A second listener that serves ONLY the WHEP routes (the LAN's way in, so
+   * a remote viewer never reaches the control socket or `/status`). Absent:
+   * none; the WHEP routes are on the main listener only.
+   */
+  whepListen?: { host: string; port: number };
 }
 
 export async function createControlPlaneServer(opts: ServerOptions): Promise<ControlPlaneServer> {
@@ -1246,7 +1260,20 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     return sent;
   }
 
+  const whepDeps: WhepDeps = { tokens: auth.tokens, config: opts.whep ?? null, audit };
+  /** The WHEP routes, on either listener; `false` when the request is not one. */
+  function serveWhep(req: IncomingMessage, res: ServerResponse): boolean {
+    const pathname = new URL(req.url ?? "", "http://localhost").pathname;
+    if (!isWhepPath(pathname)) return false;
+    void handleWhep(req, res, pathname, whepDeps).catch(() => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    return true;
+  }
+
   const http = createServer((req: IncomingMessage, res: ServerResponse) => {
+    if (serveWhep(req, res)) return;
     if (req.url === `${WS_PATH}/media/auth`) {
       mediaAuth(req, res);
       return;
@@ -1843,6 +1870,23 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     http.once("error", reject);
     http.listen(port, host, () => resolve());
   });
+  // SPEC §9.6.4 (v0.4.42 row 5): the LAN's way in serves the WHEP routes and
+  // nothing else.
+  let whepHttp: Server | null = null;
+  if (opts.whepListen !== undefined) {
+    const lan = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (serveWhep(req, res)) return;
+      res.statusCode = 404;
+      res.end();
+    });
+    lan.on("upgrade", (_req: IncomingMessage, socket: Duplex) => socket.destroy());
+    const { host: whepHost, port: whepPort } = opts.whepListen;
+    await new Promise<void>((resolve, reject) => {
+      lan.once("error", reject);
+      lan.listen(whepPort, whepHost, () => resolve());
+    });
+    whepHttp = lan;
+  }
 
   return {
     http,
@@ -1855,6 +1899,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       return () => engineEventListeners.delete(listener);
     },
     automation,
+    ...(whepHttp === null ? {} : { whepPort: (whepHttp.address() as { port: number }).port }),
     async close() {
       for (const s of clients.values()) {
         s.closed = true;
@@ -1872,6 +1917,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       signals.close();
       automation.close();
       wss.close();
+      if (whepHttp !== null) {
+        whepHttp.closeAllConnections();
+        await new Promise<void>((resolve) => whepHttp!.close(() => resolve()));
+      }
       await new Promise<void>((resolve) => http.close(() => resolve()));
     },
   };

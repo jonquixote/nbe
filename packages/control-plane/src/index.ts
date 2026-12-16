@@ -5,6 +5,7 @@ import { AuditLog } from "./audit.js";
 import { ControlPlaneState } from "./state.js";
 import { isUnderTemp, StatePersistence } from "./persistence.js";
 import { DEFAULT_PORT, RoleSchema, type Role } from "./protocol.js";
+import { parseListen, whepConfig } from "./whep.js";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -78,10 +79,21 @@ async function main(): Promise<void> {
     // engine's rate would be guessing at exactly the thing this rule exists to
     // stop being guessed.
     houseRate: parseHouseRate(process.env.NBE_HOUSE_RATE),
+    // SPEC §9.6.4 (v0.4.42 row 5): the program over WHEP, and the LAN's way
+    // in to it (off unless asked for).
+    whep: whepConfig(process.env),
+    ...(() => {
+      const listen = parseListen(process.env.NBE_WHEP_LISTEN);
+      return listen === null ? {} : { whepListen: listen };
+    })(),
   });
 
   console.log(`nbe control plane listening on ws://${process.env.NBE_HOST ?? "127.0.0.1"}:${server.port}/nbe/v0.3`);
+  if (server.whepPort !== undefined) {
+    console.log(`nbe control plane: WHEP only, on ${process.env.NBE_WHEP_LISTEN} (port ${server.whepPort})`);
+  }
 }
+
 
 /**
  * SPEC §7.15. Mirrors the engine's `.parse().ok().unwrap_or(30)` exactly.
