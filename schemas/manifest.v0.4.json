@@ -1278,6 +1278,15 @@
             "spring"
           ]
         },
+        "direction": {
+          "description": "A wipe's edge direction (SPEC v0.4.43 row 1): which way the edge travels. right reveals the incoming item from the left edge. Read only for kind wipe; absent means right.",
+          "enum": [
+            "right",
+            "left",
+            "down",
+            "up"
+          ]
+        },
         "elementOverrides": {
           "type": "object",
           "additionalProperties": true

@@ -475,6 +475,10 @@ pub struct TakePayload {
         skip_serializing_if = "Option::is_none"
     )]
     pub transition_duration_frames: Option<u64>,
+    /// A wipe's edge direction: `right` | `left` | `down` | `up` (v0.4.43
+    /// row 1). Absent means `right`; carried only with `transition: "wipe"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
     /// The item's own duration in frames, timed items only (v0.4.8 row 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_duration_frames: Option<u64>,

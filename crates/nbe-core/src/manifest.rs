@@ -797,8 +797,22 @@ pub struct TransitionPreset {
     pub duration_frames: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub easing: Option<Easing>,
+    /// A wipe's edge direction (SPEC v0.4.43 row 1); read only for `wipe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<WipeDirection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_overrides: Option<HashMap<String, serde_json::Value>>,
+}
+
+/// Which way a wipe's edge travels (SPEC v0.4.43 row 1): `right` reveals the
+/// incoming item from the left edge.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WipeDirection {
+    Right,
+    Left,
+    Down,
+    Up,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

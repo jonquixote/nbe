@@ -11,6 +11,15 @@
   ],
   "valid": [
     { "name": "a cut to an untimed item", "payload": { "transition": "cut" } },
+    {
+      "name": "a wipe and its direction (v0.4.43 row 1)",
+      "payload": {
+        "transition": "wipe",
+        "durationFrames": 20,
+        "direction": "left",
+        "audio": { "transition": "follow", "durationFrames": 20, "rampMs": 10 }
+      }
+    },
     { "name": "a cut to a timed item", "payload": { "transition": "cut", "itemDurationFrames": 150 } },
     {
       "name": "a mix to a timed item: both durations, and they differ",
@@ -36,6 +45,7 @@
     { "name": "an item duration that is not a number", "payload": { "transition": "cut", "itemDurationFrames": "six" } },
     { "name": "a transition length that is not a number", "payload": { "transition": "mix", "durationFrames": "fifteen" } },
     { "name": "overlays that are not a list", "payload": { "transition": "cut", "visibleOverlays": "lower_third" } },
+    { "name": "a wipe direction that is not a word", "payload": { "transition": "wipe", "direction": 3 } },
     { "name": "an unknown key: a misspelt item duration (the two-key pass's M8 class)", "payload": { "transition": "cut", "itemDuration": 150 } },
     { "name": "an unknown key in the audio object", "payload": { "transition": "mix", "durationFrames": 15, "audio": { "transition": "follow", "curve": "linear" } } }
   ]

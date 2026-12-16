@@ -935,13 +935,14 @@ fn take_payload_fixture_reads_round_trips_and_refuses() {
 }
 
 /// Rust's wire keys, each present in the TypeScript schema's block: the
-/// payload's five, and the audio object's three. The two durations are
+/// payload's six (`direction`, v0.4.43 row 1), and the audio object's three. The two durations are
 /// distinct keys on the wire, and that is the row's point.
 #[test]
 fn rust_and_typescript_agree_on_the_take_payload_fields() {
     let full = TakePayload {
         transition: Some("mix".into()),
         transition_duration_frames: Some(15),
+        direction: Some("right".into()),
         item_duration_frames: Some(150),
         audio: Some(TakeAudio {
             transition: Some("follow".into()),
@@ -956,6 +957,7 @@ fn rust_and_typescript_agree_on_the_take_payload_fields() {
         ours,
         [
             "audio",
+            "direction",
             "durationFrames",
             "itemDurationFrames",
             "transition",

@@ -597,6 +597,7 @@ export function indexPackage(packagePath: string): PackageInfo {
             ["kind", t.kind],
             ["durationFrames", t.durationFrames],
             ["easing", t.easing],
+            ["direction", t.direction],
           ] as const).filter(([, v]) => v !== undefined),
         ) as Record<string, unknown>,
       ]),

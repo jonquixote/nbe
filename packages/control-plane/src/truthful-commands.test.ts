@@ -2,8 +2,9 @@
 //!
 //! - A take resolves its preset's kind when the payload names none. A zod
 //!   default of "cut" on `view.take` made every preset-only take a cut.
-//! - wipe, sting, move and DVE are not drawn: a take through one resolves as
-//!   the cut it airs as, and its result says so.
+//! - sting, move and DVE are not drawn: a take through one resolves as the
+//!   cut it airs as, and its result says so. (The wipe is drawn since
+//!   v0.4.43 row 1: it resolves as itself, with its direction.)
 //! - `plugin.reload` is refused: there is no plugin runtime.
 //! - `ticker.refreshRss` answers `refreshed: false`: no feed is fetched.
 //!
@@ -45,6 +46,8 @@ function makeDeps(): { deps: DispatchDeps; bridge: MockRenderBridge } {
     transitionPresets: new Map<string, Record<string, unknown>>([
       ["P_MIX", { kind: "mix", durationFrames: 12 }],
       ["P_WIPE", { kind: "wipe", durationFrames: 20 }],
+      ["P_WIPE_UP", { kind: "wipe", durationFrames: 10, direction: "up" }],
+      ["P_STING", { kind: "sting", durationFrames: 20 }],
       ["P_PLAIN", { durationFrames: 9 }],
     ]),
     fallbackAssetId: undefined,
@@ -94,7 +97,7 @@ test("a take naming neither a transition nor a preset kind is a cut", async () =
 });
 
 test("an unbuilt transition resolves as the cut it airs as, and the result says so", async () => {
-  for (const kind of ["wipe", "sting", "move", "dve"]) {
+  for (const kind of ["sting", "move", "dve"]) {
     const { data, directive } = await take({ transition: kind, durationFrames: 30 });
     assert.equal(directive.transition, "cut", kind);
     assert.equal(directive.durationFrames, undefined, `${kind}: a cut carries no transition length`);
@@ -106,9 +109,41 @@ test("an unbuilt transition resolves as the cut it airs as, and the result says 
 });
 
 test("an unbuilt preset kind resolves the same way", async () => {
-  const { data, directive } = await take({ preset: "P_WIPE" });
+  const { data, directive } = await take({ preset: "P_STING" });
   assert.equal(directive.transition, "cut");
-  assert.equal((data.transition as Record<string, unknown>).requested, "wipe");
+  assert.equal((data.transition as Record<string, unknown>).requested, "sting");
+});
+
+// v0.4.43 row 1 (build order C1): the wipe is drawn.
+test("a wipe is drawn: it resolves as itself with its direction, the payload's over the preset's, right by default", async () => {
+  {
+    const { data, directive } = await take({ transition: "wipe", durationFrames: 20 });
+    assert.equal(directive.transition, "wipe");
+    assert.equal(directive.durationFrames, 20);
+    assert.equal(directive.direction, "right", "neither names one: right");
+    assert.equal((directive.audio as Record<string, unknown>).durationFrames, 20, "its audio follows over its length, as a mix's does");
+    assert.equal(data.transition, undefined, "a built kind carries no note");
+  }
+  {
+    const { directive } = await take({ preset: "P_WIPE_UP" });
+    assert.deepEqual([directive.transition, directive.durationFrames, directive.direction], ["wipe", 10, "up"], "the preset's");
+  }
+  {
+    const { directive } = await take({ preset: "P_WIPE_UP", direction: "left" });
+    assert.equal(directive.direction, "left", "the payload's wins");
+  }
+  {
+    const { directive } = await take({ transition: "wipe", durationFrames: 0 });
+    assert.equal(directive.transition, "cut", "a 0-frame wipe is a cut");
+    assert.equal(directive.direction, undefined);
+  }
+  {
+    const { directive } = await take({ transition: "mix", durationFrames: 15, direction: "up" });
+    assert.equal(directive.direction, undefined, "only a wipe carries a direction");
+  }
+  const { deps } = makeDeps();
+  await run(deps, "preview.set", { itemRef: "A" });
+  await assert.rejects(run(deps, "view.take", { transition: "wipe", direction: "sideways" }), (e: unknown) => (e as { code?: string }).code === "E_BAD_PAYLOAD");
 });
 
 test("a mix is drawn, so it is neither downgraded nor noted", async () => {

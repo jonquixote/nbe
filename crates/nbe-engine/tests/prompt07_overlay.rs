@@ -519,6 +519,7 @@ fn install_transition_directly(state: &Arc<EngineState>, start: u64, duration: u
         from_start_frame: 0,
         to_item: "A2".into(),
         kind: TransitionKind::Mix,
+        direction: Default::default(),
         duration_frames: duration,
         start_frame: start,
         underlay: None,

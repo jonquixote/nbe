@@ -2146,6 +2146,20 @@
               "max": 600
             }
           },
+          "direction": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "right",
+                "left",
+                "down",
+                "up"
+              ]
+            }
+          },
           "audio": {
             "required": false,
             "hasDefault": false,

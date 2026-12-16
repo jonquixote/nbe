@@ -31,6 +31,14 @@ ratified by the merge of the PR that built it.**
 | 6 | **The engine's refusal codes are registry codes; an unknown one is mapped, never dropped** (hardening N10, the registry audit's hybrid shape, ratified by engineering on 2026-12-14; ahead of C3, whose acks make the engine's refusal codes client-visible). The render node's `directiveRefused` carried six codes the registry did not have, and an `Invalid` refusal with no leading token went out as `E_INVALID`, which no registry names; the control plane took any string. The six are registered (`E_NO_PACKAGE`, `E_FALLBACK_MISSING`, `E_IO`, `E_RECORD_TIMEOUT`, and the in-tree `E_AAC_UNAVAILABLE` and `E_RECORD_INPUT`, promoted), in Rust, TypeScript and this table, which the mirror tests hold together. The engine honours a leading token only when it is registered: any other `Invalid` refusal is `E_BAD_PAYLOAD`, its words kept whole in the reason. The control plane's receiver passes a registered code through, typed, and maps any other to `E_ENGINE` with the original word at the head of the reason, which is redacted and bounded as every refusal reason is; the frame still parses and the refusal still lands. `details.reason` values get a normative table. | 16 (the registry table +6, the paragraph after it, the `details.reason` table) | `nbe-protocol` (`ErrorCode` +6; `FromStr`, the registry membership test; `mirror.rs` +1); `directive.rs` (`leading_registered_token`; `err_mapping_tests`, new, 1: each mapped record, session and stream error keeps its registered code); `directive_refused.rs` +1 (each variant's code registered, an unknown token not honoured, `E_INVALID` never emitted); `channel.rs` (its refusal example reads `E_BAD_PAYLOAD`); `protocol.ts` (`ErrorCodeSchema` +6; the refusal frame's transform; `EngineFrameSchema` a union); `protocol.test.ts` +2; `state.ts`, `telemetry.ts` (the refusal's code typed); `output-starting.test.ts` (its other-command refusal reads `E_BAD_PAYLOAD`) |
 | 10 | **A panic on one engine thread does not take the others with it** (review finding C6; the operator's order of 2026-12-15: build it now, in tonight's soak if it is green in time). Each of the engine's 311 lock calls was `.lock().unwrap()`, so a panic while any lock was held poisoned it and every later taker panicked in turn: a panic on the audio or telemetry thread could reach the render thread, and the show went black. Now every lock in the engine's own code is taken with `LockExt::locked`: a poisoned lock is taken as the panicking thread left it, its poison cleared, the recovery counted and logged at `error` with its caller. And record's CPU readback of the View no longer `expect`s its mapping: a copy not mapped within its bounded waits skips the frame at a new skip path, `readback`, its wait charged to the take. **Not here:** the recoveries are logged and counted in the process, not reported in telemetry; tests still unwrap their locks (a test's panic is its failure). | 10.3 (a panic on one thread) | `lock.rs` (new: `LockExt`, `poisoned_locks_recovered`); every `.lock().unwrap()` in `crates/nbe-engine/src` is now `.locked()` (14 files); `gpu.rs` `try_readback_rgba`, `ReadbackError`; `render.rs` `try_readback_view`, `try_readback_clean`; `tick.rs` (record's readback); `record/feed.rs` `end_tap_frame` (a failed readback is a skip); `record/skip.rs` `SkipPath::Readback`; `lock.rs` tests (+2: a poisoned lock taken, its data kept and its poison cleared; a clean one as `lock` takes it); `c6_poisoned_lock.rs` (new, 2: after a panic while `view_item` was held, the engine still answers `hello`; no `.lock().unwrap()` in the engine's own code); `record/feed.rs` tests (+1: a readback that could not be mapped is a skip, never a panic) |
 
+v0.4.43 — **drafted by engineering under the operator's directive of
+2026-12-08 ("build NBE out to its full spec"; build order phase C, the
+transitions); each row ratified by the merge of the PR that built it.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **The wipe (§7.9's "mask tween"; build order C1).** A `wipe` take aired as a cut (v0.4.40 row 2), and preflight warned that it would. The engine now draws it: the incoming item, whole and at full opacity, revealed by a hard edge that crosses the frame over the take's `durationFrames` (15 when absent, as a mix; 0 is a cut), linear, quantized to frame boundaries like every transition. The outgoing item shows where the edge has not reached. **Direction:** a take's `direction` (`right`, `left`, `down`, `up`: the way the edge travels; `right` reveals from the left edge), the payload's over its preset's (`TransitionPreset.direction`, new in the schema), `right` when neither names one; only a wipe carries one, and the engine refuses an unknown word. The edge lands on whole pixels: at progress `p` a rightward wipe covers exactly the pixels whose centres lie left of `p` × width. **Interrupts:** a wipe is timed as a mix is, and the mid-mix rule (`prompt04_midmix.rs`) holds across the two: a mix or a wipe landing while a mix or a wipe is in flight starts from the displayed state (an interrupted wipe's incoming item freezes over the part of the frame it had revealed, as an interrupted mix's freezes at its alpha); a cut snaps. **Audio:** follows as a mix's does, crossfading over the wipe's length (§8.7.5). The wipe leaves §19.2.2's table and `UNBUILT_TRANSITIONS`; `sting`, `move` and `dve` still air as a cut and say so. Not yet: a soft edge, an angle other than the four, a shaped mask, easing (a wipe, like a mix, is linear). | 7.9, 16.2, 19.2.2; the schema's `TransitionPreset` | `scene.rs` (`TransitionKind::Wipe`, `WipeDirection`, `Transition::incoming_at`, `FrozenLayer.clip`), `directive.rs` (`apply_take`: the kind, the direction, the frozen clip, the crossfade), `render.rs` (`BusScene.clip`, the layer uniform's `clip` and the shader's discard; every other layer `NO_CLIP`), `nbe-protocol` (`TakePayload.direction`), `nbe-core` `manifest.rs` (`WipeDirection`), `nbe-preflight` (the wipe leaves `UNBUILT_TRANSITION_KINDS`); `commands/view.ts` (`resolveTransition`), `protocol.ts` (`WipeDirectionSchema`), `package.ts`; `tests/c1_wipe.rs` (9: the edge on whole pixels across the wipe, each direction, the 15-frame default, an unknown direction refused, the audio crossfade, a mix, a wipe and a cut landing mid-wipe and a wipe landing mid-mix, each continuous with the frame before); `truthful-commands.test.ts` +1; `unbuilt.rs`; `mirror.rs` and the take fixture (+2) |
+
 v0.4.42 — **drafted by engineering under the operator's directive of
 2026-12-08 ("build NBE out to its full spec"; build order phase B, getting a
 show out); each row ratified by the merge of the PR that built it.**
@@ -2072,7 +2080,7 @@ Named transition kinds are parameterizations of this engine:
 |---|---|
 | `cut` | zero-duration tween |
 | `mix` | whole-frame opacity tween over `durationFrames` |
-| `wipe` | mask tween |
+| `wipe` | mask tween: a hard edge crossing the frame in the take's `direction` (`right`, `left`, `down`, `up`), the incoming item whole behind it (as built, v0.4.43 row 1) |
 | `sting` | alpha overlay + audio with a defined cut point |
 | `move` | transform tweens on shared elements |
 | `dve` | transform tween on a single featured element (e.g., PiP spring-to-fullscreen) |
@@ -4956,6 +4964,7 @@ A warnings-only package is loadable — warnings exist to be seen and judged —
   "transition": { "enum": ["cut", "mix", "wipe", "sting", "move", "dve"] },
   "preset": { "type": "string" },
   "durationFrames": { "type": "integer", "minimum": 0, "maximum": 600 },
+  "direction": { "enum": ["right", "left", "down", "up"] },
   "audio": {
     "type": "object",
     "additionalProperties": false,
@@ -4977,9 +4986,9 @@ Defaults:
 }
 ```
 
-The `transition` default applies only when the payload names no transition **and** its `preset` names no kind: a preset's `kind` is the take's transition unless the payload names one (v0.4.40 row 2). A transition this build does not draw (§19.2.2: `wipe`, `sting`, `move`, `dve`) resolves as a `cut`, carries no transition length, and the result's `data.transition` says so: `{ requested, aired: "cut", reason }` (v0.4.40 row 2).
+The `transition` default applies only when the payload names no transition **and** its `preset` names no kind: a preset's `kind` is the take's transition unless the payload names one (v0.4.40 row 2). A wipe carries its `direction` (`right`, `left`, `down`, `up`), the payload's over its preset's, `right` when neither names one; only a wipe carries one (v0.4.43 row 1). A transition this build does not draw (§19.2.2: `sting`, `move`, `dve`; the wipe is drawn since v0.4.43 row 1) resolves as a `cut`, carries no transition length, and the result's `data.transition` says so: `{ requested, aired: "cut", reason }` (v0.4.40 row 2).
 
-If `transition == "mix"` and `audio.durationFrames` is absent, audio crossfade duration MUST equal video `durationFrames`.
+If `transition == "mix"` (or `"wipe"`, v0.4.43 row 1) and `audio.durationFrames` is absent, audio crossfade duration MUST equal video `durationFrames`.
 
 If `preset` is present, the named transition preset supplies kind, duration, easing, and per-element overrides; explicit fields in the payload override the preset.
 
@@ -5624,7 +5633,7 @@ The schema accepts some features this engine does not build yet. Preflight MUST 
 | an element of kind `group` (§7.6), `sceneRef` (§7.7) or `plugin` (§14), in a scene or an overlay | error `unbuiltElement` | it would draw nothing |
 | an element whose `chromaKey.enabled` is true (§7.11) | error `unbuiltChromaKey` | the key would not be pulled |
 | a scene with `base` (§7.8) | error `unbuiltSceneBase` | the scene would air without what it inherits |
-| a transition preset of kind `wipe`, `sting`, `move` or `dve` (§7.9) | warning `unbuiltTransition` | a take through it airs as a cut |
+| a transition preset of kind `sting`, `move` or `dve` (§7.9; the wipe is drawn since v0.4.43 row 1) | warning `unbuiltTransition` | a take through it airs as a cut |
 | any entry in `plugins` (§14) | warning `unbuiltPlugin` | it is never loaded |
 | an asset with `pulldown` (§18.4) *(v0.4.40 row 6)* | warning `unbuiltPulldown` | the asset plays on the house rate's ordinary cadence |
 | `features.ndi.enabled` true (§9.6.3) *(v0.4.40 row 6)* | error `unbuiltNdi` | no NDI feed would exist |
@@ -6217,7 +6226,7 @@ The following are unresolved in v0.3 and deferred to v0.4 or later:
 - `Overlay`: `{ id, elements: [Element] }`
 - `Element`: `{ id, kind, z, visible?, assetId?, feedAssetId?, cameraId?, guestId?, templateId?, fields?, loop?, transform?, opacity?, chromaKey?, audio?, clock?, sceneRef?, pluginId?, children?, enterAnimation?, exitAnimation? }` — `kind` enum: `videoLoop, clip, camera, guest, graphic, ticker, clock, sceneRef, group, plugin`. Conditional requirements: `videoLoop`/`clip` → `assetId`; `camera` → `cameraId`; `guest` → `guestId`; `graphic`/`ticker` → `templateId`; `sceneRef` → `sceneRef`; `plugin` → `pluginId`; `group` → `children`.
 - `Animation`: `{ durationFrames, delayFrames?, easing, bezier? }` — easing enum: `linear, easeIn, easeOut, easeInOut, cubicBezier, spring`.
-- `TransitionPreset`: `{ id, kind?, durationFrames?, easing?, elementOverrides? }` — kind enum: `cut, mix, wipe, sting, move, dve`.
+- `TransitionPreset`: `{ id, kind?, durationFrames?, easing?, direction?, elementOverrides? }` — kind enum: `cut, mix, wipe, sting, move, dve`; `direction` (a wipe's: `right, left, down, up`) new in v0.4.43 row 1.
 - `AutomationRule`: `{ id, trigger: { kind, params? }, conditions?, action: { command, payload? }, enabled? }` — trigger kinds: `mediaEnd, mediaStart, timer, timeOfDay, audioLevel, hotkey, rssKeyword, streamHealth, stateChange`.
 - `Plugin`: `{ id, kind: effect|element, source, version?, maxMemoryMib?, permissions }` — `maxMemoryMib` integer ≥ 16, default 64; permissions default `[]` (deny by default).
 - `Sequence`: `{ id, title?, label?, items: [Item] }` (flat; `sequenceRef` retired in v0.4).
