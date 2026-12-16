@@ -186,7 +186,7 @@ async fn a_stalled_stream_costs_record_nothing() {
             &record_tx,
             &record_skips,
             // A zero-copy take never reads back; the closure is never called.
-            || async { (Vec::new(), Duration::ZERO) },
+            || async { (Ok(Vec::new()), Duration::ZERO) },
         )
         .await;
         if let Some(surface) = shared {

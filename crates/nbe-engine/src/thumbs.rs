@@ -28,6 +28,7 @@
 //! (u32), sequence (u64), master frame (u64). A slow client skips frames;
 //! nothing queues for it.
 
+use crate::lock::LockExt;
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -221,7 +222,7 @@ impl ThumbServer {
 
     /// The newest frame collected, if any (tests).
     pub fn latest(&self) -> Option<Arc<ThumbFrame>> {
-        self.shared.latest.lock().unwrap().clone()
+        self.shared.latest.locked().clone()
     }
 
     /// On the render thread, after the Preview drew on `frame`: on a due
@@ -312,7 +313,7 @@ fn collector(
             logged_taken = taken;
         }
         {
-            let guard = shared.latest.lock().unwrap();
+            let guard = shared.latest.locked();
             let ready = |s: &(wgpu::Buffer, Arc<AtomicU8>, Arc<AtomicU64>)| {
                 matches!(s.1.load(Ordering::Acquire), MAPPED | FAILED)
             };
@@ -347,7 +348,7 @@ fn collector(
                         master_frame: frame.load(Ordering::Relaxed),
                         rgba,
                     });
-                    *shared.latest.lock().unwrap() = Some(f);
+                    *shared.latest.locked() = Some(f);
                 }
                 FAILED => {}
                 _ => continue,
@@ -380,7 +381,7 @@ fn serve(mut stream: TcpStream, shared: Arc<Shared>) {
     let mut last = 0u64;
     loop {
         let frame = {
-            let mut guard = shared.latest.lock().unwrap();
+            let mut guard = shared.latest.locked();
             loop {
                 if shared.stop.load(Ordering::SeqCst) {
                     break None;

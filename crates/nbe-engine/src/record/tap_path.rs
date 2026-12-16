@@ -165,6 +165,7 @@ pub fn select_with_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lock::LockExt;
 
     #[test]
     fn a_failed_probe_falls_back_to_cpu_with_the_reason_recorded() {
@@ -235,7 +236,7 @@ mod tests {
         // `ProbeUnavailable` are additionally covered end to end through
         // `record.start` by the `zerocopy_migration` suite.
         let state = crate::state::EngineState::new(30);
-        *state.record_tap_selection.lock().unwrap() = Some(Selection {
+        *state.record_tap_selection.locked() = Some(Selection {
             path: TapPath::CpuReadback,
             reason: overridden,
         });

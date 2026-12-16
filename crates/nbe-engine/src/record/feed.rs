@@ -19,6 +19,7 @@
 //! ([`thread`](crate::record::thread)) owns the encoder, the writer, and the
 //! tap drain. `record.stop` / `show.stop` quiescence ends the take there.
 
+use crate::lock::LockExt;
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,13 +97,13 @@ pub struct DrawDoneFlag {
 impl DrawDoneFlag {
     /// The GPU finished the submission: wake every waiter.
     pub fn set(&self) {
-        *self.done.lock().unwrap() = true;
+        *self.done.locked() = true;
         self.cv.notify_all();
     }
 
     /// Wait for [`set`](Self::set), at most `timeout`; whether it was set.
     pub fn wait_for(&self, timeout: Duration) -> bool {
-        let done = self.done.lock().unwrap();
+        let done = self.done.locked();
         let (done, _) = self.cv.wait_timeout_while(done, timeout, |d| !*d).unwrap();
         *done
     }
@@ -498,7 +499,7 @@ pub async fn end_tap_frame<F, Fut>(
 ) -> f64
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = (Vec<u8>, Duration)>,
+    Fut: std::future::Future<Output = (Result<Vec<u8>, crate::gpu::ReadbackError>, Duration)>,
 {
     // A zero-copy take that found no free surface already counted its skip,
     // before the draw. Counting again here would double-count, and falling
@@ -521,10 +522,17 @@ where
             skipped.count(SkipPath::NoDraw, 1);
             return 0.0;
         }
-        (None, _) => {
-            let (rgba, elapsed) = readback().await;
-            send_record_frame(rgba, loan.frame, tx, elapsed)
-        }
+        (None, _) => match readback().await {
+            (Ok(rgba), elapsed) => send_record_frame(rgba, loan.frame, tx, elapsed),
+            // SPEC v0.4.44 row 10: a readback that could not be mapped skips
+            // this frame of the take, counted and logged; it never panics the
+            // render thread (a black show). Its wait is the take's cost.
+            (Err(e), elapsed) => {
+                skipped.count(SkipPath::Readback, 1);
+                tracing::warn!(frame = ?loan.frame, err = %e, "record: the readback failed; the frame is skipped");
+                return elapsed.as_secs_f64() * 1000.0;
+            }
+        },
     };
     if !outcome.sent {
         skipped.count(SkipPath::QueueFull, 1);
@@ -567,26 +575,26 @@ where
 /// touched: `None`, and the start's own refusal stands.
 pub fn clear_ended_take(state: &crate::state::EngineState) -> Option<String> {
     // Lock order as `record.stop`: the session first, the state inside it.
-    let mut session_guard = state.record_session.lock().unwrap();
-    if *state.record_state.lock().unwrap() != crate::state::RecordState::Recording {
+    let mut session_guard = state.record_session.locked();
+    if *state.record_state.locked() != crate::state::RecordState::Recording {
         return None;
     }
     let reason = session_guard.as_ref().and_then(|s| s.ended_on_its_own())?;
     if let Some(mut session) = session_guard.take() {
         session.abandon();
     }
-    *state.record_tap.lock().unwrap() = None;
-    *state.record_state.lock().unwrap() = crate::state::RecordState::Idle;
+    *state.record_tap.locked() = None;
+    *state.record_state.locked() = crate::state::RecordState::Idle;
     tracing::info!(%reason, "record.start: cleared a take that ended on its own (fresh start)");
     Some(reason)
 }
 
 pub fn end_take_on_chain_loss(state: &crate::state::EngineState, cause: &str) -> String {
-    *state.record_tap.lock().unwrap() = None;
-    if let Some(mut session) = state.record_session.lock().unwrap().take() {
+    *state.record_tap.locked() = None;
+    if let Some(mut session) = state.record_session.locked().take() {
         session.abandon();
     }
-    *state.record_state.lock().unwrap() = crate::state::RecordState::Idle;
+    *state.record_state.locked() = crate::state::RecordState::Idle;
     let token = match cause.contains("E_NO_ZEROCOPY") {
         true => cause.to_string(),
         false => format!("E_NO_ZEROCOPY: {cause}"),
@@ -683,10 +691,40 @@ mod tests {
             Some(BUDGET),
             &tx,
             &skips,
-            || async { (vec![0u8; 4], Duration::ZERO) },
+            || async { (Ok(vec![0u8; 4]), Duration::ZERO) },
         )
         .await;
         assert_eq!(skips.path(SkipPath::QueueFull), 1);
         assert_eq!(skips.paths_total(), 1, "and under no other path (R46)");
+    }
+
+    #[tokio::test]
+    async fn a_readback_that_could_not_be_mapped_is_a_skip_never_a_panic() {
+        // SPEC v0.4.44 row 10 (C6): the render thread's record readback used
+        // to `expect` the mapping; a GPU stalled past its bounded waits
+        // panicked the render thread, and the show went black.
+        let skips = crate::record::SkipCount::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let feed_ms = end_tap_frame(
+            TapLoan::default(),
+            Duration::from_millis(1),
+            Some(BUDGET),
+            &tx,
+            &skips,
+            || async {
+                (
+                    Err(crate::gpu::ReadbackError("the GPU was stalled".into())),
+                    Duration::from_millis(10),
+                )
+            },
+        )
+        .await;
+        assert_eq!(skips.path(SkipPath::Readback), 1, "counted at the readback");
+        assert_eq!(skips.paths_total(), 1, "and under no other path (R46)");
+        assert!(rx.try_recv().is_err(), "nothing is sent to the encoder");
+        assert!(
+            (feed_ms - 10.0).abs() < 1e-6,
+            "its wait is the take's cost: {feed_ms}"
+        );
     }
 }

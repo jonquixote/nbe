@@ -16,7 +16,8 @@
 //! sum then checks the counter's own arithmetic. Each site's path is pinned by
 //! the test that drives it, where a deterministic one exists: seven of the
 //! sixteen paths (record and stream together) have one, and nine do not
-//! (#84's body lists both).
+//! (#84's body lists both). v0.4.44 row 10 adds a seventeenth, the readback,
+//! and its test: eight of seventeen.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -52,10 +53,13 @@ pub enum SkipPath {
     /// The loop's handoff: the stream thread is gone with no stop asked of
     /// it (a panic): the frame had nowhere to go (H1).
     ThreadGone,
+    /// The loop, after the draw: record's CPU readback of the View could not
+    /// be mapped within its bounded waits (SPEC v0.4.44 row 10).
+    Readback,
 }
 
 impl SkipPath {
-    pub const ALL: [SkipPath; 11] = [
+    pub const ALL: [SkipPath; 12] = [
         SkipPath::NoSurface,
         SkipPath::OverBudget,
         SkipPath::NoDraw,
@@ -67,6 +71,7 @@ impl SkipPath {
         SkipPath::NoSequenceHeader,
         SkipPath::Shed,
         SkipPath::ThreadGone,
+        SkipPath::Readback,
     ];
 
     pub fn name(self) -> &'static str {
@@ -82,6 +87,7 @@ impl SkipPath {
             SkipPath::NoSequenceHeader => "no sequence header",
             SkipPath::Shed => "shed",
             SkipPath::ThreadGone => "thread gone",
+            SkipPath::Readback => "readback",
         }
     }
 }

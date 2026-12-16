@@ -28,6 +28,7 @@
 //! or `main=synthetic` for the test source). An unmapped id opens the
 //! system's default camera.
 
+use crate::lock::LockExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -78,7 +79,7 @@ impl Default for FrameMailbox {
 impl FrameMailbox {
     /// The capture side: replace the newest frame.
     pub fn publish(&self, frame: LiveFrame) {
-        let mut slot = self.slot.lock().unwrap();
+        let mut slot = self.slot.locked();
         // Counted in before the uploader can see it, so a telemetry read
         // (uploaded, then overwritten, then in) never finds a frame uploaded
         // or overwritten that is not yet counted in.
@@ -95,7 +96,7 @@ impl FrameMailbox {
 
     /// The uploader: take the newest frame, waiting up to `timeout` for one.
     pub fn take(&self, timeout: Duration) -> Option<LiveFrame> {
-        let slot = self.slot.lock().unwrap();
+        let slot = self.slot.locked();
         let (mut slot, _) = self
             .ready
             .wait_timeout_while(slot, timeout, |s| s.is_none())
@@ -498,7 +499,7 @@ pub struct LiveInputs {
 
 impl std::fmt::Debug for LiveInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let keys: Vec<String> = self.sources.lock().unwrap().keys().cloned().collect();
+        let keys: Vec<String> = self.sources.locked().keys().cloned().collect();
         f.debug_struct("LiveInputs")
             .field("sources", &keys)
             .finish()
@@ -518,11 +519,7 @@ pub fn guest_source_id(guest_id: &str) -> String {
 impl LiveInputs {
     /// The mailbox for a source, if it is running.
     pub fn mailbox(&self, source_id: &str) -> Option<Arc<FrameMailbox>> {
-        self.sources
-            .lock()
-            .unwrap()
-            .get(source_id)
-            .map(|(m, _)| m.clone())
+        self.sources.locked().get(source_id).map(|(m, _)| m.clone())
     }
 
     /// Make exactly these cameras run: start the missing ones, stop the rest.
@@ -531,7 +528,7 @@ impl LiveInputs {
     /// its loss engages the slate when it goes on air, as a lost camera does.
     pub fn ensure_cameras(&self, camera_ids: &[String]) {
         let wanted: Vec<String> = camera_ids.iter().map(|c| camera_source_id(c)).collect();
-        let mut sources = self.sources.lock().unwrap();
+        let mut sources = self.sources.locked();
         sources.retain(|k, _| {
             // Guests are not the package's: they come and go by command.
             let keep = wanted.contains(k) || !k.starts_with("camera:");
@@ -542,7 +539,7 @@ impl LiveInputs {
         });
         drop(sources);
         self.ensure_mics(camera_ids);
-        let mut sources = self.sources.lock().unwrap();
+        let mut sources = self.sources.locked();
         for camera_id in camera_ids {
             let key = camera_source_id(camera_id);
             if sources.contains_key(&key) {
@@ -570,11 +567,10 @@ impl LiveInputs {
             .filter(|c| mic_device_for(c).is_some())
             .map(|c| live_audio_id(c))
             .collect();
-        let mut mics = self.mics.lock().unwrap();
+        let mut mics = self.mics.locked();
         mics.retain(|k, _| wanted.contains(k));
         live_audio_registry()
-            .lock()
-            .unwrap()
+            .locked()
             .retain(|k, _| wanted.contains(k));
         for camera_id in camera_ids {
             let Some(device) = mic_device_for(camera_id) else {
@@ -589,8 +585,7 @@ impl LiveInputs {
                 Ok(handle) => {
                     tracing::info!(source = %key, device = %device, "live mic started");
                     live_audio_registry()
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .insert(key.clone(), input.clone());
                     mics.insert(key, (input, handle));
                 }
@@ -603,7 +598,7 @@ impl LiveInputs {
 
     /// Every running video source's id (cameras and guests).
     pub fn video_source_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.sources.lock().unwrap().keys().cloned().collect();
+        let mut ids: Vec<String> = self.sources.locked().keys().cloned().collect();
         ids.sort();
         ids
     }
@@ -615,14 +610,14 @@ impl LiveInputs {
         mailbox: Arc<FrameMailbox>,
         handle: Box<dyn CaptureHandle>,
     ) {
-        self.sources.lock().unwrap().insert(id, (mailbox, handle));
+        self.sources.locked().insert(id, (mailbox, handle));
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Stop and remove one video source. Returns whether it ran.
     pub fn remove_video_source(&self, id: &str) -> bool {
         // Dropped outside the lock: a guest session joins its threads.
-        let removed = self.sources.lock().unwrap().remove(id);
+        let removed = self.sources.locked().remove(id);
         let ran = removed.is_some();
         drop(removed);
         if ran {
@@ -634,19 +629,18 @@ impl LiveInputs {
     /// Stop every source (the package was forgotten).
     pub fn stop_all(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.sources.lock().unwrap().clear();
-        self.mics.lock().unwrap().clear();
-        live_audio_registry().lock().unwrap().clear();
-        self.sync.lock().unwrap().clear();
+        self.sources.locked().clear();
+        self.mics.locked().clear();
+        live_audio_registry().locked().clear();
+        self.sync.locked().clear();
     }
 
     /// The telemetry line: one entry per running source.
     pub fn lines(&self) -> Vec<nbe_protocol::LiveInputLine> {
-        let sync = self.sync.lock().unwrap().clone();
+        let sync = self.sync.locked().clone();
         let mut out: Vec<nbe_protocol::LiveInputLine> = self
             .sources
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .map(|(id, (m, _))| {
                 let (fs, ring) = match sync.get(id) {
@@ -666,11 +660,10 @@ impl LiveInputs {
                 let frames_in = m.frames_in.load(Ordering::SeqCst);
                 let mic = self
                     .mics
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .get(&format!("live:{id}"))
                     .map(|(a, _)| a.clone())
-                    .or_else(|| self.guest_audio.lock().unwrap().get(id).cloned());
+                    .or_else(|| self.guest_audio.locked().get(id).cloned());
                 let read = |f: fn(&LiveAudio) -> &AtomicU64| {
                     mic.as_ref()
                         .map(|a| f(a).load(Ordering::Relaxed))
@@ -1044,7 +1037,7 @@ impl LiveUploader {
                                 make_live_texture(&device, frame.width, frame.height, &source_id)
                             })
                             .collect();
-                        *r.textures.lock().unwrap() = made;
+                        *r.textures.locked() = made;
                         for s in &r.slot_seq {
                             s.store(0, Ordering::SeqCst);
                         }
@@ -1064,7 +1057,7 @@ impl LiveUploader {
                         }
                         break;
                     }
-                    let tex = r.textures.lock().unwrap()[slot].clone();
+                    let tex = r.textures.locked()[slot].clone();
                     let write_started = Instant::now();
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
@@ -1302,7 +1295,7 @@ mod tests {
         producer.push(&vec![0.5f32; 960 * crate::audio::CHANNELS]);
         let held = audio.clone();
         let poisoner = std::thread::spawn(move || {
-            let _guard = held.inner.lock().unwrap();
+            let _guard = held.inner.locked();
             panic!("a panic while the block is held poisons its lock (expected in this test)");
         });
         assert!(poisoner.join().is_err());
@@ -1322,15 +1315,12 @@ mod tests {
     fn a_poisoned_live_audio_registry_is_no_input_not_a_panic() {
         let registry: Arc<Mutex<HashMap<String, Arc<LiveAudio>>>> = Arc::default();
         let (audio, _producer) = LiveAudio::new();
-        registry
-            .lock()
-            .unwrap()
-            .insert("live:camera:main".into(), audio);
+        registry.locked().insert("live:camera:main".into(), audio);
         assert!(lookup_live_audio(&registry, "live:camera:main").is_some());
 
         let held = registry.clone();
         let poisoner = std::thread::spawn(move || {
-            let _guard = held.lock().unwrap();
+            let _guard = held.locked();
             panic!("a panic while the registry is held poisons it (expected in this test)");
         });
         assert!(poisoner.join().is_err());

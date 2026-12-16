@@ -2,6 +2,7 @@
 //! to the engine's clock/state, verify fallback residency at show.load, and
 //! acknowledge independently of the command path.
 
+use crate::lock::LockExt;
 use crate::render::{VIEW_H, VIEW_W};
 use crate::state::{FallbackSlate, RecordState, SharedEngineState, SharedOutgoing, StreamState};
 use nbe_protocol::{DirectiveFrame, EngineFrame, ItemEvent, ResyncViewItemEnd, TakePayload};
@@ -151,7 +152,7 @@ impl PlaybackTracker {
     }
     /// Publish a new playing item; returns the generation for the timer.
     fn begin(&self, item_ref: &str) -> u64 {
-        let mut cur = self.current.lock().unwrap();
+        let mut cur = self.current.locked();
         cur.1 += 1;
         cur.0 = Some(item_ref.to_string());
         cur.1
@@ -159,13 +160,13 @@ impl PlaybackTracker {
     /// Nothing is playing any more (a recall of an empty View): every pending
     /// end is superseded.
     fn clear(&self) {
-        let mut cur = self.current.lock().unwrap();
+        let mut cur = self.current.locked();
         cur.1 += 1;
         cur.0 = None;
     }
     /// True if (item_ref, generation) is still the recorded playback.
     fn is_current(&self, item_ref: &str, generation: u64) -> bool {
-        let cur = self.current.lock().unwrap();
+        let cur = self.current.locked();
         cur.0.as_deref() == Some(item_ref) && cur.1 == generation
     }
 }
@@ -333,9 +334,9 @@ impl DirectiveHandler {
         // previous show's markers.
         crate::record::markers::clear();
         crate::record::captions::clear();
-        *self.state.package_path.lock().unwrap() = Some(path.to_string());
+        *self.state.package_path.locked() = Some(path.to_string());
         let fallback = load_fallback_asset(path)?;
-        *self.state.fallback.lock().unwrap() = Some(fallback);
+        *self.state.fallback.locked() = Some(fallback);
 
         // Prompt 04: index the package and decode its image assets here, at
         // load time — never in the render loop (SPEC §7.13). Validity was
@@ -369,7 +370,7 @@ impl DirectiveHandler {
                     root.join(p)
                 }
             });
-        *self.state.record_dir.lock().unwrap() = record_dir;
+        *self.state.record_dir.locked() = record_dir;
 
         // B1 (SPEC v0.4.7 candidate): the `audioLevel` rules' watches. The
         // crossing is computed here, in the engine, on the audio block — the
@@ -394,7 +395,7 @@ impl DirectiveHandler {
             watches = watches.len(),
             "show.load: audioLevel watches installed"
         );
-        *self.state.audio_level_watches.lock().unwrap() = Arc::new(watches);
+        *self.state.audio_level_watches.locked() = Arc::new(watches);
 
         // Prompt 05: decode the package's video assets here, at load time.
         // A genuine decode failure IS a fault — unlike Prompt 04's scope
@@ -493,7 +494,7 @@ impl DirectiveHandler {
                 }
             }
         }
-        *self.state.video.lock().unwrap() = library;
+        *self.state.video.locked() = library;
 
         // SPEC §8.4: soundboard and clip audio are RAM-resident from
         // `show.load`. A trigger that reads disk cannot meet AC-13's 20 ms,
@@ -518,7 +519,7 @@ impl DirectiveHandler {
             }
         }
         let audio_asset_count = audio_assets.len();
-        *self.state.audio_assets.lock().unwrap() = audio_assets;
+        *self.state.audio_assets.locked() = audio_assets;
 
         // The item→asset walk happens HERE, once, not on the take path.
         // Residency is keyed by asset id and a take carries an item ref; every
@@ -626,7 +627,7 @@ impl DirectiveHandler {
         );
         self.state
             .set_items_with_own_audio(index.items_with_own_audio(&item_audio));
-        *self.state.item_audio.lock().unwrap() = item_audio;
+        *self.state.item_audio.locked() = item_audio;
 
         // The package's cameras run from the load on (PR C), so a take of a
         // camera item finds frames already arriving.
@@ -638,7 +639,7 @@ impl DirectiveHandler {
             .collect();
         // v0.4.42 row 4: the package's item captions, and a fresh airing log.
         crate::record::captions::set_package(Some(index.item_captions.clone()));
-        *self.state.package.lock().unwrap() = Some(index);
+        *self.state.package.locked() = Some(index);
         let generation = self.state.package_generation.fetch_add(1, Ordering::SeqCst) + 1;
         // A new package's text worker gets its faces now, tagged with this
         // load's generation, so a graphic shown before the render loop's own
@@ -647,11 +648,11 @@ impl DirectiveHandler {
         if let Some(prep) = self.state.text_prep() {
             prep.set_fonts(generation, faces);
         }
-        *self.state.graphics.lock().unwrap() = crate::graphics::GraphicsRuntime::new();
+        *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::new();
         self.state.set_view_item(None);
-        *self.state.view_hold.lock().unwrap() = None;
-        *self.state.preview_item.lock().unwrap() = None;
-        *self.state.transition.lock().unwrap() = None;
+        *self.state.view_hold.locked() = None;
+        *self.state.preview_item.locked() = None;
+        *self.state.transition.locked() = None;
         // Release parity (PR #34's fix round): the control plane's
         // `loadPackage` clears `fallbackActive`, so the engine lets go of the
         // operator's slate here too — a new show must not air under the old
@@ -714,10 +715,10 @@ impl DirectiveHandler {
         // takes. A take landing after this still cannot corrupt: every quiesce
         // arm re-checks by taking the session (`None` = already gone = `Ok`).
         let (record_active, stream_active) = {
-            let record_session = self.state.record_session.lock().unwrap();
-            let record_state = self.state.record_state.lock().unwrap();
-            let stream_session = self.state.stream_session.lock().unwrap();
-            let stream_state = self.state.stream_state.lock().unwrap();
+            let record_session = self.state.record_session.locked();
+            let record_state = self.state.record_state.locked();
+            let stream_session = self.state.stream_session.locked();
+            let stream_state = self.state.stream_state.locked();
             (
                 *record_state == RecordState::Recording && record_session.is_some(),
                 *stream_state == StreamState::Live && stream_session.is_some(),
@@ -734,8 +735,8 @@ impl DirectiveHandler {
                 }
                 (_, true) => {
                     if record_active {
-                        *self.state.record_tap.lock().unwrap() = None;
-                        if let Some(mut s) = self.state.record_session.lock().unwrap().take() {
+                        *self.state.record_tap.locked() = None;
+                        if let Some(mut s) = self.state.record_session.locked().take() {
                             s.abandon();
                         }
                         crate::record::markers::clear();
@@ -743,16 +744,16 @@ impl DirectiveHandler {
                         tracing::warn!(
                             "show.stop: force stop, recording abandoned as-is (no finish)"
                         );
-                        *self.state.record_state.lock().unwrap() = RecordState::Idle;
+                        *self.state.record_state.locked() = RecordState::Idle;
                     }
                     if stream_active {
-                        if let Some(mut s) = self.state.stream_session.lock().unwrap().take() {
+                        if let Some(mut s) = self.state.stream_session.locked().take() {
                             s.abandon();
                         }
                         tracing::warn!("show.stop: force stop, stream abandoned as-is (no close)");
-                        *self.state.stream_state.lock().unwrap() = StreamState::Idle;
-                        *self.state.stream_tap_selection.lock().unwrap() = None;
-                        *self.state.stream_tap.lock().unwrap() = None;
+                        *self.state.stream_state.locked() = StreamState::Idle;
+                        *self.state.stream_tap_selection.locked() = None;
+                        *self.state.stream_tap.locked() = None;
                     }
                 }
                 (true, false) => {
@@ -774,16 +775,16 @@ impl DirectiveHandler {
                         handler.quiesce_record_for_show_stop(record_active)
                     });
                     let stream_result = if stream_active {
-                        let mut session = self.state.stream_session.lock().unwrap().take();
+                        let mut session = self.state.stream_session.locked().take();
                         let result = match session.as_mut() {
                             Some(s) => s.stop_and_close().await.map(|_| ()).map_err(stream_err),
                             None => Ok(()),
                         };
-                        *self.state.stream_state.lock().unwrap() = StreamState::Idle;
+                        *self.state.stream_state.locked() = StreamState::Idle;
                         // A stopped stream publishes no selection; the next
                         // start publishes fresh (see `on_stream_start`).
-                        *self.state.stream_tap_selection.lock().unwrap() = None;
-                        *self.state.stream_tap.lock().unwrap() = None;
+                        *self.state.stream_tap_selection.locked() = None;
+                        *self.state.stream_tap.locked() = None;
                         match &result {
                             Ok(()) => {
                                 info!("show.stop: stream quiesced");
@@ -818,29 +819,29 @@ impl DirectiveHandler {
                         .and_then(|r| r.err())
                         .or_else(|| stream_result.and_then(|r| r.err()));
                     if let Some(e) = first_err {
-                        self.state.clock.lock().unwrap().stop();
+                        self.state.clock.locked().stop();
                         self.state.sessions.release_all();
-                        *self.state.transition.lock().unwrap() = None;
+                        *self.state.transition.locked() = None;
                         return Err(e);
                     }
                 }
             }
         } else {
-            if *self.state.record_state.lock().unwrap() == RecordState::Recording {
+            if *self.state.record_state.locked() == RecordState::Recording {
                 // Session-less Recording (the test seam): no outputs to quiesce.
-                *self.state.record_state.lock().unwrap() = RecordState::Idle;
+                *self.state.record_state.locked() = RecordState::Idle;
             }
-            if *self.state.stream_state.lock().unwrap() == StreamState::Live {
+            if *self.state.stream_state.locked() == StreamState::Live {
                 // Session-less Live (the test seam): no outputs to quiesce.
-                *self.state.stream_state.lock().unwrap() = StreamState::Idle;
+                *self.state.stream_state.locked() = StreamState::Idle;
             }
         }
-        self.state.clock.lock().unwrap().stop();
+        self.state.clock.locked().stop();
         self.state.sessions.release_all();
         // A stopped show holds no transition: the clock restarts from zero on
         // the next start, so in-flight t0s would resume stale. Start-without-
         // load re-arms from a clean slate; load replaces state wholesale.
-        *self.state.transition.lock().unwrap() = None;
+        *self.state.transition.locked() = None;
         // Outputs are stubs in this prompt; the protocol shape is the point.
         Ok(())
     }
@@ -858,7 +859,7 @@ impl DirectiveHandler {
         if !record_active {
             return None;
         }
-        let mut session = self.state.record_session.lock().unwrap().take();
+        let mut session = self.state.record_session.locked().take();
         // The tap stays attached through the finish (as `on_record_stop`): the
         // thread cuts the take's audio at its last frame, so the driver must
         // still be able to push that far. Detached after.
@@ -873,8 +874,8 @@ impl DirectiveHandler {
                 Ok(())
             }
         };
-        *self.state.record_tap.lock().unwrap() = None;
-        *self.state.record_state.lock().unwrap() = RecordState::Idle;
+        *self.state.record_tap.locked() = None;
+        *self.state.record_state.locked() = RecordState::Idle;
         match &result {
             Ok(()) => {
                 crate::record::markers::clear();
@@ -896,12 +897,12 @@ impl DirectiveHandler {
     }
 
     fn on_take(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        *self.state.view_hold.lock().unwrap() = None;
+        *self.state.view_hold.locked() = None;
         self.apply_take(d, true)?;
         // The control plane's `take` clears `previewItem` when the item it put
         // on air was the one in preview (`state.ts`); the Preview bus follows.
         if let Some(taken) = d.target.get("itemRef").and_then(|v| v.as_str()) {
-            let mut preview = self.state.preview_item.lock().unwrap();
+            let mut preview = self.state.preview_item.locked();
             if preview.as_deref() == Some(taken) {
                 *preview = None;
             }
@@ -927,7 +928,7 @@ impl DirectiveHandler {
             // Prompt 04 Step 2: the transition the control plane already
             // resolved (SPEC §16.2 — never re-resolved here) takes effect on
             // the NEXT frame boundary, never mid-frame.
-            let previous = self.state.view_item.lock().unwrap().clone();
+            let previous = self.state.view_item.locked().clone();
             let kind = match p.transition.as_deref() {
                 Some("mix") => crate::scene::TransitionKind::Mix,
                 _ => crate::scene::TransitionKind::Cut,
@@ -971,7 +972,7 @@ impl DirectiveHandler {
             // shells beneath it carry nothing the render path can reach (see
             // `scene::Underlay`), so they are dropped, not wrapped.
             let frozen_frame = start_frame.saturating_sub(1);
-            let previous_transition = self.state.transition.lock().unwrap().clone();
+            let previous_transition = self.state.transition.locked().clone();
             let underlay = match kind {
                 crate::scene::TransitionKind::Mix => match &previous_transition {
                     Some(old)
@@ -1043,7 +1044,7 @@ impl DirectiveHandler {
                 .state
                 .view_item_start_frame
                 .load(std::sync::atomic::Ordering::SeqCst);
-            *self.state.transition.lock().unwrap() = Some(crate::scene::Transition {
+            *self.state.transition.locked() = Some(crate::scene::Transition {
                 // STALE-UNDER-UNDERLAY (harmless by construction): while the
                 // new transition carries an `underlay`, `scene_for` composites
                 // the frozen layers and never reads this — it names the old
@@ -1112,8 +1113,7 @@ impl DirectiveHandler {
                     sources: self
                         .state
                         .item_audio
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .get(r)
                         .cloned()
                         .unwrap_or_default(),
@@ -1125,7 +1125,7 @@ impl DirectiveHandler {
             );
             // A take starts the item anew: a clip that failed on an earlier
             // take of it may end normally this time (review4 step 8).
-            self.state.failed_items.lock().unwrap().remove(r);
+            self.state.failed_items.locked().remove(r);
             let generation = self.playing.begin(r);
             // SPEC v0.4.8 row 2: a timed item ends at ITS duration, counted
             // from the apply point (the take and the recall start the item
@@ -1197,12 +1197,12 @@ impl DirectiveHandler {
         crate::record::captions::clear();
         // Defined behavior: a second start while Recording is refused — the
         // live pipeline is preserved.
-        if *self.state.record_state.lock().unwrap() == RecordState::Recording {
+        if *self.state.record_state.locked() == RecordState::Recording {
             return Err(DirectiveError::ForbiddenState(
                 "record.start while already recording".into(),
             ));
         }
-        let dir = self.state.record_dir.lock().unwrap().clone();
+        let dir = self.state.record_dir.locked().clone();
         let Some(dir) = dir else {
             return Err(DirectiveError::Invalid(
                 "record.start: no record directory (show.outputs.record.directory not configured)"
@@ -1321,7 +1321,7 @@ impl DirectiveHandler {
         // take and reads as the path the LAST take used, which is the answer an
         // operator asking "what did that take do?" needs. `"none"` stays the
         // answer only for a machine that has never recorded.
-        *self.state.record_tap_selection.lock().unwrap() = Some(selection);
+        *self.state.record_tap_selection.locked() = Some(selection);
         // SPEC §9.6 (v0.4.22 row 1): program or clean, for this take.
         let clean = record_source(&self.state) == nbe_core::manifest::RecordSource::Clean;
         self.state
@@ -1331,11 +1331,11 @@ impl DirectiveHandler {
         // Fresh counters per take: the loop accumulates into these for the
         // take's lifetime, so a new take starts from zero (set before the
         // state flip, while the loop still sees Idle).
-        *self.state.record_tap_ms.lock().unwrap() = 0.0;
+        *self.state.record_tap_ms.locked() = 0.0;
         self.state.skipped_record_frames.reset();
-        *self.state.record_tap.lock().unwrap() = Some(tap);
-        *self.state.record_session.lock().unwrap() = Some(session);
-        *self.state.record_state.lock().unwrap() = RecordState::Recording;
+        *self.state.record_tap.locked() = Some(tap);
+        *self.state.record_session.locked() = Some(session);
+        *self.state.record_state.locked() = RecordState::Recording;
         Ok(())
     }
 
@@ -1378,8 +1378,8 @@ impl DirectiveHandler {
         // acquisition, so a concurrent stop cannot interleave between them.
         // The guard is dropped before the wait below.
         let session = {
-            let mut session_guard = self.state.record_session.lock().unwrap();
-            if *self.state.record_state.lock().unwrap() != RecordState::Recording {
+            let mut session_guard = self.state.record_session.locked();
+            if *self.state.record_state.locked() != RecordState::Recording {
                 return Err(DirectiveError::ForbiddenState(
                     "record.stop requires an active recording".into(),
                 ));
@@ -1412,8 +1412,8 @@ impl DirectiveHandler {
             // successful stop below); the next start/load clears anyway.
             None => Ok(()),
         };
-        *self.state.record_tap.lock().unwrap() = None;
-        *self.state.record_state.lock().unwrap() = RecordState::Idle;
+        *self.state.record_tap.locked() = None;
+        *self.state.record_state.locked() = RecordState::Idle;
         match &result {
             Ok(()) if owned => {
                 crate::record::markers::clear();
@@ -1494,7 +1494,7 @@ impl DirectiveHandler {
         }
         // Defined behavior: a second start while Live is refused — the live
         // session is preserved (§9.1 ceiling: exactly one live stream).
-        if *self.state.stream_state.lock().unwrap() == StreamState::Live {
+        if *self.state.stream_state.locked() == StreamState::Live {
             return Err(DirectiveError::ForbiddenState(
                 "stream.start while already live".into(),
             ));
@@ -1575,11 +1575,11 @@ impl DirectiveHandler {
         // shape is the record `record_tap_selection` one). Cleared on every
         // stop path: a stopped stream publishes no selection, and the next
         // start publishes fresh.
-        *self.state.stream_tap_selection.lock().unwrap() = Some(selection);
+        *self.state.stream_tap_selection.locked() = Some(selection);
         // Fresh counters per stream: the loop accumulates into these for the
         // stream's lifetime, so a new stream starts from zero (set before the
         // state flip, while the loop still sees Idle) — the record-start shape.
-        *self.state.stream_tap_ms.lock().unwrap() = 0.0;
+        *self.state.stream_tap_ms.locked() = 0.0;
         self.state.skipped_stream_frames.reset();
         // §9.4 at the show's geometry and rate, with the manifest's bitrates.
         let params = crate::record::stream::StreamParams::new(
@@ -1601,14 +1601,14 @@ impl DirectiveHandler {
             session.set_surface_pool(Arc::new(pool));
         }
         // The audio driver attaches the stream's tap on its next cycle.
-        *self.state.stream_tap.lock().unwrap() = Some(session.tap());
-        *self.state.stream_session.lock().unwrap() = Some(session);
+        *self.state.stream_tap.locked() = Some(session.tap());
+        *self.state.stream_session.locked() = Some(session);
         // §10.1 `streamTransportState` (v0.4.6): from here on a session-less
         // tick reads "closed", not the never-started "none" stub.
         self.state
             .stream_transport_opened
             .store(true, Ordering::SeqCst);
-        *self.state.stream_state.lock().unwrap() = StreamState::Live;
+        *self.state.stream_state.locked() = StreamState::Live;
         Ok(())
     }
 
@@ -1629,8 +1629,8 @@ impl DirectiveHandler {
     /// redialling or closed, or no session holds it. A live publisher is
     /// never replaced.
     fn stream_replaceable(&self) -> bool {
-        let session = self.state.stream_session.lock().unwrap();
-        if *self.state.stream_state.lock().unwrap() != StreamState::Live {
+        let session = self.state.stream_session.locked();
+        if *self.state.stream_state.locked() != StreamState::Live {
             return false;
         }
         !matches!(
@@ -1651,8 +1651,8 @@ impl DirectiveHandler {
         // `try_send`s and never nests a state lock inside, so a stop racing
         // the feed waits boundedly instead of deadlocking.
         let mut session = {
-            let mut session_guard = self.state.stream_session.lock().unwrap();
-            if *self.state.stream_state.lock().unwrap() != StreamState::Live {
+            let mut session_guard = self.state.stream_session.locked();
+            if *self.state.stream_state.locked() != StreamState::Live {
                 return Err(DirectiveError::ForbiddenState(
                     "stream.stop requires a live stream".into(),
                 ));
@@ -1665,9 +1665,9 @@ impl DirectiveHandler {
             // No session to own the close: flip to Idle, close nothing.
             None => Ok(()),
         };
-        *self.state.stream_state.lock().unwrap() = StreamState::Idle;
-        *self.state.stream_tap_selection.lock().unwrap() = None;
-        *self.state.stream_tap.lock().unwrap() = None;
+        *self.state.stream_state.locked() = StreamState::Idle;
+        *self.state.stream_tap_selection.locked() = None;
+        *self.state.stream_tap.locked() = None;
         match &result {
             Ok(()) => {
                 info!("stream.stop: session closed");
@@ -1691,7 +1691,7 @@ impl DirectiveHandler {
     /// Timecode rule: the verbatim `timecode` string is kept as given; `frame`
     /// is the authority for ordering/chapters.
     fn on_marker_add(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        if *self.state.record_state.lock().unwrap() != RecordState::Recording {
+        if *self.state.record_state.locked() != RecordState::Recording {
             return Err(DirectiveError::ForbiddenState(
                 "marker.add requires an active recording".into(),
             ));
@@ -1726,8 +1726,8 @@ impl DirectiveHandler {
     /// lines) and the duration; the engine needs text, and takes the duration
     /// it is given (4000 ms when absent).
     fn on_caption_cue(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        let recording = *self.state.record_state.lock().unwrap() == RecordState::Recording;
-        let streaming = *self.state.stream_state.lock().unwrap() == StreamState::Live;
+        let recording = *self.state.record_state.locked() == RecordState::Recording;
+        let streaming = *self.state.stream_state.locked() == StreamState::Live;
         if !recording && !streaming {
             return Err(DirectiveError::ForbiddenState(
                 "caption.cue requires an active recording or a live stream".into(),
@@ -1815,7 +1815,7 @@ impl DirectiveHandler {
         let frames = if let Some(o) = override_frames {
             o
         } else {
-            let pkg = self.state.package.lock().unwrap();
+            let pkg = self.state.package.locked();
             match pkg.as_ref() {
                 Some(idx) if show => idx
                     .overlay_enter_frames
@@ -1834,7 +1834,7 @@ impl DirectiveHandler {
         // the clock acquire (keeps the lock order clock-after-overlays
         // direction failed-friendlier).
         let next_frame = self.state.master_frame().map(|f| f + 1).unwrap_or(1);
-        let mut overlays = self.state.overlays.lock().unwrap();
+        let mut overlays = self.state.overlays.locked();
         match (show, overlays.get(overlay_id).copied()) {
             // Show on an on-air overlay is a no-op only when it is Steady or
             // Entering. A show during an Exit revives the overlay: the control
@@ -1955,7 +1955,7 @@ impl DirectiveHandler {
                 Some(frame) => self.state.start_clock_at(frame, received),
                 None => self.state.start_clock(),
             },
-            _ => self.state.clock.lock().unwrap().stop(),
+            _ => self.state.clock.locked().stop(),
         }
         // The snapshot is the control plane's state, so it reconciles the flag
         // both ways (PR #34's fix round): `true` engages the operator's slate,
@@ -1987,7 +1987,7 @@ impl DirectiveHandler {
             // A stopped item's hold (`item.stop`) survives a resync only while
             // the snapshot still puts that item on the View.
             {
-                let mut hold = self.state.view_hold.lock().unwrap();
+                let mut hold = self.state.view_hold.locked();
                 if hold.as_ref().map(|(item, _)| Some(item.as_str())) != Some(view.as_deref()) {
                     *hold = None;
                 }
@@ -2010,7 +2010,7 @@ impl DirectiveHandler {
             // v0.4.42 row 4: the item's captions run on its own timeline from
             // here, unless it is a stopped item the resync left held.
             // Noted on the next frame boundary, as a take's is.
-            let held = self.state.view_hold.lock().unwrap().is_some();
+            let held = self.state.view_hold.locked().is_some();
             let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
             crate::record::captions::note_airing(if held { None } else { view.as_deref() }, t0, at);
         }
@@ -2031,13 +2031,13 @@ impl DirectiveHandler {
         // the snapshot is the state, not a waypoint toward it. Unconditional —
         // an absent viewItem key means an empty bus, which holds no transition
         // either (and the old key-gated placement stranded one there).
-        *self.state.transition.lock().unwrap() = None;
+        *self.state.transition.locked() = None;
         if snapshot.get("previewItem").is_some() {
             let preview = snapshot
                 .get("previewItem")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
-            *self.state.preview_item.lock().unwrap() = preview;
+            *self.state.preview_item.locked() = preview;
             self.state
                 .preview_item_start_frame
                 .store(now, std::sync::atomic::Ordering::SeqCst);
@@ -2151,7 +2151,7 @@ impl DirectiveHandler {
         let Some((path, version)) = package.identity() else {
             return false;
         };
-        if let Some(current) = self.state.loaded_package.lock().unwrap().as_ref() {
+        if let Some(current) = self.state.loaded_package.locked().as_ref() {
             if current.path == path && current.load_state_version == version {
                 return false;
             }
@@ -2161,8 +2161,7 @@ impl DirectiveHandler {
         let held = self
             .state
             .loaded_package
-            .lock()
-            .unwrap()
+            .locked()
             .as_ref()
             .map(|p| p.load_state_version);
         info!(path, version, held = ?held, "show.resync: the package identity differs from the load held; reloading");
@@ -2194,7 +2193,7 @@ impl DirectiveHandler {
 
     /// The identity of a package load that worked.
     fn record_load(&self, path: &str, load_state_version: u64) {
-        *self.state.loaded_package.lock().unwrap() = Some(crate::state::LoadedPackage {
+        *self.state.loaded_package.locked() = Some(crate::state::LoadedPackage {
             path: path.to_string(),
             load_state_version,
         });
@@ -2216,12 +2215,12 @@ impl DirectiveHandler {
     fn on_show_unload(&self) {
         self.unload_package();
         self.clear_view(&TakePayload::default());
-        *self.state.preview_item.lock().unwrap() = None;
-        self.state.overlays.lock().unwrap().clear();
+        *self.state.preview_item.locked() = None;
+        self.state.overlays.locked().clear();
         self.state
             .release_fallback(crate::state::FallbackSource::Held);
         self.state.set_ftb(false);
-        self.state.clock.lock().unwrap().stop();
+        self.state.clock.locked().stop();
         info!("show.unload applied: no package is loaded and nothing of it is on air");
     }
 
@@ -2229,7 +2228,7 @@ impl DirectiveHandler {
     /// path first (`load_package`), a failed one keeps it (with, perhaps, its
     /// packaged slate), and only an unload clears it, so the path alone says.
     fn holds_a_package(&self) -> bool {
-        self.state.package_path.lock().unwrap().is_some()
+        self.state.package_path.locked().is_some()
     }
 
     /// No package: `show.unload`'s, and a resync's that names none. The decode
@@ -2239,7 +2238,7 @@ impl DirectiveHandler {
     fn unload_package(&self) {
         self.state.sessions.release_all();
         self.forget_package();
-        *self.state.package_path.lock().unwrap() = None;
+        *self.state.package_path.locked() = None;
     }
 
     /// After a failed reconciliation: nothing of any previous package stays
@@ -2248,19 +2247,19 @@ impl DirectiveHandler {
     /// per-show watches go; the generation moves so the render loop and the
     /// audio driver drop what they uploaded.
     fn forget_package(&self) {
-        *self.state.loaded_package.lock().unwrap() = None;
-        *self.state.package.lock().unwrap() = None;
+        *self.state.loaded_package.locked() = None;
+        *self.state.package.locked() = None;
         crate::record::captions::set_package(None);
-        *self.state.fallback.lock().unwrap() = None;
-        *self.state.video.lock().unwrap() = crate::video::VideoLibrary::default();
-        self.state.audio_assets.lock().unwrap().clear();
-        self.state.item_audio.lock().unwrap().clear();
+        *self.state.fallback.locked() = None;
+        *self.state.video.locked() = crate::video::VideoLibrary::default();
+        self.state.audio_assets.locked().clear();
+        self.state.item_audio.locked().clear();
         self.state.set_items_with_own_audio(Default::default());
-        *self.state.audio_level_watches.lock().unwrap() = Arc::new(Vec::new());
-        *self.state.record_dir.lock().unwrap() = None;
-        *self.state.graphics.lock().unwrap() = crate::graphics::GraphicsRuntime::new();
+        *self.state.audio_level_watches.locked() = Arc::new(Vec::new());
+        *self.state.record_dir.locked() = None;
+        *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::new();
         self.state.live.stop_all();
-        *self.state.view_hold.lock().unwrap() = None;
+        *self.state.view_hold.locked() = None;
         self.state.package_generation.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -2270,7 +2269,7 @@ impl DirectiveHandler {
     /// control-plane side clears the animation phase for the same reason:
     /// `state.ts` `recallSnapshot`).
     fn replace_overlays(&self, ids: Vec<String>, now: u64) {
-        let mut overlays = self.state.overlays.lock().unwrap();
+        let mut overlays = self.state.overlays.locked();
         overlays.clear();
         for id in ids {
             overlays.insert(
@@ -2328,7 +2327,7 @@ impl DirectiveHandler {
     /// and the audio path does not read it.
     fn clear_view(&self, p: &TakePayload) {
         let start_frame = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
-        *self.state.transition.lock().unwrap() = None;
+        *self.state.transition.locked() = None;
         self.state.set_view_item(None);
         self.state
             .view_item_start_frame
@@ -2436,8 +2435,7 @@ impl DirectiveHandler {
         info!(element = %g.element_id, template = %g.template_id, "graphic on air");
         self.state
             .graphics
-            .lock()
-            .unwrap()
+            .locked()
             .graphics
             .insert(g.element_id.clone(), g);
     }
@@ -2466,7 +2464,7 @@ impl DirectiveHandler {
             .unwrap_or_default();
         let z = d.payload.get("z").and_then(|v| v.as_i64());
         let g = {
-            let pkg = self.state.package.lock().unwrap();
+            let pkg = self.state.package.locked();
             let idx = pkg
                 .as_ref()
                 .ok_or_else(|| DirectiveError::NoPackage("graphic.show".into()))?;
@@ -2488,8 +2486,7 @@ impl DirectiveHandler {
         let Some(mut g) = self
             .state
             .graphics
-            .lock()
-            .unwrap()
+            .locked()
             .graphics
             .get(element_id)
             .cloned()
@@ -2510,7 +2507,7 @@ impl DirectiveHandler {
     fn on_graphic_hide(&self, d: &DirectiveFrame) {
         let element_id = d.payload.get("elementId").and_then(|v| v.as_str());
         let template_id = d.payload.get("templateId").and_then(|v| v.as_str());
-        let mut rt = self.state.graphics.lock().unwrap();
+        let mut rt = self.state.graphics.locked();
         rt.graphics.retain(|id, g| {
             id == crate::graphics::BREAKING_ID
                 || !(Some(id.as_str()) == element_id
@@ -2528,7 +2525,7 @@ impl DirectiveHandler {
             }
         }
         let g = {
-            let pkg = self.state.package.lock().unwrap();
+            let pkg = self.state.package.locked();
             let idx = pkg
                 .as_ref()
                 .ok_or_else(|| DirectiveError::NoPackage("breaking.show".into()))?;
@@ -2551,8 +2548,7 @@ impl DirectiveHandler {
     fn on_breaking_hide(&self) {
         self.state
             .graphics
-            .lock()
-            .unwrap()
+            .locked()
             .graphics
             .remove(crate::graphics::BREAKING_ID);
     }
@@ -2563,7 +2559,7 @@ impl DirectiveHandler {
     /// Every declared ticker shows the result; the text it will show is shaped
     /// before the new state is published.
     async fn on_ticker(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        let mut next = self.state.graphics.lock().unwrap().clone();
+        let mut next = self.state.graphics.locked().clone();
         match d.command.as_str() {
             "ticker.setSource" => {
                 if let Some(src) = d.payload.get("source").and_then(|v| v.as_str()) {
@@ -2593,7 +2589,7 @@ impl DirectiveHandler {
             }
         }
         let jobs: Vec<TextJob> = {
-            let pkg = self.state.package.lock().unwrap();
+            let pkg = self.state.package.locked();
             pkg.as_ref()
                 .map(|idx| {
                     idx.declared_tickers()
@@ -2625,7 +2621,7 @@ impl DirectiveHandler {
                 d.command
             )));
         }
-        let mut rt = self.state.graphics.lock().unwrap();
+        let mut rt = self.state.graphics.locked();
         rt.ticker_override = next.ticker_override;
         rt.ticker_source = next.ticker_source;
         Ok(())
@@ -2641,7 +2637,7 @@ impl DirectiveHandler {
         };
         let patch = d.payload.get("clock").cloned().unwrap_or_default();
         let (base, color, rect, inset_px) = {
-            let pkg = self.state.package.lock().unwrap();
+            let pkg = self.state.package.locked();
             let Some(e) = pkg
                 .as_ref()
                 .and_then(|idx| idx.declared_element(element_id))
@@ -2663,8 +2659,7 @@ impl DirectiveHandler {
         let current = self
             .state
             .graphics
-            .lock()
-            .unwrap()
+            .locked()
             .clock_overrides
             .get(element_id)
             .cloned()
@@ -2686,8 +2681,7 @@ impl DirectiveHandler {
             .await;
         self.state
             .graphics
-            .lock()
-            .unwrap()
+            .locked()
             .clock_overrides
             .insert(element_id.to_string(), spec);
         Ok(())
@@ -2704,12 +2698,12 @@ impl DirectiveHandler {
         let Some(item) = d.payload.get("itemId").and_then(|v| v.as_str()) else {
             return;
         };
-        if self.state.view_item.lock().unwrap().as_deref() != Some(item) {
+        if self.state.view_item.locked().as_deref() != Some(item) {
             return;
         }
         let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
         info!(item, at, "item.stop: the View holds the stopped item");
-        *self.state.view_hold.lock().unwrap() = Some((item.to_string(), at));
+        *self.state.view_hold.locked() = Some((item.to_string(), at));
         // A stopped item's captions stop with it (v0.4.42 row 4).
         crate::record::captions::note_airing(None, at, at);
         self.playing.clear();
@@ -2759,8 +2753,7 @@ impl DirectiveHandler {
         self.state
             .live
             .guest_audio
-            .lock()
-            .unwrap()
+            .locked()
             .insert(source.clone(), input.clone());
         self.state
             .live
@@ -2785,7 +2778,7 @@ impl DirectiveHandler {
         };
         let source = crate::live::guest_source_id(guest_id);
         self.state.live.remove_video_source(&source);
-        self.state.live.guest_audio.lock().unwrap().remove(&source);
+        self.state.live.guest_audio.locked().remove(&source);
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::RemoveGuest {
                 guest_id: guest_id.to_string(),
@@ -2799,7 +2792,7 @@ impl DirectiveHandler {
             return;
         };
         let start = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
-        *self.state.preview_item.lock().unwrap() = Some(item.to_string());
+        *self.state.preview_item.locked() = Some(item.to_string());
         self.state
             .preview_item_start_frame
             .store(start, std::sync::atomic::Ordering::SeqCst);
@@ -2818,7 +2811,7 @@ impl DirectiveHandler {
         let state = self.state.clone();
         let outgoing = self.outgoing.clone();
         let tracker = self.playing.clone();
-        let rate = state.clock.lock().unwrap().house_rate();
+        let rate = state.clock.locked().house_rate();
         tokio::spawn(async move {
             let ms = (duration_frames as f64 / rate as f64 * 1000.0) as u64;
             sleep(Duration::from_millis(ms)).await;
@@ -2831,7 +2824,7 @@ impl DirectiveHandler {
             }
             // Its clip failed on the View (review4 step 8): the item is in
             // ERROR, and an `end` for a dead clip would only contradict it.
-            if state.failed_items.lock().unwrap().contains(&item_ref) {
+            if state.failed_items.locked().contains(&item_ref) {
                 return;
             }
             outgoing.push(EngineFrame::ItemEvent {
@@ -2902,7 +2895,7 @@ fn payload_bool(payload: &serde_json::Value, key: &str, default: bool) -> bool {
 /// warning — naming must never refuse a take. Read at start time (not cached
 /// at load) so `show.load` stays untouched by recording concerns.
 fn record_show_name(state: &SharedEngineState) -> String {
-    let path = state.package_path.lock().unwrap().clone();
+    let path = state.package_path.locked().clone();
     let Some(path) = path else {
         return "show".into();
     };
@@ -2939,7 +2932,7 @@ fn record_show_name(state: &SharedEngineState) -> String {
 /// override for [`crate::record::tap_path::select_with_override`]: `None`
 /// means "no override, the table speaks".
 fn record_tap_override(state: &SharedEngineState) -> Option<crate::record::tap_path::TapPath> {
-    let path = state.package_path.lock().unwrap().clone()?;
+    let path = state.package_path.locked().clone()?;
     let bytes = std::fs::read(std::path::Path::new(&path).join("manifest.json")).ok()?;
     let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let outputs: nbe_core::manifest::OutputDefaults =
@@ -2957,7 +2950,7 @@ fn record_tap_override(state: &SharedEngineState) -> Option<crate::record::tap_p
 /// no record output declares it.
 fn record_source(state: &SharedEngineState) -> nbe_core::manifest::RecordSource {
     let read = || -> Option<nbe_core::manifest::RecordSource> {
-        let path = state.package_path.lock().unwrap().clone()?;
+        let path = state.package_path.locked().clone()?;
         let bytes = std::fs::read(std::path::Path::new(&path).join("manifest.json")).ok()?;
         let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         let outputs: nbe_core::manifest::OutputDefaults =
@@ -2972,7 +2965,7 @@ fn record_source(state: &SharedEngineState) -> nbe_core::manifest::RecordSource 
 /// by streaming concerns — the [`record_show_name`] shape). `None` when no
 /// package is loaded or it declares no stream output.
 fn stream_manifest_output(state: &SharedEngineState) -> Option<nbe_core::manifest::StreamOutput> {
-    let path = state.package_path.lock().unwrap().clone()?;
+    let path = state.package_path.locked().clone()?;
     let bytes = std::fs::read(std::path::Path::new(&path).join("manifest.json")).ok()?;
     let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let outputs: nbe_core::manifest::OutputDefaults =

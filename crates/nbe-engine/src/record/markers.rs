@@ -37,6 +37,7 @@
 //! always-sidecar anyway (it is the container-independent chapter record the
 //! suite asserts).
 
+use crate::lock::LockExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -81,7 +82,7 @@ static STORE: Mutex<Vec<Marker>> = Mutex::new(Vec::new());
 /// Record one marker in the process-wide store, shedding the oldest past
 /// [`MAX_MARKERS`].
 pub fn add(marker: Marker) {
-    let mut guard = STORE.lock().unwrap();
+    let mut guard = STORE.locked();
     if guard.len() >= MAX_MARKERS {
         guard.remove(0);
     }
@@ -90,12 +91,12 @@ pub fn add(marker: Marker) {
 
 /// Snapshot the stored markers, in arrival order.
 pub fn list() -> Vec<Marker> {
-    STORE.lock().unwrap().clone()
+    STORE.locked().clone()
 }
 
 /// Drop all stored markers (test seam + take boundary).
 pub fn clear() {
-    STORE.lock().unwrap().clear();
+    STORE.locked().clear();
 }
 
 /// The chapter list for the container muxer: markers ordered by frame.
