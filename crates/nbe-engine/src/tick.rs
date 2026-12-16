@@ -50,6 +50,9 @@ pub struct TickReport {
     pub total: Duration,
     /// The stream handed this frame to its thread.
     pub stream_sent: bool,
+    /// The Preview publish handed this frame's Preview to its thread
+    /// (v0.4.42 row 6).
+    pub preview_sent: bool,
     /// The master frame this tick drew; `None` while the clock is STOPPED
     /// (the loop's own frame number then, which nothing counts).
     pub master_frame: Option<u64>,
@@ -614,6 +617,30 @@ pub async fn run_tick(
     }
     report.stream += stream_started.elapsed();
 
+    // The Preview publish (v0.4.42 row 6), before the draw: the stream's
+    // shape on the Preview bus. A busy pool is a publish skip; the Preview
+    // draws to its built-in target regardless.
+    let preview_started = Instant::now();
+    let (preview_tx, preview_pool, preview_stats) = {
+        let g = state.preview_publish.locked();
+        match g.as_ref() {
+            Some(s) => (s.frame_sender(), s.surface_pool(), Some(s.stats())),
+            None => (None, None, None),
+        }
+    };
+    let mut preview_surface = None;
+    if preview_tx.is_some() {
+        match preview_pool.as_ref().and_then(|p| p.acquire()) {
+            Some(s) if render.set_preview_surface(Some(s.clone())).is_ok() => {
+                preview_surface = Some(s);
+            }
+            _ => {
+                state.skipped_preview_frames.count(SkipPath::NoSurface, 1);
+            }
+        }
+    }
+    report.stream += preview_started.elapsed();
+
     let render_started = Instant::now();
     report.before_draw = render_started - tick_started;
     let render_cpu = thread_cpu_time();
@@ -654,6 +681,15 @@ pub async fn run_tick(
     };
     if own_surface.is_some() {
         let _ = render.set_view_surface(None);
+    }
+    // The Preview's draw into the publish surface, when it drew there (not on
+    // a frame the ladder skips the Preview); then back to the built-in target.
+    let preview_drawn = match preview_surface {
+        Some(_) => crate::record::DrawDone::of_preview(render),
+        None => None,
+    };
+    if preview_surface.is_some() {
+        let _ = render.set_preview_surface(None);
     }
     // Both-live share: clone the record loan's surface BEFORE the record
     // branch moves the loan (read-only; record's path is untouched).
@@ -713,6 +749,26 @@ pub async fn run_tick(
         }
         report.stream += handoff_started.elapsed();
         *state.stream_tap_ms.locked() += report.stream.as_secs_f64() * 1000.0;
+    }
+
+    // The Preview publish, after the draw: one bounded try_send.
+    if let (Some(tx), Some(surface)) = (preview_tx, preview_surface) {
+        let handoff_started = Instant::now();
+        report.preview_sent = crate::record::stream::hand_off_stream_surface(
+            &tx,
+            surface,
+            preview_drawn,
+            frame,
+            &*state.skipped_preview_frames,
+            &|| {
+                preview_stats.as_ref().is_some_and(|st| {
+                    st.teardown
+                        .at_us(crate::record::stream::TeardownMark::StopRequested)
+                        .is_some()
+                })
+            },
+        );
+        report.stream += handoff_started.elapsed();
     }
     report.total = tick_started.elapsed();
     report

@@ -13,10 +13,12 @@
 #   --preview PORT    the board's Preview thumbnails (loopback only)
 #   --no-build        never build, even when the engine is older than its sources
 #   --no-mediamtx     do not start the local stream target (MediaMTX)
-#   --lan             serve the program over WHEP to this network, behind a
-#                     controller token (SPEC §9.6.4): the control plane's
-#                     WHEP-only listener and MediaMTX's WebRTC media port open
-#                     to the LAN; macOS may ask to allow incoming connections
+#   --lan             serve the program and the Preview over WHEP to this
+#                     network, behind a controller token (SPEC §9.6.4): the
+#                     engine publishes its Preview to MediaMTX (video only);
+#                     the control plane's WHEP-only listener and MediaMTX's
+#                     WebRTC media port open to the LAN; macOS may ask to
+#                     allow incoming connections
 #   --no-deck         do not start the Companion bridge
 #   --no-board        do not open the board window
 #   --no-load         start everything but do not load the show
@@ -47,6 +49,7 @@ WHEP_HOST=${NBE_WHEP_HOST:-0.0.0.0}    # (tests keep it on loopback)
 # The stream's path on the local MediaMTX: what the board plays and what
 # /nbe/v0.3/whep/program serves.
 PROGRAM_PATH=live/first-show
+PREVIEW_PATH=nbe/preview               # --lan: where the engine's Preview publish lands
 DRY=${NBE_DRY_RUN:-0}
 # The render node refuses a take under 2048 MiB free (SPEC §9.3.2, #268/#272);
 # below this the launcher WARNS that a show of any length will not fit.
@@ -229,12 +232,14 @@ up() {
     export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
       NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1
     [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
-    [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT"
+    [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
     [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
     start cp 'listening on' node --import tsx src/index.ts ) || abort_up
   ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
       NBE_MEDIA_RTSP_PORT="$RTSP_PORT" RUST_LOG="${RUST_LOG:-info}"
     [ -n "$PREVIEW" ] && export NBE_PREVIEW_THUMBS="$PREVIEW"
+    # --lan (SPEC v0.4.42 row 6): the Preview, video only, to MediaMTX on loopback.
+    [ "$LAN" = 1 ] && export NBE_PREVIEW_PUBLISH="rtmp://127.0.0.1:$RTMP_PORT/$PREVIEW_PATH"
     [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
     start engine 'show.resync applied' "$(engine_bin)" ) || abort_up
   if [ "$DECKON" = 1 ]; then
@@ -257,7 +262,7 @@ up() {
         || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
     fi
   fi
-  [ "$LAN" = 1 ] && echo "  the program over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program, Authorization: Bearer <a controller token from $TOK>"
+  [ "$LAN" = 1 ] && echo "  the program and the Preview over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program (or /whep/preview), Authorization: Bearer <a controller token from $TOK>"
   echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
 }
 
@@ -316,5 +321,5 @@ case $cmd in
   up) up ;;
   status) status ;;
   down) down ;;
-  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
+  *) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
 esac

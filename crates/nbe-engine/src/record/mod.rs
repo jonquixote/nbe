@@ -29,6 +29,7 @@ pub mod captions;
 pub mod feed;
 pub mod markers;
 pub mod pool;
+pub mod preview_publish;
 pub mod rtmp;
 pub mod session;
 pub mod skip;
@@ -87,6 +88,18 @@ pub fn stream_zerocopy_pool(
         device,
         crate::render::VIEW_W,
         crate::render::VIEW_H,
+        pool::stream_pool_size(stream::STREAM_CHANNEL_BOUND),
+    )
+}
+/// The Preview publish's surfaces (v0.4.42 row 6): the Preview's size, the
+/// stream's pool depth.
+pub fn preview_zerocopy_pool(
+    device: &wgpu::Device,
+) -> Result<nbe_decode::zerocopy::SurfacePool, nbe_decode::zerocopy::ZeroCopyError> {
+    nbe_decode::zerocopy::SurfacePool::new(
+        device,
+        crate::render::PREVIEW_W,
+        crate::render::PREVIEW_H,
         pool::stream_pool_size(stream::STREAM_CHANNEL_BOUND),
     )
 }

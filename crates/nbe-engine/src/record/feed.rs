@@ -207,6 +207,19 @@ impl DrawDone {
             render.poll_sync(),
         ))
     }
+
+    /// This frame's Preview draw into the publish surface (v0.4.42 row 6):
+    /// `None` when the Preview did not draw into one this frame.
+    pub fn of_preview(render: &crate::render::RenderLoop) -> Option<Self> {
+        let submission = render.preview_submission()?;
+        let done = render.preview_done()?;
+        Some(Self::new(
+            render.gpu.device.clone(),
+            submission,
+            done,
+            render.poll_sync(),
+        ))
+    }
 }
 
 impl AwaitDraw for DrawDone {

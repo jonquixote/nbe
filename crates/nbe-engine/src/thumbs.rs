@@ -94,6 +94,10 @@ struct Slot {
     state: Arc<AtomicU8>,
     /// The master frame its copy was taken on.
     frame: Arc<AtomicU64>,
+    /// Its copy came from a BGRA target: the Preview drawn into a publish
+    /// surface (v0.4.42 row 6). The collector swaps it to the RGBA the
+    /// header promises.
+    bgra: Arc<AtomicBool>,
 }
 
 /// What the render thread, the collector and the clients share.
@@ -164,6 +168,7 @@ impl ThumbServer {
                 }),
                 state: Arc::new(AtomicU8::new(FREE)),
                 frame: Arc::new(AtomicU64::new(0)),
+                bgra: Arc::new(AtomicBool::new(false)),
             })
             .collect();
         let shared = Arc::new(Shared {
@@ -177,9 +182,16 @@ impl ThumbServer {
         });
         // The collector: copies a mapped buffer out, unmaps it, counts the
         // render thread's waiter out, and publishes the frame.
-        let collect: Vec<(wgpu::Buffer, Arc<AtomicU8>, Arc<AtomicU64>)> = slots
+        let collect: Vec<CollectSlot> = slots
             .iter()
-            .map(|s| (s.buffer.clone(), s.state.clone(), s.frame.clone()))
+            .map(|s| {
+                (
+                    s.buffer.clone(),
+                    s.state.clone(),
+                    s.frame.clone(),
+                    s.bgra.clone(),
+                )
+            })
             .collect();
         let sh = shared.clone();
         std::thread::Builder::new()
@@ -242,6 +254,10 @@ impl ThumbServer {
         };
         slot.state.store(IN_FLIGHT, Ordering::Release);
         slot.frame.store(frame, Ordering::Relaxed);
+        slot.bgra.store(
+            preview.format() == wgpu::TextureFormat::Bgra8Unorm,
+            Ordering::Relaxed,
+        );
         let mut enc = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -287,9 +303,20 @@ pub(crate) fn bind(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
 }
 
+/// A BGRA copy as the RGBA the header promises: blue and red trade places in
+/// every pixel.
+fn bgra_to_rgba(px: &mut [u8]) {
+    for p in px.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+}
+
+/// What the collector holds of a slot: its buffer, state, frame and format.
+type CollectSlot = (wgpu::Buffer, Arc<AtomicU8>, Arc<AtomicU64>, Arc<AtomicBool>);
+
 fn collector(
     shared: Arc<Shared>,
-    slots: Vec<(wgpu::Buffer, Arc<AtomicU8>, Arc<AtomicU64>)>,
+    slots: Vec<CollectSlot>,
     width: u32,
     height: u32,
     padded_row: u32,
@@ -314,9 +341,7 @@ fn collector(
         }
         {
             let guard = shared.latest.locked();
-            let ready = |s: &(wgpu::Buffer, Arc<AtomicU8>, Arc<AtomicU64>)| {
-                matches!(s.1.load(Ordering::Acquire), MAPPED | FAILED)
-            };
+            let ready = |s: &CollectSlot| matches!(s.1.load(Ordering::Acquire), MAPPED | FAILED);
             if !slots.iter().any(ready) {
                 if shared.stop.load(Ordering::SeqCst) {
                     return;
@@ -328,7 +353,7 @@ fn collector(
                 continue;
             }
         }
-        for (buffer, state, frame) in &slots {
+        for (buffer, state, frame, bgra) in &slots {
             match state.load(Ordering::Acquire) {
                 MAPPED => {
                     let row = (width * 4) as usize;
@@ -340,6 +365,9 @@ fn collector(
                         }
                     }
                     buffer.unmap();
+                    if bgra.load(Ordering::Relaxed) {
+                        bgra_to_rgba(&mut rgba);
+                    }
                     seq += 1;
                     let f = Arc::new(ThumbFrame {
                         width,
@@ -413,6 +441,13 @@ fn serve(mut stream: TcpStream, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bgra_copy_reaches_clients_as_rgba() {
+        let mut px = vec![1, 2, 3, 4, 10, 20, 30, 40];
+        bgra_to_rgba(&mut px);
+        assert_eq!(px, vec![3, 2, 1, 4, 30, 20, 10, 40]);
+    }
 
     #[test]
     fn the_listener_is_loopback_only() {

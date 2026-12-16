@@ -652,6 +652,9 @@ pub struct RenderLoop {
     pub injected_live_publish_hold: bool,
     /// Test seam: make the preview render fail.
     pub fail_preview: bool,
+    /// Test seam: the colour an empty Preview clears to (black when `None`),
+    /// so a test can tell its red from its blue (v0.4.42 row 6's thumbnail).
+    pub preview_clear: Option<wgpu::Color>,
     /// Test seam: make the VIEW render fail.
     ///
     /// §10.3's promise is that a failed View render puts the fallback slate on
@@ -684,6 +687,16 @@ pub struct RenderLoop {
     /// take).
     clean_feed: bool,
     clean_surface: Option<Arc<nbe_decode::zerocopy::SharedSurface>>,
+    /// SPEC §9.6.4 (v0.4.42 row 6): the Preview publish's pool loan, set and
+    /// cleared around each frame by the tick, as the View's is. `None`: the
+    /// Preview draws into the built-in `targets.preview`.
+    preview_surface: Option<Arc<nbe_decode::zerocopy::SharedSurface>>,
+    /// This frame's Preview draw into `preview_surface`, and the flag its
+    /// completion sets: what the publish's encoder waits on, as the stream's
+    /// waits on the View's. Cleared at the start of every frame; set only
+    /// when the Preview drew into a loaned surface.
+    preview_submission: Option<wgpu::SubmissionIndex>,
+    preview_done: Option<std::sync::Arc<crate::record::DrawDoneFlag>>,
     /// R31: this frame's View draw, as the GPU will report it done. Set by the
     /// View's submit and cleared at the start of every frame, so a View that
     /// failed to draw hands on no index from an earlier frame.
@@ -807,6 +820,7 @@ impl RenderLoop {
             injected_resync_delay: None,
             injected_live_publish_hold: false,
             fail_preview: false,
+            preview_clear: None,
             fail_view: false,
             consecutive_late: 0,
             consecutive_on_time: 0,
@@ -815,6 +829,9 @@ impl RenderLoop {
             view_surface: None,
             clean_feed: false,
             clean_surface: None,
+            preview_surface: None,
+            preview_submission: None,
+            preview_done: None,
             view_submission: None,
             view_done: None,
             poll_sync: Default::default(),
@@ -1546,6 +1563,8 @@ impl RenderLoop {
         self.poll_sync.frames.fetch_add(1, Ordering::Release);
         self.view_submission = None;
         self.view_done = None;
+        self.preview_submission = None;
+        self.preview_done = None;
         let sync_started = Instant::now();
         self.sync_package();
         phases.sync = sync_started.elapsed();
@@ -1634,11 +1653,26 @@ impl RenderLoop {
             }
             let preview_cpu = thread_cpu_time();
             let preview = self.render_bus(Bus::Preview, frame, &mut phases.preview);
+            // The Preview publish (v0.4.42 row 6): its encoder waits on this
+            // draw, as the stream's waits on the View's.
+            if let (Ok(submission), Some(_)) = (preview.as_ref(), self.preview_surface.as_ref()) {
+                self.preview_submission = Some(submission.clone());
+                let done = std::sync::Arc::new(crate::record::DrawDoneFlag::default());
+                let signal = done.clone();
+                self.gpu.queue.on_submitted_work_done(move || signal.set());
+                self.preview_done = Some(done);
+            }
             // The board's thumbnail (off unless NBE_PREVIEW_THUMBS): a copy
             // and a map request, never a wait; inside the Preview's own time.
+            // It reads wherever the Preview drew (a publish surface is BGRA;
+            // the thumbnail swaps it back).
             if preview.is_ok() {
                 if let Some(thumbs) = self.thumbs.as_mut() {
-                    thumbs.after_preview(&self.gpu, &self.targets.preview, frame);
+                    let target = match &self.preview_surface {
+                        Some(s) => s.texture(),
+                        None => &self.targets.preview,
+                    };
+                    thumbs.after_preview(&self.gpu, target, frame);
                 }
             }
             phases.cpu.preview = thread_cpu_time().saturating_sub(preview_cpu);
@@ -1894,6 +1928,45 @@ impl RenderLoop {
         self.clean_feed
     }
 
+    /// SPEC §9.6.4 (v0.4.42 row 6): point the Preview at the publish's pool
+    /// surface for the next frame, or back at the built-in target with
+    /// `None`. Dimensions are asserted, as the View's are.
+    pub fn set_preview_surface(
+        &mut self,
+        surface: Option<Arc<nbe_decode::zerocopy::SharedSurface>>,
+    ) -> anyhow::Result<()> {
+        if let Some(s) = &surface {
+            let (w, h) = s.dimensions();
+            let (pw, ph) = (self.targets.preview.width(), self.targets.preview.height());
+            if (w, h) != (pw, ph) {
+                anyhow::bail!(
+                    "E_NO_ZEROCOPY: publish surface is {w}x{h} but the Preview is {pw}x{ph}; \
+                     refusing to retarget"
+                );
+            }
+        }
+        self.preview_surface = surface;
+        Ok(())
+    }
+
+    /// Where the Preview draws this frame.
+    pub fn preview_target(&self) -> &wgpu::Texture {
+        match &self.preview_surface {
+            Some(s) => s.texture(),
+            None => &self.targets.preview,
+        }
+    }
+
+    /// This frame's Preview draw into a loaned surface, when it drew there.
+    pub fn preview_submission(&self) -> Option<wgpu::SubmissionIndex> {
+        self.preview_submission.clone()
+    }
+
+    /// The flag `preview_submission`'s completion sets.
+    pub fn preview_done(&self) -> Option<std::sync::Arc<crate::record::DrawDoneFlag>> {
+        self.preview_done.clone()
+    }
+
     /// The clean feed's target this frame (the loaned surface, else the
     /// built-in one).
     pub fn clean_target(&self) -> &wgpu::Texture {
@@ -1940,7 +2013,7 @@ impl RenderLoop {
         }
         let target = match bus {
             Bus::View => self.view_target(),
-            Bus::Preview => &self.targets.preview,
+            Bus::Preview => self.preview_target(),
         };
         // §7.10 / FTB-above-DSK: the fallback slate composites ABOVE the
         // overlay level. Under fallback no overlay draws reach the View — the
@@ -2036,11 +2109,18 @@ impl RenderLoop {
                 label: Some("frame"),
             });
         split.encoder = t.elapsed();
+        // An empty scene is black — a defined picture (a test may colour
+        // the Preview's).
+        let clear = match (bus, self.preview_clear) {
+            (Bus::Preview, Some(c)) => c,
+            _ => wgpu::Color::BLACK,
+        };
         self.encode_composite(
             &mut enc,
             target,
             &draws,
             &self.uniforms,
+            clear,
             split,
             &mut phases.cpu,
         );
@@ -2052,6 +2132,7 @@ impl RenderLoop {
                 self.clean_target(),
                 clean,
                 &self.uniforms_clean,
+                wgpu::Color::BLACK,
                 split,
                 &mut phases.cpu,
             );
@@ -2073,12 +2154,14 @@ impl RenderLoop {
 
     /// One composite pass of `draws` into `target`, its layer uniforms
     /// written to `uniforms` in one `write_buffer` first.
+    #[allow(clippy::too_many_arguments)]
     fn encode_composite(
         &self,
         enc: &mut wgpu::CommandEncoder,
         target: &wgpu::Texture,
         draws: &[(wgpu::Texture, LayerUniform)],
         uniforms: &wgpu::Buffer,
+        clear: wgpu::Color,
         split: &mut EncodeSplit,
         cpu: &mut BusCpu,
     ) {
@@ -2116,8 +2199,7 @@ impl RenderLoop {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // An empty scene is black — a defined picture.
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

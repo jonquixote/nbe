@@ -80,7 +80,7 @@ use nbe_decode::zerocopy::{SharedSurface, SurfacePool};
 
 use super::rtmp::{
     parse_rtmp_url, spawn_publisher_with_envelope, PublisherHandle, PublisherState,
-    AUDIO_BITRATE_BPS, VIDEO_BITRATE_BPS,
+    AUDIO_BITRATE_BPS, PREVIEW_BITRATE_BPS, VIDEO_BITRATE_BPS,
 };
 use crate::record::tap_path::Selection;
 use crate::record::{encode_after_draw, AudioTap, AwaitDraw, CountSkip, DrawDone, SkipPath};
@@ -240,6 +240,14 @@ pub fn probe_stream_pool(device: &Option<Arc<wgpu::Device>>) -> Option<SurfacePo
     crate::record::stream_zerocopy_pool(device.as_ref()?).ok()
 }
 
+/// The Preview publish's pool (v0.4.42 row 6), under the same chain seam.
+pub fn probe_preview_pool(device: &Option<Arc<wgpu::Device>>) -> Option<SurfacePool> {
+    if FORCE_NO_CHAIN.load(Ordering::SeqCst) {
+        return None;
+    }
+    crate::record::preview_zerocopy_pool(device.as_ref()?).ok()
+}
+
 /// Yes/no form of [`probe_stream_pool`] (tests and diagnostics).
 pub fn chain_available(device: &Option<Arc<wgpu::Device>>) -> bool {
     probe_stream_pool(device).is_some()
@@ -268,6 +276,9 @@ pub struct StreamParams {
     pub fps: u32,
     pub video_bitrate_bps: u32,
     pub audio_bitrate_bps: u32,
+    /// No audio track: the AAC converter is never opened and no audio is
+    /// published. The Preview publish (v0.4.42 row 6) is a picture only.
+    pub video_only: bool,
 }
 
 impl StreamParams {
@@ -280,6 +291,7 @@ impl StreamParams {
             fps: fps.max(1),
             video_bitrate_bps: VIDEO_BITRATE_BPS as u32,
             audio_bitrate_bps: AUDIO_BITRATE_BPS as u32,
+            video_only: false,
         }
     }
 
@@ -295,6 +307,17 @@ impl StreamParams {
             }
         }
         self
+    }
+
+    /// The Preview publish's parameters (v0.4.42 row 6): video only, at a
+    /// monitor's bitrate (2.5 Mbps: a picture to watch, not to distribute).
+    pub fn preview(width: u32, height: u32, fps: u32) -> Self {
+        Self {
+            video_bitrate_bps: PREVIEW_BITRATE_BPS,
+            audio_bitrate_bps: 0,
+            video_only: true,
+            ..Self::new(width, height, fps)
+        }
     }
 
     /// Video + audio bits per second: what `streamBufferMs` divides by.
@@ -989,7 +1012,25 @@ impl StreamThread {
                 }
             }
         };
-        let aac = match nbe_decode::aac::AacEncoder::with_bitrate(p.audio_bitrate_bps) {
+        let aac = if p.video_only {
+            None
+        } else {
+            Self::open_aac(a, *p)
+        };
+        Self {
+            encoder,
+            aac,
+            base_frame: None,
+            seq_sent: false,
+            priming_to_skip: AAC_PRIMING_TRIM_PACKETS,
+            audio_packets: 0,
+        }
+    }
+
+    /// The stream's AAC converter, its AudioSpecificConfig published at the
+    /// head of the audio timeline; `None` leaves the stream video-only.
+    fn open_aac(a: &StreamThreadArgs, p: StreamParams) -> Option<nbe_decode::aac::AacEncoder> {
+        match nbe_decode::aac::AacEncoder::with_bitrate(p.audio_bitrate_bps) {
             Ok(enc) => match enc.bare_audio_specific_config() {
                 Some(asc) => {
                     a.stats
@@ -1011,14 +1052,6 @@ impl StreamThread {
                 tracing::error!(err = %e, "stream thread: AAC unavailable; stream is video-only");
                 None
             }
-        };
-        Self {
-            encoder,
-            aac,
-            base_frame: None,
-            seq_sent: false,
-            priming_to_skip: AAC_PRIMING_TRIM_PACKETS,
-            audio_packets: 0,
         }
     }
 

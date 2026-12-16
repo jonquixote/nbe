@@ -200,3 +200,76 @@ async fn busy_buffers_skip_a_due_frame_and_the_render_thread_never_waits() {
         "the render thread never waited: {spent:?}"
     );
 }
+
+/// v0.4.42 row 6: with the Preview publish on, the Preview draws into a BGRA
+/// publish surface, and the thumbnail copies from there. The client still gets
+/// RGBA, the same bytes the built-in (RGBA) target holds for the same picture.
+#[tokio::test]
+async fn a_preview_drawn_into_a_publish_surface_reaches_clients_as_rgba() {
+    let Some(mut r) = render().await else { return };
+    let Ok(pool) = nbe_engine::record::preview_zerocopy_pool(&r.gpu.device) else {
+        eprintln!("SKIP: no zero-copy chain on this machine (§0.1 assumption 24)");
+        return;
+    };
+    // A picture with colour in it: red and blue must not be interchangeable.
+    r.preview_clear = Some(wgpu::Color {
+        r: 0.9,
+        g: 0.3,
+        b: 0.1,
+        a: 1.0,
+    });
+    let port = r.enable_thumbs(0, 30).expect("binds");
+    let client = TcpStream::connect(("127.0.0.1", port)).expect("loopback connect");
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut c = client;
+        loop {
+            let mut h = [0u8; HEADER_LEN];
+            if c.read_exact(&mut h).is_err() {
+                break;
+            }
+            let w = u32::from_le_bytes(h[8..12].try_into().unwrap()) as usize;
+            let ht = u32::from_le_bytes(h[12..16].try_into().unwrap()) as usize;
+            let mut px = vec![0u8; w * ht * 4];
+            if c.read_exact(&mut px).is_err() || tx.send(px).is_err() {
+                break;
+            }
+        }
+    });
+    // A surface of another size is refused: the Preview never draws into
+    // the View's (1920x1080) stream surfaces.
+    let view_pool = nbe_engine::record::stream_zerocopy_pool(&r.gpu.device).expect("the chain");
+    let wrong = view_pool.acquire().expect("a free stream surface");
+    let refused = r.set_preview_surface(Some(wrong));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("1920x1080")),
+        "{refused:?}"
+    );
+    let surface = pool.acquire().expect("a free publish surface");
+    r.set_preview_surface(Some(surface.clone()))
+        .expect("the publish surface is the Preview's size");
+    let mut got = None;
+    let next = frames_until(&mut r, 0, 240, |_| {
+        if got.is_none() {
+            got = rx.try_recv().ok();
+        }
+        got.is_some()
+    });
+    let pixels = got.expect("a whole frame within 240 frames");
+    r.set_preview_surface(None).unwrap();
+    frames_until(&mut r, next, 1, |_| false);
+    let reference = r.gpu.readback_rgba(&r.targets.preview).await;
+    assert!(
+        reference.as_chunks::<4>().0.iter().any(|p| p[0] != p[2]),
+        "the reference picture tells red from blue"
+    );
+    assert!(
+        pixels == reference,
+        "a BGRA publish surface's thumbnail is the RGBA Preview"
+    );
+}

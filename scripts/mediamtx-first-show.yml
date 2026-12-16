@@ -19,6 +19,11 @@
 # listener stays on 127.0.0.1, so a guest must be on this machine until
 # guest links (§9.6.1) and the firewall step land. The guest end-to-end
 # (`guest-whip.e2e.ts`) runs this file, its ports moved, so CI proves it.
+#
+# The Preview (2026-12-09, B3b; SPEC v0.4.42 row 6): under `scripts/nbe up
+# --lan` the engine publishes its Preview, video only, over RTMP to
+# nbe/preview (an `all_others` path); the control plane serves it over WHEP
+# behind a controller token. `whep-preview.e2e.ts` runs this file.
 #   /path/to/mediamtx scripts/mediamtx-first-show.yml
 logLevel: info
 # Who may publish or read (2026-12-09, B0b; SPEC §9.6.1): the control

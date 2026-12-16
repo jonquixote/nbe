@@ -82,6 +82,14 @@ async fn main() -> anyhow::Result<()> {
             "NBE_FORCE_NO_ENCODER=1: the hardware encoder is reported absent (a test seam)"
         );
     }
+    // SPEC §9.6.4 (v0.4.42 row 6): the Preview publish, only with the
+    // variable (off by default). A refusal is logged by name and the engine
+    // runs on without it.
+    if let Ok(url) = std::env::var(nbe_engine::record::preview_publish::PREVIEW_PUBLISH_ENV) {
+        if let Err(e) = nbe_engine::record::preview_publish::open(&state, &url, house_rate) {
+            tracing::error!(error = %e, "preview publish did not open; running without it");
+        }
+    }
     // Warm the hardware-encoder probe off the directive path: the first
     // answer opens a real VideoToolbox session (~190 ms), and a positive one
     // is cached for the process (see `record::session::encoder_available`),

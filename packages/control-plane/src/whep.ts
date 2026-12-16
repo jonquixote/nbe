@@ -15,9 +15,10 @@
 //!
 //! - No token, or one that is not a controller's: 401, nothing forwarded.
 //! - The program not publishing (the media server has no such path): 503.
-//! - `POST /nbe/v0.3/whep/preview`: 503. No Preview feed is published yet
-//!   (the board's Preview is a thumbnail, §5.8's local exception); B3b builds
-//!   one.
+//! - `POST /nbe/v0.3/whep/preview` (v0.4.42 row 6; build order B3b): the same,
+//!   on the Preview's path (`NBE_WHEP_PREVIEW_PATH`, where the engine's
+//!   Preview publish lands, `NBE_PREVIEW_PUBLISH`). Its sessions live under
+//!   `/nbe/v0.3/whep/preview/<session>`. No Preview path configured: 503.
 //! - The media server down or refusing otherwise: 502.
 //!
 //! CORS is open (`*`): the credential is a bearer token, never a cookie, so a
@@ -31,13 +32,25 @@ import type { Role } from "./protocol.js";
 
 export const WHEP_PATH = "/nbe/v0.3/whep";
 
-/** Where the program's WHEP feed is: the media server's WebRTC listener and the program's path on it. */
+/** Where the WHEP feeds are: the media server's WebRTC listener and each feed's path on it. */
 export interface WhepConfig {
   /** e.g. `http://127.0.0.1:8889` (the launcher's MediaMTX). */
   mediaBase: string;
-  /** e.g. `live/first-show`: the path the engine's stream publishes to on that media server. */
-  programPath: string;
+  /** e.g. `live/first-show`: the path the engine's stream publishes to on that media server; `null`: none. */
+  programPath: string | null;
+  /** e.g. `nbe/preview`: the path the engine's Preview publish lands on (v0.4.42 row 6); absent: none. */
+  previewPath?: string;
 }
+
+/** The feeds a WHEP client can ask for. */
+export type WhepFeed = "program" | "preview";
+
+const FEED_NAME: Record<WhepFeed, { title: string; env: string }> = {
+  program: { title: "program", env: "NBE_WHEP_PROGRAM_PATH" },
+  preview: { title: "Preview", env: "NBE_WHEP_PREVIEW_PATH" },
+};
+
+const ROUTE_RE = /^\/nbe\/v0\.3\/whep\/(program|preview)(?:\/(.*))?$/;
 
 /** The roles that may watch: every controller. The render node's token is not a viewer's. */
 export const WHEP_ROLES: ReadonlySet<Role> = new Set<Role>(["monitor", "operator", "producer", "admin"]);
@@ -101,9 +114,14 @@ function readBody(req: IncomingMessage): Promise<string | null> {
   });
 }
 
-/** True when `pathname` is one of this module's routes. */
+/** True when `pathname` is one of this module's routes: a feed, or a session under one. */
 export function isWhepPath(pathname: string): boolean {
-  return pathname === `${WHEP_PATH}/program` || pathname === `${WHEP_PATH}/preview` || pathname.startsWith(`${WHEP_PATH}/program/`);
+  return ROUTE_RE.test(pathname);
+}
+
+function feedPath(config: WhepConfig | null, feed: WhepFeed): string | null {
+  if (config === null) return null;
+  return (feed === "program" ? config.programPath : config.previewPath) ?? null;
 }
 
 /** Serve one WHEP request (`isWhepPath` was true). */
@@ -136,17 +154,17 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
     return;
   }
   const doFetch = deps.fetch ?? fetch;
-
-  if (pathname === `${WHEP_PATH}/preview`) {
+  const route = ROUTE_RE.exec(pathname);
+  if (route === null) {
     req.resume();
-    if (req.method !== "POST") return reply(res, 405, undefined, { allow: "POST, OPTIONS" });
-    record("rejected", "no preview feed");
-    reply(res, 503, "no Preview feed: the engine does not publish one yet (SPEC v0.4.42 row 5)");
-    return;
+    return reply(res, 404);
   }
+  const feed = route[1] as WhepFeed;
+  const name = FEED_NAME[feed];
+  const path = feedPath(deps.config, feed);
+  const base = deps.config?.mediaBase ?? "";
 
-  const config = deps.config;
-  if (pathname === `${WHEP_PATH}/program`) {
+  if (route[2] === undefined) {
     if (req.method !== "POST") {
       req.resume();
       return reply(res, 405, undefined, { allow: "POST, OPTIONS" });
@@ -157,13 +175,13 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
     }
     const offer = await readBody(req);
     if (offer === null) return reply(res, 413, "the offer is too large");
-    if (config === null) {
-      record("rejected", "no program feed configured");
-      return reply(res, 503, "no program feed: this control plane was started without one (NBE_WHEP_PROGRAM_PATH)");
+    if (path === null) {
+      record("rejected", `no ${name.title} feed configured`);
+      return reply(res, 503, `no ${name.title} feed: this control plane was started without one (${name.env})`);
     }
     let upstream: Response;
     try {
-      upstream = await doFetch(`${config.mediaBase}/${config.programPath}/whep`, {
+      upstream = await doFetch(`${base}/${path}/whep`, {
         method: "POST",
         headers: { "content-type": "application/sdp" },
         body: offer,
@@ -174,8 +192,8 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
     }
     const answer = await upstream.text();
     if (upstream.status === 404) {
-      record("rejected", "the program is not publishing");
-      return reply(res, 503, "the program is not publishing");
+      record("rejected", `the ${name.title} is not publishing`);
+      return reply(res, 503, `the ${name.title} is not publishing`);
     }
     if (upstream.status !== 201) {
       record("rejected", `the media server refused: ${upstream.status}`);
@@ -188,7 +206,7 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
     }
     const headers: Record<string, string> = {
       "content-type": "application/sdp",
-      location: `${WHEP_PATH}/program/${session}`,
+      location: `${WHEP_PATH}/${feed}/${session}`,
     };
     for (const h of ["etag", "accept-patch", "link"]) {
       const v = upstream.headers.get(h);
@@ -200,8 +218,8 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
     return;
   }
 
-  // `${WHEP_PATH}/program/<session>`: the session's trickle and teardown.
-  const session = pathname.slice(`${WHEP_PATH}/program/`.length);
+  // `${WHEP_PATH}/<feed>/<session>`: the session's trickle and teardown.
+  const session = route[2];
   if (!SESSION_RE.test(session)) {
     req.resume();
     return reply(res, 404);
@@ -212,7 +230,7 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
   }
   const body = req.method === "PATCH" ? await readBody(req) : (req.resume(), "");
   if (body === null) return reply(res, 413, "the fragment is too large");
-  if (config === null) return reply(res, 404);
+  if (path === null) return reply(res, 404);
   const headers: Record<string, string> = {};
   const ct = req.headers["content-type"];
   if (typeof ct === "string") headers["content-type"] = ct;
@@ -220,7 +238,7 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
   if (typeof ifMatch === "string") headers["if-match"] = ifMatch;
   let upstream: Response;
   try {
-    upstream = await doFetch(`${config.mediaBase}/${config.programPath}/whep/${session}`, {
+    upstream = await doFetch(`${base}/${path}/whep/${session}`, {
       method: req.method,
       headers,
       ...(req.method === "PATCH" ? { body } : {}),
@@ -238,16 +256,23 @@ export async function handleWhep(req: IncomingMessage, res: ServerResponse, path
 }
 
 /**
- * SPEC §9.6.4: the program's WHEP feed, from `NBE_WHEP_PROGRAM_PATH` (the
- * media server path the stream publishes to) and `NBE_WHEP_MEDIA` (the media
+ * SPEC §9.6.4: the WHEP feeds, from `NBE_WHEP_PROGRAM_PATH` (the media server
+ * path the stream publishes to), `NBE_WHEP_PREVIEW_PATH` (where the engine's
+ * Preview publish lands, v0.4.42 row 6) and `NBE_WHEP_MEDIA` (the media
  * server's WebRTC listener, `http://127.0.0.1:8889` by default). No path: no
  * feed, and the endpoint says so.
  */
 export function whepConfig(env: Record<string, string | undefined>): WhepConfig | null {
-  const path = (env.NBE_WHEP_PROGRAM_PATH ?? "").replace(/^\/+|\/+$/g, "");
-  if (path.length === 0) return null;
+  const trim = (v: string | undefined): string => (v ?? "").replace(/^\/+|\/+$/g, "");
+  const programPath = trim(env.NBE_WHEP_PROGRAM_PATH);
+  const previewPath = trim(env.NBE_WHEP_PREVIEW_PATH);
+  if (programPath.length === 0 && previewPath.length === 0) return null;
   const base = (env.NBE_WHEP_MEDIA ?? "http://127.0.0.1:8889").replace(/\/+$/, "");
-  return { mediaBase: base, programPath: path };
+  return {
+    mediaBase: base,
+    programPath: programPath.length > 0 ? programPath : null,
+    ...(previewPath.length > 0 ? { previewPath } : {}),
+  };
 }
 
 /** `host:port` (an IPv6 host in brackets), or `null` for unset or unreadable. */
