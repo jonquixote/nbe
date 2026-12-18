@@ -228,6 +228,10 @@ export const CommandPayloadSchemas = {
       // v0.4.43 row 1: a wipe's edge direction; the payload's wins over the
       // preset's, and `right` when neither names one.
       direction: WipeDirectionSchema.optional(),
+      // v0.4.43 row 2: a sting's clip and its cut point (the sting's frame
+      // the View cuts on), the payload's over the preset's.
+      stingAssetId: id.optional(),
+      cutPointFrame: z.number().int().min(0).max(600).optional(),
       audio: z
         .object({
           transition: z.enum(["follow", "crossfade", "cut", "mute"]).default("follow"),
@@ -819,6 +823,8 @@ export const TakeDirectivePayloadSchema = z
     transition: z.enum(["cut", "mix", "wipe", "sting", "move", "dve"]).optional(),
     durationFrames: z.number().int().min(0).max(600).optional(),
     direction: WipeDirectionSchema.optional(),
+    stingAssetId: id.optional(),
+    cutPointFrame: z.number().int().min(0).max(600).optional(),
     itemDurationFrames: z.number().int().min(1).optional(),
     audio: z
       .object({

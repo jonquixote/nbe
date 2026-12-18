@@ -2,9 +2,10 @@
 //!
 //! - A take resolves its preset's kind when the payload names none. A zod
 //!   default of "cut" on `view.take` made every preset-only take a cut.
-//! - sting, move and DVE are not drawn: a take through one resolves as the
-//!   cut it airs as, and its result says so. (The wipe is drawn since
-//!   v0.4.43 row 1: it resolves as itself, with its direction.)
+//! - move and DVE are not drawn: a take through one resolves as the cut it
+//!   airs as, and its result says so. (The wipe is drawn since v0.4.43 row 1:
+//!   it resolves as itself, with its direction; the sting since row 2, with
+//!   its clip and cut point.)
 //! - `plugin.reload` is refused: there is no plugin runtime.
 //! - `ticker.refreshRss` answers `refreshed: false`: no feed is fetched.
 //!
@@ -12,12 +13,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
 import { ControlPlaneState, type PackageInfo } from "./state.js";
 import { MockRenderBridge } from "./render-bridge.js";
+import { indexPackage } from "./package.js";
 
 const noPersist = { onDirty: () => {}, flushNow: () => {} };
 
@@ -42,12 +45,19 @@ function makeDeps(): { deps: DispatchDeps; bridge: MockRenderBridge } {
     automationRules: new Set(),
     automation: [],
     bindings: new Map(),
-    assets: new Map(),
+    assets: new Map([
+      ["STING", "media/sting.mov"],
+      ["STING2", "media/sting2.mov"],
+      ["LOOP", "media/loop.mp4"],
+    ]),
+    videoClips: new Set(["STING", "STING2"]),
     transitionPresets: new Map<string, Record<string, unknown>>([
       ["P_MIX", { kind: "mix", durationFrames: 12 }],
       ["P_WIPE", { kind: "wipe", durationFrames: 20 }],
       ["P_WIPE_UP", { kind: "wipe", durationFrames: 10, direction: "up" }],
-      ["P_STING", { kind: "sting", durationFrames: 20 }],
+      ["P_STING", { kind: "sting", durationFrames: 20, stingAssetId: "STING", cutPointFrame: 12 }],
+      ["P_STING_BARE", { kind: "sting" }],
+      ["P_MOVE", { kind: "move", durationFrames: 20 }],
       ["P_PLAIN", { durationFrames: 9 }],
     ]),
     fallbackAssetId: undefined,
@@ -97,7 +107,7 @@ test("a take naming neither a transition nor a preset kind is a cut", async () =
 });
 
 test("an unbuilt transition resolves as the cut it airs as, and the result says so", async () => {
-  for (const kind of ["sting", "move", "dve"]) {
+  for (const kind of ["move", "dve"]) {
     const { data, directive } = await take({ transition: kind, durationFrames: 30 });
     assert.equal(directive.transition, "cut", kind);
     assert.equal(directive.durationFrames, undefined, `${kind}: a cut carries no transition length`);
@@ -109,9 +119,62 @@ test("an unbuilt transition resolves as the cut it airs as, and the result says 
 });
 
 test("an unbuilt preset kind resolves the same way", async () => {
-  const { data, directive } = await take({ preset: "P_STING" });
+  const { data, directive } = await take({ preset: "P_MOVE" });
   assert.equal(directive.transition, "cut");
-  assert.equal((data.transition as Record<string, unknown>).requested, "sting");
+  assert.equal((data.transition as Record<string, unknown>).requested, "move");
+});
+
+// v0.4.43 row 2 (build order C2): the sting is drawn.
+test("a sting is drawn: it carries its clip and cut point, the payload's over the preset's, and no length", async () => {
+  {
+    const { data, directive } = await take({ preset: "P_STING" });
+    assert.deepEqual(
+      [directive.transition, directive.stingAssetId, directive.cutPointFrame, directive.durationFrames],
+      ["sting", "STING", 12, undefined],
+      "the preset's clip and cut point; a sting's length is its clip's",
+    );
+    assert.equal(data.transition, undefined, "a built kind carries no note");
+  }
+  {
+    const { directive } = await take({ preset: "P_STING", cutPointFrame: 3 });
+    assert.equal(directive.cutPointFrame, 3, "the payload's cut point wins");
+  }
+  {
+    const { directive } = await take({ preset: "P_STING", stingAssetId: "STING2" });
+    assert.equal(directive.stingAssetId, "STING2", "the payload's clip wins");
+  }
+  {
+    const { directive } = await take({ transition: "mix", durationFrames: 10, stingAssetId: "STING", cutPointFrame: 3 });
+    assert.deepEqual([directive.stingAssetId, directive.cutPointFrame], [undefined, undefined], "only a sting carries them");
+  }
+});
+
+test("behind a sting the item goes on air at the cut point: its start and its airing are stamped there", async () => {
+  const starts: Record<string, number | null> = {};
+  for (const payload of [{ transition: "cut" }, { preset: "P_STING" }]) {
+    const { deps } = makeDeps();
+    await run(deps, "preview.set", { itemRef: "A" });
+    await run(deps, "view.take", payload);
+    starts[JSON.stringify(payload)] = deps.state.viewItemStartFrame;
+  }
+  const cut = starts[JSON.stringify({ transition: "cut" })]!;
+  assert.equal(starts[JSON.stringify({ preset: "P_STING" })], cut + 12, "the preset's cut point, 12 frames on");
+});
+
+test("a sting with no clip, no cut point, an unknown clip, or one that is not a plain clip is refused, and nothing is sent", async () => {
+  for (const [payload, code] of [
+    [{ transition: "sting", cutPointFrame: 10 }, "E_BAD_PAYLOAD"],
+    [{ preset: "P_STING_BARE" }, "E_BAD_PAYLOAD"],
+    [{ transition: "sting", stingAssetId: "STING" }, "E_BAD_PAYLOAD"],
+    [{ transition: "sting", stingAssetId: "NOPE", cutPointFrame: 10 }, "E_NOT_FOUND"],
+    [{ transition: "sting", stingAssetId: "LOOP", cutPointFrame: 10 }, "E_BAD_PAYLOAD"],
+  ] as const) {
+    const { deps, bridge } = makeDeps();
+    await run(deps, "preview.set", { itemRef: "A" });
+    bridge.drain();
+    await assert.rejects(run(deps, "view.take", payload), (e: unknown) => (e as { code?: string }).code === code, JSON.stringify(payload));
+    assert.deepEqual(bridge.drain(), [], JSON.stringify(payload));
+  }
 });
 
 // v0.4.43 row 1 (build order C1): the wipe is drawn.
@@ -374,4 +437,34 @@ test("a harness waits for the engine's acknowledgement only of commands that rea
     seen.has("r42-soak.measure.ts accepted item.reset") && seen.has("r42-soak.measure.ts applied view.take") && seen.has("first-show.check.ts applied show.load"),
     `the harnesses are where this test reads them: ${[...seen].join(", ")}`,
   );
+});
+
+// v0.4.43 row 2: what a sting may play, read from a real package.
+test("a package's plain clips are what a sting may play: video and alphaVideo, no loop", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nbe-sting-pkg-"));
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({
+      manifestVersion: "0.4",
+      network: { id: "n", name: "T" },
+      show: {
+        id: "s",
+        title: "T",
+        video: { width: 640, height: 360, frameRate: 30, colorSpace: "rec709" },
+        audio: { sampleRate: 48000, loudnessTargetLufs: -16, truePeakDbtp: -1.5 },
+        fallbackAssetId: "slate",
+      },
+      assets: [
+        { id: "slate", kind: "image", source: "media/slate.png", format: "png" },
+        { id: "CLIP", kind: "video", source: "media/clip.mp4" },
+        { id: "ALPHA", kind: "alphaVideo", source: "media/alpha.mov" },
+        { id: "LOOP", kind: "video", source: "media/loop.mp4", loop: { periodFrames: 10, seamless: true } },
+      ],
+      scenes: [{ id: "SCN", elements: [] }],
+      rundown: { id: "R", items: [{ id: "A1", kind: "sceneRef", sceneRef: "SCN" }] },
+      control: { bindings: [] },
+    }),
+  );
+  const pkg = indexPackage(dir);
+  assert.deepEqual([...(pkg.videoClips ?? [])].sort(), ["ALPHA", "CLIP"]);
 });

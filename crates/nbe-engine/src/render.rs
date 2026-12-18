@@ -1767,6 +1767,54 @@ impl RenderLoop {
     /// is touched: taking four locks across a frame invited a torn read the
     /// moment decode threads started writing to the same state.
     pub fn scene_for(&self, bus: Bus, frame: u64) -> Vec<BusScene> {
+        let mut out = self.transition_scenes_for(bus, frame);
+        // v0.4.43 row 2: a sting plays over the transition's output, below
+        // the overlays (§7.10: `View = overlay(transition(A, B))`), on the
+        // View only. It is emitted here, not drawn aside, so the read-ahead
+        // streams its clip as it streams any clip on air.
+        if bus == Bus::View {
+            if let Some(sting) = self.sting_scene(frame) {
+                out.push(sting);
+            }
+        }
+        out
+    }
+
+    /// The sting over the View at `frame`, while its clip runs: full frame,
+    /// its own clock from its first frame. Past its last frame, nothing (a
+    /// sting does not hold its last frame, as a clip item does).
+    fn sting_scene(&self, frame: u64) -> Option<BusScene> {
+        let sting = self.state.sting.locked().clone()?;
+        let ring = self.video_rings.get(&sting.asset_id)?;
+        let clip = ring.clip.as_ref()?;
+        crate::decode::clip_source_index(
+            frame,
+            sting.start_frame,
+            clip.length,
+            ring.source_frame_rate,
+            self.house_rate,
+        )?;
+        Some(BusScene {
+            scene: ResolvedScene {
+                layers: vec![Layer {
+                    source: LayerSource::Video {
+                        asset_id: sting.asset_id,
+                        looping: false,
+                    },
+                    rect: [0.0, 0.0, 1.0, 1.0],
+                    opacity: 1.0,
+                    z: 0,
+                }],
+            },
+            alpha: 1.0,
+            t0: sting.start_frame,
+            clip: None,
+        })
+    }
+
+    /// What the transition puts on a bus at `frame` (`scene_for`'s first
+    /// part: the View's item or its transition, or the Preview's item).
+    fn transition_scenes_for(&self, bus: Bus, frame: u64) -> Vec<BusScene> {
         let snapshot = self.state.frame_snapshot();
         let index = self.state.package.locked();
         let Some(index) = index.as_ref() else {

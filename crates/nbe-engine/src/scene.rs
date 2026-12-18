@@ -1182,6 +1182,12 @@ pub enum TransitionKind {
     /// item, whole, revealed by a hard edge crossing the frame in the
     /// transition's [`WipeDirection`] over its duration.
     Wipe,
+    /// §7.9's "alpha overlay + audio with a defined cut point" (v0.4.43 row
+    /// 2; build order C1's sibling C2): a cut at the sting's cut point, the
+    /// transition's `start_frame`. The sting's clip and its audio are a
+    /// one-shot of their own ([`StingPlay`]), which a later take does not
+    /// stop.
+    Sting,
 }
 
 impl TransitionKind {
@@ -1190,6 +1196,15 @@ impl TransitionKind {
     pub fn is_timed(self) -> bool {
         matches!(self, Self::Mix | Self::Wipe)
     }
+}
+
+/// A sting playing over the View (v0.4.43 row 2): its clip, full frame, from
+/// `start_frame` for the clip's own length, above the transition and below
+/// the overlays (§7.10: `View = overlay(transition(A, B))`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StingPlay {
+    pub asset_id: String,
+    pub start_frame: u64,
 }
 
 /// Which way a wipe's edge travels (v0.4.43 row 1): `Right` reveals the

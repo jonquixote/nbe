@@ -47,12 +47,15 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       // (the take invariant, on `takePayload` below). The transition resolves
       // first: explicit payload fields override the preset.
       const note: TransitionNote = {};
+      const transition = resolveTransition(state, payload, note);
       const directive = {
         command: "view.take",
         target: { itemRef: preview },
-        payload: takePayload(state, preview, resolveTransition(state, payload, note)),
+        payload: takePayload(state, preview, transition),
       };
-      const next = state.take(preview);
+      // v0.4.43 row 2: behind a sting the item goes on air at the cut point.
+      const airDelay = transition.transition === "sting" ? Number(transition.cutPointFrame) : 0;
+      const next = state.take(preview, airDelay);
       const data: Record<string, unknown> = { item: preview, state: next };
       if (note.notBuilt) {
         data.transition = {
@@ -143,8 +146,8 @@ export function takePayload(
   );
 }
 
-/** Transition kinds the schema accepts and the engine does not draw (§19.2.2). The wipe is drawn since v0.4.43 row 1. */
-export const UNBUILT_TRANSITIONS: ReadonlySet<string> = new Set(["sting", "move", "dve"]);
+/** Transition kinds the schema accepts and the engine does not draw (§19.2.2). The wipe is drawn since v0.4.43 row 1, the sting since row 2. */
+export const UNBUILT_TRANSITIONS: ReadonlySet<string> = new Set(["move", "dve"]);
 
 /** What `resolveTransition` reports beyond the payload: a kind it downgraded. */
 export interface TransitionNote {
@@ -196,6 +199,28 @@ export function resolveTransition(
   // v0.4.43 row 1: a wipe carries its edge direction, the payload's over the
   // preset's, `right` when neither names one. Only a wipe carries one.
   if (transition === "wipe") resolved.direction = payload.direction ?? base.direction ?? "right";
+  // v0.4.43 row 2: a sting plays a clip of the package and cuts at its cut
+  // point (§7.9: "a defined cut point"), each the payload's over the
+  // preset's, and both required. Its length is its clip's, so it carries no
+  // durationFrames.
+  if (transition === "sting") {
+    const asset = payload.stingAssetId ?? base.stingAssetId;
+    if (typeof asset !== "string") {
+      throw new CpError("E_BAD_PAYLOAD", "a sting needs stingAssetId, from the take or its preset");
+    }
+    const pkg = state.requirePackage();
+    if (!pkg.assets.has(asset)) throw new CpError("E_NOT_FOUND", `no such asset: ${asset}`);
+    if (pkg.videoClips && !pkg.videoClips.has(asset)) {
+      throw new CpError("E_BAD_PAYLOAD", `sting asset ${asset} is not a plain video clip (video or alphaVideo, no loop)`);
+    }
+    resolved.stingAssetId = asset;
+    const cut = payload.cutPointFrame ?? base.cutPointFrame;
+    if (typeof cut !== "number") {
+      throw new CpError("E_BAD_PAYLOAD", "a sting needs cutPointFrame, from the take or its preset");
+    }
+    resolved.cutPointFrame = cut;
+    delete resolved.durationFrames;
+  }
   // Section 16.2: mix without audio.durationFrames uses video durationFrames.
   // A wipe is timed as a mix is, and its audio follows the same way.
   if ((transition === "mix" || transition === "wipe") && !(resolved.audio as Record<string, unknown>).durationFrames) {

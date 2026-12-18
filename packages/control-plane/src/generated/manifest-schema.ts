@@ -336,6 +336,14 @@ export interface TransitionPreset {
   durationFrames?: number;
   easing?: "linear" | "easeIn" | "easeOut" | "easeInOut" | "cubicBezier" | "spring";
   /**
+   * A sting's clip (SPEC v0.4.43 row 2): a video or alphaVideo asset with no loop, played full frame over the take. Read only for kind sting, which needs one (here or in the take).
+   */
+  stingAssetId?: string;
+  /**
+   * A sting's cut point (SPEC v0.4.43 row 2): the frame of the sting, counted from its first at the house rate, on which the View cuts to the incoming item. Read only for kind sting, which needs one (here or in the take).
+   */
+  cutPointFrame?: number;
+  /**
    * A wipe's edge direction (SPEC v0.4.43 row 1): which way the edge travels. right reveals the incoming item from the left edge. Read only for kind wipe; absent means right.
    */
   direction?: "right" | "left" | "down" | "up";

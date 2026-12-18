@@ -136,6 +136,9 @@ export interface PackageInfo {
   bindings: Map<string, string | undefined>;
   /** asset id → source path relative to package root */
   assets: Map<string, string>;
+  /** The package's plain video clips (`video` or `alphaVideo`, no `loop`):
+   *  what a sting may play (v0.4.43 row 2). Absent, any asset passes. */
+  videoClips?: Set<string>;
   /** transition preset id → preset config (Section 16.2) */
   transitionPresets: Map<string, Record<string, unknown>>;
   fallbackAssetId: string | undefined;
@@ -658,8 +661,11 @@ export class ControlPlaneState {
     this.itemStates.set(itemRef, "READY");
   }
 
-  /** ARMED -> LIVE (untimed) or PLAYING (timed). Previous live item -> READY. */
-  take(itemRef: string): ItemState {
+  /** ARMED -> LIVE (untimed) or PLAYING (timed). Previous live item -> READY.
+   *  `airDelayFrames`: a sting puts the item on air at its cut point, that
+   *  many frames after the take (v0.4.43 row 2); its start and its airing
+   *  are stamped there, as the engine stamps them. */
+  take(itemRef: string, airDelayFrames = 0): ItemState {
     this.requireItem(itemRef);
     const cur = this.itemStateOf(itemRef);
     if (cur !== "ARMED") throw new CpError("E_FORBIDDEN_STATE", `item ${itemRef} is ${cur}, cannot take`);
@@ -671,8 +677,8 @@ export class ControlPlaneState {
     }
     this.itemStates.set(itemRef, next);
     this.viewItem = itemRef;
-    this.viewItemStartFrame = this.estimatedMasterFrame();
-    this.viewItemTakenAtMs = Date.now();
+    this.viewItemStartFrame = this.estimatedMasterFrame() + airDelayFrames;
+    this.viewItemTakenAtMs = Date.now() + (this.pkg ? (airDelayFrames * 1000) / this.pkg.houseRate : 0);
     this.noteAiring(itemRef, this.viewItemStartFrame, this.viewItemStartFrame);
     if (this.previewItem === itemRef) this.previewItem = null;
     this.fallbackActive = false;

@@ -206,6 +206,10 @@ pub struct EngineState {
     pub package_load_attempts: AtomicU64,
     /// The running View transition, if any (Prompt 04 Step 2).
     pub transition: Mutex<Option<crate::scene::Transition>>,
+    /// The sting playing over the View, if any (v0.4.43 row 2). A one-shot:
+    /// a later take leaves it playing; another sting replaces it; a load, a
+    /// stop or a resync clears it.
+    pub sting: Mutex<Option<crate::scene::StingPlay>>,
     /// Decoded video assets for the loaded package (Prompt 05).
     pub video: Mutex<crate::video::VideoLibrary>,
     /// The decode-session pool; its counts are what telemetry reports.
@@ -530,6 +534,7 @@ impl EngineState {
             loaded_package: Mutex::new(None),
             package_load_attempts: AtomicU64::new(0),
             transition: Mutex::new(None),
+            sting: Mutex::new(None),
             video: Mutex::new(crate::video::VideoLibrary::default()),
             sessions: crate::video::SessionPool::new(),
             dropped_frames_total: AtomicU64::new(0),

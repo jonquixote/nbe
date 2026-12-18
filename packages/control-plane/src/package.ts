@@ -589,6 +589,11 @@ export function indexPackage(packagePath: string): PackageInfo {
     automation: [],
     bindings: new Map((manifest.control?.bindings ?? []).map((b) => [b.id, b.trigger?.kind])),
     assets: new Map((manifest.assets as Asset[]).map((a) => [a.id, a.source])),
+    videoClips: new Set(
+      (manifest.assets as Asset[])
+        .filter((a) => (a.kind === "video" || a.kind === "alphaVideo") && a.loop === undefined)
+        .map((a) => a.id),
+    ),
     transitionPresets: new Map(
       (manifest.transitions ?? []).map((t) => [
         t.id,
@@ -598,6 +603,8 @@ export function indexPackage(packagePath: string): PackageInfo {
             ["durationFrames", t.durationFrames],
             ["easing", t.easing],
             ["direction", t.direction],
+            ["stingAssetId", t.stingAssetId],
+            ["cutPointFrame", t.cutPointFrame],
           ] as const).filter(([, v]) => v !== undefined),
         ) as Record<string, unknown>,
       ]),

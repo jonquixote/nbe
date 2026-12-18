@@ -43,6 +43,13 @@ pub enum AudioCommand {
         asset_id: String,
         gain_db: f32,
     },
+    /// A sting's own audio (v0.4.43 row 2): its clip's track, on the sfx bus
+    /// at unity, its first sample on master frame `t0`, the sting's first
+    /// frame. A voice like a soundboard stab's: a later take does not stop it.
+    StingAudio {
+        asset_id: String,
+        t0: u64,
+    },
     Stop {
         playback_id: Option<u64>,
         asset_id: Option<String>,
@@ -311,6 +318,19 @@ pub fn apply(
                 }
                 None => tracing::warn!(asset = %asset_id, "soundboard asset not resident"),
             },
+            // A sting clip with no audio track plays silent: normal media.
+            AudioCommand::StingAudio { asset_id, t0 } => {
+                if let Some(samples) = library.get(&asset_id) {
+                    let playback_id = graph.trigger_at(&asset_id, samples.clone(), 0.0, Some(t0));
+                    tracing::info!(
+                        asset = %asset_id,
+                        playback_id,
+                        t0,
+                        at_sample = graph.rendered_samples(),
+                        "sting audio applied: a voice starts at its first frame"
+                    );
+                }
+            }
             AudioCommand::Stop {
                 playback_id,
                 asset_id,
