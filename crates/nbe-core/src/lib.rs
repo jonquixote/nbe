@@ -5,6 +5,7 @@ pub mod automation;
 pub mod automation_effects;
 pub mod manifest;
 pub mod preflight;
+pub mod unbuilt;
 pub mod validate;
 
 pub use manifest::*;

@@ -115,8 +115,8 @@ fn write_package(stream_url: Option<&str>) -> (tempfile::TempDir, std::path::Pat
             "assets": [
                 { "id": "slate", "kind": "image", "source": "media/slate.png", "format": "png" }
             ],
-            "scenes": [],
-            "rundown": { "id": "R", "items": [] },
+            "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+            "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
             "control": { "bindings": [] }
         })
         .to_string(),

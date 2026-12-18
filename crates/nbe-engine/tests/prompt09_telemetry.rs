@@ -173,8 +173,8 @@ async fn show_load_wires_record_dir_into_the_pump_tick() {
             "assets": [
                 { "id": "slate", "kind": "image", "source": "media/slate.png", "format": "png" }
             ],
-            "scenes": [],
-            "rundown": { "id": "R", "items": [] },
+            "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+            "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
             "control": { "bindings": [] }
         })
         .to_string(),

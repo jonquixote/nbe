@@ -534,7 +534,9 @@ fn the_reported_latency_is_the_delay_every_sample_takes() {
 
 // L1 — the ceiling is the show's `truePeakDbtp`, in force from `show.load`.
 
-fn load_show(true_peak: Option<f64>) -> Vec<nbe_engine::audio_control::AudioCommand> {
+fn load_show(
+    true_peak: Option<f64>,
+) -> Result<Vec<nbe_engine::audio_control::AudioCommand>, nbe_engine::directive::DirectiveError> {
     use nbe_engine::directive::DirectiveHandler;
     use nbe_engine::state::{EngineState, OutgoingQueue};
     use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
@@ -564,8 +566,9 @@ fn load_show(true_peak: Option<f64>) -> Vec<nbe_engine::audio_control::AudioComm
             "fallbackAssetId": "slate"
         },
         "assets": [{ "id": "slate", "kind": "image", "source": "media/slate.png" }],
-        "scenes": [],
-        "rundown": { "id": "R", "items": [] }
+        "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+        "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
+        "control": { "bindings": [] }
     });
     std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
     let state = Arc::new(EngineState::new(30));
@@ -583,20 +586,30 @@ fn load_show(true_peak: Option<f64>) -> Vec<nbe_engine::audio_control::AudioComm
         .enable_all()
         .build()
         .unwrap()
-        .block_on(handler.apply(&frame))
-        .expect("show.load");
+        .block_on(handler.apply(&frame))?;
     let pending = state.audio_commands.lock().unwrap().clone();
-    pending
+    Ok(pending)
 }
 
 #[test]
 fn the_ceiling_is_the_shows_true_peak_from_show_load() {
     use nbe_engine::audio_control::{apply, AudioCommand};
-    for (declared, expected, source) in [
-        (Some(-3.0), -3.0, "show"),
-        (None, DEFAULT_CEILING_DBTP, "default"),
-    ] {
-        let cmds = load_show(declared);
+    // ~~`(None, DEFAULT_CEILING_DBTP, "default")`~~: a show with no
+    // `truePeakDbtp` does not pass the schema, so the engine's load check
+    // refuses it as preflight does (v0.4.44 row 4, §2c), below. The engine's
+    // default stays for a ceiling with no show behind it.
+    let refused = load_show(None).expect_err("a show with no truePeakDbtp does not load");
+    assert_eq!(refused.code(), "E_PREFLIGHT_FAILED");
+    assert!(
+        refused
+            .reason()
+            .contains("\"truePeakDbtp\" is a required property"),
+        "refused by the schema's name: {}",
+        refused.reason()
+    );
+    let (declared, expected, source) = (Some(-3.0), -3.0, "show");
+    {
+        let cmds = load_show(declared).expect("show.load");
         let set: Vec<_> = cmds
             .iter()
             .filter(|c| matches!(c, AudioCommand::SetLimiterCeiling { .. }))

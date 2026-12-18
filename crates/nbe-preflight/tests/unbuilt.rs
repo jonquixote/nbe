@@ -349,3 +349,49 @@ fn a_sting_presets_cut_point_counts_in_house_frames() {
         "{errors:?} {warnings:?}"
     );
 }
+
+/// SPEC v0.4.44 row 4: the engine's load check refuses by the names this
+/// report uses. Both read `nbe_core::unbuilt`; this pins it end to end: what
+/// preflight reports as an error for an unbuilt feature or a manifest that
+/// does not validate, the load check refuses with, word for word, and none of
+/// preflight's warnings refuses a load.
+#[test]
+fn the_engines_load_check_refuses_by_the_names_preflight_reports() {
+    let read = |pkg: &Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(pkg.join("manifest.json")).unwrap()).unwrap()
+    };
+    let pkg = package(|m| {
+        m["scenes"][1]["elements"] =
+            serde_json::json!([{ "id": "x", "kind": "group", "z": 1, "children": ["bg"] }]);
+        m["scenes"][1]["base"] = serde_json::json!("SCN");
+        m["scenes"][0]["elements"][0]["chromaKey"] =
+            serde_json::json!({ "enabled": true, "color": "green" });
+        m["features"] = serde_json::json!({ "ndi": { "enabled": true } });
+        m["transitions"] = serde_json::json!([{ "id": "T_MOVE", "kind": "move" }]);
+        m["assets"][0]["pulldown"] = serde_json::json!({ "mode": "pattern", "pattern": [2, 3] });
+    });
+    let (code, errors, warnings) = run(pkg.path());
+    assert_eq!(code, 2, "{errors:?}");
+    let refusals = nbe_core::unbuilt::load_refusals(&read(pkg.path()));
+    assert_eq!(refusals.len(), 4, "{refusals:?}");
+    for r in &refusals {
+        assert!(
+            errors.contains(r),
+            "preflight reports {r:?} word for word: {errors:?}"
+        );
+    }
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings.iter().all(|w| !refusals.contains(w)),
+        "a warning never refuses"
+    );
+
+    let bad = package(|m| {
+        m.as_object_mut().unwrap().remove("control");
+    });
+    let (code, errors, _) = run(bad.path());
+    assert_eq!(code, 2, "{errors:?}");
+    let refusals = nbe_core::unbuilt::load_refusals(&read(bad.path()));
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(errors.contains(&refusals[0]), "{refusals:?} in {errors:?}");
+}

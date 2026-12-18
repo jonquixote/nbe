@@ -331,8 +331,8 @@ fn write_package(automation: serde_json::Value) -> (tempfile::TempDir, std::path
             "assets": [
                 { "id": "slate", "kind": "image", "source": "media/slate.png", "format": "png" }
             ],
-            "scenes": [],
-            "rundown": { "id": "R", "items": [] },
+            "scenes": [{ "id": "SCN_FIXTURE", "elements": [] }],
+            "rundown": { "id": "R", "items": [{ "id": "FIXTURE", "kind": "sceneRef", "sceneRef": "SCN_FIXTURE" }] },
             "control": { "bindings": [] },
             "automation": automation
         })
