@@ -197,9 +197,11 @@ Rules:
      (step 4, `b71b3c9`) and 2,005 ms (step 6, `55aaefe`), limit over highest
      about 4.9. Inside this rule's 10×; it predates the rule, and moving it is
      the user's ruling.
-   - The dress's step 11 file duration against the wall take (about 107 ms,
-     every machine): R53. It prints only its failures; a further breach moves
-     it to the normative lane.
+   - The dress's step 11 file duration against the wall take (about 107 ms):
+     R53. Moved to the normative lane after its further breach (#356's dress
+     run `49753569737`, 108 ms against 107.3; the operator's ruling, read
+     2026-12-17). A runner asserts the structure and prints the reading on a
+     `STEP 11 DURATION:` line, so its headroom is now recorded.
    - The end-to-ends' poll deadlines (the user's brief of 2026-11-08, §7):
      `REPORT_MS` 20 s in `package-reconcile` (its `reconnect()` among them)
      and `resync-end`, 10 s in `recall` and `take-duration`, 5 s in
@@ -207,8 +209,9 @@ Rules:
      registration waits. CI's first draws have reached 5,436.7 ms (R32's
      third sighting), inside 4× of the 20 s; whether any shorter wait spans
      a first draw is not read.
-   - **The bounds that print only when they fail** (the step 11 file
-     duration and every poll deadline above among them) have no recorded
+   - **The bounds that print only when they fail** (every poll deadline
+     above among them; the step 11 file duration printed its failures only
+     until R53's move) have no recorded
      headroom: each is listed here, not trusted, until it prints its reading
      when it passes.
 
