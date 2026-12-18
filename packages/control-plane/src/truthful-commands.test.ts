@@ -335,3 +335,43 @@ test("every directive the control plane sends has an engine route (or is a recor
     assert.ok(sent.has(c), `${c} is no longer sent: take it off the known gaps`);
   }
 });
+
+/**
+ * A harness that waits for the engine's acknowledgement (`server.awaitApplied`)
+ * sends through its `applied` helper only commands that reach the engine, and
+ * through `accepted` (answered ok, done when answered) only commands the control
+ * plane keeps. #339 stopped forwarding `item.reset` (v0.4.44 row 1) while the R42
+ * soak still waited on its acknowledgement through `applied`: every show of the
+ * 2026-12-16 soak timed out at 120 s and kept no show-minutes
+ * (docs/soak-protocol.md section 8).
+ */
+test("a harness waits for the engine's acknowledgement only of commands that reach the engine", () => {
+  const { deps } = makeDeps();
+  const reg = [...buildRegistry(deps)];
+  const known = new Set<string>(reg.map(([c]) => c));
+  const reaches = new Set<string>(reg.filter(([, def]) => def.forward || def.sends === true).map(([c]) => c));
+  const calls = (src: string, helper: string): string[] =>
+    [...src.matchAll(new RegExp(`\\b${helper}\\(\\s*"([a-z][A-Za-z]*\\.[A-Za-z.]+)"`, "g"))].map((m) => m[1]!);
+  const dir = import.meta.dirname;
+  const seen = new Set<string>();
+  const wrong: string[] = [];
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))) {
+    const src = readFileSync(join(dir, f), "utf8");
+    // The helper `applied` that waits: an async one whose body calls awaitApplied.
+    const def = src.search(/const applied = async \(/);
+    if (def < 0 || !src.slice(def, def + 400).includes("awaitApplied(")) continue;
+    for (const c of calls(src, "applied")) {
+      seen.add(`${f} applied ${c}`);
+      if (!reaches.has(c)) wrong.push(`${f}: applied("${c}") waits for an acknowledgement of a directive the engine is never sent`);
+    }
+    for (const c of calls(src, "accepted")) {
+      seen.add(`${f} accepted ${c}`);
+      if (!known.has(c) || reaches.has(c)) wrong.push(`${f}: accepted("${c}") is not a command the control plane keeps to itself`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  assert.ok(
+    seen.has("r42-soak.measure.ts accepted item.reset") && seen.has("r42-soak.measure.ts applied view.take") && seen.has("first-show.check.ts applied show.load"),
+    `the harnesses are where this test reads them: ${[...seen].join(", ")}`,
+  );
+});
