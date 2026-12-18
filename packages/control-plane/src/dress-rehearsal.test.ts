@@ -29,6 +29,7 @@ import { journalOf, readJournal, StatePersistence } from "./persistence.js";
 import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
 import { tempDir } from "./test-tmp.js";
 import { loadComplete, residency } from "./load-residency.js";
+import { wallTakeReading } from "./record-wall-bound.js";
 import { R20_FRAMES, R20_ITEM, r20Classify } from "./r20-counter.js";
 import { ENGINE_TELEMETRY_TTL_MS } from "./telemetry.js";
 import { startSysmon, summarizeFile, type SysmonRun } from "./sysmon.js";
@@ -1932,8 +1933,9 @@ test("[RI-1] step 11: record the running show, mark it, stop cleanly", async () 
   const bytes = readFileSync(file);
   assert.ok(bytes.includes("ftyp"), "the recording must open with ftyp (init safe)");
   // Structural only: the moov here is written upfront, so its presence is not
-  // finalization proof — the finalize proof is ffprobe-parse + duration match
-  // below. Kept as a structural box check, nothing more.
+  // finalization proof — the finalize proof is the ffprobe parse with a
+  // positive duration below, and the wall-take match on the normative machine
+  // (R53(a)). Kept as a structural box check, nothing more.
   assert.ok(bytes.includes("moov"), "moov box present (structural; upfront moov, not finalize proof)");
 
   const probed = ffprobeJson(ffprobe, file, ["-show_streams", "-show_format"]);
@@ -1955,13 +1957,22 @@ test("[RI-1] step 11: record the running show, mark it, stop cleanly", async () 
   // sleep overshoot moves content and wall together, while mux finalize
   // happens after the stop signal and is in neither — so the bound holds
   // under scheduling slop instead of flaking on it.
+  //
+  // R53(a) (docs/soak-protocol.md): the bound is a reference-machine claim.
+  // R53's row named its consequence in advance, "a further breach of the
+  // 107 ms bound moves it to the normative lane (R39): the structure on a
+  // runner, the bound on the normative machine", and #356's dress run
+  // 49753569737 (attempt 1, thumbnails on) read the file 108 ms over its take,
+  // 1 ms past the bound; the operator's ruling applied it. On every machine
+  // the file must parse with a positive duration (the finalize proof's
+  // structural half), and the reading is printed, so a runner's headroom is on
+  // record; the bound itself is asserted on the normative machine only.
   const expectedSecs = (stopSentMs - recordWallStartMs) / 1000;
   const dur = parseFloat((probed["format"] as Record<string, unknown>)["duration"] as string);
-  const durTol = 1 / HOUSE_RATE + (3 * 1024) / 48000 + 0.01;
-  assert.ok(
-    Math.abs(dur - expectedSecs) <= durTol,
-    `duration ${dur}s must match the ${expectedSecs.toFixed(2)}s wall take within ~107ms = 1 video frame + 3 AAC + 10ms, audio-driven, video exempted (tol ${durTol.toFixed(3)}s)`,
-  );
+  assert.ok(Number.isFinite(dur) && dur > 0, `the take's duration must parse and be positive, saw ${dur}`);
+  const wallTake = wallTakeReading(dur, expectedSecs, HOUSE_RATE);
+  console.log(wallTake.line);
+  normativeOnly("step 11's file within ~107 ms of its wall take (R53(a))", () => assert.ok(wallTake.within, wallTake.message));
   // Video is sparse by design (see the size comment above), so its only
   // honest claim is presence: the h264 path wrote real frames.
   const fileVideo = streams.find((s) => s["codec_type"] === "video");
