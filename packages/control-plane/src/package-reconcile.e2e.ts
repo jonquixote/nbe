@@ -436,12 +436,12 @@ test("[v0.4.8 row 5] the generation is the version show.load is forwarded at, ev
   let loaded: Record<string, unknown> = {};
   let sentInside = false;
   for (let attempt = 0; attempt < 3 && !sentInside; attempt++) {
-    const before = state.stateVersion;
+    const versionBefore = state.stateVersion;
     const pending = send("show.load", { packagePath: DRESS, mode: "reload" });
     await new Promise((r) => setTimeout(r, 100));
     // Every accepted command bumps once, so an unchanged version means the
     // load has not made its change: its preflight is still running.
-    sentInside = state.stateVersion === before;
+    sentInside = state.stateVersion === versionBefore;
     await ok("automation.hold", { hold: attempt % 2 === 0 }, ws2);
     loaded = await pending;
     assert.equal(loaded["status"], "ok", JSON.stringify(loaded));

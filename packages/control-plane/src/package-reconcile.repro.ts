@@ -237,12 +237,12 @@ async function main(): Promise<void> {
     let loaded: Record<string, unknown> = {};
     let sentInside = false;
     for (let attempt = 0; attempt < 3 && !sentInside; attempt++) {
-      const before = state.stateVersion;
+      const versionBefore = state.stateVersion;
       const pending = send("show.load", { packagePath: DRESS, mode: "reload" }, ws);
       await sleep(100);
       // Test 4's precondition: the load has made no change yet, so the other
       // connection's command is sent while its preflight runs.
-      sentInside = state.stateVersion === before;
+      sentInside = state.stateVersion === versionBefore;
       await ok("automation.hold", { hold: attempt % 2 === 0 }, ws2);
       loaded = await pending;
       if (loaded["status"] !== "ok") throw new Error(`show.load: ${JSON.stringify(loaded)}`);
@@ -277,7 +277,7 @@ async function main(): Promise<void> {
       at: new Date().toISOString(),
       load1Start: load0,
       load1End: loadavg()[0] ?? 0,
-      landedInside,
+      sentInside,
       generation: { held: heldGeneration, snapshot: state.packageLoadStateVersion },
       reloading: lines.some((l) => l.includes("reloading")),
       reloaded: reloadLine !== undefined,
