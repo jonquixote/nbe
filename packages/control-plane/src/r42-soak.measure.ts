@@ -133,10 +133,21 @@ const send = (command: string, payload: unknown, ms = 120_000): Promise<Record<s
     ws.send(JSON.stringify({ v: "0.3", id, command, payload }));
   });
 };
+/** A command that reaches the engine: answered ok, then acknowledged at its stateVersion. */
 const applied = async (command: string, payload: unknown): Promise<void> => {
   const r = await send(command, payload);
   if (r["status"] !== "ok") throw new Error(`${command}: ${JSON.stringify(r["error"] ?? r)}`);
   if (!(await server.awaitApplied((r["stateVersion"] ?? 0) as number, 120_000))) throw new Error(`${command} never applied`);
+};
+/**
+ * A command the control plane keeps to itself (SPEC v0.4.44 row 1: `item.reset`
+ * forwards nothing): answered ok, and done when answered. The engine is sent no
+ * directive, so no acknowledgement ever comes; waiting on one through `applied` timed
+ * out every show of the 2026-12-16 soak at 120 s (docs/soak-protocol.md section 8).
+ */
+const accepted = async (command: string, payload: unknown): Promise<void> => {
+  const r = await send(command, payload);
+  if (r["status"] !== "ok") throw new Error(`${command}: ${JSON.stringify(r["error"] ?? r)}`);
 };
 const until = async (what: string, pred: () => boolean, ms: number): Promise<void> => {
   const end = Date.now() + ms;
@@ -175,7 +186,10 @@ try {
     loads.push(loadavg()[0]!);
     const item = ITEMS[n % ITEMS.length]!;
     // A timed item ends DONE and takes again only after `item.reset` (SPEC §16.4), as an operator replays it.
-    if (state.itemStates.get(item) === "DONE") await applied("item.reset", { itemId: item });
+    if (state.itemStates.get(item) === "DONE") {
+      await accepted("item.reset", { itemId: item });
+      if (state.itemStates.get(item) !== "READY") throw new Error(`item.reset left ${item} ${state.itemStates.get(item)}`);
+    }
     await applied("preview.set", { itemRef: item });
     await applied("view.take", n % 2 === 0 ? { transition: "mix", durationFrames: 15 } : { transition: "cut" });
     n += 1;

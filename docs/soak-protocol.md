@@ -558,3 +558,32 @@ Readings, not judgments:
 The raw files: `.git/nbe-staged/nsx/soak/full-1cd7076/` (the console, the
 battery log, and a copy of `target/soak-r42.noindex/20261123T142046Z/`,
 identical by `diff -rq`), on one disk.
+
+**The run of 2026-12-16 on `62e38b5`** (#355; the operator's word of
+2026-12-16, started 14:38:14 PST, ended 16:16:04 PST): exit 1, **FAIL** by
+the script's count, "kept 0 of 20 shows, 0 show-minutes; findings 20". Power
+events 0. The engine was never the subject: every show, `show-5-again`
+included, ended after about 4.5 minutes when the harness threw
+`item.reset never applied`, and no show ran its 30 minutes.
+- **The cause, by reading:** #339 (`f0a19a9`, 2026-12-14, SPEC v0.4.44 row
+  1) made `item.reset` a command the control plane keeps: it bumps the
+  stateVersion and sends the engine nothing. `r42-soak.measure.ts` still
+  sent it through its `applied` helper, which waits up to 120 s for the
+  engine to acknowledge that version. The first timed item to end DONE,
+  about 2 minutes 20 seconds into a show, stopped the show. Show 1 sent
+  `item.reset` at 22:42:31 UTC and threw at 22:44:31.
+- **What the engine logs show:** no `panicked` line in any show, and the
+  read-ahead line every second up to each show's end.
+- **Why CI did not see it:** `scripts/soak-r42-check.sh` runs the script
+  with `--stub`, which never runs the measure harness.
+- **The fix:** the harness sends `item.reset` through `accepted`, which is
+  done when the command is answered, and checks that the item reads READY.
+  `truthful-commands.test.ts` now fails when a harness whose `applied`
+  helper waits on `awaitApplied` sends through it a command that does not
+  reach the engine, or sends through `accepted` one that does.
+- How this run is counted is the operator's call. It holds no evidence
+  about `62e38b5`, either way: no show ran past its first `item.reset`.
+
+The raw files: `target/soak-r42.noindex/20261216T223814Z/` and
+`.git/nbe-staged/nsx/soak/full-3a2fc77/` (the launcher's folder name; its
+log names `62e38b5`).
