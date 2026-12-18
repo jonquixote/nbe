@@ -273,6 +273,7 @@ impl DirectiveHandler {
                 self.on_ticker(d).await?
             }
             "clock.configure" => self.on_clock_configure(d).await?,
+            "element.toggle" | "element.set" => self.on_element(d)?,
             "item.stop" => self.on_item_stop(d),
             "preview.set" => self.on_preview_set(d),
             "guest.connect" => self.on_guest_connect(d)?,
@@ -2020,6 +2021,12 @@ impl DirectiveHandler {
                 Some(end)
             }
         };
+        // v0.4.44 row 5: the elements' on-air changes, also read before
+        // anything applies. A patch that does not read refuses the resync.
+        let element_patches = match snapshot.get("elementPatches") {
+            None => None,
+            Some(v) => Some(read_element_patches(v)?),
+        };
         // SPEC v0.4.8 row 5: the package identity, also read before anything
         // applies. A load generation with no path refuses the resync.
         let package = nbe_protocol::ResyncPackage::read(serde_json::json!({
@@ -2172,6 +2179,23 @@ impl DirectiveHandler {
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect();
             self.replace_overlays(ids, now);
+        }
+        // v0.4.44 row 5: `elementPatches` is the whole set, as
+        // `visibleOverlays` is: present (even empty) replaces what the engine
+        // held, absent leaves it. After the package lands, which a reload
+        // starts with none. A dropped `element.toggle` heals here, audio and
+        // all.
+        if let Some(patches) = element_patches {
+            let audio = {
+                let mut pkg = self.state.package.locked();
+                pkg.as_mut().map(|index| {
+                    index.replace_element_patches(patches);
+                    Self::item_audio_of(index)
+                })
+            };
+            if let Some(audio) = audio {
+                self.refresh_item_audio(audio);
+            }
         }
         // SPEC v0.4.8 row 5: the package the snapshot names is not loaded, so
         // the on-air item cannot render. Say so through the surface the
@@ -2750,6 +2774,144 @@ impl DirectiveHandler {
         Ok(())
     }
 
+    /// `element.toggle` and `element.set` (SPEC §16.5, v0.4.44 row 5): a
+    /// declared element's visibility, opacity or box, changed on air from the
+    /// next frame until the next load. The control plane sends a toggle
+    /// resolved, with the `visible` it decided, so a replay or a resync can
+    /// never flip it twice. Every element with the id changes, in every scene
+    /// and overlay that declares one.
+    ///
+    /// Refused, changing nothing: no package; an element the package does not
+    /// declare; a patch that does not read; `chromaKey` and `transform.crop`
+    /// (nothing draws them); a `transform` on a graphic, ticker or clock
+    /// ([`crate::scene::ElementSpec::box_fixed_on_air`]); a `scope`.
+    ///
+    /// What an item plays follows what it shows (`drawn_elements`, D4): a
+    /// hidden clip is not heard. So the items' audio is rebuilt from the
+    /// patched index, and the View item's is re-issued when it changed.
+    fn on_element(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let command = d.command.as_str();
+        let element_id = d
+            .payload
+            .get("elementId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                DirectiveError::Invalid(format!("E_BAD_PAYLOAD: {command} names no elementId"))
+            })?;
+        if d.payload.get("scope").is_some() {
+            return Err(DirectiveError::Invalid(format!(
+                "E_UNSUPPORTED_FEATURE: {command}: a scoped element change is not built; nothing changed"
+            )));
+        }
+        let patch = if command == "element.toggle" {
+            let visible = d
+                .payload
+                .get("visible")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| {
+                    DirectiveError::Invalid(
+                        "E_BAD_PAYLOAD: element.toggle carries no resolved `visible`".into(),
+                    )
+                })?;
+            crate::scene::ElementPatch {
+                visible: Some(visible),
+                ..Default::default()
+            }
+        } else {
+            crate::scene::ElementPatch::read(
+                d.payload.get("patch").unwrap_or(&serde_json::Value::Null),
+            )
+            .map_err(|r| DirectiveError::Invalid(format!("{}: {command}: {}", r.code, r.reason)))?
+        };
+        let audio = {
+            let mut pkg = self.state.package.locked();
+            let Some(index) = pkg.as_mut() else {
+                return Err(DirectiveError::ForbiddenState(format!(
+                    "{command}: no show package loaded"
+                )));
+            };
+            let refusal = {
+                let mut named = index.elements_named(element_id).peekable();
+                if named.peek().is_none() {
+                    Some(format!(
+                        "E_NOT_FOUND: {command}: no element {element_id} in the loaded package"
+                    ))
+                } else if patch.rect.is_some() {
+                    named.find(|e| e.box_fixed_on_air()).map(|e| {
+                        format!(
+                            "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is a {}, whose box cannot move on air in this build; nothing changed",
+                            e.kind
+                        )
+                    })
+                } else {
+                    None
+                }
+            };
+            if let Some(why) = refusal {
+                return Err(DirectiveError::Invalid(why));
+            }
+            index.patch_element(element_id, &patch);
+            Self::item_audio_of(index)
+        };
+        info!(element = element_id, ?patch, "{command} applied");
+        self.refresh_item_audio(audio);
+        Ok(())
+    }
+
+    /// What each item plays, and which items have audio of their own, from
+    /// the index as it stands.
+    fn item_audio_of(
+        index: &crate::scene::PackageIndex,
+    ) -> (
+        std::collections::BTreeMap<String, Vec<crate::scene::ElementAudio>>,
+        std::collections::BTreeSet<String>,
+    ) {
+        let map = index.item_audio_map();
+        let own = index.items_with_own_audio(&map);
+        (map, own)
+    }
+
+    /// Publish rebuilt item audio (an element change, v0.4.44 row 5): the
+    /// maps a take reads, and, when the View item's sources changed, its
+    /// audio re-issued at its own start through the take's path, a 10 ms
+    /// swap through silence. A held item (`item.stop`) and a failed one stay
+    /// silent. During a transition the re-issue lands as a cut.
+    fn refresh_item_audio(
+        &self,
+        (map, own): (
+            std::collections::BTreeMap<String, Vec<crate::scene::ElementAudio>>,
+            std::collections::BTreeSet<String>,
+        ),
+    ) {
+        let view = self.state.view_item.locked().clone();
+        let changed = {
+            let mut current = self.state.item_audio.locked();
+            let changed = view.as_ref().is_some_and(|v| current.get(v) != map.get(v));
+            *current = map.clone();
+            changed
+        };
+        self.state.set_items_with_own_audio(own);
+        let Some(item) = view.filter(|_| changed) else {
+            return;
+        };
+        let held = self.state.view_hold.locked().is_some();
+        let failed = self.state.failed_items.locked().contains(&item);
+        if held || failed {
+            return;
+        }
+        let t0 = self.state.view_item_start_frame.load(Ordering::SeqCst);
+        info!(item = %item, t0, "the View item's audio changed with an element; re-issued");
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::TakeItem {
+                sources: map.get(&item).cloned().unwrap_or_default(),
+                item_ref: item,
+                t0,
+                mode: "follow".to_string(),
+                ramp_ms: 10.0,
+                crossfade_frames: 0,
+            });
+    }
+
     /// `clock.configure` (SPEC §16.13): the configuration merged over the
     /// clock's current one; the face it shows next frame is shaped first.
     async fn on_clock_configure(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
@@ -2987,6 +3149,31 @@ fn load_fallback_asset(package_path: &str) -> Result<FallbackSlate, DirectiveErr
     let bytes = std::fs::read(&path)
         .map_err(|e| DirectiveError::FallbackMissing(format!("{}: {e}", path.display())))?;
     Ok(FallbackSlate { path, bytes })
+}
+
+/// A resync's `elementPatches` (v0.4.44 row 5): element id → patch, each read
+/// as `element.set` reads one.
+fn read_element_patches(
+    v: &serde_json::Value,
+) -> Result<std::collections::HashMap<String, crate::scene::ElementPatch>, DirectiveError> {
+    let Some(patches) = v.as_object() else {
+        return Err(DirectiveError::Invalid(
+            "E_BAD_PAYLOAD: show.resync: elementPatches is not an object".into(),
+        ));
+    };
+    patches
+        .iter()
+        .map(|(id, p)| {
+            crate::scene::ElementPatch::read(p)
+                .map(|patch| (id.clone(), patch))
+                .map_err(|r| {
+                    DirectiveError::Invalid(format!(
+                        "{}: show.resync: elementPatches.{id}: {}",
+                        r.code, r.reason
+                    ))
+                })
+        })
+        .collect()
 }
 
 /// The package's `manifest.json`, parsed.

@@ -263,9 +263,6 @@ function makeShowDeps(): { deps: DispatchDeps; bridge: MockRenderBridge; state: 
 }
 
 const UNBUILT: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
-  ["element.toggle", { elementId: "E1" }, { elementId: "NOPE" }],
-  ["element.toggle", { elementId: "E1", visible: false }, { elementId: "NOPE", visible: false }],
-  ["element.set", { elementId: "E1", patch: { opacity: 0.5 } }, { elementId: "NOPE", patch: { opacity: 0.5 } }],
   ["scene.arm", { sceneId: "S" }, { sceneId: "NOPE" }],
   ["scene.apply", { sceneId: "S", target: "view" }, { sceneId: "NOPE", target: "view" }],
   ["scene.apply", { sceneId: "S", target: "preview" }, { sceneId: "NOPE", target: "preview" }],

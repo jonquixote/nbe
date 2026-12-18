@@ -238,6 +238,121 @@ pub struct PackageIndex {
     pub declared_loudness_target_override_lufs: Option<f64>,
     /// `show.audio.autoLevel` (SPEC §8.2 #3, U7): `None` means on.
     pub declared_auto_level: Option<bool>,
+    /// What `element.toggle` and `element.set` changed on air, by element id
+    /// (SPEC v0.4.44 row 5). Empty at every load: a new show starts as its
+    /// manifest declares it. Read through [`Self::shown`] and
+    /// [`Self::layer_for`], never beside them.
+    pub element_patches: HashMap<String, ElementPatch>,
+}
+
+/// An on-air change to a declared element (`element.toggle`, `element.set`;
+/// SPEC v0.4.44 row 5). Each field present replaces the element's declared
+/// value until the next load; an absent field leaves it. It applies to every
+/// element with the id, in every scene and overlay that declares one, as the
+/// control plane's element index is by id.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ElementPatch {
+    pub visible: Option<bool>,
+    pub opacity: Option<f32>,
+    /// The element's whole box, from a `transform` whose absent keys take
+    /// the manifest's defaults, as a declared one's do ([`rect_of`]).
+    pub rect: Option<[f32; 4]>,
+}
+
+/// A patch that cannot apply: the code it is refused with, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchRefusal {
+    pub code: &'static str,
+    pub reason: String,
+}
+
+impl ElementPatch {
+    /// Read a patch as the control plane sends one: `{ visible?, opacity?,
+    /// transform? }`. `chromaKey`, and a transform's `crop`, are refused as
+    /// unbuilt: there is no keyer, and nothing draws a crop.
+    pub fn read(v: &serde_json::Value) -> Result<Self, PatchRefusal> {
+        let bad = |reason: String| PatchRefusal {
+            code: "E_BAD_PAYLOAD",
+            reason,
+        };
+        let Some(fields) = v.as_object() else {
+            return Err(bad("the patch is not an object".into()));
+        };
+        let mut patch = ElementPatch::default();
+        for (key, value) in fields {
+            match key.as_str() {
+                "visible" => {
+                    patch.visible = Some(
+                        value
+                            .as_bool()
+                            .ok_or_else(|| bad("visible is not a boolean".into()))?,
+                    )
+                }
+                "opacity" => {
+                    let o = value
+                        .as_f64()
+                        .filter(|o| (0.0..=1.0).contains(o))
+                        .ok_or_else(|| bad("opacity is not a number from 0 to 1".into()))?;
+                    patch.opacity = Some(o as f32);
+                }
+                "transform" => patch.rect = Some(transform_rect(value)?),
+                "chromaKey" => {
+                    return Err(PatchRefusal {
+                        code: "E_UNSUPPORTED_FEATURE",
+                        reason: "chromaKey cannot be changed: there is no keyer in this build"
+                            .into(),
+                    })
+                }
+                other => {
+                    return Err(bad(format!(
+                        "the patch names `{other}`, which no element has"
+                    )))
+                }
+            }
+        }
+        Ok(patch)
+    }
+
+    /// `over` laid on this patch: its present fields replace.
+    pub fn merge(&mut self, over: &ElementPatch) {
+        self.visible = over.visible.or(self.visible);
+        self.opacity = over.opacity.or(self.opacity);
+        self.rect = over.rect.or(self.rect);
+    }
+}
+
+/// A patch's `transform`: the box it names, in the schema's ranges
+/// (`$defs.Transform`), absent keys at the manifest's defaults.
+fn transform_rect(t: &serde_json::Value) -> Result<[f32; 4], PatchRefusal> {
+    let bad = |reason: String| PatchRefusal {
+        code: "E_BAD_PAYLOAD",
+        reason,
+    };
+    let Some(fields) = t.as_object() else {
+        return Err(bad("transform is not an object".into()));
+    };
+    for (key, value) in fields {
+        let range = match key.as_str() {
+            "x" | "y" => -2.0..=3.0,
+            "w" | "h" => 0.0..=3.0,
+            "crop" => {
+                return Err(PatchRefusal {
+                    code: "E_UNSUPPORTED_FEATURE",
+                    reason: "transform.crop cannot be changed: nothing draws a crop in this build"
+                        .into(),
+                })
+            }
+            other => return Err(bad(format!("transform names `{other}`"))),
+        };
+        if !value.as_f64().is_some_and(|v| range.contains(&v)) {
+            return Err(bad(format!(
+                "transform.{key} is not a number from {} to {}",
+                range.start(),
+                range.end()
+            )));
+        }
+    }
+    Ok(rect_of(Some(t)))
 }
 
 impl PackageIndex {
@@ -320,6 +435,17 @@ pub struct ElementSpec {
     pub camera_id: Option<String>,
     /// `guestId`, on a `guest` element (SPEC §7.4; PR D).
     pub guest_id: Option<String>,
+}
+
+impl ElementSpec {
+    /// A kind whose box cannot move on air in this build: a graphic, a
+    /// ticker and a clock are drawn as text shaped to their declared box, or
+    /// as a fill beside such text, and nothing re-shapes them when the box
+    /// changes. `element.set`'s `transform` is refused for these (v0.4.44
+    /// row 5); a picture element (a clip, a loop, a camera, a guest) moves.
+    pub fn box_fixed_on_air(&self) -> bool {
+        matches!(self.kind.as_str(), "graphic" | "ticker" | "clock")
+    }
 }
 
 impl PackageIndex {
@@ -715,10 +841,18 @@ impl PackageIndex {
     /// scene elements, so the two can never disagree about what a given element
     /// draws.
     pub fn resolve_overlay(&self, overlay_id: &str) -> ResolvedScene {
+        // Through the same `shown` filter as a scene's elements: an overlay
+        // element declared `visible: false`, or toggled off, was drawn here,
+        // because this walk never read `visible` (v0.4.44 row 5).
         let layers = self
             .overlays
             .get(overlay_id)
-            .map(|els| els.iter().filter_map(|e| self.layer_for(e)).collect())
+            .map(|els| {
+                els.iter()
+                    .filter(|e| self.shown(e))
+                    .filter_map(|e| self.layer_for(e))
+                    .collect()
+            })
             .unwrap_or_default();
         ResolvedScene { layers }
     }
@@ -776,14 +910,57 @@ impl PackageIndex {
         let Some(elements) = self.scenes.get(scene_id) else {
             return Vec::new();
         };
-        elements
-            .iter()
-            .filter(|e| e.visible)
-            // Fully transparent is not on screen. `visible: false` was
-            // filtered and `opacity: 0` was not, so a transparent element was
-            // not the picture but was the audio.
-            .filter(|e| e.opacity > 0.0)
-            .collect()
+        elements.iter().filter(|e| self.shown(e)).collect()
+    }
+
+    /// Whether `e` is on screen at all: visible, and not fully transparent,
+    /// as declared or as `element.toggle` / `element.set` left it (v0.4.44
+    /// row 5). Fully transparent is not on screen: `visible: false` was
+    /// filtered and `opacity: 0` was not, so a transparent element was not
+    /// the picture but was the audio.
+    fn shown(&self, e: &ElementSpec) -> bool {
+        let patch = self.element_patches.get(&e.id);
+        patch.and_then(|p| p.visible).unwrap_or(e.visible)
+            && patch.and_then(|p| p.opacity).unwrap_or(e.opacity) > 0.0
+    }
+
+    /// Every declared element with this id, overlays first (an id may be
+    /// declared in more than one scene; a patch changes them all).
+    pub fn elements_named<'a>(
+        &'a self,
+        element_id: &'a str,
+    ) -> impl Iterator<Item = &'a ElementSpec> {
+        self.overlays
+            .values()
+            .flatten()
+            .chain(self.scenes.values().flatten())
+            .filter(move |e| e.id == element_id)
+    }
+
+    /// Lay `patch` over what element `element_id` already has changed
+    /// (`element.toggle`, `element.set`; v0.4.44 row 5). The caller has
+    /// checked that the element is declared.
+    pub fn patch_element(&mut self, element_id: &str, patch: &ElementPatch) {
+        self.element_patches
+            .entry(element_id.to_string())
+            .or_default()
+            .merge(patch);
+    }
+
+    /// A resync's `elementPatches`: the whole set, replacing what the engine
+    /// held (a present map, even an empty one, is the state; v0.4.44 row 5).
+    /// An id this package does not declare is skipped and said.
+    pub fn replace_element_patches(&mut self, patches: HashMap<String, ElementPatch>) {
+        self.element_patches = patches
+            .into_iter()
+            .filter(|(id, _)| {
+                let declared = self.elements_named(id).next().is_some();
+                if !declared {
+                    tracing::warn!(element = %id, "show.resync: a patch names an element this package does not declare; skipped");
+                }
+                declared
+            })
+            .collect();
     }
 
     /// Build a text layer, resolving the element's template to its packaged
@@ -913,10 +1090,13 @@ impl PackageIndex {
             }
             _ => return None,
         };
+        // The box and the opacity as `element.set` left them, else as declared
+        // (v0.4.44 row 5).
+        let patch = self.element_patches.get(&e.id);
         Some(Layer {
             source,
-            rect: e.rect,
-            opacity: e.opacity,
+            rect: patch.and_then(|p| p.rect).unwrap_or(e.rect),
+            opacity: patch.and_then(|p| p.opacity).unwrap_or(e.opacity),
             z: e.z,
         })
     }
