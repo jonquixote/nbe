@@ -59,6 +59,28 @@ pub const ENVELOPE_BITRATE_BPS: u64 = VIDEO_BITRATE_BPS + AUDIO_BITRATE_BPS;
 /// shape — the View never waits).
 pub const PUBLISH_CHANNEL_BOUND: usize = 64;
 
+/// Deepest AMF0 object nesting the dialog parser descends. AMF0 decoding
+/// recurses once per nesting level of peer-controlled bytes, so an
+/// unbounded peer stacks the parse (a 16 MiB message of nested objects
+/// would recurse ~10^6 deep and abort the engine). Real connect/createStream/
+/// publish dialogs nest a handful deep.
+const MAX_AMF0_DEPTH: usize = 16;
+/// Chunk streams one inbound connection may hold headers for. The dialog
+/// reader keeps a `last` header per csid for the connection's life, so an
+/// unbounded peer grows that map by opening csids (there are ~65k). A
+/// publish client hears a server on a handful of chunk streams.
+const MAX_INBOUND_CSIDS: usize = 256;
+/// Aggregate bytes held in incomplete inbound messages (`partial`), across
+/// all chunk streams. One maximal RTMP message is just under 16 MiB
+/// (msg_len is u24); a peer opening many chunk streams must not multiply
+/// that by the csid count.
+const MAX_INBOUND_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
+/// Peer-control messages queued for the live loop. Pings coalesce to one
+/// pending (see `offer_ping`); this bound is the backstop so a peer flooding
+/// user-control messages while the writer is busy cannot grow the queue
+/// without limit.
+const PEER_CONTROL_BOUND: usize = 64;
+
 /// First reconnect pause; doubles to [`MAX_RECONNECT_PAUSE`].
 const INITIAL_RECONNECT_PAUSE: Duration = Duration::from_millis(100);
 /// Reconnect backoff ceiling: redial at worst once a second.
@@ -862,10 +884,30 @@ struct LiveTransport {
 }
 
 /// What the live loop must act on from the server's side of the socket.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PeerControl {
     /// User Control PingRequest: echo the timestamp in a PingResponse.
     Ping(u32),
+}
+
+/// Offer a ping to the live loop without ever blocking the read side.
+/// Pings coalesce: while one is already pending, further PingRequests are
+/// dropped (a later one is queued once the live loop takes the pending
+/// ping and clears `pending`) — the peer only needs a timely Pong, and a
+/// flooding peer must not grow the queue. Returns false only when the
+/// receiver is gone (the connection is ending anyway).
+fn offer_ping(tx: &tokio::sync::mpsc::Sender<PeerControl>, pending: &AtomicBool, ts: u32) -> bool {
+    if pending.swap(true, Ordering::SeqCst) {
+        return true;
+    }
+    match tx.try_send(PeerControl::Ping(ts)) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            pending.store(false, Ordering::SeqCst);
+            true
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
 }
 
 /// Classify one complete inbound message. Everything the live loop need not
@@ -916,15 +958,16 @@ async fn live_loop(
     // Either transport splits alike: the read side keeps parsing the server's
     // messages while frames go out (a TLS stream's halves share its session).
     let (mut rd, mut wr) = tokio::io::split(&mut **stream);
-    let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::unbounded_channel::<PeerControl>();
+    let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::channel::<PeerControl>(PEER_CONTROL_BOUND);
+    let ping_pending = Arc::new(AtomicBool::new(false));
     // The read side: one future for the connection's life (never recreated
     // per select iteration, so no partially read chunk is ever dropped).
     let read_side = async {
         loop {
             match reader.next_message(&mut rd, shutdown).await {
                 Ok(msg) => {
-                    if let Some(c) = peer_control(&msg) {
-                        if ctl_tx.send(c).is_err() {
+                    if let Some(PeerControl::Ping(ts)) = peer_control(&msg) {
+                        if !offer_ping(&ctl_tx, &ping_pending, ts) {
                             return;
                         }
                     }
@@ -956,6 +999,9 @@ async fn live_loop(
                 };
             }
             Some(PeerControl::Ping(ts)) = ctl_rx.recv() => {
+                // Taking the ping reopens the coalescing slot before the
+                // (possibly slow) Pong write.
+                ping_pending.store(false, Ordering::SeqCst);
                 let mut pong = UC_PING_RESPONSE.to_be_bytes().to_vec();
                 pong.extend_from_slice(&ts.to_be_bytes());
                 let write = tokio::select! {
@@ -1173,7 +1219,14 @@ enum Amf0 {
     Undefined,
 }
 
-fn amf0_decode(buf: &[u8], mut pos: usize) -> Result<(Amf0, usize), String> {
+fn amf0_decode(buf: &[u8], pos: usize) -> Result<(Amf0, usize), String> {
+    amf0_decode_at(buf, pos, 0)
+}
+
+fn amf0_decode_at(buf: &[u8], mut pos: usize, depth: usize) -> Result<(Amf0, usize), String> {
+    if depth > MAX_AMF0_DEPTH {
+        return Err(format!("amf0: nesting deeper than {MAX_AMF0_DEPTH}"));
+    }
     let t = *buf.get(pos).ok_or("amf0: truncated type")?;
     pos += 1;
     match t {
@@ -1224,7 +1277,7 @@ fn amf0_decode(buf: &[u8], mut pos: usize) -> Result<(Amf0, usize), String> {
                     .map_err(|_| "amf0: key utf8")?
                     .to_string();
                 pos += n;
-                let (v, np) = amf0_decode(buf, pos)?;
+                let (v, np) = amf0_decode_at(buf, pos, depth + 1)?;
                 pos = np;
                 props.push((k, v));
             }
@@ -1260,7 +1313,7 @@ fn amf0_decode(buf: &[u8], mut pos: usize) -> Result<(Amf0, usize), String> {
                     .map_err(|_| "amf0: key utf8")?
                     .to_string();
                 pos += n;
-                let (v, np) = amf0_decode(buf, pos)?;
+                let (v, np) = amf0_decode_at(buf, pos, depth + 1)?;
                 pos = np;
                 props.push((k, v));
             }
@@ -1303,6 +1356,9 @@ struct ChunkReader {
     in_chunk_size: usize,
     last: std::collections::HashMap<u32, LastHeader>,
     partial: std::collections::HashMap<u32, (LastHeader, Vec<u8>)>,
+    /// Sum of `partial` buffer lengths, kept exact at stash/take so the
+    /// aggregate inbound cap ([`MAX_INBOUND_PARTIAL_BYTES`]) is one compare.
+    partial_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -1322,7 +1378,35 @@ impl ChunkReader {
             in_chunk_size: DEFAULT_CHUNK_SIZE,
             last: std::collections::HashMap::new(),
             partial: std::collections::HashMap::new(),
+            partial_bytes: 0,
         }
+    }
+
+    /// Park an incomplete message, unless doing so would breach the
+    /// aggregate inbound cap. A refusal ends the connection (the caller
+    /// redials with a fresh reader); nothing is stashed.
+    fn stash_partial(&mut self, csid: u32, hdr: LastHeader, buf: Vec<u8>) -> Result<(), RtmpError> {
+        // Debit any entry this stash replaces, so the counter stays the
+        // exact sum of parked buffers even if a caller stashes one csid
+        // twice without an intervening take.
+        let replacing = self.partial.get(&csid).map(|(_, b)| b.len()).unwrap_or(0);
+        if self.partial_bytes - replacing + buf.len() > MAX_INBOUND_PARTIAL_BYTES {
+            return Err(RtmpError::Protocol(format!(
+                "inbound partial messages exceed {MAX_INBOUND_PARTIAL_BYTES} bytes in aggregate"
+            )));
+        }
+        self.partial_bytes = self.partial_bytes - replacing + buf.len();
+        self.partial.insert(csid, (hdr, buf));
+        Ok(())
+    }
+
+    /// Resume an incomplete message, debiting its bytes from the aggregate.
+    fn take_partial(&mut self, csid: u32) -> Option<(LastHeader, Vec<u8>)> {
+        let taken = self.partial.remove(&csid);
+        if let Some((_, buf)) = &taken {
+            self.partial_bytes -= buf.len();
+        }
+        taken
     }
 
     async fn next_message<R: tokio::io::AsyncRead + Unpin>(
@@ -1423,12 +1507,16 @@ impl ChunkReader {
                 }
                 _ => return Err(RtmpError::Protocol("bad fmt".into())),
             };
+            if self.last.len() > MAX_INBOUND_CSIDS {
+                return Err(RtmpError::Protocol(format!(
+                    "too many chunk streams (>{MAX_INBOUND_CSIDS})"
+                )));
+            }
             // One chunk's worth for this csid.
-            let (base, mut buf) = self
-                .partial
-                .remove(&csid)
-                .map(|(h, b)| (Some(h), b))
-                .unwrap_or((None, Vec::new()));
+            let (base, mut buf) = match self.take_partial(csid) {
+                Some((h, b)) => (Some(h), b),
+                None => (None, Vec::new()),
+            };
             let want_total = if let Some(b) = &base {
                 b.msg_len
             } else {
@@ -1450,7 +1538,7 @@ impl ChunkReader {
                     stream_id,
                     ext: false,
                 });
-                self.partial.insert(csid, (hdr, buf));
+                self.stash_partial(csid, hdr, buf)?;
                 continue;
             }
             // Complete message.
@@ -1963,5 +2051,140 @@ mod tests {
         assert_eq!(buffered.load(Ordering::SeqCst), FRAME);
         debit(&buffered, FRAME);
         assert_eq!(buffered.load(Ordering::SeqCst), 0);
+    }
+
+    /// `depth` nested AMF0 objects `{a: {a: ... null}}`, well-formed.
+    fn nested_amf0(depth: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        for _ in 0..depth {
+            b.push(0x03);
+            b.extend([0, 1]);
+            b.push(b'a');
+        }
+        b.push(0x05); // null: the innermost value
+        for _ in 0..depth {
+            b.extend([0, 0, 9]);
+        }
+        b
+    }
+
+    #[test]
+    fn amf0_nesting_beyond_the_cap_is_refused() {
+        let err = amf0_decode(&nested_amf0(100), 0).unwrap_err();
+        assert!(
+            err.contains("nesting"),
+            "expected a nesting refusal, got: {err}"
+        );
+        // The boundary itself: one level past the cap is already refused,
+        // so raising the constant cannot pass silently.
+        assert!(amf0_decode(&nested_amf0(17), 0).is_err());
+    }
+
+    #[test]
+    fn amf0_nesting_at_the_cap_parses() {
+        assert!(amf0_decode(&nested_amf0(16), 0).is_ok());
+    }
+
+    /// A peer opening chunk streams without bound grows `last` (and, with
+    /// payloads, `partial`) without bound. 257 distinct csids with 1-byte
+    /// messages: the first 256 are ordinary traffic, the 257th refused.
+    #[tokio::test]
+    async fn chunk_reader_refuses_too_many_chunk_streams() {
+        let (mut tx, mut rx) = tokio::io::duplex(65536);
+        let mut bytes = Vec::new();
+        for i in 0..257u32 {
+            let csid = i + 64;
+            if csid < 320 {
+                bytes.push(0x00);
+                bytes.push((csid - 64) as u8);
+            } else {
+                bytes.push(0x01);
+                bytes.push((csid - 64) as u8);
+                bytes.push(((csid - 64) / 256) as u8);
+            }
+            bytes.extend([0, 0, 0]); // timestamp
+            bytes.extend([0, 0, 1]); // msg_len 1
+            bytes.push(8); // audio
+            bytes.extend([0, 0, 0, 0]); // stream id
+            bytes.push(0xAB); // payload
+        }
+        use tokio::io::AsyncWriteExt as _;
+        tx.write_all(&bytes).await.unwrap();
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let mut reader = ChunkReader::new();
+        for _ in 0..256 {
+            reader.next_message(&mut rx, &shutdown).await.unwrap();
+        }
+        let err = reader.next_message(&mut rx, &shutdown).await.unwrap_err();
+        assert!(
+            matches!(&err, RtmpError::Protocol(m) if m.contains("chunk streams")),
+            "expected a chunk-stream refusal, got: {err:?}"
+        );
+    }
+
+    fn partial_hdr() -> LastHeader {
+        LastHeader {
+            timestamp: 0,
+            msg_len: MAX_INBOUND_PARTIAL_BYTES,
+            msg_type: 8,
+            stream_id: 0,
+            ext: false,
+        }
+    }
+
+    #[test]
+    fn chunk_reader_caps_aggregate_partial_bytes_until_a_slot_is_taken() {
+        let nine_mib = 9 * 1024 * 1024;
+        let mut reader = ChunkReader::new();
+        reader
+            .stash_partial(64, partial_hdr(), vec![0u8; nine_mib])
+            .unwrap();
+        let err = reader
+            .stash_partial(65, partial_hdr(), vec![0u8; nine_mib])
+            .unwrap_err();
+        assert!(
+            matches!(&err, RtmpError::Protocol(m) if m.contains("partial")),
+            "expected an aggregate-partial refusal, got: {err:?}"
+        );
+        assert_eq!(
+            reader.partial_bytes, nine_mib,
+            "the refused stash parked nothing"
+        );
+        // Re-stashing the same csid replaces its parked bytes; the counter
+        // must not double-count the overwritten entry.
+        reader
+            .stash_partial(64, partial_hdr(), vec![0u8; nine_mib])
+            .unwrap();
+        assert_eq!(
+            reader.partial_bytes, nine_mib,
+            "a replaced stash double-counted"
+        );
+        // Resuming (taking) the first partial frees its share of the cap.
+        assert!(reader.take_partial(64).is_some());
+        reader
+            .stash_partial(65, partial_hdr(), vec![0u8; nine_mib])
+            .unwrap();
+        assert_eq!(reader.partial_bytes, nine_mib);
+    }
+
+    #[test]
+    fn offer_ping_keeps_at_most_one_ping_pending() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(PEER_CONTROL_BOUND);
+        let pending = AtomicBool::new(false);
+        assert!(offer_ping(&tx, &pending, 1));
+        assert!(
+            offer_ping(&tx, &pending, 2),
+            "a second ping coalesces, not queues"
+        );
+        assert_eq!(rx.try_recv(), Ok(PeerControl::Ping(1)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The live loop taking a ping clears the slot (as its handler does
+        // before writing the Pong); the next offer queues again.
+        pending.store(false, Ordering::SeqCst);
+        assert!(offer_ping(&tx, &pending, 2));
+        assert_eq!(rx.try_recv(), Ok(PeerControl::Ping(2)));
     }
 }
