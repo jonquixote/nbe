@@ -6,10 +6,13 @@
 //! refusal (or, for the item commands, their honest control-plane-only
 //! effect) requires, against the real engine:
 //!
-//! - `element.toggle` / `element.set` (incl. a `chromaKey` patch),
+//! - `element.set` with a `chromaKey` patch (there is no keyer),
 //!   `scene.arm` / `scene.apply`, `guest.setLayout`, `guest.placeholder`:
 //!   refused `E_UNSUPPORTED_FEATURE`, nothing changes, nothing is sent
 //!   to the engine. An undeclared id is `E_NOT_FOUND` first.
+//!   (`element.toggle` and the rest of `element.set` are routed since
+//!   SPEC v0.4.44 row 5, #361; `crates/nbe-engine/tests/element_route.rs`
+//!   and `element-route.test.ts` cover them.)
 //! - `guest.configureReturn`: the one return the engine renders (program
 //!   minus self, other guests in, unity, unmuted) is kept and forwards
 //!   nothing; anything else is refused, naming what cannot be set.
@@ -226,16 +229,11 @@ function expectOk(reply: Reply): number {
   return reply.stateVersion as number;
 }
 
-test("element and scene commands for declared ids are refused as unbuilt, change nothing and send nothing", async () => {
+test("a chroma key and scene commands for declared ids are refused as unbuilt, change nothing and send nothing", async () => {
   const r = await rig();
   try {
-    let reply = await send(r, "element.toggle", { elementId: "E1", visible: false });
-    expectRefused(reply, "E_UNSUPPORTED_FEATURE", /no render route in this build/);
-    assert.deepEqual(r.drainSent(), [], "element.toggle forwarded a directive");
-    assert.equal(r.state.elementOverrides.has("E1"), false, "element.toggle recorded an override");
-
-    reply = await send(r, "element.set", { elementId: "E1", patch: { chromaKey: { enabled: true, color: "green" } } });
-    expectRefused(reply, "E_UNSUPPORTED_FEATURE", /no render route in this build/);
+    let reply = await send(r, "element.set", { elementId: "E1", patch: { chromaKey: { enabled: true, color: "green" } } });
+    expectRefused(reply, "E_UNSUPPORTED_FEATURE", /no keyer in this build/);
     assert.deepEqual(r.drainSent(), [], "element.set forwarded a directive");
     assert.equal(r.state.elementOverrides.has("E1"), false, "element.set recorded an override");
 
