@@ -8,3 +8,7 @@ __pycache__/
 # CI/local preflight writes reports into fixture packages; keep the tree clean.
 tests/fixtures/**/preflight_report.json
 shows/**/preflight_report.json
+
+# A show package's own takes (outputs.record.directory: "recordings", relative
+# to the package root): never committed.
+shows/*/recordings/

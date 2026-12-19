@@ -2624,15 +2624,18 @@ impl RenderLoop {
                 uploaders_after: self.live_uploaders.len(),
             });
         }
-        let on_view: Vec<String> = self
+        // Each live layer on the View, with where it sits: a guest in a box
+        // does not take the slate when it has no frames (v0.4.45 row 1).
+        let live_layers: Vec<(String, [f32; 4])> = self
             .scene_for(Bus::View, frame)
             .into_iter()
             .flat_map(|s| s.scene.layers)
             .filter_map(|l| match l.source {
-                LayerSource::Live { source_id } => Some(source_id),
+                LayerSource::Live { source_id } => Some((source_id, l.rect)),
                 _ => None,
             })
             .collect();
+        let on_view: Vec<String> = live_layers.iter().map(|(id, _)| id.clone()).collect();
         // This frame's camera frames: one step per tick while on the View
         // (counted), the newest otherwise (not counted: nobody is watching).
         let mut published = Vec::new();
@@ -2686,6 +2689,14 @@ impl RenderLoop {
                     .mailbox(id)
                     .and_then(|m| m.age())
                     .is_none_or(|age| age > Duration::from_millis(crate::live::LIVE_LOSS_MS))
+            })
+            .filter(|id| {
+                let rects: Vec<[f32; 4]> = live_layers
+                    .iter()
+                    .filter(|(l, _)| l == *id)
+                    .map(|(_, r)| *r)
+                    .collect();
+                crate::live::loss_takes_the_slate(id, &rects)
             })
             .collect();
         let held = self
@@ -2999,10 +3010,13 @@ fn clock_face_inner(c: &crate::scene::ClockSpec, frame: u64, house_rate: u32) ->
     let total_seconds = if c.show_elapsed {
         frame / rate
     } else {
-        std::time::SystemTime::now()
+        // The host's local time of day (v0.4.45 row 2): seconds since the
+        // epoch alone are UTC, eight hours off on a California show.
+        let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        nbe_decode::local_time::local_secs(now).max(0) as u64
     };
     let h = (total_seconds / 3600) % 24;
     let m = (total_seconds / 60) % 60;
