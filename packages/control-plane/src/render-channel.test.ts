@@ -533,11 +533,21 @@ test("show.stop: unacknowledged times out, logs the exact warning, and HOLDS the
   render.close();
 });
 
-test("show.stop: a later command's acknowledgement does not stand in for the stop's own", { skip: NO_PREFLIGHT }, async () => {
+test("show.stop: a later directive's acknowledgement does not stand in for the stop's own", { skip: NO_PREFLIGHT }, async () => {
+  // A window long enough to hold a tick of the ticker's once-a-second expiry.
+  await server.close();
+  server = await createControlPlaneServer({
+    acceptCommandsWithoutRenderNode: true,
+    port: 0,
+    auth: { tokens: { [ADMIN]: "admin", [RENDER]: "render", [OPERATOR]: "operator", [MONITOR]: "monitor" } },
+    audit: new AuditLog(join(tempDir("nbe-audit-"), "audit.jsonl")),
+    state,
+    persistence: { onDirty: () => {}, flushNow: () => {} },
+    showStopGraceMs: 2500,
+    warn: (m) => warnings.push(m),
+  });
   const admin = conn("admin", ADMIN);
   await connect(admin);
-  const second = conn("admin", ADMIN);
-  await connect(second);
   const render = conn("render", RENDER);
   await connect(render);
   ackOn(render, "show.load"); // an engine acks the load before show.start is accepted (state.engineNotLoaded)
@@ -547,30 +557,77 @@ test("show.stop: a later command's acknowledgement does not stand in for the sto
   state.recordState = "recording";
 
   // The engine never acknowledges show.stop (its quiesce failed), but a
-  // second operator's command lands inside the window and IS acknowledged,
-  // at a higher version. An "at or above" wait would take that as the stop's.
-  // (A routed command: `automation.hold` forwards nothing since v0.4.44 row 1.)
-  let holdVersion: number | null = null;
-  ackOn(render, "view.ftb", 0, (sv) => {
-    holdVersion = sv;
+  // directive the control plane sends inside the window IS acknowledged, at
+  // a higher version. An "at or above" wait would take that as the stop's.
+  // ~~A second operator's command~~ (v0.4.44 row 8: a command waits for the
+  // stop's turn); the control plane's own directives still go out inside it:
+  // here the ticker's expiry, which bumps and sends ticker.override.
+  let laterVersion: number | null = null;
+  ackOn(render, "ticker.override", 0, (sv) => {
+    laterVersion = sv;
   });
   let fired = false;
   render.on("message", (buf: Buffer) => {
     const msg = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
     if (fired || msg.kind !== "directive" || msg.command !== "show.stop") return;
     fired = true;
-    void send(second, "view.ftb", { on: false });
+    state.tickerItems = [{ text: "expired", priority: 1, expiresAtMs: Date.now() - 1 }];
   });
 
   const r = await send(admin, "show.stop", { quiesceOutputs: true, force: false });
   assert.equal(r.status, "ok");
-  assert.ok(fired, "the second command was sent inside the window");
+  assert.ok(fired, "the expiring item was planted inside the window");
   assert.ok(
-    holdVersion !== null && holdVersion > (r.stateVersion as number),
-    `the later command was acknowledged inside the window, above the stop's version (${holdVersion} > ${r.stateVersion})`,
+    laterVersion !== null && laterVersion > (r.stateVersion as number),
+    `the ticker's expiry was acknowledged inside the window, above the stop's version (${laterVersion} > ${r.stateVersion})`,
   );
   assert.deepEqual(warnings, [HELD_WARNING], "the stop was never acknowledged: warned");
   assert.equal(state.recordState, "recording", "held: a later ack is not the stop's outcome");
+  admin.close();
+  render.close();
+});
+
+test("show.stop holds its turn through its wait: another connection's command sent inside it runs after the stop replies (v0.4.44 row 8)", { skip: NO_PREFLIGHT }, async () => {
+  const admin = conn("admin", ADMIN);
+  await connect(admin);
+  const second = conn("admin", ADMIN);
+  await connect(second);
+  const render = conn("render", RENDER);
+  await connect(render);
+  ackOn(render, "show.load");
+
+  assert.ok(await server.awaitApplied(Number((await send(admin, "show.load", { packagePath: pkgPath })).stateVersion), 2000), "the engine applied the load");
+  await send(admin, "show.start", {});
+  state.recordState = "recording";
+
+  // The engine never acknowledges show.stop; a second operator's command is
+  // sent the moment the stop's directive reaches it, inside the window.
+  let ftbVersion: number | null = null;
+  ackOn(render, "view.ftb", 0, (sv) => {
+    ftbVersion = sv;
+  });
+  const order: string[] = [];
+  let later: Promise<Record<string, unknown>> | null = null;
+  render.on("message", (buf: Buffer) => {
+    const msg = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (later || msg.kind !== "directive" || msg.command !== "show.stop") return;
+    later = send(second, "view.ftb", { on: false }).then((reply) => {
+      order.push("view.ftb");
+      return reply;
+    });
+  });
+
+  const r = await send(admin, "show.stop", { quiesceOutputs: true, force: false });
+  order.push("show.stop");
+  assert.ok(later, "the second command was sent inside the window");
+  const l = await later!;
+  assert.deepEqual(order, ["show.stop", "view.ftb"], "the second command waited for the stop's turn");
+  assert.equal(r.status, "ok");
+  assert.equal(l["status"], "ok");
+  assert.ok((l["stateVersion"] as number) > (r.stateVersion as number), "and ran after it, in stateVersion");
+  assert.ok(ftbVersion !== null && ftbVersion > (r.stateVersion as number), "view.ftb ran after the stop, at a later version");
+  assert.deepEqual(warnings, [HELD_WARNING], "the stop was never acknowledged: warned");
+  assert.equal(state.recordState, "recording", "held");
   admin.close();
   second.close();
   render.close();

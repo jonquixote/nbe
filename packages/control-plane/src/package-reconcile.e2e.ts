@@ -424,26 +424,41 @@ test("[v0.4.8 row 5] the retry rule: once the path is fixed, a reconnect at the 
   );
 });
 
-test("[v0.4.8 row 5] the generation is the version show.load is forwarded at, even when another connection's command lands during its preflight", async () => {
+test("[v0.4.8 row 5] the generation is the version show.load is forwarded at, even when another connection's command is sent during its preflight", async () => {
   // PR #40's two-key pass: the generation was `ctx.stateVersion`, read before
-  // the handler's await. A command on another connection that bumps while
-  // the preflight runs left it one behind the forwarded directive's, and the
-  // first reconnect after reloaded the package mid-show for nothing.
+  // the handler's await. A command on another connection that bumped while
+  // the preflight ran left it one behind the forwarded directive's, and the
+  // first reconnect after reloaded the package mid-show for nothing. Since
+  // v0.4.44 row 8 (one command at a time) such a command waits for the
+  // load's turn: nothing lands inside the load, the command runs on the
+  // loaded show, and the generation is still the forwarded version.
   await ok("show.stop", {});
   let loaded: Record<string, unknown> = {};
-  let landedInside = false;
-  for (let attempt = 0; attempt < 3 && !landedInside; attempt++) {
+  let sentInside = false;
+  for (let attempt = 0; attempt < 3 && !sentInside; attempt++) {
+    const versionBefore = state.stateVersion;
     const pending = send("show.load", { packagePath: DRESS, mode: "reload" });
     await new Promise((r) => setTimeout(r, 100));
+    // Every accepted command bumps once, so an unchanged version means the
+    // load has not made its change: its preflight is still running.
+    sentInside = state.stateVersion === versionBefore;
     await ok("automation.hold", { hold: attempt % 2 === 0 }, ws2);
     loaded = await pending;
     assert.equal(loaded["status"], "ok", JSON.stringify(loaded));
-    const row = auditRecords().find((r) => r["command"] === "show.load" && r["stateVersionAfter"] === loaded["stateVersion"]);
-    // The other connection's bump landed inside the load exactly when the
-    // load's own row spans two versions.
-    landedInside = row !== undefined && (row["stateVersionAfter"] as number) - (row["stateVersionBefore"] as number) === 2;
   }
-  assert.ok(landedInside, "precondition: the second connection's command landed inside the load's preflight");
+  assert.ok(sentInside, "precondition: the second connection's command was sent while the load's preflight ran");
+  const rows = auditRecords();
+  const loadRow = rows.find((r) => r["command"] === "show.load" && r["stateVersionAfter"] === loaded["stateVersion"]);
+  const holdRows = rows.filter((r) => r["command"] === "automation.hold");
+  const holdRow = holdRows[holdRows.length - 1];
+  assert.deepEqual(
+    {
+      loadSpans: loadRow === undefined ? "no row" : (loadRow["stateVersionAfter"] as number) - (loadRow["stateVersionBefore"] as number),
+      holdRanAfterTheLoad: holdRow !== undefined && (holdRow["stateVersionBefore"] as number) >= (loaded["stateVersion"] as number),
+    },
+    { loadSpans: 1, holdRanAfterTheLoad: true },
+    "the other connection's command waited for the load's turn: nothing landed inside the load, and it ran on the loaded show (v0.4.44 row 8)",
+  );
   const generation = state.packageLoadStateVersion;
   await ok("show.start", {});
   await ok("view.cut", { itemRef: "A1" });

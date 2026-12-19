@@ -15,7 +15,8 @@
 //! reload there, slow under load, would take the apply past the bound.
 //!
 //! Each run here is test 4's scenario: `show.stop`; `show.load` (reload) with
-//! another connection's command landing inside its preflight; `show.start`;
+//! another connection's command sent during its preflight (it waits for the
+//! load's turn, v0.4.44 row 8); `show.start`;
 //! `view.cut A1`; the engine applies everything. Then the reconnect, with the
 //! reload INDUCED (unless `--no-reload`): the control plane's load generation
 //! is moved one past the one the engine holds, so the snapshot names an
@@ -234,17 +235,23 @@ async function main(): Promise<void> {
       throw new Error(`show.stop: ${JSON.stringify(stop)}`);
     }
     let loaded: Record<string, unknown> = {};
-    let landedInside = false;
-    for (let attempt = 0; attempt < 3 && !landedInside; attempt++) {
+    let sentInside = false;
+    for (let attempt = 0; attempt < 3 && !sentInside; attempt++) {
+      const versionBefore = state.stateVersion;
       const pending = send("show.load", { packagePath: DRESS, mode: "reload" }, ws);
       await sleep(100);
+      // Test 4's precondition: the load has made no change yet, so the other
+      // connection's command is sent while its preflight runs.
+      sentInside = state.stateVersion === versionBefore;
       await ok("automation.hold", { hold: attempt % 2 === 0 }, ws2);
       loaded = await pending;
       if (loaded["status"] !== "ok") throw new Error(`show.load: ${JSON.stringify(loaded)}`);
-      // The other connection's bump landed inside the load exactly when the
-      // load's own audit row spans two versions (test 4's precondition).
-      const row = auditRecords().find((r) => r["command"] === "show.load" && r["stateVersionAfter"] === loaded["stateVersion"]);
-      landedInside = row !== undefined && (row["stateVersionAfter"] as number) - (row["stateVersionBefore"] as number) === 2;
+    }
+    // Since v0.4.44 row 8 that command waits for the load's turn: the load's
+    // own audit row spans one version.
+    const row = auditRecords().find((r) => r["command"] === "show.load" && r["stateVersionAfter"] === loaded["stateVersion"]);
+    if (row === undefined || (row["stateVersionAfter"] as number) - (row["stateVersionBefore"] as number) !== 1) {
+      throw new Error(`run ${run}: another connection's command landed inside the load (${JSON.stringify(row ?? null)})`);
     }
     await ok("show.start", {});
     await ok("view.cut", { itemRef: "A1" });
@@ -270,7 +277,7 @@ async function main(): Promise<void> {
       at: new Date().toISOString(),
       load1Start: load0,
       load1End: loadavg()[0] ?? 0,
-      landedInside,
+      sentInside,
       generation: { held: heldGeneration, snapshot: state.packageLoadStateVersion },
       reloading: lines.some((l) => l.includes("reloading")),
       reloaded: reloadLine !== undefined,
