@@ -596,6 +596,15 @@ export function indexPackage(packagePath: string): PackageInfo {
     overlays,
     templates: new Set(templates),
     templateKinds: new Map((manifest.templates ?? []).map((t) => [t.id, t.kind])),
+    templateFields: new Map(
+      (manifest.templates ?? []).map((t) => [
+        t.id,
+        ((t as { fields?: Array<{ name: string; label?: string }> }).fields ?? []).map((f) => ({
+          name: f.name,
+          label: f.label ?? null,
+        })),
+      ]),
+    ),
     breakingTemplates,
     tickerExists,
     clockElements,
@@ -604,6 +613,7 @@ export function indexPackage(packagePath: string): PackageInfo {
     automation: [],
     bindings: new Map((manifest.control?.bindings ?? []).map((b) => [b.id, b.trigger?.kind])),
     assets: new Map((manifest.assets as Asset[]).map((a) => [a.id, a.source])),
+    sounds: (manifest.assets as Asset[]).filter((a) => a.kind === "audio").map((a) => a.id),
     videoClips: new Set(
       (manifest.assets as Asset[])
         .filter((a) => (a.kind === "video" || a.kind === "alphaVideo") && a.loop === undefined)

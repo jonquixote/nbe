@@ -37,6 +37,23 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     public struct Template: Decodable, Equatable, Sendable, Identifiable {
         public let id: String
         public let kind: String
+        /// The template's declared fields, in manifest order; nil from an
+        /// older control plane.
+        public var fields: [Field]?
+        public struct Field: Decodable, Equatable, Sendable, Identifiable {
+            public let name: String
+            public let label: String?
+            public var id: String { name }
+            public init(name: String, label: String?) {
+                self.name = name
+                self.label = label
+            }
+        }
+        public init(id: String, kind: String, fields: [Field]? = nil) {
+            self.id = id
+            self.kind = kind
+            self.fields = fields
+        }
     }
     public struct Graphic: Decodable, Equatable, Sendable {
         public let elementId: String
@@ -51,6 +68,12 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     public var rundown: Rundown?
     public var elements: [Element]?
     public var overlays: [String]?
+    public var visibleOverlays: [String]?
+    /// The package's audio assets, in manifest order: the soundboard's pads.
+    public var sounds: [String]?
+    /// Every guest the package's scenes and overlays name.
+    public var guestIds: [String]?
+    public var ftbActive: Bool?
 
     public init() {}
 }

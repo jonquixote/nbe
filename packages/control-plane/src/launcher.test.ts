@@ -47,7 +47,7 @@ async function sandbox() {
   const engine = path.join(home, "fake-engine.sh");
   writeFileSync(
     engine,
-    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho \"NBE_PREVIEW_PUBLISH=${NBE_PREVIEW_PUBLISH:-}\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
+    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho \"NBE_PREVIEW_PUBLISH=${NBE_PREVIEW_PUBLISH:-}\"\necho \"NBE_MICS=${NBE_MICS-unset}\"\necho \"NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
   );
   chmodSync(engine, 0o755);
   const mediamtx = path.join(home, "fake-mediamtx.sh");
@@ -62,6 +62,7 @@ async function sandbox() {
     NBE_RTMP_PORT: String(await freePort()),
     NBE_RTSP_PORT: String(await freePort()),
     NBE_WEBRTC_PORT: String(await freePort()),
+    NBE_PREVIEW_PORT: String(await freePort()),
   };
   return { home, env };
 }
@@ -163,6 +164,10 @@ test("up starts the control plane with tokens it accepts and never prints; down 
     const engineLog = readFileSync(path.join(env.NBE_HOME, "run", "engine.log"), "utf8");
     assert.match(engineLog, new RegExp(`^NBE_MEDIA_RTSP_PORT=${env.NBE_RTSP_PORT}$`, "m"));
     assert.match(engineLog, /^NBE_PREVIEW_PUBLISH=$/m, "no --lan: the engine publishes no Preview");
+    // The operator's session: the host's voice from the default input, and
+    // the board's Preview thumbnails on.
+    assert.match(engineLog, /^NBE_MICS=main=default$/m, "the camera takes the default mic");
+    assert.match(engineLog, new RegExp(`^NBE_PREVIEW_THUMBS=${env.NBE_PREVIEW_PORT}$`, "m"));
 
     const tok = path.join(env.NBE_HOME, "tokens");
     assert.equal(statSync(tok).mode & 0o777, 0o700);
@@ -540,5 +545,33 @@ test("Ctrl-C during fetch-mediamtx removes its temp download", async () => {
         proc.kill("SIGKILL");
       }
     }
+  }
+});
+
+// The goal of 2026-12-18: the operator runs the show from the board window.
+test("up loads the live show and opens the operating board as admin; --read-only-board keeps the monitor's window", async () => {
+  const { env } = await sandbox();
+  const plan = (args: string[]) => {
+    const r = nbe(["up", "--no-deck", "--no-mediamtx", ...args], { ...env, NBE_DRY_RUN: "1" });
+    assert.equal(r.code, 0, r.out);
+    return r.out;
+  };
+  const operating = plan([]);
+  assert.match(operating, /would load the show: .*\/shows\/live_show$/m, "the operator's show by default");
+  assert.match(operating, /would open the board window \(admin role, --operate\)/);
+  assert.match(plan(["--read-only-board"]), /would open the board window \(monitor role, --board\)/);
+  assert.match(plan(["--show", fileURLToPath(new URL("../../../shows/first_show", import.meta.url))]), /would load the show: .*\/shows\/first_show$/m);
+});
+
+test("--no-mic leaves the camera with no mic, even with NBE_MICS in the environment; --no-preview turns the thumbnails off", async () => {
+  const { env } = await sandbox();
+  const up = nbe(["up", "--no-deck", "--no-board", "--no-load", "--no-build", "--no-mic", "--no-preview"], { ...env, NBE_MICS: "main=default" });
+  try {
+    assert.equal(up.code, 0, up.out);
+    const engineLog = readFileSync(path.join(env.NBE_HOME, "run", "engine.log"), "utf8");
+    assert.match(engineLog, /^NBE_MICS=unset$/m);
+    assert.match(engineLog, /^NBE_PREVIEW_THUMBS=$/m);
+  } finally {
+    nbe(["down"], env);
   }
 });

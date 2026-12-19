@@ -74,3 +74,29 @@ test("show.getState is read-only, so every role but render may issue it", () => 
   }
   assert.equal(roleAllowed("render", "show.getState"), false);
 });
+
+test("show.getState names the sounds, the guests and the template fields an operator surface offers", () => {
+  const s = new ControlPlaneState();
+  assert.equal(s.showStateView().sounds, null, "no package: no sounds");
+  assert.equal(s.showStateView().guestIds, null, "no package: no guests");
+  const p = pkg();
+  p.sounds = ["hit_soft", "bed_news", "sting_breaking"];
+  p.elements = new Map([
+    ["lt1", { id: "lt1", kind: "lowerThird" }],
+    ["cam", { id: "cam", kind: "camera", cameraId: "main" }],
+    ["guest_box", { id: "guest_box", kind: "guest", guestId: "g1" }],
+    ["guest_full", { id: "guest_full", kind: "guest", guestId: "g1" }],
+    ["guest_two", { id: "guest_two", kind: "guest", guestId: "g2" }],
+  ]);
+  p.templateKinds = new Map([["tpl_name", "lowerThirdName"]]);
+  p.templateFields = new Map([["tpl_name", [{ name: "name", label: "Name" }, { name: "role", label: null }]]]);
+  s.loadPackage(p);
+  const v = s.showStateView();
+  assert.deepEqual(
+    v.templates,
+    [{ id: "tpl_name", kind: "lowerThirdName", fields: [{ name: "name", label: "Name" }, { name: "role", label: null }] }],
+    "a template's fields, so a surface can ask for each",
+  );
+  assert.deepEqual(v.sounds, ["hit_soft", "bed_news", "sting_breaking"], "the audio assets, in manifest order");
+  assert.deepEqual(v.guestIds, ["g1", "g2"], "each guest once, however many elements show it");
+});

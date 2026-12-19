@@ -82,6 +82,9 @@ test("the media server's admission policy: a guest's WHIP needs a link; loopback
   assert.equal(d({ action: "publish", protocol: "webrtc", path: "g1", ip: "203.0.113.5", token: l.token }).allow, true, "a guest with its link, from anywhere");
   assert.equal(d({ action: "publish", protocol: "webrtc", path: "g1", ip: "127.0.0.1", token: "" }).allow, false, "no link, even from this machine");
   assert.equal(d({ action: "publish", protocol: "webrtc", path: "g1", ip: "127.0.0.1", user: "a", password: "b" }).allow, false, "user and password are not a link");
+  // A browser on the media server's publish page: the link is the password.
+  assert.equal(d({ action: "publish", protocol: "webrtc", path: "g1", ip: "203.0.113.5", user: "guest", password: l.token }).allow, true, "the link as the page's password");
+  assert.equal(d({ action: "publish", protocol: "webrtc", path: "g2", ip: "203.0.113.5", user: "guest", password: l.token }).allow, false, "as a password, still only its own path");
   assert.equal(d({ action: "publish", protocol: "webrtc", path: "g2", ip: "127.0.0.1", token: l.token }).allow, false, "another guest's path");
 
   for (const ip of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {

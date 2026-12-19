@@ -176,8 +176,12 @@ export function mediaAuthDecision(links: GuestLinks, req: MediaAuthRequest): Med
   const local = LOOPBACK.has(req.ip ?? "");
   if (action === "publish" && protocol === "webrtc") {
     // MediaMTX passes a Bearer JWT as `token`; "Bearer user:pass" arrives as
-    // user and password, and a bare JWT never has a colon.
-    const token = req.token ?? "";
+    // user and password, and a bare JWT never has a colon. A guest in a web
+    // browser, on the media server's own publish page, has no Bearer header:
+    // the page asks for a user name and a password, and the link is the
+    // password (any user name; MediaMTX's documented route for a browser).
+    // It is the same link, verified the same way.
+    const token = req.token || req.password || "";
     if (token === "") return { allow: false, why: "a guest publish needs a guest link (Authorization: Bearer)" };
     const a = links.admit(token, req.path ?? "");
     return a.ok ? { allow: true, why: `guest link for ${a.guestId}`, jti: a.jti } : { allow: false, why: `guest link refused: ${a.reason}`, ...(a.jti ? { jti: a.jti } : {}) };

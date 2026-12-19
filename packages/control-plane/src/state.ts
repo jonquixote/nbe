@@ -134,6 +134,9 @@ export interface PackageInfo {
   templates: Set<string>;
   /** template id → its §6.5 class, for an operator surface's graphics buttons. */
   templateKinds?: Map<string, string>;
+  /** Each template's declared fields, name and label, in manifest order: an
+   *  operator surface's inputs for a graphic of it. */
+  templateFields?: Map<string, Array<{ name: string; label: string | null }>>;
   breakingTemplates: Set<string>;
   tickerExists: boolean;
   clockElements: Set<string>;
@@ -146,6 +149,8 @@ export interface PackageInfo {
   bindings: Map<string, string | undefined>;
   /** asset id → source path relative to package root */
   assets: Map<string, string>;
+  /** The package's audio assets in manifest order: what the soundboard can play. */
+  sounds?: string[];
   /** The package's plain video clips (`video` or `alphaVideo`, no `loop`):
    *  what a sting may play (v0.4.43 row 2). Absent, any asset passes. */
   videoClips?: Set<string>;
@@ -728,12 +733,25 @@ export class ControlPlaneState {
       elements: pkg ? [...pkg.elements.values()].map((e) => ({ id: e.id, kind: e.kind })) : null,
       // The package's graphic templates and what is on air from them, so a
       // shell can offer a lower third per template (sprint E, AC-16 item 6).
-      templates: pkg ? [...(pkg.templateKinds ?? new Map<string, string>())].map(([id, kind]) => ({ id, kind })) : null,
+      templates: pkg
+        ? [...(pkg.templateKinds ?? new Map<string, string>())].map(([id, kind]) => ({
+            id,
+            kind,
+            fields: pkg.templateFields?.get(id) ?? [],
+          }))
+        : null,
       graphics: [...this.graphics].map(([elementId, g]) => ({ elementId, templateId: g.templateId })),
       breakingVisible: this.breakingVisible,
       ftbActive: this.ftbActive,
       overlays: pkg ? [...pkg.overlays] : null,
       visibleOverlays: Array.from(this.visibleOverlays),
+      // An operator surface's sound pads and guest controls (the goal of
+      // 2026-12-18: the operator runs the show from the app): the audio
+      // assets in manifest order, and every guest a scene or overlay names.
+      sounds: pkg ? (pkg.sounds ?? []) : null,
+      guestIds: pkg
+        ? [...new Set([...pkg.elements.values()].flatMap((e) => (e.kind === "guest" && e.guestId ? [e.guestId] : [])))]
+        : null,
     };
   }
 

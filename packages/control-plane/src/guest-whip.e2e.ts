@@ -443,6 +443,41 @@ before(async () => {
   assert.equal((await send("guest.revokeLink", { jti: revoked.jti }))["status"], "ok");
   assert.equal(await whipStatus(null), 401, "a WHIP publish with no link is refused");
   assert.equal(await whipStatus(revoked.token), 401, "a revoked link is refused");
+  // A browser on the media server's own publish page has no Bearer header:
+  // it signs in with a user name and the link as its password (v0.4.45 row
+  // 5). Admitted, it is refused only for this probe's junk offer (not 401); a
+  // password that is no link is 401. Its own one-use link: an admission
+  // spends a use.
+  const basicStatus = (password: string): Promise<number> =>
+    fetch(WHIP_URL, {
+      method: "POST",
+      headers: { "content-type": "application/sdp", authorization: `Basic ${Buffer.from(`guest:${password}`).toString("base64")}` },
+      body: "v=0\r\n",
+    }).then((r) => r.status);
+  const asPassword = (await send("guest.link", { guestId: "g1", maxUses: 1 }))["data"] as { token: string };
+  assert.equal(await basicStatus("not-a-link"), 401, "a password that is not a link is refused");
+  assert.notEqual(await basicStatus(asPassword.token), 401, "the link as the publish page's password is admitted");
+  // The publish page itself, as a browser loads it: with no credentials the
+  // media server asks for them (the browser's sign-in prompt); with the link
+  // as the password it serves the page. Every page load spends a use, as the
+  // offer does: the operating board mints its links with LINK_USES_MAX.
+  {
+    const page = WHIP_URL.replace(/whip$/, "publish");
+    const two = (await send("guest.link", { guestId: "g1", maxUses: 2 }))["data"] as { token: string };
+    const basic = `Basic ${Buffer.from(`guest:${two.token}`).toString("base64")}`;
+    const bare = await fetch(page);
+    await bare.text();
+    assert.equal(bare.status, 401, "no credentials: the page is refused");
+    assert.match(bare.headers.get("www-authenticate") ?? "", /^Basic /, "and the browser is asked to sign in");
+    for (const n of [1, 2]) {
+      const r = await fetch(page, { headers: { authorization: basic } });
+      assert.equal(r.status, 200, `page load ${n} with the link as the password`);
+      assert.match(await r.text(), /whip/i, "the publish page");
+    }
+    const third = await fetch(page, { headers: { authorization: basic } });
+    await third.text();
+    assert.equal(third.status, 401, "a two-use link admits two page loads, not three");
+  }
   const link = await send("guest.link", { guestId: "g1", maxUses: 10 });
   assert.equal(link["status"], "ok", JSON.stringify(link));
   guestToken = (link["data"] as { token: string }).token;

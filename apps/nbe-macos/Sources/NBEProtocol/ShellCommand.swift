@@ -23,6 +23,26 @@ public enum ShellCommand: Equatable, Sendable {
     case graphicHide(templateId: String)
     case breakingShow(headline: String, subhead: String?)
     case breakingHide
+    // 16.6 overlay: a package's overlay (the logo, the ticker, the clock) on
+    // or off the View.
+    case overlayShow(overlayId: String)
+    case overlayHide(overlayId: String)
+    // 16.7 ticker: the operator's own items (the manual ticker, the user's
+    // ruling), replacing what it carries; and back to the package's own.
+    case tickerOverride(items: [String])
+    case tickerClearOverride
+    // 16.9 guest: a guest's media in (`guest.connect`, from the media
+    // server's path in `whipUrl`), out, muted; and a link that admits the
+    // guest's WHIP publish (§9.6.1).
+    case guestConnect(guestId: String, whipUrl: String)
+    case guestDisconnect(guestId: String)
+    case guestMute(guestId: String, muted: Bool)
+    case guestLink(guestId: String)
+
+    /// The uses a board-minted guest link carries (`LINK_USES_MAX`).
+    public static let browserLinkUses = 20
+    // 16.2: fade the View to black and back.
+    case viewFtb(on: Bool)
     // 16.8 soundboard
     case soundboardPlay(assetId: String)
     case soundboardStopAll
@@ -92,6 +112,15 @@ public enum ShellCommand: Equatable, Sendable {
         case .graphicHide: "graphic.hide"
         case .breakingShow: "breaking.show"
         case .breakingHide: "breaking.hide"
+        case .overlayShow: "overlay.show"
+        case .overlayHide: "overlay.hide"
+        case .tickerOverride: "ticker.override"
+        case .tickerClearOverride: "ticker.clearOverride"
+        case .guestConnect: "guest.connect"
+        case .guestDisconnect: "guest.disconnect"
+        case .guestMute: "guest.mute"
+        case .guestLink: "guest.link"
+        case .viewFtb: "view.ftb"
         case .soundboardPlay: "soundboard.play"
         case .soundboardStopAll: "soundboard.stopAll"
         case .dynamicsSet: "audio.dynamics.set"
@@ -120,7 +149,21 @@ public enum ShellCommand: Equatable, Sendable {
     public var payload: [String: JSONValue] {
         switch self {
         case .showLoad(let path): ["packagePath": .string(path)]
-        case .showPreflight, .showStart, .getState, .breakingHide, .soundboardStopAll, .recordStop, .streamStop, .status: [:]
+        case .showPreflight, .showStart, .getState, .breakingHide, .soundboardStopAll, .recordStop, .streamStop, .status,
+             .tickerClearOverride: [:]
+        case .overlayShow(let id), .overlayHide(let id): ["overlayId": .string(id)]
+        case .tickerOverride(let items):
+            ["items": .array(items.map { .object(["text": .string($0)]) }), "mode": .string("replace")]
+        case .guestConnect(let id, let url): ["guestId": .string(id), "whipUrl": .string(url)]
+        case .guestDisconnect(let id): ["guestId": .string(id)]
+        // A browser on the media server's publish page spends a use on every
+        // page load as well as on its WHIP offer (measured 2026-12-18: five
+        // uses admit five page loads, the sixth is refused), so the default
+        // three would not see one guest through a reload. The most §9.6.1
+        // allows, still for this guest's path only and for an hour.
+        case .guestLink(let id): ["guestId": .string(id), "maxUses": .number(Double(ShellCommand.browserLinkUses))]
+        case .guestMute(let id, let muted): ["guestId": .string(id), "muted": .bool(muted)]
+        case .viewFtb(let on): ["on": .bool(on)]
         case .showStop(let force): ["force": .bool(force)]
         case .previewSet(let ref): ["itemRef": .string(ref)]
         case .viewFallback(let reason): reason.map { ["reason": .string($0)] } ?? [:]
@@ -158,6 +201,10 @@ public enum ShellCommand: Equatable, Sendable {
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll,
+        .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
+        .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
+        .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
+        .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .viewFtb(on: true), .viewFtb(on: false),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),
         .analyzerSet(active: true),
