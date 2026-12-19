@@ -18,6 +18,17 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.45 — **drafted by engineering under the operator's goal of 2026-12-18
+("enable me to run my show": assemble everything needed to operate a real
+live show in the Swift app, build what is missing, merge as you go); each row
+ratified by the merge of the PR that built it. The rows are what running the
+operator's own show package, `shows/live_show`, turned up.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **A guest with no frames keeps the program unless it fills the frame** (§11.5 as the render node draws it). Every live source on the View with no frame for 500 ms put the whole View on the fallback slate, wherever it sat: taking a two-shot before the guest joined, or a guest dropping out of one, slated the host's camera, the background and every overlay. §11.5 asks for a placeholder in the guest's place, and the slate only when the guest is the only meaningful source. **The rule now:** a camera with no frames takes the slate, as before (§10's live-item failure). A guest with no frames takes it only when one of its layers on the View fills the frame (within a hundredth on each edge): then the guest is the picture. A guest in a box draws nothing until frames arrive, and the rest of the View stays on air. No placeholder picture is drawn yet; the box shows what is beneath it. | 11.5 | `live.rs` `loss_takes_the_slate`; unit tests `a_boxed_guest_with_no_frames_keeps_the_program`, `a_lost_full_frame_guest_takes_the_slate`; `live-show.e2e.ts` |
+| 2 | **The wall clock reads the host's local time.** A `wall` clock drew seconds since the Unix epoch modulo a day, which is UTC: the live show's first run aired 05:52 at 21:52 in California. The face now adds the host's offset from UTC at the moment drawn (`localtime_r`: the system's time zone, daylight saving by date). A declared `timezone` is still accepted and not applied. | 7.3, 16.13 | `nbe-decode::local_time`; `tests/wall_clock_local.rs` |
+
 v0.4.44 — **drafted by engineering under the operator's split-brain brief of
 2026-12-14 (the independent review's core findings C1–C6: "the control
 plane's belief can silently diverge from what is actually on air"); each row
@@ -4057,6 +4068,8 @@ If no guest frame has arrived for more than:
 the guest element MUST display a placeholder.
 
 If the guest element is the only meaningful view source and no placeholder is available, the engine MUST activate fallback slate.
+
+*As built (v0.4.45 row 1):* a guest layer that fills the frame is the only meaningful source, and its loss takes the slate; a guest in a box draws nothing until frames arrive, and the View stays on air. No placeholder picture is drawn yet.
 
 Guest video SHOULD sync to guest audio presentation time, not to master clock.
 

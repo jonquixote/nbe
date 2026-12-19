@@ -21,7 +21,9 @@
 //! **Loss.** A camera layer on the View whose newest frame is older than
 //! [`LIVE_LOSS_MS`] engages the fallback slate (`FallbackSource::LiveLoss`);
 //! fresh frames for [`LIVE_RECOVER_MS`] release it. The slate is a whole-View
-//! cut, as the other fallback triggers are.
+//! cut, as the other fallback triggers are. A guest's layer does so only when
+//! it fills the frame; a boxed guest with no frames draws nothing and the
+//! View stays on air ([`loss_takes_the_slate`], SPEC v0.4.45 row 1).
 //!
 //! **Which device.** The manifest names a `cameraId`; this machine maps it to
 //! a device with `NBE_CAMERAS` (`main=default,wide=<device unique id>`,

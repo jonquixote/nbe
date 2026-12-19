@@ -2007,6 +2007,28 @@ jobs:
           if [ "$ran" -lt 8 ]; then echo "FAIL graphics-handlers e2e: expected at least 8 tests to run, got $ran"; exit 1; fi
           if [ "$exercised" -lt 8 ]; then echo "FAIL graphics-handlers e2e: expected at least 8 tests to execute, got $exercised"; exit 1; fi
         timeout-minutes: 5
+      - name: "the operator's show package ran end to end (shows/live_show: every MVP element, recorded and read frame by frame)"
+        if: ${{ !cancelled() }}
+        # The package the operator runs, on the real engine with its synthetic
+        # camera and no guest publishing: every rundown item taken, the three
+        # overlays, both lower thirds and the banner, every sound; the take is
+        # decoded with ffmpeg. Needs the hardware H.264 encoder like the
+        # camera step. Two floors, rule 8: ran = `# tests`, exercised = `# pass`.
+        run: |
+          set -u
+          out=$(node --import tsx --test src/live-show.e2e.ts 2>&1) && rc=0 || rc=$?
+          echo "$out" | grep -E "^(ok|not ok)|^# |live show:" || true
+          if [ "$rc" -ne 0 ]; then echo "$out"; echo "FAIL live-show.e2e.ts: node exited $rc (the full output is above)"; exit "$rc"; fi
+          ran=$(echo "$out" | grep -E "^# tests " | awk '{print $3}')
+          exercised=$(echo "$out" | grep -E "^# pass " | awk '{print $3}')
+          failed=$(echo "$out" | grep -E "^# fail " | awk '{print $3}')
+          case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+          case "$exercised" in ''|*[!0-9]*) exercised=0 ;; esac
+          echo "live show e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=9 exercised>=9)"
+          if [ "${failed:-1}" -ne 0 ]; then echo "$out"; echo "FAIL live show e2e: expected 0 failures"; exit 1; fi
+          if [ "$ran" -lt 9 ]; then echo "FAIL live show e2e: expected at least 9 tests to run, got $ran"; exit 1; fi
+          if [ "$exercised" -lt 9 ]; then echo "FAIL live show e2e: expected at least 9 tests to execute, got $exercised"; exit 1; fi
+        timeout-minutes: 5
       - name: "the camera end-to-end ran (sprint PR C: live layer, frame sync, loss to slate, mic to the mic bus)"
         if: ${{ !cancelled() }}
         # The engine's synthetic camera (NBE_CAMERAS=main=synthetic) stamps
