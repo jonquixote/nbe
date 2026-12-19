@@ -615,3 +615,21 @@ test("up opens the operating board on this session's control plane with the admi
     assert.match(down.out, /stopped board/);
   }
 });
+
+// SPEC v0.4.45 row 6: START STREAM's target from the operator's key file.
+test("up hands the control plane the stream key file and never shows its contents", async () => {
+  const { env } = await sandbox();
+  const key = "rtmps://live.example.com/app/live_0123456789abcdefghijklmnop";
+  mkdirSync(env.NBE_HOME, { recursive: true, mode: 0o700 });
+  const keyFile = path.join(env.NBE_HOME, "stream-url");
+  writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
+  const up = nbe(["up", "--no-deck", "--no-board", "--no-load", "--no-build"], env);
+  try {
+    assert.equal(up.code, 0, up.out);
+    assert.match(up.out, new RegExp(`stream target: the key file ${keyFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(its contents are never shown\\)`));
+    assert.ok(!up.out.includes(key), "the target never reaches the screen");
+    assert.ok(!readFileSync(path.join(env.NBE_HOME, "run", "cp.log"), "utf8").includes(key), "nor the control plane's log");
+  } finally {
+    nbe(["down"], env);
+  }
+});

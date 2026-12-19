@@ -8,6 +8,7 @@ import { DEFAULT_PORT, RoleSchema, type Role } from "./protocol.js";
 import { parseListen, whepConfig } from "./whep.js";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { streamUrlFrom } from "./stream-url.js";
 
 async function main(): Promise<void> {
   const tokensRaw = process.env.NBE_TOKENS;
@@ -57,6 +58,8 @@ async function main(): Promise<void> {
   }
 
   const server = await createControlPlaneServer({
+    // SPEC v0.4.45 row 6: START STREAM's target from the operator's key file.
+    ...(process.env.NBE_STREAM_URL_FILE ? { streamUrl: streamUrlFrom(process.env.NBE_STREAM_URL_FILE, (m) => console.warn(m)) } : {}),
     port: Number(process.env.NBE_PORT ?? DEFAULT_PORT),
     host: process.env.NBE_HOST ?? "127.0.0.1",
     auth: { tokens },

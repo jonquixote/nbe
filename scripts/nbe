@@ -17,6 +17,9 @@
 #   --preview PORT    the board's Preview thumbnails (loopback only; default
 #                     8471, so the operating board shows what is NEXT)
 #   --no-preview      no Preview thumbnails (the engine reads nothing back)
+#   --stream-url-file FILE  START STREAM's target: a 0600 file holding the
+#                     platform's rtmp(s):// URL with its key (default
+#                     ~/.nbe/stream-url when it exists; else the package's)
 #   --no-build        never build, even when the engine is older than its sources
 #   --no-mediamtx     do not start the local stream target (MediaMTX)
 #   --lan             serve the program and the Preview over WHEP to this
@@ -46,6 +49,9 @@ set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 CP_DIR=$REPO/packages/control-plane
 NBE_HOME=${NBE_HOME:-$HOME/.nbe}
+# START STREAM's target, kept out of the repository: one line, the platform's
+# complete rtmp(s):// URL with its key, in a 0600 file (v0.4.45 row 6).
+STREAM_URL_FILE=$NBE_HOME/stream-url
 RUN=$NBE_HOME/run
 TOK=$NBE_HOME/tokens
 CP_PORT=${NBE_CP_PORT:-8462}
@@ -346,6 +352,12 @@ up() {
       [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
       [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
       [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
+      # START STREAM's target from the operator's key file (v0.4.45 row 6),
+      # when there is one; the control plane reads it, never this script.
+      if [ -n "$STREAM_URL_FILE" ] && [ -e "$STREAM_URL_FILE" ]; then
+        export NBE_STREAM_URL_FILE="$STREAM_URL_FILE"
+        echo "  stream target: the key file $STREAM_URL_FILE (its contents are never shown)"
+      else unset NBE_STREAM_URL_FILE; fi
       start cp 'listening on' node --import tsx src/index.ts )
   }
   start_cp & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
@@ -474,6 +486,7 @@ while [ $# -gt 0 ]; do
     --deck) DECK=$2; shift ;;
     --audio) AUDIO=$2; case $AUDIO in device|null) ;; *) die "--audio is device or null";; esac; shift ;;
     --preview) PREVIEW=$2; shift ;;
+    --stream-url-file) STREAM_URL_FILE=$2; shift ;;
     --no-preview) PREVIEW= ;;
     --no-build) BUILD=0 ;;
     --no-mediamtx) MEDIAMTX=0 ;;

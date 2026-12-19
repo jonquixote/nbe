@@ -230,6 +230,12 @@ export interface ControlPlaneServer {
 }
 
 export interface ServerOptions {
+  /**
+   * The operator's stream target, read from a key file (`NBE_STREAM_URL_FILE`,
+   * `stream-url.ts`): used by a `stream.start` that names no url. Absent or
+   * null: the package's `outputs.stream.url`, as before.
+   */
+  streamUrl?: () => string | null;
   port?: number;
   host?: string;
   auth: AuthConfig;
@@ -1113,7 +1119,16 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   }
 
   async function runInTurn(run: CommandRun, release: () => void): Promise<CommandResult> {
-    const { envelope } = run;
+    let { envelope } = run;
+    // The stream target from a key file outside the repository (v0.4.45 row
+    // 6): a `stream.start` that names no url of its own takes the file's, so
+    // a platform's key is in neither the package nor a command. The file is
+    // read at each start; nothing here logs or serves it (the payload is
+    // held in `lastStart` only, as a command's url always was).
+    if ((resolveCommand(envelope.command)?.command ?? envelope.command) === "stream.start" && opts.streamUrl && envelope.payload["url"] === undefined) {
+      const url = opts.streamUrl();
+      if (url) envelope = { ...envelope, payload: { ...envelope.payload, url } };
+    }
     const before = state.stateVersion;
     const snapBefore = snapshot(state);
     // Review4 step 5 (the user's ruling of 2026-11-16 23:45): an on-air
