@@ -20,6 +20,7 @@ import {
   resolveCommand,
   type CommandName,
   type Envelope,
+  type ErrorCode,
   type Role,
 } from "./protocol.js";
 import type { RenderBridge } from "./render-bridge.js";
@@ -114,9 +115,54 @@ export interface DispatchDeps {
    * starts its window here (SPEC §10.1.2, v0.4.8 row 8).
    */
   onSent?: (command: string, stateVersion: number) => void;
+  /**
+   * What the render node did with the directive sent at exactly
+   * `stateVersion`, waited for up to the server's bound (SPEC v0.4.44 row 7;
+   * the operator's ruling of 2026-12-14: 250 ms): applied, refused (its code
+   * and redacted reason), or neither in time, or no render node connected
+   * (`unconfirmed`). Supplied by the server for sessions' commands only: an
+   * automation action does not wait, as no operator waits on it.
+   */
+  awaitOutcome?: (stateVersion: number) => Promise<DirectiveOutcome>;
+  /**
+   * A refused command's change could not all be undone (SPEC v0.4.44 row 7):
+   * something later changed the `conflicted` fields again. The server resyncs
+   * the render nodes from the control plane's state as it stands, so what is
+   * on air converges on what the control plane believes.
+   */
+  onRefusalNotUndone?: (command: string, stateVersion: number, conflicted: string[]) => void;
   rateLimiter?: RateLimiter;
   warn?: (message: string) => void;
 }
+
+/** What the render node did with one command's directive (SPEC v0.4.44 row 7). */
+export type DirectiveOutcome =
+  | { kind: "applied" }
+  | { kind: "refused"; code: ErrorCode; reason: string }
+  | { kind: "unconfirmed" };
+
+/**
+ * Commands whose reply does not wait for their directive's outcome (SPEC
+ * v0.4.44 row 7): each has its own lane already. `show.load` is LOADING until
+ * the engine applies it (#262); `show.unload` is acknowledged only once the
+ * render loop has dropped the package, as a load is, and the engine cannot
+ * refuse it; `show.stop` waits for its own acknowledgement (§5.9.5). The
+ * outputs' starts are STARTING until the engine reports them, then FAILED
+ * with the engine's reason (v0.4.41); an output's start or stop that is not
+ * acknowledged raises `command.unacknowledged` (§10.1.2), and the engine's
+ * own report of the output corrects the control plane's belief. A stop the
+ * engine refuses because nothing was running (`record.stop`'s
+ * `E_FORBIDDEN_STATE`) has nothing to undo.
+ */
+export const OUTCOME_EXEMPT: ReadonlySet<string> = new Set([
+  "show.load",
+  "show.unload",
+  "show.stop",
+  "record.start",
+  "record.stop",
+  "stream.start",
+  "stream.stop",
+]);
 
 export interface DispatchResult {
   data: Record<string, unknown>;
@@ -356,6 +402,13 @@ export interface DispatchOptions {
   role: Role;
   envelope: Envelope;
   systemHooks?: import("./commands/system.js").SystemHooks;
+  /**
+   * Called once, when the command's own change is complete (after its send
+   * and its afterForward) and before its reply waits on the directive's
+   * outcome (step 11). What the state holds here is this command's doing;
+   * after it, another connection's command can run inside the wait.
+   */
+  beforeOutcome?: () => void;
 }
 
 export async function dispatch(
@@ -418,8 +471,13 @@ export async function dispatch(
     );
   }
 
+  // 5c. a command whose reply waits for its directive's outcome (SPEC v0.4.44
+  // row 7) keeps what it is about to change, so that a refusal can undo it.
+  const waits = deps.awaitOutcome !== undefined && (def.forward || def.sends === true) && !OUTCOME_EXEMPT.has(command);
+  const onAirBefore = waits ? state.captureOnAir() : null;
+
   // 6. handler: preconditions + mutation (mutations happen inside; guards first)
-  const out = await def.handler(
+  const handled = def.handler(
     {
       state,
       bridge: deps.bridge,
@@ -429,6 +487,14 @@ export async function dispatch(
     },
     parsed.data as Payload,
   );
+  // What the command changed, read as its handler returns, before the await
+  // yields: another connection's command can run in that yield, and its
+  // change must never be read as this command's (row 7's undo would revert
+  // it). Every handler that waits is synchronous; an async one is read once
+  // it settles.
+  let onAirAfter = onAirBefore !== null && !(handled instanceof Promise) ? state.captureOnAir() : null;
+  const out = await handled;
+  if (onAirBefore !== null && onAirAfter === null) onAirAfter = state.captureOnAir();
 
   // 6b. at most one directive per command (SPEC §5.9.6 rule 4): the render
   // node's gate applies at most the first of two at one version and drops
@@ -482,8 +548,37 @@ export async function dispatch(
   // 10. a command that waits on its own directive's outcome waits here, after
   // the send (show.stop's acknowledgement, §5.9.5)
   const after = out.afterForward ? await out.afterForward(sv) : {};
+  opts.beforeOutcome?.();
+
+  // 11. "ok" means applied (SPEC v0.4.44 row 7; split-brain finding C3): the
+  // reply waits, up to the server's bound, for what the render node did with
+  // this command's directive. Applied: `applied: true`. Neither in time (or no
+  // render node to answer): `applied: false`, accepted and not yet confirmed.
+  // Refused: the command's change is undone and the reply is the engine's
+  // refusal, by its code.
+  let applied: { applied: boolean } | Record<string, never> = {};
+  const sent = def.forward || (out.extraDirectives?.length ?? 0) > 0;
+  if (waits && sent) {
+    const outcome = await deps.awaitOutcome!(sv);
+    if (outcome.kind === "refused") {
+      const undo = state.restoreOnAir(onAirBefore!, onAirAfter!);
+      if (undo.restored.length > 0) state.bump();
+      if (undo.conflicted.length > 0) deps.onRefusalNotUndone?.(command, sv, undo.conflicted);
+      if (deps.persistence.onCommitted) await deps.persistence.onCommitted(command);
+      else deps.persistence.onDirty();
+      throw new CpError(outcome.code, `the render node refused ${command}: ${outcome.reason}`, {
+        reason: "engineRefused",
+        engineCode: outcome.code,
+        engineReason: outcome.reason,
+        stateVersion: sv,
+        restored: undo.restored,
+        conflicted: undo.conflicted,
+      });
+    }
+    applied = { applied: outcome.kind === "applied" };
+  }
 
   if (deps.persistence.onCommitted) await deps.persistence.onCommitted(command);
   else deps.persistence.onDirty();
-  return { data: { ...(out.data ?? {}), ...(after.data ?? {}) }, stateVersion: sv };
+  return { data: { ...(out.data ?? {}), ...(after.data ?? {}), ...applied }, stateVersion: sv };
 }

@@ -1297,12 +1297,19 @@ test("a rule firing on every frame, past 5 actions a second, is not throttled by
 // together, against the real binary, `recall.e2e.ts`.
 // ---------------------------------------------------------------------------
 
-/** Every directive a render session receives, in order (show.resync first). */
+/**
+ * Every directive a render session receives, in order (show.resync first),
+ * each acknowledged as the engine acknowledges one it applies: since SPEC
+ * v0.4.44 row 7 a reply waits (up to 250 ms) for its directive's outcome, and
+ * a node that never answers would move the clock estimate these tests read.
+ */
 function directivesOn(render: WebSocket): Array<Record<string, unknown>> {
   const seen: Array<Record<string, unknown>> = [];
   render.on("message", (buf: Buffer) => {
     const frame = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
-    if (frame["kind"] === "directive") seen.push(frame);
+    if (frame["kind"] !== "directive") return;
+    seen.push(frame);
+    render.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: frame["stateVersion"] }));
   });
   return seen;
 }
@@ -1465,4 +1472,84 @@ test("a take directive carries the ITEM's duration for a timed item, apart from 
   ]);
   render.close();
   ws.close();
+});
+
+// ---------------------------------------------------------------------------
+// SPEC v0.4.44 row 7: a session's command waits (up to 250 ms) for its
+// directive's outcome and is answered by a refusal; a rule's action does not
+// wait, as no operator waits on it.
+// ---------------------------------------------------------------------------
+
+test("a rule's action does not wait for its directive's outcome: refused by the render node, it stands, audited ok, and the refusal is audited apart", { skip: NO_PREFLIGHT }, async () => {
+  const render = await renderSession();
+  render.on("message", (buf: Buffer) => {
+    const frame = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (frame["kind"] !== "directive") return;
+    const sv = frame["stateVersion"];
+    render.send(
+      frame["command"] === "marker.add"
+        ? JSON.stringify({ v: "0.3", kind: "directiveRefused", stateVersion: sv, command: "marker.add", code: "E_DISK", reason: "marker sidecar not writable" })
+        : JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: sv }),
+    );
+  });
+  await loadAndStart([markerRule("on-air", { kind: "stateChange", params: { field: "showState", to: "RUNNING" } })]);
+  const refused = () => audit().some((r) => r.event === "directive.refused" && r.detail?.["command"] === "marker.add");
+  for (let i = 0; i < 300 && !refused(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(refused(), "the render node's refusal is audited");
+  const rows = automationRows().filter((r) => r.event === "automation.action");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.outcome, "ok", "the action is not answered by the refusal");
+  assert.deepEqual(
+    state.markers.map((m) => m.name),
+    ["by-on-air"],
+    "nor undone by it",
+  );
+});
+
+test("a command's rules hear only its own change: a command another connection runs inside its outcome wait fires its rule once (SPEC v0.4.44 row 7)", { skip: NO_PREFLIGHT }, async () => {
+  // A bound long enough that the second command starts inside the first's wait.
+  await server.close();
+  server = await createControlPlaneServer({
+    acceptCommandsWithoutRenderNode: true,
+    port: 0,
+    auth: { tokens: { [ADMIN]: "admin", [OPERATOR]: "operator", [RENDER]: "render" } },
+    audit: new AuditLog(auditPath),
+    state,
+    persistence: { onDirty: () => {}, flushNow: () => {} },
+    showStopGraceMs: 150,
+    warn: () => {},
+    automationClock: () => clockMs,
+    commandOutcomeWaitMs: 1000,
+  });
+  // The render node applies everything until view.ftb, then answers nothing
+  // (a node busy past the bound): both commands below go unconfirmed.
+  const render = await renderSession();
+  let silent = false;
+  render.on("message", (buf: Buffer) => {
+    const frame = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (frame["kind"] !== "directive") return;
+    if (frame["command"] === "view.ftb") silent = true;
+    if (!silent) render.send(JSON.stringify({ v: "0.3", kind: "appliedStateVersion", stateVersion: frame["stateVersion"] }));
+  });
+  const admin = await loadAndStart([markerRule("pv", { kind: "stateChange", params: { field: "previewItem" } })]);
+  const other = conn("operator", OPERATOR);
+  await connect(other);
+
+  const ftb = send(admin, "view.ftb", { on: true });
+  for (let i = 0; i < 300 && !silent; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(silent, "view.ftb's directive reached the render node");
+  const preview = send(other, "preview.set", { itemRef: "A2" });
+  const [a, b] = await Promise.all([ftb, preview]);
+  assert.equal(a.status, "ok");
+  assert.equal((a.data as Record<string, unknown>)["applied"], false);
+  assert.equal(b.status, "ok");
+  await server.automation.settled();
+  // Every firing of the rule leaves a row: the action, or (a second firing in
+  // the same frame) its rate limit. preview.set's change is heard once, by
+  // preview.set; view.ftb's acceptance, read after its wait, heard it again.
+  const firings = automationRows().filter(
+    (r) => (r.event === "automation.action" || r.event === "automation.rateLimited") && r.detail?.["ruleId"] === "pv",
+  );
+  assert.deepEqual(firings.map((r) => r.event), ["automation.action"]);
+  other.close();
 });

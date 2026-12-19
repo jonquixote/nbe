@@ -199,6 +199,70 @@ const SHOW_STATES: readonly ShowState[] = ["UNLOADED", "LOADED", "RUNNING", "STO
  * extrapolated: the telemetry's freshness window (ENGINE_TELEMETRY_TTL_MS). */
 const START_FRAME_EXTRAPOLATION_MS = 2000;
 
+/** Field name → its canonical JSON (`ControlPlaneState.captureOnAir`). */
+export type OnAirCapture = Map<string, string>;
+
+/**
+ * SPEC v0.4.44 row 7: the state an on-air command changes and a refusal
+ * undoes, each field read as a plain JSON value and written back from one.
+ * The load, the unload, the stop and the outputs' starts and stops are not
+ * here: they keep their own lanes (`OUTCOME_EXEMPT`), so the package, the
+ * outputs and their start claims never need undoing.
+ * Control-plane-only state (snapshots, rules, guest links) is not either: no
+ * render node can refuse it.
+ */
+interface OnAirField {
+  get: (s: ControlPlaneState) => unknown;
+  set: (s: ControlPlaneState, v: never) => void;
+  /** A map or a set, read as `[key, value]` entries: undone key by key. */
+  keyed?: true;
+}
+const ON_AIR_FIELDS: Record<string, OnAirField> = {
+  showState: { get: (s) => s.showState, set: (s, v: ShowState) => void (s.showState = v) },
+  viewItem: { get: (s) => s.viewItem, set: (s, v: string | null) => void (s.viewItem = v) },
+  viewItemStartFrame: { get: (s) => s.viewItemStartFrame, set: (s, v: number | null) => void (s.viewItemStartFrame = v) },
+  viewItemTakenAtMs: { get: (s) => s.viewItemTakenAtMs, set: (s, v: number | null) => void (s.viewItemTakenAtMs = v) },
+  previewItem: { get: (s) => s.previewItem, set: (s, v: string | null) => void (s.previewItem = v) },
+  fallbackActive: { get: (s) => s.fallbackActive, set: (s, v: boolean) => void (s.fallbackActive = v) },
+  ftbActive: { get: (s) => s.ftbActive, set: (s, v: boolean) => void (s.ftbActive = v) },
+  itemStates: { keyed: true, get: (s) => [...s.itemStates], set: (s, v: Array<[string, ItemState]>) => void (s.itemStates = new Map(v)) },
+  heldFailures: { keyed: true, get: (s) => [...s.heldFailures], set: (s, v: Array<[string, string]>) => void (s.heldFailures = new Map(v)) },
+  sceneStates: { keyed: true, get: (s) => [...s.sceneStates], set: (s, v: Array<[string, SceneState]>) => void (s.sceneStates = new Map(v)) },
+  elementOverrides: {
+    keyed: true,
+    get: (s) => [...s.elementOverrides],
+    set: (s, v: Array<[string, Record<string, unknown>]>) => void (s.elementOverrides = new Map(v)),
+  },
+  elementPatches: { keyed: true, get: (s) => [...s.elementPatches], set: (s, v: Array<[string, ElementPatch]>) => void (s.elementPatches = new Map(v)) },
+  graphics: {
+    keyed: true,
+    get: (s) => [...s.graphics],
+    set: (s, v: Array<[string, { templateId: string; fields: Record<string, unknown> }]>) => void (s.graphics = new Map(v)),
+  },
+  breakingVisible: { get: (s) => s.breakingVisible, set: (s, v: boolean) => void (s.breakingVisible = v) },
+  breakingFields: { get: (s) => s.breakingFields, set: (s, v: ControlPlaneState["breakingFields"]) => void (s.breakingFields = v) },
+  visibleOverlays: {
+    keyed: true,
+    get: (s) => [...s.visibleOverlays].map((id) => [id, true]),
+    set: (s, v: Array<[string, true]>) => void (s.visibleOverlays = new Set(v.map(([id]) => id))),
+  },
+  overlayAnimation: { keyed: true, get: (s) => [...s.overlayAnimation], set: (s, v: Array<[string, string]>) => void (s.overlayAnimation = new Map(v)) },
+  tickerSource: { get: (s) => s.tickerSource, set: (s, v: ControlPlaneState["tickerSource"]) => void (s.tickerSource = v) },
+  tickerItems: { get: (s) => s.tickerItems, set: (s, v: ControlPlaneState["tickerItems"]) => void (s.tickerItems = v) },
+  audioBuses: {
+    keyed: true,
+    get: (s) => [...s.audioBuses],
+    set: (s, v: Array<[string, { gainDb?: number; muted: boolean }]>) => void (s.audioBuses = new Map(v)),
+  },
+  ducking: { get: (s) => s.ducking, set: (s, v: ControlPlaneState["ducking"]) => void (s.ducking = v) },
+  soundboardPings: { get: (s) => s.soundboardPings, set: (s, v: ControlPlaneState["soundboardPings"]) => void (s.soundboardPings = v) },
+  guests: { keyed: true, get: (s) => [...s.guests], set: (s, v: Array<[string, GuestState]>) => void (s.guests = new Map(v)) },
+  automationHold: { get: (s) => s.automationHold, set: (s, v: boolean) => void (s.automationHold = v) },
+  markers: { get: (s) => s.markers, set: (s, v: ControlPlaneState["markers"]) => void (s.markers = v) },
+  liveCaptions: { get: (s) => s.liveCaptions, set: (s, v: LiveCue[]) => void (s.liveCaptions = v) },
+  airings: { get: (s) => s.airings, set: (s, v: Airing[]) => void (s.airings = v) },
+};
+
 export class ControlPlaneState {
   stateVersion = 0;
 
@@ -907,6 +971,68 @@ export class ControlPlaneState {
     // phase; a recalled overlay comes back steady rather than mid-enter/exit.
     this.overlayAnimation.clear();
     this.automationHold = snap.automationHold;
+  }
+
+  // -- a refused directive's undo (SPEC v0.4.44 row 7) ---------------------------
+
+  /**
+   * The fields an on-air command changes, each as canonical JSON. Taken before
+   * a command's handler and again once its directive is sent; a refusal
+   * restores from the pair (`restoreOnAir`).
+   */
+  captureOnAir(): OnAirCapture {
+    const capture: OnAirCapture = new Map();
+    for (const [field, io] of Object.entries(ON_AIR_FIELDS)) capture.set(field, JSON.stringify(io.get(this)));
+    return capture;
+  }
+
+  /**
+   * Undo what a command the render node refused changed (SPEC v0.4.44 row 7),
+   * field by field, and a map or a set key by key: what it changed (`before`
+   * to `after`) goes back to `before` when nothing has changed it since, and
+   * is named in `restored` (`viewItem`, `itemStates[A1]`). What something
+   * later changed again (another connection's command, an automation action,
+   * an engine event) to a third value is left as it stands, and named in
+   * `conflicted`: restoring it would undo that later change. What is already
+   * back at `before` is neither. The caller bumps once for the undo.
+   */
+  restoreOnAir(before: OnAirCapture, after: OnAirCapture): { restored: string[]; conflicted: string[] } {
+    const now = this.captureOnAir();
+    const restored: string[] = [];
+    const conflicted: string[] = [];
+    for (const [field, io] of Object.entries(ON_AIR_FIELDS)) {
+      const b = before.get(field)!;
+      const a = after.get(field)!;
+      if (a === b) continue;
+      if (io.keyed) {
+        // A map (or a set) is undone key by key: a later change to another
+        // item, overlay or bus is not a reason to keep this command's.
+        const keys = (json: string): Map<string, string> =>
+          new Map((JSON.parse(json) as Array<[string, unknown]>).map(([k, v]) => [k, JSON.stringify(v)]));
+        const [bk, ak, nk] = [keys(b), keys(a), keys(now.get(field)!)];
+        let undone = false;
+        for (const key of new Set([...bk.keys(), ...ak.keys()])) {
+          const bv = bk.get(key);
+          const av = ak.get(key);
+          if (av === bv || nk.get(key) === bv) continue; // untouched, or already back
+          if (nk.get(key) !== av) {
+            conflicted.push(`${field}[${key}]`);
+            continue;
+          }
+          if (bv === undefined) nk.delete(key);
+          else nk.set(key, bv);
+          restored.push(`${field}[${key}]`);
+          undone = true;
+        }
+        if (undone) io.set(this, [...nk].map(([k, v]) => [k, JSON.parse(v) as unknown]) as never);
+      } else if (now.get(field) === b) {
+        continue; // already back
+      } else if (now.get(field) === a) {
+        io.set(this, JSON.parse(b) as never);
+        restored.push(field);
+      } else conflicted.push(field);
+    }
+    return { restored, conflicted };
   }
 
   // -- show lifecycle -----------------------------------------------------------
