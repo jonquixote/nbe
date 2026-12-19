@@ -6,6 +6,9 @@ import SwiftUI
 // The board (`--board`): a read-only window beside the Stream Deck XL. The
 // deck is the only control; this shows what the deck did. No control here
 // sends anything (`ShellModel.readOnly`), and it connects as `monitor`.
+// With `--operate` the same board is the operator's (the goal of 2026-12-18:
+// the operator runs the show from this window): its controls are live
+// (`BoardControls.swift`), the rundown picks NEXT, and it connects as admin.
 //
 // The design (2026-12-04): at a glance, what is on air, what is next, and
 // whether anything is wrong.
@@ -102,14 +105,27 @@ struct BoardWindow: View {
                         VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
                             .padding(.horizontal, BoardLayout.margin).padding(.top, 4)
                     }
-                    if layoutMode == "grid" {
+                    if layoutMode == "grid" && model.readOnly {
                         gridBoard(fallback: fallback)
                             .padding(BoardLayout.margin)
                     } else {
                         HStack(alignment: .top, spacing: BoardLayout.gap) {
                             VStack(alignment: .leading, spacing: BoardLayout.gap) {
                                 viewPane(width: layout.viewWidth, fallback: fallback)
-                                previewPane(width: layout.previewWidth)
+                                if model.readOnly {
+                                    previewPane(width: layout.previewWidth)
+                                } else {
+                                    // Operating: TAKE beside the Preview, in the
+                                    // width the View has to spare.
+                                    let bar = 132.0
+                                    let preview = min(layout.previewWidth, layout.viewWidth - bar - BoardLayout.gap)
+                                    HStack(alignment: .top, spacing: BoardLayout.gap) {
+                                        previewPane(width: preview)
+                                        TakeBar(model: model, previewItem: previewItem)
+                                            .frame(width: layout.viewWidth - preview - BoardLayout.gap)
+                                            .frame(maxHeight: preview * 9 / 16 + BoardLayout.label)
+                                    }
+                                }
                             }
                             .frame(width: layout.viewWidth, alignment: .leading)
                             rail(layout)
@@ -144,6 +160,24 @@ struct BoardWindow: View {
         .onChange(of: locked) { _, nowLocked in
             if nowLocked { editing = false; return }
             if LayoutLock.unlockNeedsConfirmation(showState: showStateNow) { confirmUnlock = true }
+        }
+        // Operating: a costly stop asks first (`ShellModel.confirmation(for:)`),
+        // as in the full shell. Without this the stop waits for an answer no
+        // one is asked for, and nothing is sent.
+        .confirmationDialog(
+            model.awaitingConfirmation.flatMap { model.confirmation(for: $0) } ?? "",
+            isPresented: Binding(
+                get: { model.awaitingConfirmation != nil },
+                set: { if !$0 { model.awaitingConfirmation = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Confirm", role: .destructive) {
+                if let c = model.awaitingConfirmation {
+                    model.awaitingConfirmation = nil
+                    model.run(c)
+                }
+            }
+            Button("Cancel", role: .cancel) { model.awaitingConfirmation = nil }
         }
         .alert("Unlock the layout during a running show?", isPresented: $confirmUnlock) {
             Button("Unlock", role: .destructive) {}
@@ -241,6 +275,41 @@ struct BoardWindow: View {
     // MARK: - The rail
 
     @ViewBuilder private func rail(_ layout: BoardLayout) -> some View {
+        if model.readOnly { readOnlyRail(layout) } else { operateRail(layout) }
+    }
+
+    /// Operating: the rundown and what goes over the picture (graphics, the
+    /// overlays, the ticker) in one column; the show, the outputs, sounds,
+    /// guests and health in the other. Each column scrolls.
+    @ViewBuilder private func operateRail(_ layout: BoardLayout) -> some View {
+        let left = VStack(alignment: .leading, spacing: BoardLayout.gap) {
+            RundownSection(model: model, viewItem: viewItem, previewItem: previewItem).environment(\.boardSize, sized(rundownSize))
+            GraphicsSection(model: model)
+            TickerOverlaySection(model: model)
+        }
+        let right = VStack(alignment: .leading, spacing: BoardLayout.gap) {
+            ShowControlSection(model: model)
+            OutputsSection(model: model).environment(\.boardSize, sized(outputsSize))
+            SoundPadsSection(model: model).environment(\.boardSize, sized(soundsSize))
+            SoundsSection(voices: model.telemetry.soundboardVoices).environment(\.boardSize, sized(soundsSize))
+            GuestSection(model: model)
+            if showHealth { HealthSection(model: model).environment(\.boardSize, sized(healthSize)) }
+        }
+        if layout.railColumns == 2 {
+            HStack(alignment: .top, spacing: BoardLayout.gap) {
+                ScrollView(.vertical, showsIndicators: true) { left }.frame(width: (layout.railWidth - BoardLayout.gap) / 2)
+                ScrollView(.vertical, showsIndicators: true) { right }.frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .frame(width: layout.railWidth, alignment: .topLeading)
+        } else {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: BoardLayout.gap) { left; right }
+            }
+            .frame(width: layout.railWidth, alignment: .topLeading)
+        }
+    }
+
+    @ViewBuilder private func readOnlyRail(_ layout: BoardLayout) -> some View {
         let info = VStack(alignment: .leading, spacing: BoardLayout.gap) {
             if showOutputs { OutputsSection(model: model).environment(\.boardSize, sized(outputsSize)) }
             if showSounds { SoundsSection(voices: model.telemetry.soundboardVoices).environment(\.boardSize, sized(soundsSize)) }
@@ -308,7 +377,7 @@ struct StatusBanner: View {
                         .font(.system(size: size.pt(22), weight: .semibold, design: .monospaced)).monospacedDigit()
                         .foregroundStyle(Color.ink(.neutral))
                 }
-                Text("\(connection) · READ-ONLY").font(.system(size: size.pt(11), weight: .semibold)).foregroundStyle(connectionInk)
+                Text("\(connection) · \(model.readOnly ? "READ-ONLY" : "OPERATING")").font(.system(size: size.pt(11), weight: .semibold)).foregroundStyle(connectionInk)
             }
             .frame(minWidth: 230, alignment: .leading)
             GeometryReader { g in
@@ -679,6 +748,12 @@ struct RundownSection: View {
         .padding(.horizontal, 8)
         .frame(height: size.pt(42))
         .background(tinted ? Color.fill(r.role).opacity(0.32) : .clear, in: .rect(cornerRadius: 6))
+        .contentShape(Rectangle())
+        // Operating: a click makes the item NEXT (`preview.set`); a double
+        // click cuts it to air (`view.cut`). Read-only, neither is sent.
+        .onTapGesture(count: 2) { if !model.readOnly { model.press(.cut(itemRef: item.id)) } }
+        .onTapGesture { if !model.readOnly { model.press(.previewSet(itemRef: item.id)) } }
+        .help(model.readOnly ? "" : "Click: make \(item.id) NEXT. Double click: cut \(item.id) to air.")
     }
 
     private func meta(_ item: ShowStateView.Item) -> String {
@@ -701,6 +776,7 @@ struct OutputsSection: View {
                 block("STREAM", OperatorView.pick(telemetry: t.streamState, status: s.streamState), t.streamFailure ?? s.streamFailure,
                       t.streamBufferMs.flatMap { $0 >= 0 ? "buffer \(Int($0)) ms" : nil } ?? "")
             }
+            if !model.readOnly { OutputButtons(model: model) }
         }
     }
 

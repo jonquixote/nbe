@@ -8,10 +8,15 @@
 #   scripts/nbe fetch-mediamtx   download the pinned MediaMTX (sha256-verified) into $NBE_HOME/cache
 #
 # up options:
-#   --show DIR        show package (default shows/first_show)
+#   --show DIR        show package (default shows/live_show, the operator's show)
 #   --deck FILE       Stream Deck spec for the bridge (default the first show's deck)
-#   --audio device|null   engine audio sink (default device: you hear it)
-#   --preview PORT    the board's Preview thumbnails (loopback only)
+#   --audio device|null   engine audio sink (default device: you hear it;
+#                     wear headphones, or the host's mic hears the program)
+#   --no-mic          the camera has no mic (default: the camera "main" takes
+#                     the default input device, NBE_MICS=main=default)
+#   --preview PORT    the board's Preview thumbnails (loopback only; default
+#                     8471, so the operating board shows what is NEXT)
+#   --no-preview      no Preview thumbnails (the engine reads nothing back)
 #   --no-build        never build, even when the engine is older than its sources
 #   --no-mediamtx     do not start the local stream target (MediaMTX)
 #   --lan             serve the program and the Preview over WHEP to this
@@ -22,6 +27,9 @@
 #                     allow incoming connections
 #   --no-deck         do not start the Companion bridge
 #   --no-board        do not open the board window
+#   --read-only-board open the read-only board (monitor role; the deck is the
+#                     only control) instead of the operating one (admin role:
+#                     the window is the control, the deck beside it)
 #   --no-load         start everything but do not load the show
 #   --force           start even when a check FAILs
 #
@@ -64,11 +72,14 @@ RECORD_WARN_MIB=10240
 MTX_VERSION=1.21.3
 MTX_CACHE=$NBE_HOME/cache/mediamtx-v$MTX_VERSION
 
-SHOW=$REPO/shows/first_show
+SHOW=$REPO/shows/live_show
 DECK=$CP_DIR/decks/first-show.deck.json
 AUDIO=device
-PREVIEW=
-BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0
+PREVIEW=${NBE_PREVIEW_PORT:-8471}
+BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0; READONLY_BOARD=0
+# The host's voice: the camera "main" takes the default input device, unless
+# NBE_MICS says otherwise (an empty NBE_MICS, or --no-mic: no mic at all).
+MICS=${NBE_MICS-main=default}
 
 FAILS=0; WARNS=0; SESSION_TOKENS=0; UP_BG=
 ok()   { printf '  ok    %s\n' "$*"; }
@@ -201,7 +212,7 @@ check() {
   fi
 
   local p
-  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports) $([ "$LAN" = 1 ] && echo "$WHEP_PORT"); do
+  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports) $([ "$LAN" = 1 ] && echo "$WHEP_PORT") $([ -n "$PREVIEW" ] && echo "$PREVIEW"); do
     port_busy "$p" && fail "port $p is already in use (scripts/nbe status; scripts/nbe down)" || ok "port $p free"
   done
   # --lan's WHEP listener is plain HTTP (TLS for --lan is not built), so a
@@ -341,6 +352,7 @@ up() {
   start_engine() {
     ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
         NBE_MEDIA_RTSP_PORT="$RTSP_PORT" RUST_LOG="${RUST_LOG:-info}"
+      if [ -n "$MICS" ]; then export NBE_MICS="$MICS"; else unset NBE_MICS; fi
       [ -n "$PREVIEW" ] && export NBE_PREVIEW_THUMBS="$PREVIEW"
       # --lan (SPEC v0.4.42 row 6): the Preview, video only, to MediaMTX on loopback.
       [ "$LAN" = 1 ] && export NBE_PREVIEW_PUBLISH="rtmp://127.0.0.1:$RTMP_PORT/$PREVIEW_PATH"
@@ -361,14 +373,21 @@ up() {
     else node "$REPO/scripts/nbe-helper.mjs" load "$SHOW" "$CP_PORT" "$TOK/admin.token" || abort_up; fi
   fi
   if [ "$BOARD" = 1 ]; then
-    if [ "$DRY" = 1 ]; then echo "  would open the board window (monitor role)"
+    # The operating board by default (the goal of 2026-12-18: the operator
+    # runs the show from this window). It connects as admin: §16.0 gives
+    # show.start to admin alone and guest links to the producer, and one
+    # person runs this show. --read-only-board keeps the monitor's window.
+    if [ "$READONLY_BOARD" = 1 ]; then BOARD_ROLE=monitor; BOARD_FLAG=--board
+    else BOARD_ROLE=admin; BOARD_FLAG=--operate; fi
+    if [ "$DRY" = 1 ]; then echo "  would open the board window ($BOARD_ROLE role, $BOARD_FLAG)"
     else
       # The board is a window, not the show: if it does not open, the show runs on.
       start_board() {
         ( cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-operator-shell \
-          && export NBE_SHELL_ROLE=monitor NBE_SHELL_TOKEN="$(cat "$TOK/monitor.token")" \
+          && export NBE_SHELL_ROLE="$BOARD_ROLE" NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" \
+            NBE_WEBRTC_PORT="$WEBRTC_PORT" \
           && { [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"; } \
-          && start board - "$(swift build --show-bin-path)/nbe-operator-shell" --board )
+          && start board - "$(swift build --show-bin-path)/nbe-operator-shell" "$BOARD_FLAG" )
       }
       start_board & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=
       [ "$_rc" = 0 ] || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
@@ -377,6 +396,7 @@ up() {
   [ "$LAN" = 1 ] && echo "  the program and the Preview over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program (or /whep/preview), Authorization: Bearer <a controller token from $TOK>"
   trap - INT TERM
   echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
+  echo "Running the show: docs/run-your-show.md"
 }
 
 status() {
@@ -444,11 +464,14 @@ while [ $# -gt 0 ]; do
     --deck) DECK=$2; shift ;;
     --audio) AUDIO=$2; case $AUDIO in device|null) ;; *) die "--audio is device or null";; esac; shift ;;
     --preview) PREVIEW=$2; shift ;;
+    --no-preview) PREVIEW= ;;
     --no-build) BUILD=0 ;;
     --no-mediamtx) MEDIAMTX=0 ;;
     --lan) LAN=1 ;;
     --no-deck) DECKON=0 ;;
     --no-board) BOARD=0 ;;
+    --no-mic) MICS= ;;
+    --read-only-board) READONLY_BOARD=1 ;;
     --no-load) LOAD=0 ;;
     --force) FORCE=1 ;;
     *) die "unknown option: $1 (scripts/nbe with no command prints the usage)" ;;

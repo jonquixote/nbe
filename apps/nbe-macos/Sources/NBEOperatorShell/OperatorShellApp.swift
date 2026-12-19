@@ -15,6 +15,12 @@ struct OperatorShellApp: App {
     @StateObject private var model = ShellModel()
     /// `--board`: read-only, monitor role, the board layout.
     static let board = CommandLine.arguments.contains("--board")
+    /// `--operate`: the board with its controls live, for the operator running
+    /// the show (the goal of 2026-12-18). It connects as admin: §16.0 gives
+    /// `show.start` to admin alone and `guest.connect` and `guest.link` to the
+    /// producer, and the one person running this show holds every role.
+    static let operate = CommandLine.arguments.contains("--operate")
+    static var boardLayout: Bool { board || operate }
     @AppStorage(BoardSettings.rundown) private var showRundown = true
     @AppStorage(BoardSettings.outputs) private var showOutputs = false
     @AppStorage(BoardSettings.sounds) private var showSounds = true
@@ -47,7 +53,7 @@ struct OperatorShellApp: App {
             let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             for state in FixtureState.allCases {
-                Snapshot.write(to: dir.appendingPathComponent("\(state.rawValue).png"), board: Self.board) { $0.loadFixture(state: state) }
+                Snapshot.write(to: dir.appendingPathComponent("\(state.rawValue).png"), board: Self.boardLayout, operate: Self.operate) { $0.loadFixture(state: state) }
             }
             exit(0)
         }
@@ -57,7 +63,7 @@ struct OperatorShellApp: App {
                 j + 1 < args.count ? Double(args[j + 1]) : nil
             }
             // `--alerts`: the fixture carries three sample alerts.
-            Snapshot.write(to: URL(fileURLWithPath: args[i + 1]), board: Self.board) {
+            Snapshot.write(to: URL(fileURLWithPath: args[i + 1]), board: Self.boardLayout, operate: Self.operate) {
                 $0.loadFixture(staleSeconds: stale, alerts: args.contains("--alerts"))
             }
             exit(0)
@@ -69,9 +75,9 @@ struct OperatorShellApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(Self.board ? "nbe — board (read-only)" : "nbe — operator") {
+        WindowGroup(Self.board ? "nbe — board (read-only)" : Self.operate ? "nbe — operating" : "nbe — operator") {
             Group {
-                if Self.board { BoardWindow(model: model) } else { ShellWindow(model: model) }
+                if Self.boardLayout { BoardWindow(model: model) } else { ShellWindow(model: model) }
             }
             .frame(minWidth: 1100, minHeight: 720)
             .task { start() }
@@ -79,7 +85,7 @@ struct OperatorShellApp: App {
         .commands {
             // The board's customisation: which panels show, and the Preview's
             // size. Kept between runs. Window size is the window's own.
-            if Self.board {
+            if Self.boardLayout {
                 CommandMenu("Board") {
                     Toggle("Rundown", isOn: $showRundown).keyboardShortcut("1")
                     Toggle("Outputs", isOn: $showOutputs).keyboardShortcut("2")
@@ -139,7 +145,8 @@ struct OperatorShellApp: App {
             model.connection = .failed("NBE_SHELL_URL is not a valid URL: \(env["NBE_SHELL_URL"] ?? "")")
             return
         }
-        let role = Role(rawValue: env["NBE_SHELL_ROLE"] ?? (Self.board ? "monitor" : "operator")) ?? (Self.board ? .monitor : .operator)
+        let fallbackRole: Role = Self.board ? .monitor : Self.operate ? .admin : .operator
+        let role = env["NBE_SHELL_ROLE"].flatMap(Role.init(rawValue:)) ?? fallbackRole
         model.connect(url: url, token: token, role: role)
     }
 }
@@ -218,10 +225,10 @@ struct ShellWindow: View {
 /// (`cacheDisplay`), so controls draw as they do in a window. No server.
 @MainActor
 enum Snapshot {
-    static func write(to url: URL, board: Bool = false, configure: (ShellModel) -> Void) {
+    static func write(to url: URL, board: Bool = false, operate: Bool = false, configure: (ShellModel) -> Void) {
         _ = NSApplication.shared
         let model = ShellModel()
-        model.readOnly = board
+        model.readOnly = board && !operate
         configure(model)
         let size = board ? (OperatorShellApp.snapshotSize ?? NSSize(width: 1440, height: 900)) : NSSize(width: 1280, height: 820)
         let root = Group { if board { AnyView(BoardWindow(model: model)) } else { AnyView(ShellWindow(model: model)) } }

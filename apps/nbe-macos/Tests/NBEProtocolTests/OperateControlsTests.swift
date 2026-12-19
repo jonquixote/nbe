@@ -1,0 +1,94 @@
+import XCTest
+@testable import NBEProtocol
+@testable import NBEShell
+
+/// The operate mode's controls (`--operate`, the goal of 2026-12-18): what
+/// each one sends, against the catalog the control plane exports.
+final class OperateControlsTests: XCTestCase {
+    private let nameTpl = ShowStateView.Template(id: "tpl_name", kind: "lowerThirdName",
+                                              fields: [.init(name: "name", label: "Name"), .init(name: "role", label: "Role")])
+    private let banner = ShowStateView.Template(id: "tpl_banner", kind: "breakingBanner")
+
+    func testAGraphicIsNotSentWithoutItsFirstField() {
+        XCTAssertNil(GraphicControl.show(nameTpl, values: ["name": "  ", "role": "Studio"]), "no name: nothing to show")
+        XCTAssertEqual(GraphicControl.show(nameTpl, values: ["name": " Alex Rivera ", "role": ""]),
+                       .graphicShow(templateId: "tpl_name", fields: ["name": "Alex Rivera"]),
+                       "trimmed, and an empty field is left out")
+        XCTAssertEqual(GraphicControl.show(nameTpl, values: ["name": "Alex", "role": "Studio", "stray": "x"]),
+                       .graphicShow(templateId: "tpl_name", fields: ["name": "Alex", "role": "Studio"]),
+                       "only the template's own fields")
+    }
+
+    func testABreakingBannerIsBreakingShowAndItsHideIsBreakingHide() {
+        XCTAssertEqual(GraphicControl.fields(banner).map(\.name), ["headline", "subhead"], "the class's fields when none are declared")
+        XCTAssertEqual(GraphicControl.show(banner, values: ["headline": "On air", "subhead": ""]),
+                       .breakingShow(headline: "On air", subhead: nil))
+        XCTAssertEqual(GraphicControl.hide(banner), .breakingHide)
+        XCTAssertEqual(GraphicControl.hide(nameTpl), .graphicHide(templateId: "tpl_name"))
+    }
+
+    func testOnAirReadsTheShowsGraphicsAndItsBreakingFlag() throws {
+        let show = try JSONDecoder().decode(ShowStateView.self, from: Data(#"""
+        {"graphics":[{"elementId":"rt","templateId":"tpl_name"}],"breakingVisible":true}
+        """#.utf8))
+        XCTAssertTrue(GraphicControl.onAir(nameTpl, show: show))
+        XCTAssertTrue(GraphicControl.onAir(banner, show: show))
+        XCTAssertFalse(GraphicControl.onAir(nameTpl, show: ShowStateView()))
+    }
+
+    func testTheTickerBoxIsOneItemALine() {
+        XCTAssertEqual(TickerItems.of(" First story \n\n  Second story\r\n"), ["First story", "Second story"])
+        XCTAssertEqual(TickerItems.of("\n \n"), [])
+    }
+
+    func testAGuestConnectsByItsMediaPathAndSignsInOnThePublishPage() {
+        XCTAssertEqual(GuestJoin.whipURL(guestId: "g1", port: 8889), "http://127.0.0.1:8889/g1/whip")
+        XCTAssertEqual(GuestJoin.pageURL(guestId: "g1", port: 8889), "http://127.0.0.1:8889/g1/publish",
+                       "this Mac by default: a browser grants the camera to plain http only on loopback")
+        XCTAssertEqual(GuestJoin.pageURL(guestId: "g1", port: 9000, host: "studio.local"), "http://studio.local:9000/g1/publish")
+        XCTAssertEqual(GuestJoin.port(["NBE_WEBRTC_PORT": "18889"]), 18889)
+        XCTAssertEqual(GuestJoin.port([:]), 8889)
+    }
+
+    func testAGuestLinkAnswerDecodes() throws {
+        let data = JSONValue.object(["guestId": "g1", "path": "g1", "jti": "8f0c", "token": "a.b.c",
+                                     "expiresAt": "2026-12-19T07:00:00.000Z", "maxUses": 3])
+        XCTAssertEqual(try data.decode(GuestLinkInfo.self).token, "a.b.c")
+    }
+
+    /// A browser spends a use on every publish-page load and on its offer
+    /// (guest-whip.e2e.ts), so the board's link asks for the most §9.6.1
+    /// allows (`LINK_USES_MAX` = 20), not the default three.
+    func testABoardLinkCarriesEnoughUsesForABrowser() {
+        XCTAssertEqual(ShellCommand.guestLink(guestId: "g1").payload["maxUses"], .number(20))
+        XCTAssertEqual(ShellCommand.guestLink(guestId: "g1").payload["guestId"], .string("g1"))
+    }
+
+    func testOverlayButtonsReadAsWords() {
+        XCTAssertEqual(OverlayLabel.of("ol_logo"), "LOGO")
+        XCTAssertEqual(OverlayLabel.of("lower_third"), "LOWER THIRD")
+    }
+
+    /// Every command the operating board can send is one the catalog accepts,
+    /// and the admin role it connects as may send each.
+    func testEveryOperateCommandIsAcceptedAndAdminMaySendIt() throws {
+        let catalog = try CommandCatalog.bundled()
+        var commands: [ShellCommand] = [
+            .take(transition: .cut, durationFrames: nil), .take(transition: .mix, durationFrames: 15),
+            .take(transition: .wipe, durationFrames: 20), .viewFtb(on: true), .viewFtb(on: false),
+            .viewFallback(reason: "operator"), .showStart, .showStop(force: false),
+            .recordStart(outputId: nil), .recordStop, .streamStart(outputId: nil), .streamStop,
+            .soundboardPlay(assetId: "hit_soft"), .soundboardStopAll, .previewSet(itemRef: "A2"), .cut(itemRef: "A2"),
+            .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
+            .tickerOverride(items: TickerItems.of("One\nTwo")), .tickerClearOverride,
+            .guestConnect(guestId: "g1", whipUrl: GuestJoin.whipURL(guestId: "g1", port: 8889)),
+            .guestDisconnect(guestId: "g1"), .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"),
+            .breakingHide, .graphicHide(templateId: "tpl_name"),
+        ]
+        commands += [GraphicControl.show(nameTpl, values: ["name": "Alex", "role": "Studio"]),
+                     GraphicControl.show(banner, values: ["headline": "On air", "subhead": "Later"])].compactMap { $0 }
+        for c in commands {
+            XCTAssertEqual(catalog.problems(command: c.name, payload: c.payload, role: .admin), [], "\(c.name) \(c.payload)")
+        }
+    }
+}

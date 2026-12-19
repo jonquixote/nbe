@@ -7,7 +7,9 @@
 # starts the engine as the control plane's render node and stages a package
 # (the dress fixture plus a lower-third and a breaking template, a record
 # directory and a stream URL), and AC16LiveTests drives AC-16's ten actions
-# through the shell's own commands. Without it, only LiveControlPlaneTests run.
+# through the shell's own commands; OperateLiveTests runs the operator's show
+# (shows/live_show) through the operating board's commands. Without it, only
+# LiveControlPlaneTests run.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -71,13 +73,19 @@ m["show"]["outputs"] = {"record": {"directory": record},
                         "stream": {"protocol": "rtmp", "url": f"rtmp://127.0.0.1:{rtmp_port}/live/program"}}
 json.dump(m, open(path, "w"))
 PY
+  # The operator's own show (OperateLiveTests), copied so its recordings
+  # directory is this run's.
+  cp -R "$repo/shows/live_show" "$work/live_show"
+  rm -rf "$work/live_show/recordings"
+  # The live show's camera is synthetic here: no device, no permission.
+  NBE_CAMERAS="${NBE_CAMERAS:-main=synthetic}" \
   NBE_CP_URL="$NBE_SHELL_E2E_URL" NBE_RENDER_TOKEN="$render" NBE_AUDIO_SINK="${NBE_AUDIO_SINK:-null}" \
     perl -e 'alarm 900; exec @ARGV' "$NBE_ENGINE_BIN" > "$work/engine.log" 2>&1 &
   engine_pid=$!
   sleep 3
   kill -0 "$engine_pid" 2>/dev/null || { cat "$work/engine.log"; exit 1; }
-  export NBE_SHELL_E2E_PACKAGE="$pkg"
-  filter="LiveControlPlaneTests|AC16LiveTests"
+  export NBE_SHELL_E2E_PACKAGE="$pkg" NBE_SHELL_E2E_LIVE_SHOW="$work/live_show"
+  filter="LiveControlPlaneTests|AC16LiveTests|OperateLiveTests"
 fi
 cd "$here" && perl -e 'alarm 900; exec @ARGV' swift test --filter "$filter" && rc=0 || rc=$?
 if [ -n "$rtmp_pid" ]; then kill "$rtmp_pid" 2>/dev/null || true; sleep 0.5; tail -1 "$work/rtmp.log"; fi

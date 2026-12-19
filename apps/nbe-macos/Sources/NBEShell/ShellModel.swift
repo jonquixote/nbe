@@ -266,6 +266,30 @@ public final class ShellModel: ObservableObject {
         }
     }
 
+    /// Send `command` and hand back the control plane's answer (a guest link
+    /// is in its data). The same gates as `run`: read-only, in flight, the
+    /// session. Nil when it was not sent or no answer came.
+    public func request(_ command: ShellCommand) async -> CommandResponse? {
+        if readOnly, !command.isReadOnly {
+            note("read-only board: \(command.name) not sent")
+            return nil
+        }
+        guard let session, !inFlight.contains(command.name) else { return nil }
+        note("→ \(command.name)")
+        inFlight.insert(command.name)
+        defer { inFlight.remove(command.name) }
+        do {
+            let r = try await session.send(command)
+            if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+            note("← \(command.name) \(r.status) sv \(r.stateVersion)")
+            if r.ok { await refreshShow() }
+            return r
+        } catch {
+            lastProblem = "\(command.name): \(error)"
+            return nil
+        }
+    }
+
     /// Ask `show.getState` again (after connect, and when a stateChange names
     /// the items or the package). A control plane without it says so once.
     public func refreshShow() async {
@@ -364,7 +388,12 @@ public enum Fixture {
           {"id":"B3","kind":"scene","durationFrames":null,"autoFollow":false,"state":"ARMED"},
           {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY"},
           {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING"}]},
-         "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug"]}
+         "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug"],
+         "templates":[{"id":"tpl_name","kind":"lowerThirdName","fields":[{"name":"name","label":"Name"},{"name":"role","label":"Role / location"}]},
+                      {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
+                      {"id":"tpl_ticker","kind":"ticker","fields":[{"name":"text","label":"Item text"}]}],
+         "graphics":[{"elementId":"rt_tpl_name","templateId":"tpl_name"}],"breakingVisible":false,"ftbActive":false,
+         "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"]}
         """
         return (try? JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))) ?? ShowStateView()
     }()

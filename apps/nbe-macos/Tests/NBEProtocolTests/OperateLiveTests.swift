@@ -1,0 +1,172 @@
+import Foundation
+import XCTest
+@testable import NBEClient
+@testable import NBEProtocol
+@testable import NBEShell
+
+/// The operating board (spec v0.4.45 row 3), end to end. Every command the
+/// board's controls send goes through the same `ShellCommand`, the same
+/// client and the admin role the board connects as. It runs against a real
+/// control plane, with the real engine and the operator's own show package
+/// (`shows/live_show`). Each command is checked where the answer lives: the
+/// control plane's state, or the engine's own report on the telemetry tick.
+/// That makes this the run sheet (`docs/run-your-show.md`) played by a test.
+///
+/// Opt-in: skipped unless `NBE_SHELL_E2E_URL`, `NBE_SHELL_E2E_ADMIN_TOKEN`
+/// and `NBE_SHELL_E2E_LIVE_SHOW` are set. `scripts/shell-e2e.sh` with
+/// `NBE_ENGINE_BIN` sets them.
+final class OperateLiveTests: XCTestCase {
+    private var url: URL!
+    private var token = ""
+    private var package = ""
+
+    override func setUpWithError() throws {
+        let e = ProcessInfo.processInfo.environment
+        guard let u = e["NBE_SHELL_E2E_URL"], let url = URL(string: u),
+              let admin = e["NBE_SHELL_E2E_ADMIN_TOKEN"], let pkg = e["NBE_SHELL_E2E_LIVE_SHOW"]
+        else { throw XCTSkip("no engine-attached control plane: NBE_SHELL_E2E_URL, the admin token and NBE_SHELL_E2E_LIVE_SHOW are unset") }
+        self.url = url
+        token = admin
+        package = pkg
+    }
+
+    private final class Ticks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var last: Telemetry?
+        func set(_ t: Telemetry) { lock.lock(); last = t; lock.unlock() }
+        func get() -> Telemetry? { lock.lock(); defer { lock.unlock() }; return last }
+    }
+
+    private func wait(_ what: String, _ ticks: Ticks, seconds: Double = 10, _ ok: (Telemetry) -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if let t = ticks.get(), ok(t) { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("\(what): not reported within \(seconds) s; last tick \(String(describing: ticks.get()))")
+    }
+
+    private func state(_ c: ControlPlaneClient) async throws -> ShowStateView {
+        let r = try await c.send(.getState)
+        XCTAssertTrue(r.ok, "show.getState: \(r)")
+        return try XCTUnwrap(r.data).decode(ShowStateView.self)
+    }
+
+    private func status(_ c: ControlPlaneClient) async throws -> StatusSnapshot {
+        let r = try await c.send(.status)
+        XCTAssertTrue(r.ok, "system.status: \(r)")
+        return try XCTUnwrap(r.data).decode(StatusSnapshot.self)
+    }
+
+    @discardableResult
+    private func ok(_ c: ControlPlaneClient, _ cmd: ShellCommand, _ what: String) async throws -> CommandResponse {
+        let r = try await c.send(cmd)
+        XCTAssertTrue(r.ok, "\(what): \(cmd.name) refused: \(String(describing: r.error))")
+        return r
+    }
+
+    private func overlays(_ t: Telemetry) -> [String] { t.engineOverlayState?.overlays ?? [] }
+
+    func testTheOperatorRunsTheLiveShowFromTheBoard() async throws {
+        let c = ControlPlaneClient(config: .init(url: url, token: token, role: .admin, responseGuard: .seconds(30)))
+        _ = try await c.connect()
+        let ticks = Ticks()
+        let pump = Task {
+            for await frame in c.pushes {
+                if case .telemetry(let t) = frame { ticks.set(t.data) }
+            }
+        }
+        defer { pump.cancel() }
+        try await ok(c, .telemetrySubscribe(intervalMs: 250), "telemetry")
+
+        // The package, and what the board's panels are built from.
+        try await ok(c, .showLoad(packagePath: package), "load the live show")
+        var s = try await state(c)
+        XCTAssertEqual(s.guestIds, ["g1"], "the guest the two-shot and the guest item name")
+        XCTAssertTrue((s.sounds ?? []).contains("hit_soft"), "a pad per sound: \(String(describing: s.sounds))")
+        let templates = s.templates ?? []
+        let name = try XCTUnwrap(templates.first { $0.id == "tpl_name" }, "the name template")
+        XCTAssertEqual(GraphicControl.fields(name).map(\.name), ["name", "role"], "its own fields, in order")
+        let banner = try XCTUnwrap(templates.first { $0.kind == "breakingBanner" }, "the breaking banner")
+
+        // START SHOW.
+        try await ok(c, .showPreflight, "preflight")
+        try await wait("the engine has the show", ticks, seconds: 30) { $0.showState == "LOADED" }
+        try await ok(c, .showStart, "START SHOW")
+        try await wait("the show running", ticks) { $0.showState == "RUNNING" && $0.masterClockFrame ?? 0 > 0 }
+
+        // A rundown click sets NEXT; MIX takes it. A double click cuts.
+        try await ok(c, .previewSet(itemRef: "A2"), "rundown click")
+        try await wait("A2 in NEXT", ticks) { $0.previewItem == "A2" }
+        try await ok(c, .take(transition: .mix, durationFrames: 15), "MIX")
+        try await wait("A2 on air", ticks) { $0.viewItem == "A2" }
+        try await ok(c, .cut(itemRef: "A3"), "rundown double click")
+        try await wait("A3 on air", ticks) { $0.viewItem == "A3" }
+
+        // The overlay toggles.
+        try await ok(c, .overlayShow(overlayId: "ol_ticker"), "TICKER on")
+        try await wait("the engine drawing the ticker", ticks) { self.overlays($0).contains("ol_ticker") }
+        try await ok(c, .overlayHide(overlayId: "ol_ticker"), "TICKER off")
+        try await wait("the ticker gone", ticks) { !self.overlays($0).contains("ol_ticker") }
+
+        // The manual ticker: typed lines, then the show's own text again.
+        try await ok(c, .tickerOverride(items: TickerItems.of("First story\nSecond story")), "SET TICKER")
+        try await wait("the engine's ticker override", ticks) { $0.engineOverlayState?.tickerOverrideItems == 2 }
+        try await ok(c, .tickerClearOverride, "SHOW'S OWN")
+        try await wait("the override cleared", ticks) { ($0.engineOverlayState?.tickerOverrideItems ?? 0) == 0 }
+
+        // A graphic's fields, SHOW and HIDE; the banner through breaking.*.
+        let nameShow = try XCTUnwrap(GraphicControl.show(name, values: ["name": "Alex Doe", "role": "Studio"]))
+        try await ok(c, nameShow, "NAME SHOW")
+        try await wait("the engine drawing the name", ticks) { !($0.engineOverlayState?.graphics ?? []).isEmpty }
+        s = try await state(c)
+        XCTAssertTrue(GraphicControl.onAir(name, show: s), "the board reads it on air")
+        try await ok(c, GraphicControl.hide(name), "NAME HIDE")
+        try await wait("the name gone", ticks) { ($0.engineOverlayState?.graphics ?? []).isEmpty }
+        let bannerShow = try XCTUnwrap(GraphicControl.show(banner, values: ["headline": "Breaking"]))
+        XCTAssertEqual(bannerShow.name, "breaking.show")
+        try await ok(c, bannerShow, "BREAKING SHOW")
+        try await wait("the engine drawing the banner", ticks) { $0.engineOverlayState?.breaking == true }
+        try await ok(c, GraphicControl.hide(banner), "BREAKING HIDE")
+        try await wait("the banner gone", ticks) { $0.engineOverlayState?.breaking == false }
+
+        // TO BLACK and FROM BLACK.
+        try await ok(c, .viewFtb(on: true), "TO BLACK")
+        s = try await state(c)
+        XCTAssertEqual(s.ftbActive, true, "to black")
+        try await ok(c, .viewFtb(on: false), "FROM BLACK")
+        s = try await state(c)
+        XCTAssertEqual(s.ftbActive, false, "from black")
+
+        // SLATE, and the next take clears it.
+        try await ok(c, .viewFallback(reason: "operator"), "SLATE")
+        try await wait("the slate on air", ticks) { $0.fallbackActive == true }
+        try await ok(c, .previewSet(itemRef: "A2"), "NEXT after the slate")
+        try await ok(c, .take(transition: .cut, durationFrames: nil), "CUT after the slate")
+        try await wait("the slate cleared by the take", ticks) { $0.fallbackActive == false && $0.viewItem == "A2" }
+
+        // A sound pad, and STOP ALL.
+        try await ok(c, .soundboardPlay(assetId: "hit_soft"), "the hit_soft pad")
+        try await wait("the sfx bus sounding", ticks) { (($0.busPeakDbfs?["sfx"] ?? nil) ?? -120) > -60 }
+        try await ok(c, .soundboardStopAll, "STOP ALL SOUNDS")
+
+        // The guest: NEW LINK (enough uses for a browser), CONNECT, MUTE,
+        // DISCONNECT.
+        let linkReply = try await ok(c, .guestLink(guestId: "g1"), "NEW LINK")
+        let link = try XCTUnwrap(linkReply.data).decode(GuestLinkInfo.self)
+        XCTAssertEqual(link.guestId, "g1")
+        XCTAssertEqual(link.maxUses, ShellCommand.browserLinkUses)
+        try await ok(c, .guestConnect(guestId: "g1", whipUrl: GuestJoin.whipURL(guestId: "g1", port: 8889)), "CONNECT")
+        try await ok(c, .guestMute(guestId: "g1", muted: true), "MUTE")
+        let muted = try await status(c)
+        XCTAssertEqual(muted.guests?.first { $0.guestId == "g1" }?.muted, true, "the guest muted")
+        try await ok(c, .guestMute(guestId: "g1", muted: false), "UNMUTE")
+        try await ok(c, .guestDisconnect(guestId: "g1"), "DISCONNECT")
+
+        // STOP SHOW, and leave the control plane as it was found.
+        try await ok(c, .showStop(force: false), "STOP SHOW")
+        let unload = try await c.send(CommandEnvelope(command: "show.unload", payload: [:], baseStateVersion: nil))
+        XCTAssertTrue(unload.ok, "show.unload: \(String(describing: unload.error))")
+        await c.disconnect()
+    }
+}

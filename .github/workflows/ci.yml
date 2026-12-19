@@ -2024,10 +2024,10 @@ jobs:
           failed=$(echo "$out" | grep -E "^# fail " | awk '{print $3}')
           case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
           case "$exercised" in ''|*[!0-9]*) exercised=0 ;; esac
-          echo "live show e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=9 exercised>=9)"
+          echo "live show e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=10 exercised>=10)"
           if [ "${failed:-1}" -ne 0 ]; then echo "$out"; echo "FAIL live show e2e: expected 0 failures"; exit 1; fi
-          if [ "$ran" -lt 9 ]; then echo "FAIL live show e2e: expected at least 9 tests to run, got $ran"; exit 1; fi
-          if [ "$exercised" -lt 9 ]; then echo "FAIL live show e2e: expected at least 9 tests to execute, got $exercised"; exit 1; fi
+          if [ "$ran" -lt 10 ]; then echo "FAIL live show e2e: expected at least 10 tests to run, got $ran"; exit 1; fi
+          if [ "$exercised" -lt 10 ]; then echo "FAIL live show e2e: expected at least 10 tests to execute, got $exercised"; exit 1; fi
         timeout-minutes: 5
       - name: "the camera end-to-end ran (sprint PR C: live layer, frame sync, loss to slate, mic to the mic bus)"
         if: ${{ !cancelled() }}
@@ -2208,7 +2208,8 @@ jobs:
           echo "$live" | grep -E "Test Case|Executed|error:" | tail -12 || true
           if [ "$rc" -ne 0 ]; then echo "$live"; echo "FAIL the shell's end to end: exited $rc"; exit "$rc"; fi
           echo "$live" | grep -q "AC16LiveTests testASingleOperatorDoesTheTenThings\]' passed" || { echo "FAIL: AC-16 did not pass (skipped or absent)"; exit 1; }
-          echo "$live" | grep -qE "Executed 7 tests, with 0 failures" || { echo "FAIL: expected the 7 live tests to execute with 0 failures"; exit 1; }
+          echo "$live" | grep -q "OperateLiveTests testTheOperatorRunsTheLiveShowFromTheBoard\]' passed" || { echo "FAIL: the operating board's live test did not pass (skipped or absent)"; exit 1; }
+          echo "$live" | grep -qE "Executed 8 tests, with 0 failures" || { echo "FAIL: expected the 8 live tests to execute with 0 failures"; exit 1; }
         timeout-minutes: 15
       - name: "R32 load capture: after the test steps, every sample"
         if: always()
