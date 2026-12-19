@@ -89,6 +89,44 @@ final class PreviewThumbsTests: XCTestCase {
         XCTAssertEqual(frames.first?.rgba, pixels)
     }
 
+    /// Double-start (hardening N7): a second `start()` must not open a
+    /// second connection. Nothing listens on the port, so each attempt
+    /// reports `.connecting` at once and then waits out its 1 s retry —
+    /// inside 0.5 s, one loop has connected once, two loops twice.
+    func testASecondStartDoesNotOpenASecondConnection() throws {
+        // A port nothing listens on: bind, learn the port, release it.
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        let probe = try NWListener(using: params)
+        probe.newConnectionHandler = { $0.cancel() }
+        probe.start(queue: .global())
+        var port: UInt16?
+        for _ in 0..<100 {
+            if let p = probe.port?.rawValue, p != 0 { port = p; break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let freePort = try XCTUnwrap(port, "the probe listener never bound a port")
+        // The probe stays listening until after the assert below (cancelled
+        // there): releasing the port first would let anything rebind it
+        // mid-test. A listening probe accepts-and-cancels, so the client
+        // still just sees an attempt that goes nowhere.
+
+        let lock = NSLock()
+        var connecting = 0
+        let client = try XCTUnwrap(PreviewThumbsClient(port: freePort, onFrame: { _ in }, onStatus: { status in
+            if status == .connecting {
+                lock.lock(); connecting += 1; lock.unlock()
+            }
+        }))
+        client.start()
+        client.start()
+        Thread.sleep(forTimeInterval: 0.5)
+        client.stop()
+        probe.cancel()
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(connecting, 1, "a double start connected twice")
+    }
+
     private func header(_ w: UInt32, _ h: UInt32, _ seq: UInt64, _ frame: UInt64) -> Data {
         header(w: w, h: h, seq: seq, frame: frame)
     }

@@ -178,3 +178,24 @@ final class HandshakeTests: XCTestCase {
         }
     }
 }
+
+/// Fail-closed catalog (hardening N7): a client with no catalog loaded
+/// refuses to send, rather than skipping the §16/role check and sending
+/// unchecked.
+final class CatalogFailClosedTests: XCTestCase {
+    func testAClientWithNoCatalogRefusesToSend() async throws {
+        let client = ControlPlaneClient(
+            config: .init(url: try XCTUnwrap(URL(string: "ws://127.0.0.1:8462/nbe/v0.3")), token: "t", role: .operator),
+            catalog: nil
+        )
+        do {
+            _ = try await client.send(.status)
+            XCTFail("a catalog-less client sent a command unchecked")
+        } catch let error as ControlPlaneClient.ClientError {
+            guard case .refusedByCatalog(let problems) = error else {
+                return XCTFail("expected a catalog refusal, got \(error)")
+            }
+            XCTAssertTrue(problems.first?.contains("catalog") == true, "\(problems)")
+        }
+    }
+}

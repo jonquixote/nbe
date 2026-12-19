@@ -82,8 +82,7 @@ final class StreamEndTests: XCTestCase {
         defer { server.stop() }
         let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/nbe/v0.3"))
         let client = ControlPlaneClient(
-            config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5)),
-            catalog: nil
+            config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5))
         )
         let hello = try await client.connect()
         XCTAssertTrue(hello.ok, "precondition: the server answered system.status: \(hello)")
@@ -120,8 +119,7 @@ final class StreamEndTests: XCTestCase {
         defer { server.stop() }
         let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/nbe/v0.3"))
         let client = ControlPlaneClient(
-            config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5)),
-            catalog: nil
+            config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5))
         )
         _ = try await client.connect()
         await client.disconnect()

@@ -135,7 +135,10 @@ struct OperatorShellApp: App {
             model.connection = .failed("NBE_SHELL_TOKEN is not set (or run with --fixture)")
             return
         }
-        let url = URL(string: env["NBE_SHELL_URL"] ?? "ws://127.0.0.1:\(defaultPort)\(wsPath)")!
+        guard let url = ShellModel.connectionURL(env["NBE_SHELL_URL"]) else {
+            model.connection = .failed("NBE_SHELL_URL is not a valid URL: \(env["NBE_SHELL_URL"] ?? "")")
+            return
+        }
         let role = Role(rawValue: env["NBE_SHELL_ROLE"] ?? (Self.board ? "monitor" : "operator")) ?? (Self.board ? .monitor : .operator)
         model.connect(url: url, token: token, role: role)
     }

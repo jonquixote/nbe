@@ -55,10 +55,18 @@ public final class ShellModel: ObservableObject {
 
     public let catalog: CommandCatalog?
     private var session: ReconnectingSession?
+    /// Which `connect` call the live consumer belongs to. A replaced
+    /// session's consumer may still drain buffered events until its
+    /// stream finishes; the generation check drops them instead of
+    /// folding a predecessor's frames over the new session's state.
+    private var connectGeneration = 0
     public private(set) var role: Role = .operator
 
-    public init() {
-        catalog = try? CommandCatalog.bundled()
+    /// The catalog is injected so a missing/corrupt bundled catalog can be
+    /// told apart from a loaded one: `connect` then fails closed instead
+    /// of sending unchecked (hardening N7).
+    public init(catalog: CommandCatalog? = try? CommandCatalog.bundled()) {
+        self.catalog = catalog
         Task { [weak self] in
             while let self {
                 self.now = Date()
@@ -94,6 +102,16 @@ public final class ShellModel: ObservableObject {
     /// Connect, and keep reconnecting (build step 3): 0.25 s doubling to 2 s
     /// between attempts; on each return `system.status`, the telemetry
     /// subscription again (the session does both), then `show.getState`.
+    /// The shell's endpoint URL from `NBE_SHELL_URL`'s text (the default
+    /// local endpoint when unset), or nil when the text is not a URL at
+    /// all — handled as `.failed`, never force-unwrapped (hardening N7).
+    public static func connectionURL(_ text: String?) -> URL? {
+        guard let url = URL(string: text ?? "ws://127.0.0.1:\(defaultPort)\(wsPath)"),
+              ["ws", "wss"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
     public func connect(url: URL, token: String, role: Role) {
         self.role = role
         connection = .connecting
@@ -101,11 +119,26 @@ public final class ShellModel: ObservableObject {
             connection = .failed("a token over ws:// to a remote host is refused (SPEC §5.3: use wss://)")
             return
         }
+        guard catalog != nil else {
+            connection = .failed("no command catalog loaded (bundled commands.v0.4.json missing or corrupt): refusing to connect unchecked")
+            return
+        }
         let session = ReconnectingSession(config: .init(url: url, token: token, role: role), catalog: catalog)
+        // Stop the session this connect replaces (hardening N7): left
+        // running, it keeps folding its frames into the model beside its
+        // replacement, and its socket and consumer task leak for the
+        // app's life. `stop()` finishes its event stream, ending the
+        // consumer task below. Fired-and-forgotten: the new session
+        // connects meanwhile, and the old socket closes within the stop.
+        let prior = self.session
         self.session = session
+        connectGeneration += 1
+        let generation = connectGeneration
+        if let prior { Task { await prior.stop() } }
         Task {
             await session.start()
             for await event in session.events {
+                guard generation == self.connectGeneration else { break }
                 switch event {
                 case .connected(let hello):
                     contact.received(at: Date())

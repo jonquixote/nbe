@@ -75,4 +75,47 @@ final class BoardArmedTests: XCTestCase {
         lock.lock(); defer { lock.unlock() }
         XCTAssertEqual(keys.first?.command, "record.stop")
     }
+
+    /// Double-start (hardening N7): a second `start()` must not orphan a
+    /// second poll loop. The listener never answers, so each loop holds
+    /// one request at a time: one loop means at most one connection is
+    /// ever in flight, two loops mean two overlap.
+    func testASecondStartDoesNotSpawnASecondPollLoop() throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let lock = NSLock()
+        var inFlight = 0
+        var maxInFlight = 0
+        var accepted = 0
+        listener.newConnectionHandler = { conn in
+            lock.lock(); inFlight += 1; accepted += 1; maxInFlight = max(maxInFlight, inFlight); lock.unlock()
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .cancelled, .failed:
+                    lock.lock(); inFlight -= 1; lock.unlock()
+                default: break
+                }
+            }
+            conn.start(queue: .global())
+        }
+        let ready = expectation(description: "listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        listener.start(queue: .global())
+        wait(for: [ready], timeout: 5)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let poller = try XCTUnwrap(ArmedPoller(url: "http://127.0.0.1:\(port)/armed") { _ in })
+        poller.start()
+        poller.start()
+        // Let both loops (if there are two) connect and overlap, then read.
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            lock.lock(); let seen = accepted; lock.unlock()
+            if seen >= 1 { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        Thread.sleep(forTimeInterval: 0.7)
+        poller.stop()
+        listener.cancel()
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(maxInFlight, 1, "two poll loops ran in parallel after a double start")
+    }
 }

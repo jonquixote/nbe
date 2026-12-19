@@ -43,6 +43,14 @@ public actor ControlPlaneClient {
     public let config: Config
     private let catalog: CommandCatalog?
     private var task: URLSessionWebSocketTask?
+    /// The URL session that carries `task`, one per connection (hardening
+    /// N7): `disconnect()` invalidates it after the close frame, a bound on
+    /// how long the socket can outlive the session whatever the server does
+    /// with the close. This connection no longer rides `URLSession.shared`.
+    private var transport: URLSession?
+    /// How long a closed connection's close frame has to go out before its
+    /// transport is torn down regardless.
+    static let closeGrace: Duration = .milliseconds(250)
     private var pending: [String: CheckedContinuation<CommandResponse, Error>] = [:]
     private var pushContinuation: AsyncStream<InboundFrame>.Continuation?
     public nonisolated let pushes: AsyncStream<InboundFrame>
@@ -75,19 +83,49 @@ public actor ControlPlaneClient {
     }
 
     public func connect() async throws -> CommandResponse {
+        // Fail closed before the socket opens (hardening N7): with no
+        // catalog the `system.status` hello could only refuse anyway.
+        guard catalog != nil else {
+            throw ClientError.refusedByCatalog(["command catalog unavailable: refusing to send unchecked (SPEC §16)"])
+        }
         try Self.checkTransport(config.url)
-        let task = URLSession.shared.webSocketTask(with: Self.handshake(config))
+        // Should a second connect() come on one client, the first
+        // connection is closed and its unanswered requests fail; the push
+        // stream carries on with the new connection.
+        if task != nil || transport != nil {
+            tearDown()
+            failAll(ClientError.closed)
+        }
+        let transport = URLSession(configuration: .ephemeral)
+        let task = transport.webSocketTask(with: Self.handshake(config))
+        self.transport = transport
         self.task = task
         task.resume()
         Task { await self.receiveLoop(task) }
         return try await send(.status)
     }
 
+    /// Close this connection (hardening N7: a replaced session must not
+    /// linger): a close frame (1000, normal closure) to the server, and,
+    /// `closeGrace` later, the transport is invalidated, so the socket ends
+    /// then at the latest even if the server never answers the close. The
+    /// grace lets the frame go out before the teardown.
     public func disconnect() {
-        task?.cancel(with: .normalClosure, reason: nil)
-        task = nil
+        tearDown()
         failAll(ClientError.closed)
         endPushes()
+    }
+
+    private func tearDown() {
+        task?.cancel(with: .normalClosure, reason: nil)
+        task = nil
+        if let transport {
+            Task {
+                try? await Task.sleep(for: Self.closeGrace)
+                transport.invalidateAndCancel()
+            }
+        }
+        transport = nil
     }
 
     /// The push stream ends when the session does: a `for await` over
@@ -101,15 +139,22 @@ public actor ControlPlaneClient {
 
     /// Send one bound command and await its response. The catalog check runs
     /// first: a command §16 would refuse by shape or by role never leaves.
+    /// Fail closed (hardening N7): with no catalog loaded the check cannot
+    /// run, and skipping it would send unchecked — so nothing is sent.
     public func send(_ command: ShellCommand, baseStateVersion: Int? = nil) async throws -> CommandResponse {
-        if let catalog {
-            let problems = catalog.problems(command: command.name, payload: command.payload, role: config.role)
-            if !problems.isEmpty { throw ClientError.refusedByCatalog(problems) }
+        guard let catalog else {
+            throw ClientError.refusedByCatalog(["command catalog unavailable: refusing to send unchecked (SPEC §16)"])
         }
+        let problems = catalog.problems(command: command.name, payload: command.payload, role: config.role)
+        if !problems.isEmpty { throw ClientError.refusedByCatalog(problems) }
         return try await send(command.envelope(baseStateVersion: baseStateVersion))
     }
 
-    public func send(_ envelope: CommandEnvelope) async throws -> CommandResponse {
+    /// Internal, not public: the catalog-checked `send(_:baseStateVersion:)`
+    /// above is the only supported way to send. This raw path exists for
+    /// that check (and `@testable` probes); leaving it public would be an
+    /// unchecked sending door around the catalog (hardening N7 review).
+    func send(_ envelope: CommandEnvelope) async throws -> CommandResponse {
         guard let task else { throw ClientError.notConnected }
         let text = String(decoding: try JSONEncoder().encode(envelope), as: UTF8.self)
         let id = envelope.id
@@ -149,7 +194,15 @@ public actor ControlPlaneClient {
         while true {
             let message: URLSessionWebSocketTask.Message
             do { message = try await task.receive() } catch {
-                if self.task === task { self.task = nil }
+                // Only the current connection's end fails what is pending
+                // and ends the pushes. A connection already replaced or
+                // closed (disconnect() or a second connect() set `task`
+                // first) ends quietly: its failure must not reach the
+                // requests and pushes of the connection that replaced it.
+                guard self.task === task else { return }
+                self.task = nil
+                transport?.invalidateAndCancel()
+                transport = nil
                 failAll(error)
                 endPushes()
                 return
