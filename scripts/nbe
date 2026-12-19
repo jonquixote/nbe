@@ -37,7 +37,7 @@
 # binaries. Fix what they name, or pass --force. Tokens are made fresh for each
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
-#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
+#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
 #   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST,
 #   NBE_DRY_RUN=1 (print what `up` would start; start nothing).
 # Runs under macOS's bash 3.2.
@@ -382,12 +382,22 @@ up() {
     if [ "$DRY" = 1 ]; then echo "  would open the board window ($BOARD_ROLE role, $BOARD_FLAG)"
     else
       # The board is a window, not the show: if it does not open, the show runs on.
+      # The board is told this session's control plane and media server:
+      # with NBE_CP_PORT or NBE_WEBRTC_PORT set, its built-in defaults
+      # (8462, 8889) would be another session's. NBE_BOARD_BIN names a
+      # board binary to run as given (the launcher's tests use a stand-in).
       start_board() {
-        ( cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-operator-shell \
-          && export NBE_SHELL_ROLE="$BOARD_ROLE" NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" \
-            NBE_WEBRTC_PORT="$WEBRTC_PORT" \
-          && { [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"; } \
-          && start board - "$(swift build --show-bin-path)/nbe-operator-shell" "$BOARD_FLAG" )
+        ( cd "$REPO/apps/nbe-macos" || exit 1
+          bin=${NBE_BOARD_BIN:-}
+          if [ -z "$bin" ]; then
+            swift build -q --product nbe-operator-shell || exit 1
+            bin="$(swift build --show-bin-path)/nbe-operator-shell"
+          fi
+          export NBE_SHELL_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_SHELL_ROLE="$BOARD_ROLE" \
+            NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" \
+            NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}"
+          [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"
+          start board - "$bin" "$BOARD_FLAG" )
       }
       start_board & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=
       [ "$_rc" = 0 ] || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"

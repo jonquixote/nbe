@@ -19,7 +19,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import WebSocket from "ws";
 
 const NBE = fileURLToPath(new URL("../../../scripts/nbe", import.meta.url));
@@ -573,5 +573,45 @@ test("--no-mic leaves the camera with no mic, even with NBE_MICS in the environm
     assert.match(engineLog, /^NBE_PREVIEW_THUMBS=$/m);
   } finally {
     nbe(["down"], env);
+  }
+});
+
+// The board's launch, as `up` makes it (the operator's path since 2026-12-18):
+// this session's control plane and media server, the admin token, --operate.
+// A stand-in board echoes what it was given; the token only as a digest.
+test("up opens the operating board on this session's control plane with the admin token; down closes it", async () => {
+  const { home, env } = await sandbox();
+  const board = path.join(home, "fake-board.sh");
+  writeFileSync(
+    board,
+    "#!/bin/bash\n" +
+      'echo "args=$*"\n' +
+      'echo "NBE_SHELL_URL=$NBE_SHELL_URL"\n' +
+      'echo "NBE_SHELL_ROLE=$NBE_SHELL_ROLE"\n' +
+      'echo "token_sha=$(printf %s "$NBE_SHELL_TOKEN" | shasum -a 256 | cut -c1-64)"\n' +
+      'echo "NBE_MONITOR_URL=$NBE_MONITOR_URL"\n' +
+      'echo "NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}"\n' +
+      "exec sleep 600\n",
+  );
+  chmodSync(board, 0o755);
+  const e = { ...env, NBE_BOARD_BIN: board };
+  const up = nbe(["up", "--no-deck", "--no-load", "--no-build"], e);
+  try {
+    assert.equal(up.code, 0, up.out);
+    assert.match(up.out, /started board/);
+    const log = (): string => readFileSync(path.join(env.NBE_HOME, "run", "board.log"), "utf8");
+    for (let i = 0; i < 50 && !log().includes("NBE_PREVIEW_THUMBS="); i++) await new Promise((r) => setTimeout(r, 100));
+    const out = log();
+    assert.match(out, /^args=--operate$/m);
+    assert.match(out, new RegExp(`^NBE_SHELL_URL=ws://127\\.0\\.0\\.1:${env.NBE_CP_PORT}/nbe/v0\\.3$`, "m"), "this session's control plane, not 8462");
+    assert.match(out, /^NBE_SHELL_ROLE=admin$/m);
+    const admin = readFileSync(path.join(env.NBE_HOME, "tokens", "admin.token"), "utf8").trim();
+    assert.match(out, new RegExp(`^token_sha=${createHash("sha256").update(admin).digest("hex")}$`, "m"), "the admin token");
+    assert.ok(!out.includes(admin) && !up.out.includes(admin), "the token is never printed");
+    assert.match(out, new RegExp(`^NBE_MONITOR_URL=http://127\\.0\\.0\\.1:${env.NBE_WEBRTC_PORT}/live/first-show/$`, "m"), "this session's media server");
+    assert.match(out, new RegExp(`^NBE_PREVIEW_THUMBS=${env.NBE_PREVIEW_PORT}$`, "m"));
+  } finally {
+    const down = nbe(["down"], e);
+    assert.match(down.out, /stopped board/);
   }
 });
