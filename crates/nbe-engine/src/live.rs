@@ -1410,7 +1410,10 @@ mod tests {
     #[test]
     fn a_lost_camera_takes_the_slate_wherever_it_sits() {
         assert!(loss_takes_the_slate("camera:main", &[[0.0, 0.0, 1.0, 1.0]]));
-        assert!(loss_takes_the_slate("camera:main", &[[0.03, 0.2, 0.46, 0.46]]));
+        assert!(loss_takes_the_slate(
+            "camera:main",
+            &[[0.03, 0.2, 0.46, 0.46]]
+        ));
     }
 
     #[test]
@@ -1426,9 +1429,15 @@ mod tests {
     #[test]
     fn a_boxed_guest_with_no_frames_keeps_the_program() {
         // The live show's two-shot: the guest's box beside the host.
-        assert!(!loss_takes_the_slate("guest:g1", &[[0.51, 0.2, 0.46, 0.46]]));
+        assert!(!loss_takes_the_slate(
+            "guest:g1",
+            &[[0.51, 0.2, 0.46, 0.46]]
+        ));
         // Nearly full is still a box: a 2 % inset is not the frame.
-        assert!(!loss_takes_the_slate("guest:g1", &[[0.02, 0.02, 0.96, 0.96]]));
+        assert!(!loss_takes_the_slate(
+            "guest:g1",
+            &[[0.02, 0.02, 0.96, 0.96]]
+        ));
     }
 
     #[test]
