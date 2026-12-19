@@ -396,6 +396,7 @@ up() {
   [ "$LAN" = 1 ] && echo "  the program and the Preview over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program (or /whep/preview), Authorization: Bearer <a controller token from $TOK>"
   trap - INT TERM
   echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
+  echo "Running the show: docs/run-your-show.md"
 }
 
 status() {

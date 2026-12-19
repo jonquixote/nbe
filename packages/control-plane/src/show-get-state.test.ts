@@ -81,12 +81,19 @@ test("show.getState names the sounds, the guests and the template fields an oper
   assert.equal(s.showStateView().guestIds, null, "no package: no guests");
   const p = pkg();
   p.sounds = ["hit_soft", "bed_news", "sting_breaking"];
+  // As the loader builds it: the scenes keep their elements as declared,
+  // live sources included; the element index keeps one entry per id and no
+  // live source (the live show declares "guest" in two scenes).
+  p.scenes = new Map([
+    ["SCN_TWO_SHOT", { elements: [{ id: "cam", kind: "camera", cameraId: "main" }, { id: "guest", kind: "guest", guestId: "g1" }] }],
+    ["SCN_GUEST", { elements: [{ id: "guest", kind: "guest", guestId: "g1" }] }],
+    ["SCN_PANEL", { elements: [{ id: "lt1", kind: "lowerThird" }, { id: "guest_two", kind: "guest", guestId: "g2" }] }],
+  ]);
   p.elements = new Map([
     ["lt1", { id: "lt1", kind: "lowerThird" }],
-    ["cam", { id: "cam", kind: "camera", cameraId: "main" }],
-    ["guest_box", { id: "guest_box", kind: "guest", guestId: "g1" }],
-    ["guest_full", { id: "guest_full", kind: "guest", guestId: "g1" }],
-    ["guest_two", { id: "guest_two", kind: "guest", guestId: "g2" }],
+    ["cam", { id: "cam", kind: "camera" }],
+    ["guest", { id: "guest", kind: "guest" }],
+    ["guest_two", { id: "guest_two", kind: "guest" }],
   ]);
   p.templateKinds = new Map([["tpl_name", "lowerThirdName"]]);
   p.templateFields = new Map([["tpl_name", [{ name: "name", label: "Name" }, { name: "role", label: null }]]]);

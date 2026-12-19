@@ -292,6 +292,25 @@ test("every command of the show is accepted and applied by the engine", (t) => {
   assert.deepEqual(refused, [], `refused or never applied:\n${refused.join("\n")}`);
 });
 
+// The operating board builds its panels from show.getState (spec v0.4.45
+// row 4), so this is the real loader's answer for the real package: the
+// guest the two-shot and the guest item name (once, though two scenes
+// declare it), a pad per sound, and each template's own fields.
+test("show.getState names what the operating board offers: the guest, the sounds, each template's fields", async () => {
+  const r = await send("show.getState", {});
+  assert.equal(r["status"], "ok", JSON.stringify(r));
+  const v = r["data"] as {
+    guestIds: string[] | null;
+    sounds: string[] | null;
+    templates: Array<{ id: string; fields: Array<{ name: string }> }>;
+  };
+  assert.deepEqual(v.guestIds, ["g1"]);
+  for (const sound of ["hit_soft", "bed_news", "sting_breaking"]) assert.ok(v.sounds?.includes(sound), `${sound} in ${JSON.stringify(v.sounds)}`);
+  const fields = (id: string) => v.templates.find((t) => t.id === id)?.fields.map((f) => f.name);
+  assert.deepEqual(fields("tpl_name"), ["name", "role"]);
+  assert.deepEqual(fields("tpl_lower_third"), ["headline", "subhead"]);
+});
+
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
   assert.equal(takes.length, 8, `eight takes: ${JSON.stringify(takes)}`);

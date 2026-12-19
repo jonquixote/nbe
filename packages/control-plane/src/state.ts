@@ -749,8 +749,14 @@ export class ControlPlaneState {
       // 2026-12-18: the operator runs the show from the app): the audio
       // assets in manifest order, and every guest a scene or overlay names.
       sounds: pkg ? (pkg.sounds ?? []) : null,
+      // Read off the scenes' own elements, as `sourcesOf` reads them: the
+      // element index keeps one entry per id and no live source.
       guestIds: pkg
-        ? [...new Set([...pkg.elements.values()].flatMap((e) => (e.kind === "guest" && e.guestId ? [e.guestId] : [])))]
+        ? [
+            ...new Set(
+              [...pkg.scenes.values()].flatMap((sc) => sc.elements.flatMap((e) => (e.kind === "guest" && e.guestId ? [e.guestId] : []))),
+            ),
+          ]
         : null,
     };
   }
