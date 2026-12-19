@@ -60,6 +60,8 @@ async function main(): Promise<void> {
   const server = await createControlPlaneServer({
     // SPEC v0.4.45 row 6: START STREAM's target from the operator's key file.
     ...(process.env.NBE_STREAM_URL_FILE ? { streamUrl: streamUrlFrom(process.env.NBE_STREAM_URL_FILE, (m) => console.warn(m)) } : {}),
+    // AC-5: a show's dropped-frame record, written to the run folder.
+    showRecordDir: process.env.NBE_SHOW_RECORD_DIR ?? join(stateDir, "shows"),
     port: Number(process.env.NBE_PORT ?? DEFAULT_PORT),
     host: process.env.NBE_HOST ?? "127.0.0.1",
     auth: { tokens },

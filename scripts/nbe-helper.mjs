@@ -7,7 +7,7 @@
 //       show.load as admin, then wait until the engine has applied it (the
 //       control plane leaves LOADING). Prints status, showState and error
 //       codes only. Exit 1 on a refusal.
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -73,7 +73,30 @@ if (cmd === "token-map") {
       process.exit(1);
     }
   });
+} else if (cmd === "show-record") {
+  // AC-5: the last show's dropped-frame record line (control-plane
+  // show-record.ts writes it). `down` reads a record the control plane never
+  // closed (it stopped before show.stop) as not proven.
+  const [dir, when] = args;
+  let files = [];
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+  } catch {}
+  if (files.length > 0) {
+    const file = path.join(dir, files[files.length - 1]);
+    try {
+      const r = JSON.parse(readFileSync(file, "utf8"));
+      const line =
+        r.ended === null && when === "down"
+          ? String(r.summary).replace(/\(running;[^)]*\)$/, "(NOT proven: the control plane stopped before show.stop)")
+          : String(r.summary);
+      console.log(`  ${r.ended === null && when !== "down" ? "this show" : "last show"}: ${line}`);
+      console.log(`  its record: ${file}`);
+    } catch {
+      console.log(`  the last show's record could not be read: ${file}`);
+    }
+  }
 } else {
-  console.error("usage: nbe-helper.mjs token-map <dir> | load <pkg> <port> <adminTokenFile>");
+  console.error("usage: nbe-helper.mjs token-map <dir> | load <pkg> <port> <adminTokenFile> | show-record <dir> [status|down]");
   process.exit(2);
 }

@@ -14,7 +14,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 
@@ -160,6 +160,7 @@ type Answer = { kind: "ack" | "silent" } | { kind: "refuse"; code: string; reaso
 async function renderNode(script: (d: RenderDirective) => Answer = () => ({ kind: "ack" })): Promise<{
   seen: RenderDirective[];
   answerHeld: (command: string, answer: Answer) => void;
+  report: (droppedFramesTotal: number) => void;
 }> {
   const ws = await open("render", RENDER);
   const seen: RenderDirective[] = [];
@@ -178,6 +179,26 @@ async function renderNode(script: (d: RenderDirective) => Answer = () => ({ kind
   });
   return {
     seen,
+    report: (droppedFramesTotal) =>
+      ws.send(
+        JSON.stringify({
+          v: "0.3",
+          kind: "engineTelemetry",
+          ts: Date.now(),
+          masterClockFrame: 10,
+          droppedFramesTotal,
+          renderGpuTimeMs: 1,
+          decodeSessions: 0,
+          vramUsedMib: 0,
+          textureCacheUsedMib: 0,
+          streamBufferMs: -1,
+          recordSpaceMib: 0,
+          masterClockDriftMs: 0,
+          fallbackActive: false,
+          degradationRung: 0,
+          streamTransportState: "none",
+        }),
+      ),
     answerHeld: (command, a) => {
       const i = held.findIndex((d) => d.command === command);
       assert.ok(i >= 0, `a held ${command}`);
@@ -571,4 +592,67 @@ test("a stream.start with no url carries the key file's target to the engine; on
   assert.equal((await send(admin, "stream.start", { url: "rtmp://127.0.0.1:1935/live/own" }))["status"], "ok");
   assert.ok(await eventually(() => node.seen.filter((d) => d.command === "stream.start").length === 2));
   assert.equal(node.seen.filter((d) => d.command === "stream.start")[1]?.payload["url"], "rtmp://127.0.0.1:1935/live/own");
+});
+
+// AC-5 (the operator's rulings of 2026-12-18): the show's dropped-frame record.
+async function recordedShow(during: (node: Awaited<ReturnType<typeof renderNode>>) => Promise<void>): Promise<{
+  rec: Record<string, unknown>;
+  lines: string[];
+  admin: WebSocket;
+  dir: string;
+}> {
+  const dir = tempDir("nbe-show-records-");
+  const lines: string[] = [];
+  await start({ showRecordDir: dir, showRecordLog: (l) => lines.push(l) });
+  const node = await renderNode();
+  node.report(5);
+  const admin = await open("admin", ADMIN);
+  assert.equal((await send(admin, "show.load", { packagePath: makePackage() }))["status"], "ok");
+  assert.equal((await send(admin, "show.start", {}))["status"], "ok");
+  assert.equal(readdirSync(dir).filter((f) => f.endsWith(".json")).length, 1, "the record opens with the show");
+  await during(node);
+  const file = readdirSync(dir).find((f) => f.endsWith(".json"))!;
+  return { rec: JSON.parse(readFileSync(join(dir, file), "utf8")) as Record<string, unknown>, lines, admin, dir };
+}
+const tick = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+
+test("the show's dropped-frame record: the counter's rise from show.start to show.stop, proven, in the folder and the log", { skip: NO_PREFLIGHT }, async () => {
+  const { rec, lines } = await recordedShow(async (node) => {
+    for (const d of [5, 5, 6, 8, 8]) {
+      node.report(d);
+      await tick();
+    }
+    assert.equal((await send(await open("admin", ADMIN), "show.stop", {}))["status"], "ok");
+  });
+  assert.equal(rec["ended"], "show.stop");
+  assert.equal(rec["droppedAtStart"], 5, "the drops before the start are not the show's");
+  assert.equal(rec["dropped"], 3);
+  assert.equal(rec["proven"], true, JSON.stringify(rec["notProven"]));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /^show 0m0\ds: 3 dropped View frames \(proven: one engine, max gap 0\.\d s\)$/);
+});
+
+test("an engine whose counter starts again mid-show is a restart: its drops are added, and the record is not proven", { skip: NO_PREFLIGHT }, async () => {
+  const { rec } = await recordedShow(async (node) => {
+    for (const d of [5, 7, 1, 2]) {
+      node.report(d);
+      await tick();
+    }
+    assert.equal((await send(await open("admin", ADMIN), "show.stop", {}))["status"], "ok");
+  });
+  assert.equal(rec["dropped"], 4, "2 on the first engine, 2 on the second");
+  assert.equal(rec["proven"], false);
+  assert.deepEqual(rec["notProven"], ["engine-restarted"]);
+});
+
+test("a control plane that closes mid-show ends the record as cp-shutdown, not proven", { skip: NO_PREFLIGHT }, async () => {
+  const { dir } = await recordedShow(async (node) => {
+    node.report(5);
+    await tick();
+  });
+  await server!.close();
+  server = null;
+  const rec = JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".json"))!), "utf8")) as Record<string, unknown>;
+  assert.equal(rec["ended"], "cp-shutdown");
+  assert.equal(rec["proven"], false);
 });

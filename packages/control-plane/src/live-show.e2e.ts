@@ -41,6 +41,9 @@ const ENGINE_BIN = resolve(process.env.NBE_ENGINE_BIN ?? join(REPO, "target/rele
 const FFMPEG = process.env.NBE_FFMPEG ?? "ffmpeg";
 const EVIDENCE = process.env.NBE_LIVE_SHOW_EVIDENCE;
 const APPLY_MS = 20_000;
+/** How long the engine is frozen near the end of the show (AC-5's record). */
+const FREEZE_MS = 400;
+const showRecordDir = tempDir("nbe-live-show-records-");
 /** Frames are read at half size: 960x540 RGB24. */
 const W = 960;
 const H = 540;
@@ -171,6 +174,8 @@ before(async () => {
     state,
     persistence: { onDirty: () => {}, flushNow: () => {} },
     warn: () => {},
+    showRecordDir,
+    showRecordLog: (l) => console.log(`live show: record: ${l}`),
   });
   engine = spawn(ENGINE_BIN, [], {
     env: {
@@ -273,6 +278,13 @@ before(async () => {
   const stop = await send("record.stop", {});
   assert.equal(stop["status"], "ok");
   assert.ok(await server.awaitApplied(Number(stop["stateVersion"]), 60_000), "record.stop applied");
+  // AC-5: an engine frozen for FREEZE_MS drops frames, and the show's
+  // dropped-frame record counts them (the freeze-engine.sh method).
+  await sleep(1200);
+  process.kill(engine.pid!, "SIGSTOP");
+  await sleep(FREEZE_MS);
+  process.kill(engine.pid!, "SIGCONT");
+  await sleep(1500);
   await run("show.stop", {});
   const mp4s = readdirSync(recordDir).filter((f) => f.endsWith(".mp4"));
   assert.equal(mp4s.length, 1, `one recording: ${JSON.stringify(mp4s)}`);
@@ -372,4 +384,27 @@ test("the ticker scrolls", (t) => {
     }
   }
   assert.ok(moved > 300, `the ticker band changed in ${moved} pixels over 10 frames`);
+});
+
+test("the show's dropped-frame record (AC-5): closed at show.stop, one engine, and the frozen engine's drops are in it", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const files = readdirSync(showRecordDir).filter((f) => f.endsWith(".json"));
+  assert.equal(files.length, 1, `one show, one record: ${JSON.stringify(files)}`);
+  const rec = JSON.parse(readFileSync(join(showRecordDir, files[0]!), "utf8")) as {
+    ended: string | null;
+    dropped: number;
+    droppedAtStart: number | null;
+    droppedAtEnd: number | null;
+    engineInstances: unknown[];
+    reports: number;
+    notProven: string[];
+    summary: string;
+  };
+  assert.equal(rec.ended, "show.stop");
+  assert.equal(rec.engineInstances.length, 1, "one engine throughout");
+  assert.equal(rec.dropped, rec.droppedAtEnd! - rec.droppedAtStart!);
+  // FREEZE_MS at 30 fps is 12 frames the loop never drew; half of them, at least.
+  assert.ok(rec.dropped >= 6, `the freeze's drops are counted: ${rec.summary}`);
+  assert.ok(rec.reports >= 20, `the engine reported through the show (${rec.reports})`);
+  assert.ok(rec.notProven.every((w) => w.startsWith("telemetry-gap")), `nothing but a slow report leaves it unproven: ${rec.summary}`);
 });
