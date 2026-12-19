@@ -327,6 +327,35 @@ fn render_channel_frames_round_trip() {
 }
 
 #[test]
+fn command_outcome_wire_names_match_the_control_plane() {
+    // SPEC §5.4.1, v0.4.44 row 9: the control plane's frames, verbatim.
+    let refused = r#"{"v":"0.3","kind":"commandOutcome","forRequest":"r-1","command":"view.ftb","stateVersion":7,"outcome":"refused","code":"E_DISK","reason":"late","restored":["ftbActive"],"conflicted":[]}"#;
+    let frame: PushFrame = serde_json::from_str(refused).unwrap();
+    assert_eq!(
+        frame,
+        PushFrame::CommandOutcome {
+            v: "0.3".into(),
+            for_request: "r-1".into(),
+            command: "view.ftb".into(),
+            state_version: 7,
+            outcome: "refused".into(),
+            code: Some("E_DISK".into()),
+            reason: Some("late".into()),
+            restored: Some(vec!["ftbActive".into()]),
+            conflicted: Some(vec![]),
+        }
+    );
+    round_trip(&frame);
+    let applied = r#"{"v":"0.3","kind":"commandOutcome","forRequest":"r-2","command":"view.ftb","stateVersion":8,"outcome":"applied"}"#;
+    let frame: PushFrame = serde_json::from_str(applied).unwrap();
+    assert_eq!(
+        serde_json::to_value(&frame).unwrap(),
+        serde_json::from_str::<serde_json::Value>(applied).unwrap(),
+        "applied carries none of the refusal's fields"
+    );
+}
+
+#[test]
 fn item_status_wire_names_match_the_control_plane() {
     // SPEC §5.4.1, v0.4.21 row 1: the control plane's frame, verbatim.
     let wire = r#"{"v":"0.3","kind":"itemStatus","itemRef":"C1","from":null,"to":"ARMED","stateVersion":9}"#;

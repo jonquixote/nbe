@@ -447,3 +447,111 @@ test("a map's or a set's key already back is neither undone nor named: an overla
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(resyncs(), resyncsBefore, "nothing left: no resync");
 });
+
+// ---------------------------------------------------------------------------
+// SPEC v0.4.44 row 9 (C3b): an outcome that comes after the reply
+// ---------------------------------------------------------------------------
+
+/** Every frame of `kind` this socket receives from now on. */
+function framesOf(ws: WebSocket, kind: string): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  ws.on("message", (buf: Buffer) => {
+    const m = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
+    if (m["kind"] === kind) out.push(m);
+  });
+  return out;
+}
+
+test("a refusal after the reply: the change is undone (one bump, one stateChange), audited directive.refusedLate, and its sender is told", { skip: NO_PREFLIGHT }, async () => {
+  const { admin, node } = await running((d) => (d.command === "view.ftb" ? { kind: "hold" } : { kind: "ack" }));
+  const pushes = framesOf(admin, "commandOutcome");
+  const changes = framesOf(admin, "stateChange");
+  const reply = await send(admin, "view.ftb", { on: true });
+  assert.equal(reply.status, "ok");
+  assert.equal(reply.data?.["applied"], false, "no outcome within the bound");
+  assert.equal(state.ftbActive, true, "the change stands until an outcome comes");
+  const sv = reply["stateVersion"] as number;
+  const changesAtReply = changes.length;
+
+  node.answerHeld("view.ftb", { kind: "refuse", code: "E_DISK", reason: "late" });
+  assert.ok(await eventually(() => pushes.length === 1), "the sender is told");
+  assert.equal(state.ftbActive, false, "undone");
+  assert.equal(state.stateVersion, sv + 1, "one bump");
+  assert.ok(await eventually(() => changes.length === changesAtReply + 1), "one stateChange for the undo");
+  assert.equal(changes.at(-1)!["stateVersion"], sv + 1, "one stateChange, at the undo's version");
+  const { v: _v, ...push } = pushes[0]!;
+  assert.deepEqual(push, {
+    kind: "commandOutcome",
+    forRequest: reply["requestId"],
+    command: "view.ftb",
+    stateVersion: sv,
+    outcome: "refused",
+    code: "E_DISK",
+    reason: "late",
+    restored: ["ftbActive"],
+    conflicted: [],
+  });
+  assert.ok(!("requestId" in pushes[0]!), "not a response: a frame with a requestId is one (§5.4)");
+  const row = auditRows().find((r) => r["event"] === "directive.refusedLate");
+  assert.ok(row, "audited");
+  assert.deepEqual((row!["detail"] as Record<string, unknown>)["restored"], ["ftbActive"]);
+});
+
+test("an acknowledgement after the reply: its sender is told, and nothing moves", { skip: NO_PREFLIGHT }, async () => {
+  const { admin, node } = await running((d) => (d.command === "view.ftb" ? { kind: "hold" } : { kind: "ack" }));
+  const pushes = framesOf(admin, "commandOutcome");
+  const reply = await send(admin, "view.ftb", { on: true });
+  assert.equal(reply.data?.["applied"], false);
+  const sv = state.stateVersion;
+  node.answerHeld("view.ftb", { kind: "ack" });
+  assert.ok(await eventually(() => pushes.length === 1), "the sender is told");
+  assert.equal(pushes[0]!["outcome"], "applied");
+  assert.equal(pushes[0]!["forRequest"], reply["requestId"]);
+  assert.equal(state.ftbActive, true);
+  assert.equal(state.stateVersion, sv, "no bump");
+  assert.ok(!auditRows().some((r) => r["event"] === "directive.refusedLate"), "an acknowledgement audits no late refusal");
+});
+
+test("a refusal after the reply, of a field another command changed since: left, named, and the render node resynced", { skip: NO_PREFLIGHT }, async () => {
+  const { admin, node } = await running((d) => (d.command === "preview.set" && d.payload["itemRef"] === "A1" ? { kind: "hold" } : { kind: "ack" }));
+  const pushes = framesOf(admin, "commandOutcome");
+  const first = await send(admin, "preview.set", { itemRef: "A1" });
+  assert.equal(first.data?.["applied"], false);
+  assert.equal((await send(admin, "preview.set", { itemRef: "B1" })).data?.["applied"], true);
+  const resyncsBefore = node.seen.filter((d) => d.command === "show.resync").length;
+  node.answerHeld("preview.set", { kind: "refuse", code: "E_NOT_FOUND", reason: "no" });
+  assert.ok(await eventually(() => pushes.length === 1), "the sender is told");
+  assert.deepEqual(pushes[0]!["restored"], []);
+  assert.deepEqual(pushes[0]!["conflicted"], ["previewItem", "itemStates[A1]"]);
+  assert.equal(state.previewItem, "B1", "the later change stands");
+  assert.ok(await eventually(() => node.seen.filter((d) => d.command === "show.resync").length > resyncsBefore), "the render node is resynced");
+  assert.ok(auditRows().some((r) => r["event"] === "directive.refusalNotUndone"), "the conflict is audited");
+});
+
+test("a refusal after the reply whose sender has gone is still undone", { skip: NO_PREFLIGHT }, async () => {
+  const { admin, node } = await running((d) => (d.command === "view.ftb" ? { kind: "hold" } : { kind: "ack" }));
+  const other = await open("admin", ADMIN);
+  assert.equal((await send(other, "view.ftb", { on: true })).data?.["applied"], false);
+  other.close();
+  await new Promise((r) => setTimeout(r, 50));
+  node.answerHeld("view.ftb", { kind: "refuse", code: "E_DISK", reason: "late" });
+  assert.ok(await eventually(() => state.ftbActive === false), "undone");
+  assert.ok(auditRows().some((r) => r["event"] === "directive.refusedLate"), "the late refusal is audited");
+  assert.equal((await send(admin, "show.getState", {})).status, "ok", "and the control plane carries on");
+});
+
+test("only the last unconfirmed commands are kept: a refusal of one dropped from the keep is audited only, as before", { skip: NO_PREFLIGHT }, async () => {
+  await start({ lateOutcomesKept: 1 });
+  const node = await renderNode((d) => (d.command === "view.ftb" ? { kind: "hold" } : { kind: "ack" }));
+  const admin = await open("admin", ADMIN);
+  assert.equal((await send(admin, "show.load", { packagePath: makePackage() }))["status"], "ok");
+  assert.equal((await send(admin, "show.start", {}))["status"], "ok");
+  assert.equal((await send(admin, "view.ftb", { on: true })).data?.["applied"], false);
+  assert.equal((await send(admin, "view.ftb", { on: false })).data?.["applied"], false, "the second pushes the first out of a keep of one");
+  node.answerHeld("view.ftb", { kind: "refuse", code: "E_DISK", reason: "first" });
+  assert.ok(await eventually(() => auditRows().some((r) => r["event"] === "directive.refused")), "the refusal is audited");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!auditRows().some((r) => r["event"] === "directive.refusedLate"), "not kept: not undone");
+  node.answerHeld("view.ftb", { kind: "refuse", code: "E_DISK", reason: "second" });
+  assert.ok(await eventually(() => auditRows().some((r) => r["event"] === "directive.refusedLate")), "the kept one is");
+});

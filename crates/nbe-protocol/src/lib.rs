@@ -403,6 +403,30 @@ pub enum PushFrame {
         #[serde(rename = "stateVersion")]
         state_version: u64,
     },
+    /// SPEC §5.4.1, v0.4.44 row 9: a command that replied `applied: false`
+    /// got its directive's outcome after the reply; sent to its sender only.
+    /// `forRequest` is the command's request id (no `requestId`: a frame with
+    /// one is a response). Refused: `code`, `reason`, and what was undone
+    /// (`restored`) and left (`conflicted`).
+    #[serde(rename = "commandOutcome")]
+    CommandOutcome {
+        v: String,
+        #[serde(rename = "forRequest")]
+        for_request: String,
+        command: String,
+        #[serde(rename = "stateVersion")]
+        state_version: u64,
+        /// `applied` or `refused`.
+        outcome: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conflicted: Option<Vec<String>>,
+    },
 }
 
 // ---------------------------------------------------------------------------
