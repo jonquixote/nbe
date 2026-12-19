@@ -1,0 +1,356 @@
+//! The operator's show package, run end to end (2026-12-18): shows/live_show
+//! loaded into the real control plane and the real `nbe-engine`, with the
+//! engine's synthetic camera standing in for the Mac's (NBE_CAMERAS=
+//! main=synthetic) and no guest publishing (the guest slot draws its
+//! placeholder). The run is what an operator does in a show: every rundown
+//! item taken, the three overlays up (the alpha logo loop as the bug, the
+//! ticker on a manual override, the clock), both lower thirds and the
+//! breaking banner shown and hidden, every sound played, and the whole of it
+//! recorded. The recording is then read frame by frame:
+//!
+//! - every command was accepted and applied by the engine (none refused);
+//! - each take put its item on air;
+//! - the logo loop is in its corner, on every rundown item;
+//! - each lower third and the banner change the picture while shown, against
+//!   a frame of the same loop phase with nothing shown (the holding loop
+//!   repeats every 30 frames, so the two frames differ only by the graphic);
+//! - the ticker scrolls.
+//!
+//!   node --import tsx --test src/live-show.e2e.ts
+//! (engine: $NBE_ENGINE_BIN, default target/release/nbe-engine; set
+//! NBE_LIVE_SHOW_EVIDENCE=/dir to keep the take and a PNG of each moment).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { WebSocket } from "ws";
+
+import { AuditLog } from "./audit.js";
+import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
+import { ControlPlaneState } from "./state.js";
+import { tempDir } from "./test-tmp.js";
+
+const ADMIN = "admin-token";
+const RENDER = "render-token";
+const REPO = resolve(import.meta.dirname, "../../..");
+const SHOW = join(REPO, "shows/live_show");
+const ENGINE_BIN = resolve(process.env.NBE_ENGINE_BIN ?? join(REPO, "target/release/nbe-engine"));
+const FFMPEG = process.env.NBE_FFMPEG ?? "ffmpeg";
+const EVIDENCE = process.env.NBE_LIVE_SHOW_EVIDENCE;
+const APPLY_MS = 20_000;
+/** Frames are read at half size: 960x540 RGB24. */
+const W = 960;
+const H = 540;
+const LOOP = 30;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Report = Record<string, unknown>;
+let state: ControlPlaneState;
+let server: ControlPlaneServer;
+let engine: ChildProcess;
+let ws: WebSocket;
+const engineLog: string[] = [];
+let skipReason: string | null = null;
+let recording = "";
+let recordAt = 0;
+/** Every command of the run that was not accepted and applied. */
+const refused: string[] = [];
+/** Each take: the item, and whether the control plane reported it on air. */
+const takes: { item: string; onAir: boolean }[] = [];
+/** Moments of the run, ms after the take began recording. */
+const marks = new Map<string, number>();
+
+function send(command: string, payload: Report = {}): Promise<Report> {
+  return new Promise((res, rej) => {
+    const id = randomUUID();
+    const t = setTimeout(() => rej(new Error(`no response to ${command}`)), 60_000);
+    const on = (raw: Buffer) => {
+      const m = JSON.parse(raw.toString()) as Report;
+      if (m["requestId"] !== id) return;
+      clearTimeout(t);
+      ws.off("message", on);
+      res(m);
+    };
+    ws.on("message", on);
+    ws.send(JSON.stringify({ v: "0.3", id, command, payload }));
+  });
+}
+
+/** Send, and wait for the engine to apply it; a refusal is noted, not thrown. */
+async function run(command: string, payload: Report = {}): Promise<boolean> {
+  const r = await send(command, payload);
+  if (r["status"] !== "ok") {
+    refused.push(`${command}: ${JSON.stringify(r["error"] ?? r)}`);
+    return false;
+  }
+  const ok = await server.awaitApplied(Number(r["stateVersion"]), APPLY_MS);
+  const why = state.engineRefusals.get(command);
+  if (!ok || why) {
+    refused.push(`${command}: ${why ? `${why.code}: ${why.reason}` : "never applied"}`);
+    return false;
+  }
+  return true;
+}
+
+const mark = (name: string): void => {
+  marks.set(name, Date.now() - recordAt);
+};
+
+async function take(item: string, transition: "cut" | "mix" = "cut"): Promise<void> {
+  await run("preview.set", { itemRef: item });
+  await run("view.take", { transition, ...(transition === "mix" ? { durationFrames: 15 } : {}) });
+  const end = Date.now() + 5000;
+  while (state.viewItem !== item && Date.now() < end) await sleep(50);
+  takes.push({ item, onAir: state.viewItem === item });
+}
+
+/** The recording's frame `n` (house frames from the take's start), at W x H RGB24. */
+function frame(n: number): Buffer {
+  const r = spawnSync(
+    FFMPEG,
+    ["-v", "error", "-ss", (n / 30).toFixed(4), "-i", recording, "-frames:v", "1", "-vf", `scale=${W}:${H}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+    { maxBuffer: W * H * 3 + 1024 },
+  );
+  assert.equal(r.status, 0, `ffmpeg decode of frame ${n}: ${r.stderr?.toString()}`);
+  assert.equal(r.stdout.length, W * H * 3, `frame ${n} decoded whole`);
+  if (EVIDENCE) {
+    spawnSync(FFMPEG, ["-v", "error", "-y", "-ss", (n / 30).toFixed(4), "-i", recording, "-frames:v", "1", join(EVIDENCE, `frame-${String(n).padStart(5, "0")}.png`)]);
+  }
+  return r.stdout;
+}
+
+const px = (f: Buffer, x: number, y: number): [number, number, number] => {
+  const i = (y * W + x) * 3;
+  return [f[i]!, f[i + 1]!, f[i + 2]!];
+};
+
+/** The frame index of a mark, moved later to the same loop phase as `phaseOf`. */
+function at(name: string, phaseOf?: number): number {
+  const ms = marks.get(name);
+  assert.ok(ms !== undefined, `no mark ${name}`);
+  const n = Math.round((ms / 1000) * 30);
+  return phaseOf === undefined ? n : n + ((((phaseOf - n) % LOOP) + LOOP) % LOOP);
+}
+
+/**
+ * Pixels whose channels differ by more than 40 in sum, over the picture less
+ * the overlays that move on their own: the ticker band (bottom 7.5 %), the
+ * clock (top left) and the logo (top right). 40 sees a dark backing on the
+ * dark loop (#0b2a4a on #23395b sums 56) and not the encoder's noise.
+ */
+function changed(a: Buffer, b: Buffer): number {
+  let n = 0;
+  for (let y = 0; y < Math.floor(H * 0.92); y++) {
+    for (let x = 0; x < W; x++) {
+      if (y < H * 0.12 && (x < W * 0.16 || x > W * 0.8)) continue;
+      const i = (y * W + x) * 3;
+      if (Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!) > 40) n++;
+    }
+  }
+  return n;
+}
+
+before(async () => {
+  assert.ok(existsSync(ENGINE_BIN), `the engine binary must be built: ${ENGINE_BIN} (cargo build --release -p nbe-engine)`);
+  assert.equal(spawnSync(FFMPEG, ["-version"]).status, 0, `ffmpeg must be on PATH (or NBE_FFMPEG): ${FFMPEG}`);
+  if (EVIDENCE) mkdirSync(EVIDENCE, { recursive: true });
+  // A copy of the package: its record directory is relative (`recordings`),
+  // so the take lands in the copy and never in the repository.
+  const pkg = join(tempDir("nbe-live-show-pkg-"), "live_show");
+  cpSync(SHOW, pkg, { recursive: true });
+  const recordDir = join(pkg, (JSON.parse(readFileSync(join(pkg, "manifest.json"), "utf8")) as { show: { outputs: { record: { directory: string } } } }).show.outputs.record.directory);
+
+  state = new ControlPlaneState();
+  server = await createControlPlaneServer({
+    port: 0,
+    auth: { tokens: { [ADMIN]: "admin", [RENDER]: "render" } },
+    audit: new AuditLog(join(tempDir("nbe-live-show-audit-"), "audit.jsonl")),
+    state,
+    persistence: { onDirty: () => {}, flushNow: () => {} },
+    warn: () => {},
+  });
+  engine = spawn(ENGINE_BIN, [], {
+    env: {
+      ...process.env,
+      NBE_CP_URL: `ws://127.0.0.1:${server.port}/nbe/v0.3`,
+      NBE_RENDER_TOKEN: RENDER,
+      NBE_AUDIO_SINK: process.env.NBE_AUDIO_SINK ?? "null",
+      NBE_HOUSE_RATE: "30",
+      NBE_CAMERAS: "main=synthetic",
+      RUST_LOG: process.env.RUST_LOG ?? "info",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  engine.stdout?.on("data", (b: Buffer) => engineLog.push(b.toString()));
+  engine.stderr?.on("data", (b: Buffer) => engineLog.push(b.toString()));
+  const deadline = Date.now() + 30_000;
+  while (server.wsBridge.renderNodeCount() === 0) {
+    if (engine.exitCode !== null || Date.now() > deadline) throw new Error(`engine never registered:\n${engineLog.join("")}`);
+    await sleep(100);
+  }
+  ws = new WebSocket(`ws://127.0.0.1:${server.port}/nbe/v0.3`, {
+    headers: { authorization: `Bearer ${ADMIN}`, "x-nbe-role": "admin" },
+  });
+  await new Promise<void>((res, rej) => {
+    ws.once("open", () => res());
+    ws.once("error", rej);
+  });
+
+  assert.ok(await run("show.load", { packagePath: pkg }), `show.load: ${refused.join("; ")}`);
+  await run("show.start", { startClock: true });
+  await run("overlay.show", { overlayId: "ol_logo" });
+  await run("overlay.show", { overlayId: "ol_clock" });
+  await run("ticker.override", { items: [{ text: "First story of the night" }, { text: "Second story, and a long one, so the band has something to carry" }], mode: "replace" });
+  await run("overlay.show", { overlayId: "ol_ticker" });
+
+  const rec = await send("record.start", {});
+  assert.equal(rec["status"], "ok", `record.start: ${JSON.stringify(rec)}`);
+  if (!(await server.awaitApplied(Number(rec["stateVersion"]), APPLY_MS))) {
+    assert.ok(engineLog.some((l) => l.includes("E_NO_HARDWARE_ENCODER")), "record.start: no ack and no encoder refusal");
+    skipReason = "no hardware H.264 encoder on this machine";
+    return;
+  }
+  recordAt = Date.now();
+
+  // The rundown, as an operator runs it.
+  await take("A1");
+  mark("A1");
+  await sleep(1200);
+  await take("A2", "mix");
+  await sleep(600);
+  mark("A2");
+  await sleep(600);
+  await take("A3", "mix");
+  await sleep(600);
+  mark("A3");
+  await sleep(600);
+  await take("B1");
+  await sleep(600);
+  mark("B1");
+  await sleep(600);
+  await take("B2", "mix");
+  await sleep(600);
+  mark("B2");
+  await sleep(600);
+
+  // The graphics, over the holding loop (it repeats every 30 frames).
+  await take("B3");
+  await sleep(1000);
+  mark("clean");
+  await sleep(500);
+  for (const [name, show, hide] of [
+    ["name", { templateId: "tpl_name", fields: { name: "Alex Rivera", role: "Studio" } }, "tpl_name"],
+    ["headline", { templateId: "tpl_lower_third", fields: { headline: "Tonight's top story", subhead: "What we know so far" } }, "tpl_lower_third"],
+  ] as const) {
+    await run("graphic.show", show);
+    await sleep(500);
+    mark(name);
+    await sleep(2000);
+    await run("graphic.hide", { templateId: hide });
+    await sleep(500);
+  }
+  await run("breaking.show", { headline: "Breaking: the live show is on air", subhead: "More at the top of the hour" });
+  await sleep(500);
+  mark("breaking");
+  await sleep(2000);
+  await run("breaking.hide");
+  await sleep(1000);
+  mark("clean2");
+  await sleep(1200);
+
+  for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) await run("soundboard.play", { assetId: sound });
+  await run("soundboard.stopAll");
+  await take("C1");
+  await sleep(500);
+  await take("C2", "mix");
+  await sleep(1000);
+  mark("C2");
+  await sleep(600);
+
+  const stop = await send("record.stop", {});
+  assert.equal(stop["status"], "ok");
+  assert.ok(await server.awaitApplied(Number(stop["stateVersion"]), 60_000), "record.stop applied");
+  await run("show.stop", {});
+  const mp4s = readdirSync(recordDir).filter((f) => f.endsWith(".mp4"));
+  assert.equal(mp4s.length, 1, `one recording: ${JSON.stringify(mp4s)}`);
+  recording = join(recordDir, mp4s[0]!);
+  if (EVIDENCE) copyFileSync(recording, join(EVIDENCE, "take.mp4"));
+  console.log(`live show: marks ${JSON.stringify(Object.fromEntries(marks))}`);
+});
+
+after(async () => {
+  engine?.kill("SIGKILL");
+  ws?.close();
+  if (server) await server.close();
+});
+
+test("every command of the show is accepted and applied by the engine", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(refused, [], `refused or never applied:\n${refused.join("\n")}`);
+});
+
+test("each take puts its rundown item on air", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.equal(takes.length, 8, `eight takes: ${JSON.stringify(takes)}`);
+  assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
+});
+
+/** The logo disc's centre: the 320x180 logo padded to (1920-360, 30), at half size. */
+const LOGO_AT: [number, number] = [Math.round((1920 - 40 - 160) / 2), Math.round((30 + 90) / 2)];
+const gold = ([r, g, b]: [number, number, number]): boolean => r > 200 && g > 160 && b < 150;
+
+test("the logo loop is in its corner on every rundown item the guest does not fill", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  for (const m of ["A1", "A2", "A3", "B2", "clean", "C2"]) {
+    const c = px(frame(at(m)), ...LOGO_AT);
+    assert.ok(gold(c), `${m}: the logo's gold at (${LOGO_AT.join(",")}), got rgb(${c.join(",")})`);
+  }
+});
+
+test("a guest who has not joined: in a box the program stays on air, full frame it is the slate", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  // A3, the two-shot: the camera's box, the empty guest box, the overlays
+  // (v0.4.45 row 1; before it the whole View went to the slate).
+  const two = frame(at("A3"));
+  assert.ok(gold(px(two, ...LOGO_AT)), "the two-shot keeps its overlays: the logo is up");
+  // B1, the guest alone and full frame, with no guest: the fallback slate
+  // (its gold bar across the middle, no overlays over it).
+  const solo = frame(at("B1"));
+  const bar = px(solo, W / 2, H / 2);
+  assert.ok(gold(bar) && !gold(px(solo, ...LOGO_AT)), `B1: the slate's bar at the centre, got rgb(${bar.join(",")})`);
+});
+
+for (const name of ["name", "headline", "breaking"]) {
+  test(`the ${name === "breaking" ? "breaking banner" : `${name} lower third`} changes the picture while shown`, (t) => {
+    if (skipReason) return t.skip(skipReason);
+    const clean = at("clean");
+    const shown = at(name, clean);
+    const n = changed(frame(shown), frame(clean));
+    assert.ok(n > 4000, `${name}: ${n} pixels changed between frame ${shown} (shown) and frame ${clean} (clean, same loop phase)`);
+  });
+}
+
+test("with every graphic hidden the picture is back to the clean loop", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const clean = at("clean");
+  const n = changed(frame(at("clean2", clean)), frame(clean));
+  assert.ok(n < 2000, `${n} pixels still differ after every hide`);
+});
+
+test("the ticker scrolls", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const n = at("clean");
+  const a = frame(n);
+  const b = frame(n + 10);
+  let moved = 0;
+  for (let y = Math.ceil(H * 0.93); y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 3;
+      if (Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!) > 90) moved++;
+    }
+  }
+  assert.ok(moved > 300, `the ticker band changed in ${moved} pixels over 10 frames`);
+});

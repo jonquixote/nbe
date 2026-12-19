@@ -45,6 +45,10 @@ pub mod aac;
 /// FFI, so it sits under this crate's exception and hands out a `Duration`.
 pub mod thread_time;
 
+/// The host's offset from UTC (the wall clock on air, v0.4.45 row 2):
+/// `localtime_r` is FFI, so it sits under this crate's exception.
+pub mod local_time;
+
 use objc2::rc::Retained;
 use objc2::AnyThread;
 use objc2_av_foundation::{

@@ -516,6 +516,29 @@ pub fn guest_source_id(guest_id: &str) -> String {
     format!("guest:{guest_id}")
 }
 
+/// Whether a live source on the View with no fresh frame puts the fallback
+/// slate up (SPEC §11.5; v0.4.45 row 1). `rects` are the source's layers on
+/// the View, as normalized (x, y, w, h).
+///
+/// - A camera always does: its loss is §10's live-item failure.
+/// - A guest does when one of its layers fills the frame: the guest is the
+///   picture, and nothing else of meaning is on the View.
+/// - A guest in a box (a two-shot, a guest beside the host) does not: its box
+///   draws nothing until frames arrive, and the rest of the program — the
+///   host's camera, the background, the overlays — stays on air. A guest who
+///   has not joined yet, or who drops, never takes the whole show down.
+pub fn loss_takes_the_slate(source_id: &str, rects: &[[f32; 4]]) -> bool {
+    if !source_id.starts_with("guest:") {
+        return true;
+    }
+    rects.iter().any(|r| fills_frame(*r))
+}
+
+/// A rect that covers the whole target, within a hundredth on each edge.
+fn fills_frame(r: [f32; 4]) -> bool {
+    r[0] <= 0.01 && r[1] <= 0.01 && r[0] + r[2] >= 0.99 && r[1] + r[3] >= 0.99
+}
+
 impl LiveInputs {
     /// The mailbox for a source, if it is running.
     pub fn mailbox(&self, source_id: &str) -> Option<Arc<FrameMailbox>> {
@@ -1380,6 +1403,30 @@ mod tests {
         // Falling three behind jumps to one before the newest.
         assert_eq!(fs.advance(15), 14);
         assert_eq!(fs.skips, 2);
+    }
+
+    #[test]
+    fn a_lost_camera_takes_the_slate_wherever_it_sits() {
+        assert!(loss_takes_the_slate("camera:main", &[[0.0, 0.0, 1.0, 1.0]]));
+        assert!(loss_takes_the_slate("camera:main", &[[0.03, 0.2, 0.46, 0.46]]));
+    }
+
+    #[test]
+    fn a_lost_full_frame_guest_takes_the_slate() {
+        assert!(loss_takes_the_slate("guest:g1", &[[0.0, 0.0, 1.0, 1.0]]));
+        // One full-frame layer among boxed ones is enough.
+        assert!(loss_takes_the_slate(
+            "guest:g1",
+            &[[0.51, 0.2, 0.46, 0.46], [0.0, 0.0, 1.0, 1.0]]
+        ));
+    }
+
+    #[test]
+    fn a_boxed_guest_with_no_frames_keeps_the_program() {
+        // The live show's two-shot: the guest's box beside the host.
+        assert!(!loss_takes_the_slate("guest:g1", &[[0.51, 0.2, 0.46, 0.46]]));
+        // Nearly full is still a box: a 2 % inset is not the frame.
+        assert!(!loss_takes_the_slate("guest:g1", &[[0.02, 0.02, 0.96, 0.96]]));
     }
 
     #[test]
