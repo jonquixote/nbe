@@ -1483,3 +1483,87 @@ fn every_declared_tick_field_is_in_the_control_planes_strict_schema() {
     // The parser reads what it should: the field that slipped is among them.
     assert!(declared_fields("EngineTelemetry").contains(&"masterSpectrumDb".to_string()));
 }
+
+// ---------------------------------------------------------------------------
+// Shared per-command payload fixtures (hardening N10)
+// ---------------------------------------------------------------------------
+
+/// The command names `protocol.ts` declares in `CommandPayloadSchemas`,
+/// scraped from the lines that open each entry (comments excluded: they
+/// never start a line with a quote).
+fn ts_schema_commands() -> BTreeSet<String> {
+    let ts = ts_protocol();
+    let start = ts
+        .find("CommandPayloadSchemas = {")
+        .expect("TypeScript has CommandPayloadSchemas");
+    let block = &ts[start..];
+    let block = &block[..block.find("} as const;").expect("schema map terminates")];
+    let mut out = BTreeSet::new();
+    for line in block.lines() {
+        let line = line.trim_start();
+        if let Some(rest) = line.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                let name = &rest[..end];
+                // A command entry, not any quoted string at a line start:
+                // dotted name, then the schema colon.
+                let after = rest[end + 1..].trim_start();
+                if name.contains('.') && after.starts_with(':') {
+                    out.insert(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The fixture in `tests/fixtures/command_payloads.json`, Rust's half of
+/// the mirror (the control plane's half is `payload-fixtures.test.ts`,
+/// which asserts each valid payload parses under its zod schema and each
+/// invalid one is refused). Rust has no per-command payload types for
+/// the client commands — the engine parses payloads ad-hoc — so this
+/// half pins what this crate owns: the fixture's command set is exactly
+/// the TypeScript schema map's and exactly `command::ALL`, every command
+/// carries a named valid and invalid case, and every case payload is an
+/// object. `view.take`'s directive payload keeps its own typed fixture
+/// (`take_payloads.json` above); this file carries its client payload.
+#[test]
+fn command_payload_fixtures_cover_the_command_surface() {
+    let path = repo_root().join("crates/nbe-protocol/tests/fixtures/command_payloads.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the fixture is readable"))
+            .expect("the fixture is JSON");
+    let commands = fixture["commands"]
+        .as_object()
+        .expect("the fixture has a commands object");
+    let fixture_names: BTreeSet<String> = commands.keys().cloned().collect();
+    assert_eq!(
+        fixture_names,
+        ts_schema_commands(),
+        "the fixture and CommandPayloadSchemas name different command sets"
+    );
+    let rust_names: BTreeSet<String> = command::ALL.iter().map(|s| s.to_string()).collect();
+    assert_eq!(
+        fixture_names, rust_names,
+        "the fixture and command::ALL name different command sets"
+    );
+    assert!(fixture_names.len() >= 60, "the fixture is not empty");
+    for (name, cases) in commands {
+        let valid = cases["valid"].as_array().expect("valid cases");
+        let invalid = cases["invalid"].as_array().expect("invalid cases");
+        assert!(
+            !valid.is_empty() && !invalid.is_empty(),
+            "{name}: needs a valid and an invalid case"
+        );
+        for case in valid.iter().chain(invalid.iter()) {
+            assert!(
+                case["name"].as_str().is_some_and(|n| !n.is_empty()),
+                "{name}: every case is named"
+            );
+            assert!(
+                case["payload"].is_object(),
+                "{name} / {}: the payload is an object",
+                case["name"]
+            );
+        }
+    }
+}
