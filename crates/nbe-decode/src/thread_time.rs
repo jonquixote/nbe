@@ -92,17 +92,41 @@ mod tests {
             }
             std::hint::black_box(x);
         }
+        // The other thread stays alive, blocked, until the process clock
+        // has been read. On macOS the process clock is the terminated
+        // threads' total plus a walk of the live threads, read one after the
+        // other, and `join` returns before an exiting thread is folded into
+        // the first: a thread exiting while the clock is read is in neither
+        // (CI run 50454191129: process 59.72 ms, mine 59.25 ms, the other
+        // thread's 59.75 ms missing). The test harness runs other tests'
+        // threads in this process too, and one of those may exit during a
+        // read, so the highest of three reads, a few ms apart, is taken; a
+        // read that missed a thread is low, never high.
         let p0 = process_cpu_time();
         let c0 = thread_cpu_time();
-        let other = std::thread::spawn(|| {
+        let (spun_tx, spun_rx) = std::sync::mpsc::channel();
+        let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
             let c = thread_cpu_time();
             spin(Duration::from_millis(60));
-            thread_cpu_time() - c
+            spun_tx.send(thread_cpu_time() - c).unwrap();
+            let _ = read_rx.recv();
         });
         spin(Duration::from_millis(60));
-        let other_spun = other.join().unwrap();
+        let other_spun = spun_rx.recv().unwrap();
         let mine = thread_cpu_time() - c0;
-        let process = process_cpu_time() - p0;
+        let process = (0..3)
+            .map(|i| {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                process_cpu_time()
+            })
+            .max()
+            .unwrap()
+            - p0;
+        read_tx.send(()).unwrap();
+        other.join().unwrap();
         assert!(
             other_spun > Duration::from_millis(20),
             "the other thread barely ran: {other_spun:?}"
