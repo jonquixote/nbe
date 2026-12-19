@@ -119,6 +119,21 @@ isn't built yet.
 5. A link lasts an hour and admits 20 sign-ins. Every page load counts as
    one, so reloading spends them. Press **NEW LINK** for another.
 
+## Did the show drop frames?
+
+Every show leaves a record of its dropped View frames: from START to STOP,
+in `~/.nbe/run/shows/`. `scripts/nbe status` prints the running show's line;
+`scripts/nbe down` prints the last show's:
+
+```
+  last show: show 30m02s: 0 dropped View frames (proven: one engine, max gap 1.0 s)
+```
+
+"Proven" means the engine reported the whole time, never went quiet for more
+than 2 seconds, never restarted, and the show ended with STOP. If any of
+those failed, the line says "NOT proven" and why; the count is still there.
+The `.json` file beside it is the evidence.
+
 ## Streaming to a platform
 
 START STREAM goes to the local media server unless you give it a platform.

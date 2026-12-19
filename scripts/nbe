@@ -348,7 +348,7 @@ up() {
   start_cp() {
     ( cd "$CP_DIR" || exit 1
       export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
-        NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1
+        NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1 NBE_SHOW_RECORD_DIR="$RUN/shows"
       [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
       [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
       [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
@@ -432,6 +432,7 @@ status() {
     curl -fsS "http://127.0.0.1:$CP_PORT/nbe/v0.3/status" 2>/dev/null \
       | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log("  show: "+(j.showState??"?")+", stateVersion "+(j.stateVersion??"?"))}catch{}})'
   fi
+  node "$REPO/scripts/nbe-helper.mjs" show-record "$RUN/shows" status
   return 0
 }
 
@@ -465,6 +466,8 @@ down() {
     fi
   done
   [ "$stopped" = 0 ] && [ "$failed" = 0 ] && echo "  nothing was running"
+  # AC-5: the show's dropped-frame record, the run's evidence.
+  [ "$stopped" = 1 ] && node "$REPO/scripts/nbe-helper.mjs" show-record "$RUN/shows" down
   # Tokens are deleted only once every component of this session is
   # confirmed gone; a survivor still holds them in its environment.
   if [ "$failed" = 0 ]; then

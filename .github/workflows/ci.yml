@@ -2024,10 +2024,10 @@ jobs:
           failed=$(echo "$out" | grep -E "^# fail " | awk '{print $3}')
           case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
           case "$exercised" in ''|*[!0-9]*) exercised=0 ;; esac
-          echo "live show e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=10 exercised>=10)"
+          echo "live show e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=11 exercised>=11)"
           if [ "${failed:-1}" -ne 0 ]; then echo "$out"; echo "FAIL live show e2e: expected 0 failures"; exit 1; fi
-          if [ "$ran" -lt 10 ]; then echo "FAIL live show e2e: expected at least 10 tests to run, got $ran"; exit 1; fi
-          if [ "$exercised" -lt 10 ]; then echo "FAIL live show e2e: expected at least 10 tests to execute, got $exercised"; exit 1; fi
+          if [ "$ran" -lt 11 ]; then echo "FAIL live show e2e: expected at least 11 tests to run, got $ran"; exit 1; fi
+          if [ "$exercised" -lt 11 ]; then echo "FAIL live show e2e: expected at least 11 tests to execute, got $exercised"; exit 1; fi
         timeout-minutes: 5
       - name: "the camera end-to-end ran (sprint PR C: live layer, frame sync, loss to slate, mic to the mic bus)"
         if: ${{ !cancelled() }}
