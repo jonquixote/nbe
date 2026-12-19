@@ -119,6 +119,25 @@ isn't built yet.
 5. A link lasts an hour and admits 20 sign-ins. Every page load counts as
    one, so reloading spends them. Press **NEW LINK** for another.
 
+## Streaming to a platform
+
+START STREAM goes to the local media server unless you give it a platform.
+Keep the platform's key out of the show package. Put the full publish URL,
+with its key, in a file only you can read:
+
+```
+printf '%s\n' 'rtmps://<server>/<app>/<your stream key>' > ~/.nbe/stream-url
+chmod 600 ~/.nbe/stream-url
+```
+
+`scripts/nbe up` picks the file up and says so. It never shows what's in it.
+START STREAM, on the board or the deck, then goes to that platform. If the
+file can be read by others, or doesn't hold an `rtmp://` or `rtmps://` URL, it
+is refused with a warning in `~/.nbe/run/cp.log`, and the stream goes to the
+package's own target. To stream locally again, move the file away. While the
+show goes to a platform, the board's ON AIR picture (it plays the local feed)
+stays dark.
+
 ## Stop
 
 ```

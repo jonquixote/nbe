@@ -17,6 +17,9 @@
 #   --preview PORT    the board's Preview thumbnails (loopback only; default
 #                     8471, so the operating board shows what is NEXT)
 #   --no-preview      no Preview thumbnails (the engine reads nothing back)
+#   --stream-url-file FILE  START STREAM's target: a 0600 file holding the
+#                     platform's rtmp(s):// URL with its key (default
+#                     ~/.nbe/stream-url when it exists; else the package's)
 #   --no-build        never build, even when the engine is older than its sources
 #   --no-mediamtx     do not start the local stream target (MediaMTX)
 #   --lan             serve the program and the Preview over WHEP to this
@@ -37,7 +40,7 @@
 # binaries. Fix what they name, or pass --force. Tokens are made fresh for each
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
-#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
+#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
 #   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST,
 #   NBE_DRY_RUN=1 (print what `up` would start; start nothing).
 # Runs under macOS's bash 3.2.
@@ -46,6 +49,9 @@ set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 CP_DIR=$REPO/packages/control-plane
 NBE_HOME=${NBE_HOME:-$HOME/.nbe}
+# START STREAM's target, kept out of the repository: one line, the platform's
+# complete rtmp(s):// URL with its key, in a 0600 file (v0.4.45 row 6).
+STREAM_URL_FILE=$NBE_HOME/stream-url
 RUN=$NBE_HOME/run
 TOK=$NBE_HOME/tokens
 CP_PORT=${NBE_CP_PORT:-8462}
@@ -346,6 +352,12 @@ up() {
       [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
       [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
       [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
+      # START STREAM's target from the operator's key file (v0.4.45 row 6),
+      # when there is one; the control plane reads it, never this script.
+      if [ -n "$STREAM_URL_FILE" ] && [ -e "$STREAM_URL_FILE" ]; then
+        export NBE_STREAM_URL_FILE="$STREAM_URL_FILE"
+        echo "  stream target: the key file $STREAM_URL_FILE (its contents are never shown)"
+      else unset NBE_STREAM_URL_FILE; fi
       start cp 'listening on' node --import tsx src/index.ts )
   }
   start_cp & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
@@ -382,12 +394,22 @@ up() {
     if [ "$DRY" = 1 ]; then echo "  would open the board window ($BOARD_ROLE role, $BOARD_FLAG)"
     else
       # The board is a window, not the show: if it does not open, the show runs on.
+      # The board is told this session's control plane and media server:
+      # with NBE_CP_PORT or NBE_WEBRTC_PORT set, its built-in defaults
+      # (8462, 8889) would be another session's. NBE_BOARD_BIN names a
+      # board binary to run as given (the launcher's tests use a stand-in).
       start_board() {
-        ( cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-operator-shell \
-          && export NBE_SHELL_ROLE="$BOARD_ROLE" NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" \
-            NBE_WEBRTC_PORT="$WEBRTC_PORT" \
-          && { [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"; } \
-          && start board - "$(swift build --show-bin-path)/nbe-operator-shell" "$BOARD_FLAG" )
+        ( cd "$REPO/apps/nbe-macos" || exit 1
+          bin=${NBE_BOARD_BIN:-}
+          if [ -z "$bin" ]; then
+            swift build -q --product nbe-operator-shell || exit 1
+            bin="$(swift build --show-bin-path)/nbe-operator-shell"
+          fi
+          export NBE_SHELL_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_SHELL_ROLE="$BOARD_ROLE" \
+            NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" \
+            NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}"
+          [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"
+          start board - "$bin" "$BOARD_FLAG" )
       }
       start_board & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=
       [ "$_rc" = 0 ] || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
@@ -464,6 +486,7 @@ while [ $# -gt 0 ]; do
     --deck) DECK=$2; shift ;;
     --audio) AUDIO=$2; case $AUDIO in device|null) ;; *) die "--audio is device or null";; esac; shift ;;
     --preview) PREVIEW=$2; shift ;;
+    --stream-url-file) STREAM_URL_FILE=$2; shift ;;
     --no-preview) PREVIEW= ;;
     --no-build) BUILD=0 ;;
     --no-mediamtx) MEDIAMTX=0 ;;
