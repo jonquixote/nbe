@@ -129,8 +129,8 @@ emitted as details); `index` is an internal recovery-decision field;
    `E_AAC_UNAVAILABLE` and `E_RECORD_INPUT` are already documented in
    `finish_err` as stable tokens kept deliberately:
    - `E_NO_PACKAGE` — a directive arrived with no show loaded; load one first.
-   - `E_FALLBACK_MISSING` — the fallback slate is not resident, so the fallback cannot air.
-   - `E_IO` — an engine filesystem operation on the directive path failed (distinct from `E_DISK`: writes/fullness).
+   - `E_FALLBACK_MISSING` — the fallback asset could not be read into residency at `show.load`; the load is refused (as merged in #348, SPEC v0.4.44 row 6).
+   - `E_IO` — an `io::Error` surfaced as the engine's `Io` refusal on the directive path; distinct from `E_DISK`, a disk write/fullness failure (as merged in #348, SPEC v0.4.44 row 6).
    - `E_RECORD_TIMEOUT` — the record thread did not finish within its bounded wait (distinct from `E_TIMEOUT`, which stays reserved for async network boundaries).
    - `E_AAC_UNAVAILABLE` — AAC encoding was refused or failed (probe/open/mid-stream); there is no PCM fallback.
    - `E_RECORD_INPUT` — the inputs cannot become a recording (no units, no IDR, odd audio, absurd geometry).
