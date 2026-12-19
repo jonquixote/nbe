@@ -5,6 +5,7 @@
 #   scripts/nbe up [options]     check, build if stale, then start everything and load the show
 #   scripts/nbe status           what is running, and the show's state
 #   scripts/nbe down             stop everything, delete this session's tokens
+#   scripts/nbe fetch-mediamtx   download the pinned MediaMTX (sha256-verified) into $NBE_HOME/cache
 #
 # up options:
 #   --show DIR        show package (default shows/first_show)
@@ -55,6 +56,13 @@ DRY=${NBE_DRY_RUN:-0}
 # below this the launcher WARNS that a show of any length will not fit.
 RECORD_REFUSE_MIB=2048
 RECORD_WARN_MIB=10240
+# Pinned MediaMTX build (the spike's decision, 2026-11-12; CI's guest
+# end-to-end step pins the same version and sha256s). The launcher never
+# execs an unverified sibling binary: `fetch-mediamtx` downloads this
+# release, checks it against the pinned sha256 for this architecture, and
+# only then installs it under $NBE_HOME/cache.
+MTX_VERSION=1.21.3
+MTX_CACHE=$NBE_HOME/cache/mediamtx-v$MTX_VERSION
 
 SHOW=$REPO/shows/first_show
 DECK=$CP_DIR/decks/first-show.deck.json
@@ -62,14 +70,37 @@ AUDIO=device
 PREVIEW=
 BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0
 
-FAILS=0; WARNS=0
+FAILS=0; WARNS=0; SESSION_TOKENS=0; UP_BG=
 ok()   { printf '  ok    %s\n' "$*"; }
 warn() { printf '  WARN  %s\n' "$*"; WARNS=$((WARNS + 1)); }
 fail() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 die()  { printf 'nbe: %s\n' "$*" >&2; exit 1; }
 
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
-alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+
+# A pid file records the pid and the process's start time (`ps -o lstart`).
+# Identity is both: a pid alone is reused by the OS, and `down` must never
+# signal a stranger that recycled it. `ours` is the only liveness test the
+# launcher trusts, and it requires the recorded start time: a legacy
+# pid-only file (written before start times were recorded) is never
+# believed, whatever kind of process now holds that pid — matching by
+# process kind would signal an innocent `node` that recycled a cp pid.
+# The one-time cost: a genuine pre-upgrade session's components are not
+# stopped by the new `down`; it names their pids (stale branch below) for
+# the operator to stop by hand.
+pid_of() { awk 'NR==1{print $1}' "$RUN/$1.pid" 2>/dev/null; }
+# LC_ALL=C + TZ=UTC pin the format: the same process's lstart string must
+# compare equal no matter what environment `up` and `down` each ran under.
+live_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+ours() {
+  local n=$1 pid rec
+  [ -f "$RUN/$n.pid" ] || return 1
+  pid=$(pid_of "$n"); [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  rec=$(awk 'NR==2{print; exit}' "$RUN/$n.pid" 2>/dev/null)
+  [ -n "$rec" ] && [ "$(live_start "$pid")" = "$rec" ]
+}
+alive() { ours "$1"; }
 
 # MediaMTX's TCP listeners: stream target (RTMP), guest reads (RTSP), guest
 # publishes (WebRTC/WHIP). Checked only when MediaMTX is to start.
@@ -78,8 +109,44 @@ mediamtx_ports() { [ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT $RTSP_PORT $WEBRTC_PO
 engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}"; }
 mediamtx_bin() {
   if [ -n "${NBE_MEDIAMTX_BIN:-}" ]; then printf '%s' "$NBE_MEDIAMTX_BIN"; return; fi
-  command -v mediamtx 2>/dev/null && return
-  printf '%s' "$REPO/../nbe-spike/mediamtx-v1.21.3/mediamtx"
+  local onpath; onpath=$(command -v mediamtx 2>/dev/null)
+  if [ -n "$onpath" ]; then printf '%s' "$onpath"; return; fi
+  # The pinned fetch's install path (`fetch-mediamtx`); named even when not
+  # installed yet, so `check` can say where it will be.
+  printf '%s' "$MTX_CACHE/mediamtx"
+}
+
+# Download the pinned MediaMTX release, verify its sha256 for this
+# architecture (the same sums CI's guest step pins), and install the
+# binary under $NBE_HOME/cache. Anything unverified is refused whole:
+# a mismatch installs nothing.
+fetch_mediamtx() {
+  local arch sum f tmp
+  case "$(uname -m)" in
+    arm64) arch=arm64; sum=bc1a0762fd18ffb413bcd81dcb9a072ac159fbd1f27e79ac6f14598aaac5ed3f ;;
+    x86_64) arch=amd64; sum=8a8416ee2ff5d17d9366498b6d88b76ab6d3afcda50b6d7321ccddb349bdbaf2 ;;
+    *) die "no MediaMTX v$MTX_VERSION build pinned for $(uname -m)" ;;
+  esac
+  f="mediamtx_v${MTX_VERSION}_darwin_${arch}.tar.gz"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/nbe-mediamtx.XXXXXX") || die "mktemp failed"
+  trap 'rm -rf "$tmp"; exit 130' INT TERM
+  echo "fetching $f (MediaMTX v$MTX_VERSION, sha256 pinned)"
+  curl -fsSL -o "$tmp/$f" "https://github.com/bluenviron/mediamtx/releases/download/v$MTX_VERSION/$f" \
+    || { rm -rf "$tmp"; die "download of $f failed; nothing installed"; }
+  if ! echo "$sum  $tmp/$f" | shasum -a 256 -c - >/dev/null 2>&1; then
+    rm -rf "$tmp"; die "sha256 mismatch for $f (pinned $sum); refused, nothing installed"
+  fi
+  tar -xzf "$tmp/$f" -C "$tmp" || { rm -rf "$tmp"; die "extracting $f failed; nothing installed"; }
+  [ -x "$tmp/mediamtx" ] || { rm -rf "$tmp"; die "$f contains no mediamtx binary; nothing installed"; }
+  mkdir -p "$MTX_CACHE" || { rm -rf "$tmp"; die "cannot make $MTX_CACHE"; }
+  # Stage inside the cache dir, chmod there, then rename: the install is
+  # atomic, and a chmod failure leaves nothing half-installed behind.
+  mv "$tmp/mediamtx" "$MTX_CACHE/.mediamtx.new" && chmod +x "$MTX_CACHE/.mediamtx.new" \
+    && mv "$MTX_CACHE/.mediamtx.new" "$MTX_CACHE/mediamtx" \
+    || { rm -rf "$tmp"; rm -f "$MTX_CACHE/.mediamtx.new"; die "installing MediaMTX into $MTX_CACHE failed"; }
+  trap - INT TERM
+  rm -rf "$tmp"
+  echo "installed MediaMTX v$MTX_VERSION: $MTX_CACHE/mediamtx ($("$MTX_CACHE/mediamtx" --version 2>/dev/null || echo 'version unknown'))"
 }
 
 # The newest engine source, as a path, when it is newer than the binary.
@@ -127,7 +194,7 @@ check() {
 
   if [ "$MEDIAMTX" = 1 ]; then
     local mtx; mtx=$(mediamtx_bin)
-    [ -x "$mtx" ] && ok "MediaMTX: $mtx" || fail "MediaMTX not found ($mtx); set NBE_MEDIAMTX_BIN or pass --no-mediamtx"
+    [ -x "$mtx" ] && ok "MediaMTX: $mtx" || fail "MediaMTX not found ($mtx); fetch the pinned build with scripts/nbe fetch-mediamtx, set NBE_MEDIAMTX_BIN, or pass --no-mediamtx"
   fi
   if [ "$DECKON" = 1 ]; then
     [ -f "$DECK" ] && ok "deck: $DECK" || fail "deck spec not found: $DECK (or pass --no-deck)"
@@ -175,29 +242,58 @@ start() {
   if [ "$DRY" = 1 ]; then echo "  would start $name: $*"; return 0; fi
   [ -s "$RUN/$name.log" ] && mv "$RUN/$name.log" "$RUN/$name.$(date +%Y%m%d-%H%M%S).log"
   nohup "$@" > "$RUN/$name.log" 2>&1 &
-  echo $! > "$RUN/$name.pid"
+  local pid=$! lstart
+  lstart=$(live_start "$pid")
+  { printf '%s\n' "$pid"; [ -n "$lstart" ] && printf '%s\n' "$lstart"; } > "$RUN/$name.pid"
   [ "$ready" = - ] && { echo "  started $name"; return 0; }   # a window: nothing to wait for
   local i
   for i in $(seq 1 150); do grep -q "$ready" "$RUN/$name.log" 2>/dev/null && { echo "  started $name"; return 0; }
-    kill -0 "$(cat "$RUN/$name.pid")" 2>/dev/null || break; sleep 0.2; done
+    kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
   echo "  $name did not start; its log ($RUN/$name.log) ends:"; tail -15 "$RUN/$name.log"
   return 1
 }
 
 abort_up() {
+  trap - INT TERM
   echo "nbe up failed; stopping what started"
   [ "$DRY" = 1 ] || down >/dev/null 2>&1
   exit 1
 }
 
+# Ctrl-C (or TERM) during `up`: stop what THIS up started, then leave. The
+# token flag is the boundary: before `make_tokens` succeeds, a previous
+# session may legitimately be up, and an interrupt must not tear it down.
+interrupt_up() {
+  trap - INT TERM
+  echo "nbe up interrupted; stopping what this up started"
+  # A backgrounded start subshell ignored the SIGINT (async jobs do) and
+  # would otherwise spawn its component after `down` has run.
+  [ -n "$UP_BG" ] && kill -9 "$UP_BG" 2>/dev/null
+  if [ "$SESSION_TOKENS" = 1 ]; then down || true; fi
+  exit 130
+}
+
 make_tokens() {
   if [ "$DRY" = 1 ]; then echo "  would make fresh tokens in $TOK"; return 0; fi
-  [ -e "$TOK" ] && die "$TOK exists: a session is up, or its down did not finish (scripts/nbe down)"
-  ( umask 077; mkdir -p "$NBE_HOME"; mkdir -m 700 "$TOK" ) || die "cannot make $TOK"
-  node -e 'const c=require("crypto"),f=require("fs");for(const n of ["operator","admin","render","monitor"])f.writeFileSync(process.argv[1]+"/"+n+".token",c.randomBytes(32).toString("hex")+"\n",{mode:0o600})' "$TOK"
+  ( umask 077; mkdir -p "$NBE_HOME" ) || die "cannot make $NBE_HOME"
+  # Atomic: `mkdir` without -p fails when the directory exists, so two
+  # racing `up`s cannot both pass a check-then-create gap.
+  mkdir -m 700 "$TOK" 2>/dev/null || {
+    [ -e "$TOK" ] && die "$TOK exists: a session is up, or its down did not finish (scripts/nbe down)"
+    die "cannot make $TOK"
+  }
+  # From here the half-made directory is this up's to clean up (an
+  # interrupt during generation must remove it, via `down`).
+  SESSION_TOKENS=1
+  if ! node -e 'const c=require("crypto"),f=require("fs");for(const n of ["operator","admin","render","monitor"])f.writeFileSync(process.argv[1]+"/"+n+".token",c.randomBytes(32).toString("hex")+"\n",{mode:0o600})' "$TOK"; then
+    rm -rf "$TOK"
+    die "token generation failed (node); cleaned up $TOK, nothing was started"
+  fi
 }
 
 up() {
+  local _rc
+  trap 'interrupt_up' INT TERM
   check || { [ "$FORCE" = 1 ] && echo "--force: starting despite the FAIL lines above" || die "fix the FAIL lines above, or pass --force"; }
   if [ "$BUILD" = 1 ] && engine_stale; then
     if [ "$DRY" = 1 ]; then echo "  would build: cargo build --release -p nbe-engine"
@@ -228,24 +324,37 @@ up() {
       $([ "$LAN" = 1 ] && echo "MTX_WEBRTCLOCALUDPADDRESS=:8189") \
       "$(mediamtx_bin)" "$REPO/scripts/mediamtx-first-show.yml" || abort_up
   fi
-  ( cd "$CP_DIR" || exit 1
-    export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
-      NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1
-    [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
-    [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
-    [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
-    start cp 'listening on' node --import tsx src/index.ts ) || abort_up
-  ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
-      NBE_MEDIA_RTSP_PORT="$RTSP_PORT" RUST_LOG="${RUST_LOG:-info}"
-    [ -n "$PREVIEW" ] && export NBE_PREVIEW_THUMBS="$PREVIEW"
-    # --lan (SPEC v0.4.42 row 6): the Preview, video only, to MediaMTX on loopback.
-    [ "$LAN" = 1 ] && export NBE_PREVIEW_PUBLISH="rtmp://127.0.0.1:$RTMP_PORT/$PREVIEW_PATH"
-    [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
-    start engine 'show.resync applied' "$(engine_bin)" ) || abort_up
-  if [ "$DECKON" = 1 ]; then
+  # Each component start is a function run in the background and waited
+  # on, never a foreground subshell: a trapped SIGINT is acted on at once
+  # while `wait` waits, but only after a foreground subshell exits (its
+  # ready-loop would run out first, orphaning whatever it had started).
+  start_cp() {
     ( cd "$CP_DIR" || exit 1
-      start bridge 'control plane connected' node --import tsx src/companion-bridge.ts --port "$BRIDGE_PORT" \
-        --cp "ws://127.0.0.1:$CP_PORT/nbe/v0.3" --token-file "$TOK/operator.token" --deck "$DECK" --package "$SHOW" ) || abort_up
+      export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
+        NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1
+      [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
+      [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
+      [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
+      start cp 'listening on' node --import tsx src/index.ts )
+  }
+  start_cp & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
+  start_engine() {
+    ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
+        NBE_MEDIA_RTSP_PORT="$RTSP_PORT" RUST_LOG="${RUST_LOG:-info}"
+      [ -n "$PREVIEW" ] && export NBE_PREVIEW_THUMBS="$PREVIEW"
+      # --lan (SPEC v0.4.42 row 6): the Preview, video only, to MediaMTX on loopback.
+      [ "$LAN" = 1 ] && export NBE_PREVIEW_PUBLISH="rtmp://127.0.0.1:$RTMP_PORT/$PREVIEW_PATH"
+      [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
+      start engine 'show.resync applied' "$(engine_bin)" )
+  }
+  start_engine & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
+  if [ "$DECKON" = 1 ]; then
+    start_bridge() {
+      ( cd "$CP_DIR" || exit 1
+        start bridge 'control plane connected' node --import tsx src/companion-bridge.ts --port "$BRIDGE_PORT" \
+          --cp "ws://127.0.0.1:$CP_PORT/nbe/v0.3" --token-file "$TOK/operator.token" --deck "$DECK" --package "$SHOW" )
+    }
+    start_bridge & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
   fi
   if [ "$LOAD" = 1 ]; then
     if [ "$DRY" = 1 ]; then echo "  would load the show: $SHOW"
@@ -255,21 +364,25 @@ up() {
     if [ "$DRY" = 1 ]; then echo "  would open the board window (monitor role)"
     else
       # The board is a window, not the show: if it does not open, the show runs on.
-      ( cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-operator-shell \
-        && export NBE_SHELL_ROLE=monitor NBE_SHELL_TOKEN="$(cat "$TOK/monitor.token")" \
-        && { [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"; } \
-        && start board - "$(swift build --show-bin-path)/nbe-operator-shell" --board ) \
-        || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
+      start_board() {
+        ( cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-operator-shell \
+          && export NBE_SHELL_ROLE=monitor NBE_SHELL_TOKEN="$(cat "$TOK/monitor.token")" \
+          && { [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"; } \
+          && start board - "$(swift build --show-bin-path)/nbe-operator-shell" --board )
+      }
+      start_board & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=
+      [ "$_rc" = 0 ] || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
     fi
   fi
   [ "$LAN" = 1 ] && echo "  the program and the Preview over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program (or /whep/preview), Authorization: Bearer <a controller token from $TOK>"
+  trap - INT TERM
   echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
 }
 
 status() {
   local n any=0
   for n in mediamtx cp engine bridge board; do
-    if alive "$n"; then echo "  $n: running (pid $(cat "$RUN/$n.pid"))"; any=1
+    if alive "$n"; then echo "  $n: running (pid $(pid_of "$n"))"; any=1
     elif [ -f "$RUN/$n.pid" ]; then echo "  $n: stopped (its log: $RUN/$n.log)"; fi
   done
   [ "$any" = 0 ] && echo "  nothing is running"
@@ -281,18 +394,47 @@ status() {
 }
 
 down() {
-  local n stopped=0
+  local n stopped=0 failed=0 pid i
   for n in board bridge engine cp mediamtx; do
-    if alive "$n"; then kill "$(cat "$RUN/$n.pid")" 2>/dev/null && { echo "  stopped $n"; stopped=1; }; fi
-    rm -f "$RUN/$n.pid"
+    [ -f "$RUN/$n.pid" ] || continue
+    pid=$(pid_of "$n")
+    if ours "$n"; then
+      kill "$pid" 2>/dev/null
+      i=0; while ours "$n"; do [ "$i" -ge 25 ] && break; sleep 0.2; i=$((i + 1)); done
+      if ours "$n"; then
+        echo "  $n did not answer TERM within 5s; sending KILL"
+        kill -9 "$pid" 2>/dev/null
+        i=0; while ours "$n"; do [ "$i" -ge 25 ] && break; sleep 0.2; i=$((i + 1)); done
+      fi
+      if ours "$n"; then
+        echo "  FAIL could not stop $n (pid $pid); its tokens are kept"
+        failed=1
+      else
+        echo "  stopped $n"; stopped=1; rm -f "$RUN/$n.pid"
+      fi
+    elif [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      # The pid now belongs to a process this session did not start (the
+      # pid was reused, or the file is legacy and the process is not this
+      # component). Never signal a stranger; the file is stale.
+      echo "  $n: pid $pid is not this session's process (stale pid file); not signalling it (stop it by hand if it is an old session)"
+      rm -f "$RUN/$n.pid"
+    else
+      rm -f "$RUN/$n.pid"
+    fi
   done
-  [ "$stopped" = 0 ] && echo "  nothing was running"
-  rm -rf "$TOK"
+  [ "$stopped" = 0 ] && [ "$failed" = 0 ] && echo "  nothing was running"
+  # Tokens are deleted only once every component of this session is
+  # confirmed gone; a survivor still holds them in its environment.
+  if [ "$failed" = 0 ]; then
+    rm -rf "$TOK"
+  else
+    echo "  FAIL tokens kept: a component is still running; run scripts/nbe down again"
+  fi
   sleep 1
   local p busy=0
   for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT" "$RTSP_PORT" "$WEBRTC_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
-  [ "$busy" = 0 ] && echo "down: tokens deleted; logs kept in $RUN"
-  [ "$busy" = 0 ]
+  [ "$busy" = 0 ] && [ "$failed" = 0 ] && echo "down: tokens deleted; logs kept in $RUN"
+  [ "$busy" = 0 ] && [ "$failed" = 0 ]
 }
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
@@ -321,5 +463,6 @@ case $cmd in
   up) up ;;
   status) status ;;
   down) down ;;
-  *) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
+  fetch-mediamtx) fetch_mediamtx ;;
+  *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
 esac
