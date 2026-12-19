@@ -2119,6 +2119,31 @@ jobs:
           if [ "$ran" -lt 1 ]; then echo "FAIL whep preview e2e: expected at least 1 test to run, got $ran"; exit 1; fi
           if [ "$exercised" -lt 1 ]; then echo "FAIL whep preview e2e: expected at least 1 test to execute, got $exercised"; exit 1; fi
         timeout-minutes: 3
+      - name: "the unrouted commands refuse and forward nothing, against the real engine (SPEC v0.4.44 row 1; split-brain C1)"
+        if: ${{ !cancelled() }}
+        # Four tests, each on the real engine built above behind a recording
+        # sender: the still-unbuilt commands (a chroma key, scene.arm,
+        # scene.apply, guest.setLayout, guest.placeholder, a return the engine
+        # cannot render) are refused and send nothing; item.arm, item.unarm
+        # and item.reset move only the control plane; undeclared ids are
+        # E_NOT_FOUND first, and a routed control directive still reaches and
+        # is applied by the engine (the positive control). Two floors, rule 8:
+        # ran = `# tests`, exercised = `# pass`.
+        run: |
+          set -u
+          out=$(node --import tsx --test src/unrouted-commands.e2e.ts 2>&1) && rc=0 || rc=$?
+          echo "$out" | grep -E "^(ok|not ok)|^# " || true
+          if [ "$rc" -ne 0 ]; then echo "$out"; echo "FAIL unrouted-commands.e2e.ts: node exited $rc (the full output is above)"; exit "$rc"; fi
+          ran=$(echo "$out" | grep -E "^# tests " | awk '{print $3}')
+          exercised=$(echo "$out" | grep -E "^# pass " | awk '{print $3}')
+          failed=$(echo "$out" | grep -E "^# fail " | awk '{print $3}')
+          case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+          case "$exercised" in ''|*[!0-9]*) exercised=0 ;; esac
+          echo "unrouted commands e2e: ran=$ran exercised=$exercised failed=${failed:-?} (floors ran>=4 exercised>=4)"
+          if [ "${failed:-1}" -ne 0 ]; then echo "$out"; echo "FAIL unrouted commands e2e: expected 0 failures"; exit 1; fi
+          if [ "$ran" -lt 4 ]; then echo "FAIL unrouted commands e2e: expected at least 4 tests to run, got $ran"; exit 1; fi
+          if [ "$exercised" -lt 4 ]; then echo "FAIL unrouted commands e2e: expected at least 4 tests to execute, got $exercised"; exit 1; fi
+        timeout-minutes: 5
       - name: "the guest end-to-end's engine log, kept (one artifact per attempt)"
         # 2026-12-06: main 6deb1a9's guest picture froze with no engine log left
         # to say why. A rerun replaces same-named artifacts, so the name carries
