@@ -165,7 +165,24 @@ struct OperateBoard: View {
                     .buttonStyle(.plain).foregroundStyle(Color(BoardPalette.label))
                     .help("Turn the Preview off: a scene you click then goes straight to air")
                 } floating: {
-                    EmptyView()
+                    // Principle 8: a clip waits on its first frame; this runs it.
+                    if let cue = PreviewCueSwitch.of(model.show) {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Button { model.run(cue.command) } label: {
+                                    Label(cue.word, systemImage: cue.symbol)
+                                        .font(.system(size: 13, weight: .heavy)).tracking(1)
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                }
+                                .buttonStyle(BoardButtonStyle(role: .next, lit: cue.playing))
+                                .disabled(!model.may(cue.command))
+                                .help(model.may(cue.command) ? cue.help : model.why(cue.command))
+                                Spacer()
+                            }
+                        }
+                        .padding(8)
+                    }
                 }
             } else {
                 PreviewOff(width: width) { previewOn = true }

@@ -201,3 +201,82 @@ async fn past_its_end_a_clip_on_the_preview_is_not_drawn() {
         "the hold is the View's: past its end a clip on the Preview is not drawn"
     );
 }
+
+/// v0.4.46 row 4 (the operator's principle 8): a clip staged on the Preview
+/// waits on its first frame, so what the Preview shows is what a take starts
+/// with. `preview.play` runs it; before this a staged clip ran from the
+/// moment it was staged and the Preview showed a moment the View would not.
+#[tokio::test]
+async fn a_clip_staged_on_the_preview_waits_on_its_first_frame_until_played() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    let (state, mut render) = loaded(dir.path()).await;
+    *state.view_item.lock().unwrap() = Some("Y".into());
+    let handler = DirectiveHandler::new(state.clone(), Arc::new(OutgoingQueue::default()));
+    // The clock is stopped, so the directives act from master frame 0.
+    handler
+        .apply(&directive(
+            "preview.set",
+            2,
+            serde_json::json!({ "itemRef": "C1" }),
+        ))
+        .await
+        .unwrap();
+
+    let green = |px: [u8; 3]| px[1] > 200 && px[0] < 60 && px[2] < 60;
+    for f in [0, 15, 45] {
+        render.settle_read_ahead(f, std::time::Duration::from_secs(20));
+        render.render_frame(f, None);
+        let px = centre_of(&render.readback_preview().await, PREVIEW_W, PREVIEW_H);
+        assert!(
+            red(px),
+            "frame {f}: the staged clip waits on its first frame (red), not frame {f}: {px:?}"
+        );
+    }
+
+    handler
+        .apply(&directive(
+            "preview.play",
+            3,
+            serde_json::json!({ "playing": true }),
+        ))
+        .await
+        .unwrap();
+    render.settle_read_ahead(15, std::time::Duration::from_secs(20));
+    render.render_frame(15, None);
+    let px = centre_of(&render.readback_preview().await, PREVIEW_W, PREVIEW_H);
+    assert!(
+        green(px),
+        "played from frame 0, frame 15 is the clip's 15th (green): {px:?}"
+    );
+
+    handler
+        .apply(&directive(
+            "preview.play",
+            4,
+            serde_json::json!({ "playing": false }),
+        ))
+        .await
+        .unwrap();
+    // A new staging cues the clip afresh on its first frame.
+    handler
+        .apply(&directive(
+            "preview.set",
+            5,
+            serde_json::json!({ "itemRef": "C1" }),
+        ))
+        .await
+        .unwrap();
+    render.settle_read_ahead(25, std::time::Duration::from_secs(20));
+    render.render_frame(25, None);
+    let px = centre_of(&render.readback_preview().await, PREVIEW_W, PREVIEW_H);
+    assert!(
+        red(px),
+        "staged again, the clip waits on its first frame: {px:?}"
+    );
+    assert_eq!(
+        state.view_item.lock().unwrap().as_deref(),
+        Some("Y"),
+        "the View is untouched"
+    );
+}

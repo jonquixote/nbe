@@ -17,6 +17,10 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// The scene the item plays (SPEC v0.4.25 row 1); nil without one or
         /// from an older control plane.
         public var sceneRef: String?
+        /// The item plays a clip that runs once through, so on the Preview
+        /// it waits on its first frame until played (v0.4.46 row 4); nil
+        /// from an older control plane.
+        public var clip: Bool?
 
         /// The state as the rundown draws it: a held failure carries its
         /// words, which begin "held:" (the engine's HELD_DETAIL_PREFIX).
@@ -25,7 +29,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         }
 
         public init(id: String, kind: String = "sceneRef", durationFrames: Int? = nil, autoFollow: Bool? = nil, state: String,
-                    heldFailure: String? = nil, sceneRef: String? = nil) {
+                    heldFailure: String? = nil, sceneRef: String? = nil, clip: Bool? = nil) {
             self.id = id
             self.kind = kind
             self.durationFrames = durationFrames
@@ -33,6 +37,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.state = state
             self.heldFailure = heldFailure
             self.sceneRef = sceneRef
+            self.clip = clip
         }
     }
     public struct Rundown: Decodable, Equatable, Sendable {
@@ -79,6 +84,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     /// The items on the View and in the Preview, as of this answer.
     public var viewItem: String?
     public var previewItem: String?
+    /// The Preview's clip runs (`preview.play`); false while it waits on its
+    /// cue (v0.4.46 row 4). Nil from an older control plane.
+    public var previewPlaying: Bool?
     public var rundown: Rundown?
     public var elements: [Element]?
     public var overlays: [String]?

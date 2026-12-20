@@ -1100,6 +1100,8 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
   await probe("show.preflight", {});
   await probe("show.start", {});
   await probe("preview.set", { itemRef: "A1" });
+  // v0.4.46 row 4: running the Preview's clip changes no field a rule names.
+  await probe("preview.play", { playing: true });
   await setup("view.fallback");
   await setup("preview.set", { itemRef: "A2" });
   await probe("view.take", {});

@@ -174,6 +174,10 @@ pub struct EngineState {
     /// Without it an armed clip previews as black once the master clock passes
     /// the clip's own length.
     pub preview_item_start_frame: AtomicU64,
+    /// Whether a plain clip on the Preview runs or waits (v0.4.46 row 4):
+    /// `preview.set` cues it paused on its first frame, `preview.play` runs
+    /// and pauses it.
+    pub preview_cue: Mutex<PreviewCue>,
     /// The master frame `view_item` went on air — SPEC §12.1's `t0`.
     ///
     /// Without this the compositor reads every clip at `frame` rather than
@@ -526,6 +530,7 @@ impl EngineState {
             view_item: std::sync::Mutex::new(None),
             view_item_start_frame: AtomicU64::new(0),
             preview_item_start_frame: AtomicU64::new(0),
+            preview_cue: Mutex::new(PreviewCue::default()),
             preview_item: std::sync::Mutex::new(None),
             package: Mutex::new(None),
             package_generation: AtomicU64::new(0),
@@ -710,6 +715,7 @@ impl EngineState {
             view_item: self.view_item.locked().clone(),
             view_item_start_frame: self.view_item_start_frame.load(Ordering::SeqCst),
             preview_item_start_frame: self.preview_item_start_frame.load(Ordering::SeqCst),
+            preview_cue: *self.preview_cue.locked(),
             preview_item: self.preview_item.locked().clone(),
             transition: self.transition.locked().clone(),
             fallback_active: self.fallback_active(),
@@ -900,6 +906,56 @@ impl EngineState {
     }
 }
 
+/// How a plain clip on the Preview runs (v0.4.46 row 4, the operator's
+/// principle 8). `preview.set` cues the clip paused on its first frame, so
+/// what the Preview shows is what a take starts with; `preview.play` runs it
+/// from where it waits and pauses it again. Live inputs and looping clips are
+/// not cued: only a plain clip's frame index reads this. The default (no
+/// `preview.set` yet) runs, as the Preview always did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PreviewCue {
+    /// Paused since this master frame; `None` while the clip runs.
+    pub paused_at: Option<u64>,
+    /// The frames the clip spent paused before `paused_at`. A plain clip
+    /// reads its index from the Preview's `t0` moved on by these.
+    pub shift: u64,
+}
+
+impl PreviewCue {
+    /// A clip staged at master frame `start`: it waits on its first frame.
+    pub fn cued(start: u64) -> Self {
+        Self {
+            paused_at: Some(start),
+            shift: 0,
+        }
+    }
+
+    /// A plain clip's `t0` on the Preview at `frame`, for the Preview's `t0`.
+    /// While paused the `t0` moves with the clock, so the index stands still.
+    pub fn clip_t0(self, t0: u64, frame: u64) -> u64 {
+        let paused = self.paused_at.map_or(0, |at| frame.saturating_sub(at));
+        t0 + self.shift + paused
+    }
+
+    /// Run from master frame `now`, from the frame it waits on.
+    pub fn play(&mut self, now: u64) {
+        if let Some(at) = self.paused_at.take() {
+            self.shift += now.saturating_sub(at);
+        }
+    }
+
+    /// Wait from master frame `now` on the frame it shows then.
+    pub fn pause(&mut self, now: u64) {
+        if self.paused_at.is_none() {
+            self.paused_at = Some(now);
+        }
+    }
+
+    pub fn playing(self) -> bool {
+        self.paused_at.is_none()
+    }
+}
+
 /// One frame's worth of show state, read once (Prompt 05 Step 8).
 #[derive(Debug, Clone)]
 pub struct FrameSnapshot {
@@ -908,6 +964,8 @@ pub struct FrameSnapshot {
     pub view_item_start_frame: u64,
     /// The Preview bus's `t0`.
     pub preview_item_start_frame: u64,
+    /// How a plain clip on the Preview runs (`PreviewCue`).
+    pub preview_cue: PreviewCue,
     pub preview_item: Option<String>,
     pub transition: Option<crate::scene::Transition>,
     pub fallback_active: bool,
@@ -1034,4 +1092,63 @@ pub enum StreamState {
     #[default]
     Idle,
     Live,
+}
+
+#[cfg(test)]
+mod preview_cue_tests {
+    use super::PreviewCue;
+
+    /// The index a plain clip shows at `frame` on a Preview armed at `t0`.
+    fn index(cue: PreviewCue, t0: u64, frame: u64) -> u64 {
+        frame - cue.clip_t0(t0, frame)
+    }
+
+    #[test]
+    fn a_cued_clip_waits_on_its_first_frame() {
+        let cue = PreviewCue::cued(10);
+        for frame in [10, 11, 500] {
+            assert_eq!(index(cue, 10, frame), 0, "frame {frame}");
+        }
+        assert!(!cue.playing());
+    }
+
+    #[test]
+    fn play_runs_from_the_waiting_frame_and_pause_holds_where_it_is() {
+        let mut cue = PreviewCue::cued(10);
+        cue.play(40);
+        assert!(cue.playing());
+        assert_eq!(
+            index(cue, 10, 40),
+            0,
+            "it starts from the frame it waited on"
+        );
+        assert_eq!(index(cue, 10, 55), 15);
+        cue.pause(55);
+        assert_eq!(
+            index(cue, 10, 90),
+            15,
+            "paused, it holds the frame it showed"
+        );
+        cue.play(100);
+        assert_eq!(index(cue, 10, 105), 20, "and runs on from there");
+    }
+
+    #[test]
+    fn repeats_change_nothing_and_the_default_runs() {
+        let mut cue = PreviewCue::cued(0);
+        cue.pause(30);
+        assert_eq!(
+            cue,
+            PreviewCue::cued(0),
+            "a pause while paused keeps the first pause"
+        );
+        cue.play(20);
+        cue.play(60);
+        assert_eq!(index(cue, 0, 70), 50, "a play while running moves nothing");
+        assert_eq!(
+            index(PreviewCue::default(), 5, 50),
+            45,
+            "with no cue the Preview runs from its t0"
+        );
+    }
 }

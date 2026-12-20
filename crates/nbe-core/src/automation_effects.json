@@ -27,6 +27,7 @@
     "show.getState": {},
     "show.preflight": {},
     "preview.set": { "stateChange": ["previewItem", "itemState"] },
+    "preview.play": { "note": "v0.4.46 row 4: runs or pauses the Preview's clip; it changes no stateChange field (whether the Preview's clip runs is not one)" },
     "item.arm": { "stateChange": ["itemState"] },
     "item.unarm": { "stateChange": ["itemState"] },
     "item.reset": { "stateChange": ["itemState"] },

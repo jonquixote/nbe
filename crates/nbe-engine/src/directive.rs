@@ -276,6 +276,7 @@ impl DirectiveHandler {
             "element.toggle" | "element.set" => self.on_element(d)?,
             "item.stop" => self.on_item_stop(d),
             "preview.set" => self.on_preview_set(d),
+            "preview.play" => self.on_preview_play(d),
             "guest.connect" => self.on_guest_connect(d)?,
             "guest.disconnect" => self.on_guest_disconnect(d),
             nbe_protocol::command::RESYNC => self.on_resync(d).await?,
@@ -2169,6 +2170,13 @@ impl DirectiveHandler {
             self.state
                 .preview_item_start_frame
                 .store(now, std::sync::atomic::Ordering::SeqCst);
+            // The Preview's clip is cued afresh: on its first frame, running
+            // only when the control plane says it runs (v0.4.46 row 4).
+            let mut cue = crate::state::PreviewCue::cued(now);
+            if snapshot.get("previewPlaying").and_then(|v| v.as_bool()) == Some(true) {
+                cue.play(now);
+            }
+            *self.state.preview_cue.locked() = cue;
         }
         // §5.9.4 (v0.4, implemented here per step 5's mandate): `visibleOverlays`
         // is a full snapshot, not a patch. A present array — including an empty
@@ -3081,6 +3089,25 @@ impl DirectiveHandler {
         self.state
             .preview_item_start_frame
             .store(start, std::sync::atomic::Ordering::SeqCst);
+        // v0.4.46 row 4: a clip waits on its first frame until played.
+        *self.state.preview_cue.locked() = crate::state::PreviewCue::cued(start);
+    }
+
+    /// `preview.play` (v0.4.46 row 4): run the Preview's clip from the frame
+    /// it waits on (`playing: true`), or pause it on the frame it shows
+    /// (`false`), from the next frame boundary. A live input or a loop on the
+    /// Preview runs whatever this says.
+    fn on_preview_play(&self, d: &DirectiveFrame) {
+        let Some(playing) = d.payload.get("playing").and_then(|v| v.as_bool()) else {
+            return;
+        };
+        let now = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
+        let mut cue = self.state.preview_cue.locked();
+        if playing {
+            cue.play(now);
+        } else {
+            cue.pause(now);
+        }
     }
 
     /// The Section 5.9.5 ack: emitted only after the engine has executed the

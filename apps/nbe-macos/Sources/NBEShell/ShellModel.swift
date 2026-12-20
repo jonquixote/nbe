@@ -409,12 +409,12 @@ public enum Fixture {
     public static let show: ShowStateView = {
         let json = """
         {"stateVersion":413,"showState":"RUNNING","rundown":{"id":"rundown","items":[
-          {"id":"A1","kind":"clip","durationFrames":150,"autoFollow":true,"state":"DONE","sceneRef":"SCN_OPEN"},
+          {"id":"A1","kind":"clip","durationFrames":150,"autoFollow":true,"state":"DONE","sceneRef":"SCN_OPEN","clip":true},
           {"id":"A2","kind":"scene","durationFrames":null,"autoFollow":false,"state":"READY","sceneRef":"SCN_HOST"},
           {"id":"B2","kind":"scene","durationFrames":null,"autoFollow":false,"state":"LIVE","sceneRef":"SCN_TWO_SHOT"},
           {"id":"B3","kind":"scene","durationFrames":null,"autoFollow":false,"state":"ARMED","sceneRef":"SCN_GUEST"},
-          {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY","sceneRef":"SCN_FIELD"},
-          {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING","sceneRef":"SCN_CLOSE"}]},
+          {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY","sceneRef":"SCN_FIELD","clip":true},
+          {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING","sceneRef":"SCN_CLOSE","clip":true}]},
          "viewItem":"B2","previewItem":"B3",
          "scenes":[{"id":"SCN_OPEN","name":"Open"},{"id":"SCN_HOST","name":"Host camera"},{"id":"SCN_TWO_SHOT","name":"Host and guest"},
                    {"id":"SCN_GUEST","name":"Guest"},{"id":"SCN_FIELD","name":"Field report"},{"id":"SCN_CLOSE","name":"Close"}],

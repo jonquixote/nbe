@@ -67,6 +67,10 @@ pub struct BusScene {
     pub scene: ResolvedScene,
     pub alpha: f32,
     pub t0: u64,
+    /// The `t0` a plain clip's layer reads: `t0` but on the Preview, where a
+    /// clip waits on its cue (`PreviewCue`, v0.4.46 row 4). Live inputs and
+    /// looping clips read `t0`.
+    pub clip_t0: u64,
     /// The part of the frame it covers (a wipe's incoming item, an
     /// interrupted wipe's frozen layer), `[x0, y0, x1, y1]` normalised;
     /// `None` covers the whole frame (v0.4.43 row 1).
@@ -1132,7 +1136,7 @@ impl RenderLoop {
                     if let Some(i) = clip_index_on(
                         bus,
                         frame,
-                        bus_scene.t0,
+                        bus_scene.clip_t0,
                         clip.length,
                         ring.source_frame_rate,
                         self.house_rate,
@@ -1848,6 +1852,7 @@ impl RenderLoop {
             },
             alpha: 1.0,
             t0: sting.start_frame,
+            clip_t0: sting.start_frame,
             clip: None,
         })
     }
@@ -1868,6 +1873,9 @@ impl RenderLoop {
                 scene: index.resolve(snapshot.preview_item.as_deref()),
                 alpha: 1.0,
                 t0: snapshot.preview_item_start_frame,
+                clip_t0: snapshot
+                    .preview_cue
+                    .clip_t0(snapshot.preview_item_start_frame, frame),
                 clip: None,
             }];
         }
@@ -1879,6 +1887,7 @@ impl RenderLoop {
                     scene: index.resolve(t.from_item.as_deref()),
                     alpha: 1.0,
                     t0: t.from_start_frame,
+                    clip_t0: t.from_start_frame,
                     clip: None,
                 }]
             }
@@ -1901,6 +1910,7 @@ impl RenderLoop {
                             scene: index.resolve(Some(&f.item)),
                             alpha: f.alpha,
                             t0: f.t0,
+                            clip_t0: f.t0,
                             clip: f.clip,
                         });
                     }
@@ -1910,6 +1920,7 @@ impl RenderLoop {
                         scene: index.resolve(Some(from)),
                         alpha: 1.0,
                         t0: t.from_start_frame,
+                        clip_t0: t.from_start_frame,
                         clip: None,
                     });
                 }
@@ -1917,6 +1928,7 @@ impl RenderLoop {
                     scene: index.resolve(Some(&t.to_item)),
                     alpha,
                     t0: t.start_frame,
+                    clip_t0: t.start_frame,
                     clip,
                 });
                 out
@@ -1936,6 +1948,7 @@ impl RenderLoop {
                     scene: index.resolve(snapshot.view_item.as_deref()),
                     alpha: 1.0,
                     t0,
+                    clip_t0: t0,
                     clip: None,
                 }]
             }
@@ -2153,14 +2166,13 @@ impl RenderLoop {
             for bus_scene in self.scene_for(bus, frame) {
                 for layer in bus_scene.scene.layers {
                     let first = draws.len();
-                    self.push_layer(
-                        bus,
-                        &layer,
-                        bus_scene.alpha,
-                        frame,
-                        bus_scene.t0,
-                        &mut draws,
-                    );
+                    // A plain clip reads its cue's clock (`clip_t0`); live
+                    // inputs and loops always run.
+                    let t0 = match layer.source {
+                        LayerSource::Video { looping: false, .. } => bus_scene.clip_t0,
+                        _ => bus_scene.t0,
+                    };
+                    self.push_layer(bus, &layer, bus_scene.alpha, frame, t0, &mut draws);
                     if let Some(clip) = bus_scene.clip {
                         for (_, u) in &mut draws[first..] {
                             u.clip = clip;

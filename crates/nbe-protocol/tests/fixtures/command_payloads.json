@@ -9,6 +9,7 @@
     "show.adopt": { "valid": [{ "name": "forced", "payload": { "force": true } }], "invalid": [{ "name": "an unknown field", "payload": { "force": true, "bogusField": 1 } }] },
     "show.getState": { "valid": [{ "name": "empty", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "preview.set": { "valid": [{ "name": "an item ref", "payload": { "itemRef": "A" } }], "invalid": [{ "name": "an unknown field", "payload": { "itemRef": "A", "bogusField": 1 } }] },
+    "preview.play": { "valid": [{ "name": "run", "payload": { "playing": true } }, { "name": "pause", "payload": { "playing": false } }], "invalid": [{ "name": "no playing", "payload": {} }, { "name": "playing not a boolean", "payload": { "playing": "yes" } }, { "name": "an unknown field", "payload": { "playing": true, "bogusField": 1 } }] },
     "view.take": { "valid": [{ "name": "preset-only take (all fields optional)", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "view.cut": { "valid": [{ "name": "an item ref", "payload": { "itemRef": "A" } }], "invalid": [{ "name": "an unknown field", "payload": { "itemRef": "A", "bogusField": 1 } }] },
     "view.fallback": { "valid": [{ "name": "no reason", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
