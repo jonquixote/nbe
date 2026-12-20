@@ -75,6 +75,56 @@ final class OperateDesignTests: XCTestCase {
         }
     }
 
+    // MARK: Keys
+
+    func testTheKeysAreTheTilesSpaceAndEscapeAndNothingElse() {
+        XCTAssertEqual(BoardKey.of(characters: "1", isRepeat: false, menuModifier: false), .scene(0))
+        XCTAssertEqual(BoardKey.of(characters: "9", isRepeat: false, menuModifier: false), .scene(8))
+        XCTAssertEqual(BoardKey.of(characters: "0", isRepeat: false, menuModifier: false), .scene(9), "0 is the tenth tile")
+        XCTAssertEqual(BoardKey.of(characters: " ", isRepeat: false, menuModifier: false), .next)
+        XCTAssertEqual(BoardKey.of(characters: "\u{1b}", isRepeat: false, menuModifier: false), .escape)
+        XCTAssertNil(BoardKey.of(characters: " ", isRepeat: true, menuModifier: false), "a held space does not fire twice")
+        XCTAssertNil(BoardKey.of(characters: "1", isRepeat: false, menuModifier: true), "Command-1 is the menus'")
+        for other in ["a", "!", "12", "", "\r"] {
+            XCTAssertNil(BoardKey.of(characters: other, isRepeat: false, menuModifier: false), other)
+        }
+        XCTAssertNil(BoardKey.of(characters: nil, isRepeat: false, menuModifier: false))
+        XCTAssertEqual((0..<11).map { BoardKey.label(tile: $0) }, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", nil])
+    }
+
+    func testANumberKeyIsAClickOnItsTile() {
+        var show = ShowStateView()
+        show.rundown = .init(id: "r", items: [item("A1", "DONE"), item("A2", "READY"), item("B2", "LIVE")])
+        let act = { (k: BoardKey) in KeyAction.of(k, show: show, viewItem: "B2", previewItem: nil, previewOn: true, transition: self.mix) { _ in true } }
+        XCTAssertEqual(act(.scene(1)), .click(item("A2", "READY")), "the second tile")
+        XCTAssertEqual(act(.scene(3)), .nothing("No scene 4 on the board"))
+        XCTAssertEqual(act(.escape), .disarm)
+    }
+
+    func testSpaceWithThePreviewOnPutsThePreviewOnAirWithTheTransitionInForce() {
+        var show = ShowStateView()
+        show.rundown = .init(id: "r", items: [item("A1", "DONE"), item("A2", "ARMED"), item("B2", "LIVE")])
+        XCTAssertEqual(KeyAction.of(.next, show: show, viewItem: "B2", previewItem: "A2", previewOn: true, transition: mix) { _ in true },
+                       .send(.take(transition: .mix, durationFrames: 15)), "as the lit switch would, never the next scene")
+        XCTAssertEqual(KeyAction.of(.next, show: show, viewItem: "B2", previewItem: "A2", previewOn: true, transition: .cut) { _ in true },
+                       .send(.take(transition: .cut, durationFrames: nil)))
+        XCTAssertEqual(KeyAction.of(.next, show: show, viewItem: "B2", previewItem: nil, previewOn: true, transition: mix) { _ in true },
+                       .nothing("Nothing in the Preview: click a scene or press its number"), "an empty Preview: nothing goes on air")
+        XCTAssertEqual(KeyAction.of(.next, show: show, viewItem: "B2", previewItem: "A2", previewOn: true, transition: mix) { _ in false },
+                       .nothing("The Preview cannot go on air now"), "what the switch may not do, the key may not either")
+    }
+
+    func testSpaceWithTheViewAlonePutsTheNextSceneOnAir() {
+        var show = ShowStateView()
+        show.rundown = .init(id: "r", items: [item("A1", "DONE"), item("A2", "READY"), item("B2", "READY")])
+        let next = { (view: String?) in KeyAction.of(.next, show: show, viewItem: view, previewItem: "B2", previewOn: false, transition: self.mix) { _ in true } }
+        XCTAssertEqual(next("A1"), .click(item("A2", "READY")), "the scene after the one on air, as a click on its tile")
+        XCTAssertEqual(next(nil), .click(item("A1", "DONE")), "nothing on air: the first scene")
+        XCTAssertEqual(next("B2"), .nothing("The last scene is on air"))
+        XCTAssertEqual(KeyAction.of(.next, show: nil, viewItem: nil, previewItem: nil, previewOn: false, transition: mix) { _ in true },
+                       .nothing("No scenes: load a show"))
+    }
+
     // MARK: Armed stops
 
     func testAStopArmsThenFiresOnADeliberateSecondPress() {

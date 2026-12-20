@@ -92,6 +92,18 @@ loudness. Each icon is underlined in its state's colour.
 
   A scene that has already played can simply be clicked again.
 
+- **Keys.** A key does what a click does, nothing more:
+  - **1** to **9**, then **0**: the scene with that number in its corner.
+  - **Space**: the next thing goes on air. With the Preview on, the Preview
+    goes, with the switch marked **SPACE** in the bar (the one you pressed
+    last). With the Preview off, the scene after the one on air goes.
+    Nothing in the Preview means nothing happens.
+  - **Esc**: an armed button (STOP SHOW, END STREAM, STOP REC, TO BLACK)
+    stands down.
+
+  The stops have no key; they always take two presses by hand. Holding a
+  key down fires it once. While you type a name, keys go to the name.
+
 **Out (right).** **SHOW**, **STREAM** and **RECORDING**, each with its
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
 REC** take two presses: the first press arms the button (amber, counting

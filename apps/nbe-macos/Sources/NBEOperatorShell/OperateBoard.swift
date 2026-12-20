@@ -70,6 +70,21 @@ struct OperateBoard: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        .background(KeyCatcher { press($0) })
+    }
+
+    /// A key does what a click does (`BoardKey`, `KeyAction`).
+    private func press(_ key: BoardKey) {
+        guard !model.readOnly else { return }
+        switch KeyAction.of(key, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
+                            transition: transition, may: { model.may($0) }) {
+        case .click(let item): click(item)
+        case .send(let command):
+            notice = nil
+            model.run(command)
+        case .disarm: armed.disarm()
+        case .nothing(let why): say(why)
+        }
     }
 
     // MARK: - The centre: the View, the Preview and the bar, the scenes
@@ -97,11 +112,16 @@ struct OperateBoard: View {
             notice = nil
             Task { await model.runSequence(commands) }
         case .nothing(let why):
-            notice = why
-            Task {
-                try? await Task.sleep(for: .seconds(3))
-                if notice == why { notice = nil }
-            }
+            say(why)
+        }
+    }
+
+    /// A word under the scenes for three seconds: why nothing happened.
+    private func say(_ why: String) {
+        notice = why
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if notice == why { notice = nil }
         }
     }
 
@@ -323,13 +343,19 @@ struct TransitionBar: View {
                         if let length = s.length(rate: boardRate) {
                             Text(length).font(.system(size: 10, weight: .semibold)).opacity(0.8)
                         }
+                        if s == inForce && !model.readOnly {
+                            // What the space bar uses (`BoardKey.next`).
+                            Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 36)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(BoardButtonStyle(role: .next, lit: !previewOn && s == inForce))
                 .disabled(previewOn ? !(hasPreview && model.may(s.take)) : false)
-                .help(previewOn ? "Put the Preview on air with a \(s.kind.rawValue)" : "Scenes you click go on air with a \(s.kind.rawValue)")
+                .help(previewOn
+                      ? "Put the Preview on air with a \(s.kind.rawValue)" + (s == inForce ? ". Space does the same" : "")
+                      : "Scenes you click go on air with a \(s.kind.rawValue). Space puts the next scene on air")
             }
             Spacer(minLength: 4)
             Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1)
@@ -407,7 +433,7 @@ struct SceneStrip: View {
                 }
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
-                    SceneTileView(tile: t, compact: shape.rows > 1) { click(item) }
+                    SceneTileView(tile: t, compact: shape.rows > 1, key: model.readOnly ? nil : BoardKey.label(tile: i)) { click(item) }
                         .frame(width: w, height: h)
                         .offset(x: Double(i % max(1, shape.columns)) * (w + s), y: Double(i / max(1, shape.columns)) * (h + s))
                         .disabled(model.readOnly)
@@ -428,6 +454,8 @@ struct SceneStrip: View {
 struct SceneTileView: View {
     let tile: SceneTile
     let compact: Bool
+    /// The key that clicks it ("1"), shown quietly in its corner.
+    var key: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -449,11 +477,18 @@ struct SceneTileView: View {
             .foregroundStyle(strong ? Color.white : Color.ink(tile.role))
             .background(strong ? Color.fill(tile.role) : Color(BoardPalette.panel), in: .rect(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.ink(tile.role).opacity(strong ? 0 : 0.6), lineWidth: 1.5))
+            .overlay(alignment: .topTrailing) {
+                if let key {
+                    Text(key).font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(strong ? Color.white : Color.ink(tile.role)).opacity(0.55)
+                        .padding(.top, 3).padding(.trailing, 6)
+                }
+            }
             .opacity(tile.role == .done ? 0.7 : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(tile.name) (\(tile.id)): \(tile.word.lowercased())")
+        .help("\(tile.name) (\(tile.id)): \(tile.word.lowercased())" + (key.map { ". Key \($0)" } ?? ""))
     }
 }
 
@@ -562,5 +597,55 @@ struct RowButton: View {
         .buttonStyle(BoardButtonStyle(role: role, lit: lit))
         .disabled(!enabled || !model.may(command))
         .help(model.why(command))
+    }
+}
+
+
+// MARK: - Keys
+
+/// Hears the board's keys (`BoardKey`) while its window is in front, and
+/// leaves every other key where it was going: a key typed into a field (a
+/// name being changed), a key with Command, Control or Option (the menus'),
+/// a key held down (it does not repeat).
+struct KeyCatcher: NSViewRepresentable {
+    let handle: (BoardKey) -> Void
+
+    func makeNSView(context: Context) -> CatcherView {
+        let v = CatcherView()
+        v.handle = handle
+        return v
+    }
+
+    func updateNSView(_ v: CatcherView, context: Context) { v.handle = handle }
+
+    final class CatcherView: NSView {
+        var handle: ((BoardKey) -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                let menu = !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+                guard let key = BoardKey.of(characters: event.charactersIgnoringModifiers, isRepeat: event.isARepeat,
+                                            menuModifier: menu) else { return event }
+                let from = event.window.map(ObjectIdentifier.init)
+                let heard = MainActor.assumeIsolated { () -> Bool in
+                    guard let self, let window = self.window, from == ObjectIdentifier(window),
+                          !(window.firstResponder is NSText) else { return false }
+                    self.handle?(key)
+                    return true
+                }
+                return heard ? nil : event
+            }
+        }
+
+        override func removeFromSuperview() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            super.removeFromSuperview()
+        }
     }
 }
