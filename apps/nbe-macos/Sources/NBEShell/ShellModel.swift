@@ -274,6 +274,40 @@ public final class ShellModel: ObservableObject {
         }
     }
 
+    private var levels = LevelQueue()
+
+    /// A fader's level (sheet 2 A1), by `LevelQueue`: the latest value per
+    /// bus wins, one send in flight per bus, and no show refresh after each
+    /// (the state change that follows carries the level back).
+    public func setLevel(bus: String, gainDb: Double) {
+        let command = ShellCommand.audioBusGain(bus: bus, gainDb: gainDb)
+        if readOnly {
+            note("read-only board: \(command.name) not sent")
+            return
+        }
+        note("→ \(command.name) \(String(describing: command.payload))")
+        if case .fixture = connection { return }
+        guard session != nil else { return }
+        if let now = levels.want(bus, gainDb) { sendLevel(bus, now) }
+    }
+
+    private func sendLevel(_ bus: String, _ gainDb: Double) {
+        guard let session else {
+            levels = LevelQueue()
+            return
+        }
+        let command = ShellCommand.audioBusGain(bus: bus, gainDb: gainDb)
+        Task {
+            do {
+                let r = try await session.send(command)
+                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+            } catch {
+                lastProblem = "\(command.name): \(error)"
+            }
+            if let next = levels.answered(bus) { sendLevel(bus, next) }
+        }
+    }
+
     /// Send `command` and hand back the control plane's answer (a guest link
     /// is in its data). The same gates as `run`: read-only, in flight, the
     /// session. Nil when it was not sent or no answer came.
