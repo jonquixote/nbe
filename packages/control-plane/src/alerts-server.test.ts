@@ -406,6 +406,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       "package",
       "preflightPassed",
       "previewItem",
+      // v0.4.46 row 4: whether the Preview's clip runs or waits on its cue.
+      "previewPlaying",
       "previewSources",
       "qualityProfile",
       "recordFailure",

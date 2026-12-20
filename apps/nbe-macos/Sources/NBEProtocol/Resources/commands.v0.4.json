@@ -1414,6 +1414,27 @@
       }
     },
     {
+      "name": "preview.play",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "playing": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "preview.set",
       "roles": [
         "operator",

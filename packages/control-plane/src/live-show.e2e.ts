@@ -98,6 +98,9 @@ async function run(command: string, payload: Report = {}): Promise<boolean> {
   return true;
 }
 
+/** The Preview's clip, running or waiting, at each step of the B2 check. */
+const cue: Array<[string, boolean]> = [];
+
 const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
 };
@@ -236,6 +239,14 @@ before(async () => {
   await sleep(600);
   mark("B1");
   await sleep(600);
+  // v0.4.46 row 4: the field report, staged, waits on its first frame;
+  // played, it runs in the Preview; the take stages it again and airs it
+  // from the top.
+  await run("preview.set", { itemRef: "B2" });
+  cue.push(["staged", state.previewPlaying()]);
+  await run("preview.play", { playing: true });
+  cue.push(["played", state.previewPlaying()]);
+  await sleep(300);
   await take("B2", "mix");
   await sleep(600);
   mark("B2");
@@ -326,10 +337,22 @@ test("show.getState names what the operating board offers: the guest, the sounds
   const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null }> }).scenes;
   assert.deepEqual(scenes.find((s) => s.id === "SCN_HOST"), { id: "SCN_HOST", name: "Host camera" });
   assert.deepEqual(scenes.find((s) => s.id === "SCN_TWO_SHOT"), { id: "SCN_TWO_SHOT", name: "Host and guest" });
+  // v0.4.46 row 4: the items that play a clip (a `clip` element, not a
+  // loop or a live input) are the ones whose Preview switch does something.
+  const items = (r["data"] as { rundown: { items: Array<{ id: string; clip: boolean }> } }).rundown.items;
+  assert.deepEqual(items.filter((i) => i.clip).map((i) => i.id), ["A1", "B2", "C2"]);
   const transitions = (r["data"] as { transitions: Array<{ id: string; kind: string; durationFrames: number }> }).transitions;
   assert.deepEqual(transitions, [
     { id: "mix", kind: "mix", durationFrames: 15 },
     { id: "wipe", kind: "wipe", durationFrames: 20 },
+  ]);
+});
+
+test("a clip staged on the Preview waits until played, and the engine applies the switch (v0.4.46 row 4)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(cue, [
+    ["staged", false],
+    ["played", true],
   ]);
 });
 

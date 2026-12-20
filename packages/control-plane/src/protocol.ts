@@ -242,6 +242,7 @@ export const CommandPayloadSchemas = {
 
   // 16.2 view/preview
   "preview.set": z.object({ itemRef: id }).strict(),
+  "preview.play": z.object({ playing: z.boolean() }).strict(),
   "view.take": z
     .object({
       // No default here: an omitted transition takes the preset's kind, and

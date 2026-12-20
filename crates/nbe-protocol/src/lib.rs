@@ -244,6 +244,8 @@ pub mod command {
         "show.getState",
         // 16.2 view/preview
         "preview.set",
+        // v0.4.46 row 4: run or pause the Preview's clip.
+        "preview.play",
         "view.take",
         "view.cut",
         "view.fallback",
@@ -1241,6 +1243,11 @@ pub struct ShowStateItem {
     /// plane's item has none.
     #[serde(default)]
     pub scene_ref: Option<String>,
+    /// The item plays a clip that runs once through, so on the Preview it
+    /// waits on its first frame until `preview.play` (v0.4.46 row 4).
+    /// Defaulted on read: an older control plane's item has none.
+    #[serde(default)]
+    pub clip: bool,
 }
 
 /// Item lifecycle events only the engine can observe (SPEC 5.9.3). Without

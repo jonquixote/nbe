@@ -30,6 +30,22 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
         if (prevState === "ARMED") state.itemStates.set(state.previewItem, "READY");
       }
       state.previewItem = itemRef;
+      // v0.4.46 row 4: staged, a clip waits on its first frame.
+      state.previewPlayingItem = null;
+      return {};
+    },
+  });
+
+  // v0.4.46 row 4 (the operator's principle 8): run the Preview's clip from
+  // the frame it waits on, or pause it where it is. A live input or a loop
+  // on the Preview runs whatever this says.
+  reg.set("preview.play", {
+    forward: true,
+    handler: (ctx, payload): HandlerOutput => {
+      const state = ctx.state;
+      const preview = state.previewItem;
+      if (preview === null) throw new CpError("E_FORBIDDEN_STATE", "nothing is on the Preview");
+      state.previewPlayingItem = payload.playing === true ? preview : null;
       return {};
     },
   });

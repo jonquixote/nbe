@@ -111,6 +111,29 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(Inputs.rows(status: StatusSnapshot(), telemetry: Telemetry(), show: nil), [], "nothing reported: no rows")
     }
 
+    /// Principle 8: a clip on the Preview waits on its first frame; its
+    /// switch runs it, and STOP stages it again on that frame. A scene that
+    /// is no clip, or an older control plane's item, has no switch.
+    func testThePreviewSwitchIsAClipsOnly() throws {
+        let item = { (clip: Bool?) in ShowStateView.Item(id: "C1", kind: "clip", durationFrames: 300, state: "ARMED", clip: clip) }
+        var show = ShowStateView()
+        show.previewItem = "C1"
+        show.rundown = .init(id: "r", items: [item(true)])
+        let waiting = try XCTUnwrap(PreviewCueSwitch.of(show))
+        XCTAssertEqual(waiting.word, "PLAY")
+        XCTAssertEqual(waiting.command, .previewPlay(playing: true))
+        show.previewPlaying = true
+        let running = try XCTUnwrap(PreviewCueSwitch.of(show))
+        XCTAssertEqual(running.word, "STOP")
+        XCTAssertEqual(running.command, .previewSet(itemRef: "C1"), "STOP stages it again, on its first frame")
+        show.rundown = .init(id: "r", items: [item(false)])
+        XCTAssertNil(PreviewCueSwitch.of(show), "a scene with no clip has no switch: it would do nothing")
+        show.rundown = .init(id: "r", items: [item(nil)])
+        XCTAssertNil(PreviewCueSwitch.of(show), "an older control plane says nothing: no switch")
+        show.previewItem = nil
+        XCTAssertNil(PreviewCueSwitch.of(show))
+    }
+
     func testWhatArms() {
         XCTAssertTrue(ArmedStops.needsArming(.showStop(force: false)))
         XCTAssertTrue(ArmedStops.needsArming(.streamStop))

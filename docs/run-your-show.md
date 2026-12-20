@@ -67,7 +67,10 @@ loudness. Each icon is underlined in its state's colour.
 - **VIEW** is on air: the engine's own picture, shown as soon as the engine
   runs. No stream is needed to see it. While the show isn't running, the
   View carries **START SHOW**; click it, or anywhere on the View, to start.
-- **PREVIEW** sits under the View. It's what goes on air next.
+- **PREVIEW** sits under the View. It's what goes on air next. A clip
+  waits there on its first frame, which is where it starts on air; **PLAY**
+  on the Preview runs it to check it, and **STOP** puts it back on its first
+  frame.
 - **The bar** on the Preview's right:
   - **CUT**, **MIX** and **WIPE** put the Preview on air. This is the only
     way anything gets to the View while the Preview is on.

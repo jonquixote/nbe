@@ -13,6 +13,8 @@ public enum ShellCommand: Equatable, Sendable {
     case getState
     // 16.2 view/preview
     case previewSet(itemRef: String)
+    /// v0.4.46 row 4: run the Preview's clip from its cue, or pause it.
+    case previewPlay(playing: Bool)
     case take(transition: Transition, durationFrames: Int?)
     case cut(itemRef: String)
     // 16.4: an item that played (DONE, MISSING, ERROR) back to READY, so a
@@ -113,6 +115,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .showStop: "show.stop"
         case .getState: "show.getState"
         case .previewSet: "preview.set"
+        case .previewPlay: "preview.play"
         case .take: "view.take"
         case .cut: "view.cut"
         case .itemReset: "item.reset"
@@ -177,6 +180,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .viewFtb(let on): ["on": .bool(on)]
         case .showStop(let force): ["force": .bool(force)]
         case .previewSet(let ref): ["itemRef": .string(ref)]
+        case .previewPlay(let playing): ["playing": .bool(playing)]
         case .viewFallback(let reason): reason.map { ["reason": .string($0)] } ?? [:]
         case .take(let t, let frames):
             frames.map { ["transition": .string(t.rawValue), "durationFrames": .number(Double($0))] }
@@ -208,7 +212,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// One instance of every case, for the parity tests.
     public static let samples: [ShellCommand] = [
         .showLoad(packagePath: "/shows/dress"), .showPreflight, .showStart, .showStop(force: false), .getState,
-        .previewSet(itemRef: "B2"), .take(transition: .cut, durationFrames: nil),
+        .previewSet(itemRef: "B2"), .previewPlay(playing: true), .previewPlay(playing: false),
+        .take(transition: .cut, durationFrames: nil),
         .take(transition: .mix, durationFrames: 12), .cut(itemRef: "B3"),
         .elementToggle(elementId: "lt1", visible: true), .elementToggle(elementId: "lt1", visible: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),

@@ -199,6 +199,7 @@ export interface RateLimiter {
 
 const OPERATOR_COMMANDS = new Set([
   "preview.set",
+  "preview.play",
   "view.take",
   "view.cut",
   "view.fallback",

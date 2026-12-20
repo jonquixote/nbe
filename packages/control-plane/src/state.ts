@@ -530,6 +530,13 @@ export class ControlPlaneState {
     return this.lastKnownMasterFrame + Math.floor((elapsed * this.pkg.houseRate) / 1000);
   }
   previewItem: string | null = null;
+  /**
+   * v0.4.46 row 4: the Preview item whose clip the operator set running
+   * (`preview.play`). A clip staged on the Preview waits on its first frame;
+   * staging any item again cues it afresh, so this names the item it was
+   * played for and reads false once another is staged.
+   */
+  previewPlayingItem: string | null = null;
   fallbackActive = false;
   /** SPEC §7.16 (v0.4.20 row 1): the View faded to black (`view.ftb`). */
   ftbActive = false;
@@ -714,6 +721,7 @@ export class ControlPlaneState {
         : null,
       viewItem: this.viewItem,
       previewItem: this.previewItem,
+      previewPlaying: this.previewPlaying(),
       rundown: pkg
         ? {
             id: [...pkg.sequences][0] ?? null,
@@ -724,6 +732,9 @@ export class ControlPlaneState {
               autoFollow: i.autoFollow ?? false,
               // Board v2: the scene the item plays, by its id.
               sceneRef: i.sceneRef ?? null,
+              // v0.4.46 row 4: the item plays a clip, so on the Preview it
+              // waits on its first frame and `preview.play` runs it.
+              clip: this.playsClip(i),
               state: this.itemStateOf(i.id),
               // The engine's words for a clip that failed on air and is held
               // (the View keeps its last frame); null otherwise.
@@ -814,6 +825,24 @@ export class ControlPlaneState {
     if (this.previewItem === itemRef) this.previewItem = null;
     this.fallbackActive = false;
     return next;
+  }
+
+  /** v0.4.46 row 4: the Preview's clip runs (`preview.play`), else it waits. */
+  previewPlaying(): boolean {
+    return this.previewItem !== null && this.previewPlayingItem === this.previewItem;
+  }
+
+  /**
+   * v0.4.46 row 4: the item plays a clip that runs once through (an asset of
+   * its own, or a `clip` element in its scene), so the engine cues it on the
+   * Preview. A loop or a live input always runs.
+   */
+  playsClip(item: PackageItem): boolean {
+    const pkg = this.pkg;
+    if (pkg === null) return false;
+    if (item.assetId !== undefined) return pkg.videoClips?.has(item.assetId) ?? false;
+    if (item.sceneRef === undefined) return false;
+    return (pkg.scenes.get(item.sceneRef)?.elements ?? []).some((e) => e.kind === "clip");
   }
 
   /** PLAYING -> READY. */
@@ -930,6 +959,9 @@ export class ControlPlaneState {
       viewItemStartFrame: this.viewItem === null ? null : this.viewItemStartFrame,
       ...(viewItemEnd === undefined ? {} : { viewItemEnd }),
       previewItem: this.previewItem,
+      // v0.4.46 row 4: the engine cues the Preview's clip afresh on a
+      // resync, running only when this says it runs.
+      previewPlaying: this.previewPlaying(),
       itemStates: Object.fromEntries(this.itemStates),
       sceneStates: Object.fromEntries(this.sceneStates),
       visibleOverlays: Array.from(this.visibleOverlays),
@@ -1265,6 +1297,7 @@ export class ControlPlaneState {
       // (board v2; the render node's resync already carried it).
       viewItemStartFrame: this.viewItem === null ? null : this.viewItemStartFrame,
       previewItem: this.previewItem,
+      previewPlaying: this.previewPlaying(),
       // Board v2: the live sources on the View and in the Preview, and the
       // buses' and guests' mutes (an open mic in the View's scene is on air).
       viewSources: this.sourcesOf(this.viewItem),

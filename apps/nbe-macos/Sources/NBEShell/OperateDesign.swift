@@ -83,6 +83,33 @@ public enum TransitionSwitches {
 ///   force.
 /// A scene that played (DONE), or failed (MISSING, ERROR), is made ready
 /// again first, so the same click works on every tile.
+/// Principle 8 (v0.4.46 row 4): the switch on the Preview for a clip. A
+/// staged clip waits on its first frame, which is where a take starts it, so
+/// the Preview shows what goes on air. PLAY runs it there to check it; STOP
+/// stages it again, back on its first frame. (A pause mid-clip would show a
+/// frame the take does not start from, so the board offers none until a take
+/// can start a clip where its cue stands.) Only a clip has the switch: a live
+/// input or a loop always runs, and a switch there would do nothing.
+public struct PreviewCueSwitch: Equatable, Sendable {
+    public let itemRef: String
+    public let playing: Bool
+
+    public static func of(_ show: ShowStateView?) -> PreviewCueSwitch? {
+        guard let show, let id = show.previewItem,
+              show.rundown?.items.first(where: { $0.id == id })?.clip == true else { return nil }
+        return PreviewCueSwitch(itemRef: id, playing: show.previewPlaying == true)
+    }
+
+    public var command: ShellCommand { playing ? .previewSet(itemRef: itemRef) : .previewPlay(playing: true) }
+    public var word: String { playing ? "STOP" : "PLAY" }
+    public var symbol: String { playing ? "stop.fill" : "play.fill" }
+    public var help: String {
+        playing
+            ? "Stop the clip: back on its first frame, where it goes on air from"
+            : "Play the clip here to check it. On air it starts from its first frame"
+    }
+}
+
 public enum SceneClick: Equatable, Sendable {
     /// Send these in order, each after the one before is accepted.
     case send([ShellCommand])

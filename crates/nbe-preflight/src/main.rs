@@ -209,6 +209,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     // Approved 2026-11-12 (the operator-shell draft, finding 1): read-only.
     "show.getState",
     "preview.set",
+    "preview.play",
     "view.take",
     "view.cut",
     "view.fallback",
@@ -276,6 +277,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
     match action {
         "show.load" => &["packagePath"],
         "preview.set" => &["itemRef"],
+        "preview.play" => &["playing"],
         "view.cut" => &["itemRef"],
         "scene.arm" | "scene.apply" => &["sceneId"],
         "item.arm" | "item.unarm" | "item.stop" | "item.reset" => &["itemId"],
