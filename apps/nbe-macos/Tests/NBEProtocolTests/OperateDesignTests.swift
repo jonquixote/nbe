@@ -125,6 +125,78 @@ final class OperateDesignTests: XCTestCase {
                        .nothing("No scenes: load a show"))
     }
 
+    // MARK: A scene's own way on air (v0.4.46 row 10)
+
+    /// A1 on air; A2 comes in by its own wipe, but by a mix from A1; B2 by a
+    /// sting; C1 names a preset the show does not offer; D1 has none.
+    private func ownWays() -> ShowStateView {
+        var show = ShowStateView()
+        show.transitions = [
+            .init(id: "MIX", kind: "mix", durationFrames: 15), .init(id: "WIPE", kind: "wipe", durationFrames: 21),
+            .init(id: "STING", kind: "sting", durationFrames: nil), .init(id: "CUT", kind: "cut", durationFrames: nil),
+        ]
+        var a2 = item("A2", "READY"); a2.transitionIn = "WIPE"; a2.transitionFrom = ["A1": "MIX"]
+        var b2 = item("B2", "READY"); b2.transitionIn = "STING"
+        var c1 = item("C1", "READY"); c1.transitionIn = "GONE"
+        var e1 = item("E1", "READY"); e1.transitionIn = "CUT"
+        show.rundown = .init(id: "r", items: [item("A1", "LIVE"), a2, b2, c1, item("D1", "READY"), e1])
+        return show
+    }
+
+    private func scene(_ show: ShowStateView, _ id: String) -> ShowStateView.Item { show.rundown!.items.first { $0.id == id }! }
+
+    func testAPairWinsOverTheScenesOwnWhichWinsOverTheSwitch() {
+        let show = ownWays()
+        XCTAssertEqual(TransitionSwitches.pair(to: scene(show, "A2"), from: "A1", show: show),
+                       TransitionChoice(kind: .mix, durationFrames: 15, preset: "MIX"), "from A1, its pair")
+        XCTAssertEqual(TransitionSwitches.pair(to: scene(show, "A2"), from: "B2", show: show),
+                       TransitionChoice(kind: .wipe, durationFrames: 21, preset: "WIPE"), "from anything else, its own")
+        XCTAssertEqual(TransitionSwitches.pair(to: scene(show, "A2"), from: nil, show: show)?.preset, "WIPE", "nothing on air: its own")
+        XCTAssertEqual(TransitionSwitches.pair(to: scene(show, "B2"), from: "A1", show: show),
+                       TransitionChoice(kind: .sting, durationFrames: nil, preset: "STING"))
+        XCTAssertNil(TransitionSwitches.pair(to: scene(show, "D1"), from: "A1", show: show), "none of its own: the switch decides")
+        XCTAssertNil(TransitionSwitches.pair(to: scene(show, "C1"), from: "A1", show: show), "a preset the show does not offer: the switch")
+        XCTAssertEqual(TransitionChoice(kind: .wipe, durationFrames: 21, preset: "WIPE").take, .takePreset(preset: "WIPE"),
+                       "sent by its preset, which carries the wipe's edge or the sting's clip")
+        XCTAssertEqual(ShellCommand.takePreset(preset: "WIPE").payload, ["preset": .string("WIPE")])
+        XCTAssertEqual(ShellCommand.takePreset(preset: "WIPE").name, "view.take")
+        XCTAssertEqual(TransitionChoice(kind: .wipe, durationFrames: 21, preset: "WIPE").label(rate: 30), "WIPE 0.7 s")
+        XCTAssertEqual(TransitionChoice(kind: .sting, durationFrames: nil, preset: "STING").label(rate: 30), "STING")
+    }
+
+    func testSpaceAndAClickWithTheViewAloneBringASceneInItsOwnWay() {
+        let show = ownWays()
+        let pair = { (id: String) in TransitionSwitches.pair(to: self.scene(show, id), from: "A1", show: show) }
+        XCTAssertEqual(SceneClick.of(item: scene(show, "B2"), viewItem: "A1", previewItem: nil, previewOn: false, transition: mix, pair: pair("B2")),
+                       .send([.previewSet(itemRef: "B2"), .takePreset(preset: "STING")]), "its own sting, not the mix in force")
+        XCTAssertEqual(SceneClick.of(item: scene(show, "E1"), viewItem: "A1", previewItem: nil, previewOn: false, transition: mix, pair: pair("E1")),
+                       .send([.cut(itemRef: "E1")]), "its own cut is a cut")
+        XCTAssertEqual(SceneClick.of(item: scene(show, "D1"), viewItem: "A1", previewItem: nil, previewOn: false, transition: mix, pair: pair("D1")),
+                       .send([.previewSet(itemRef: "D1"), .take(transition: .mix, durationFrames: 15)]), "none of its own: the switch in force")
+        XCTAssertEqual(SceneClick.of(item: scene(show, "B2"), viewItem: "A1", previewItem: nil, previewOn: true, transition: mix, pair: pair("B2")),
+                       .send([.previewSet(itemRef: "B2")]), "with the Preview on a click only stages it")
+        XCTAssertEqual(KeyAction.of(.next, show: show, viewItem: "A1", previewItem: "B2", previewOn: true, transition: mix) { _ in true },
+                       .send(.takePreset(preset: "STING")), "Space brings the Preview's scene in its own way")
+        XCTAssertEqual(KeyAction.of(.next, show: show, viewItem: "A1", previewItem: "D1", previewOn: true, transition: mix) { _ in true },
+                       .send(.take(transition: .mix, durationFrames: 15)), "or by the switch in force when it has none")
+    }
+
+    func testTheBarAndTheTilesSayWhatTheSceneComesInBy() {
+        let show = ownWays()
+        XCTAssertEqual(TransitionSwitches.spaceGoes(show: show, viewItem: "A1", previewItem: "B2", previewOn: true)?.preset, "STING",
+                       "Preview on: the Preview's scene")
+        XCTAssertNil(TransitionSwitches.spaceGoes(show: show, viewItem: "A1", previewItem: "D1", previewOn: true), "none: the SPACE switch")
+        XCTAssertNil(TransitionSwitches.spaceGoes(show: show, viewItem: "A1", previewItem: nil, previewOn: true))
+        XCTAssertEqual(TransitionSwitches.spaceGoes(show: show, viewItem: "A1", previewItem: nil, previewOn: false)?.preset, "MIX",
+                       "the View alone: the next scene's, here its pair with the one on air")
+        XCTAssertNil(TransitionSwitches.spaceGoes(show: show, viewItem: "C1", previewItem: nil, previewOn: false), "D1 next: none")
+        let tile = { (id: String) in SceneTile.of(self.scene(show, id), show: show, viewItem: "A1", previewItem: nil, fallback: false, rate: 30) }
+        XCTAssertEqual(tile("A2").comesIn, "MIX 0.5 s")
+        XCTAssertEqual(tile("B2").comesIn, "STING")
+        XCTAssertNil(tile("D1").comesIn)
+        XCTAssertNil(tile("A1").comesIn, "the scene on air says nothing of coming in")
+    }
+
     // MARK: Faders
 
     func testAFaderRunsMinus60ToPlus12WithRoomWhereLevelsAreSet() {

@@ -35,6 +35,16 @@ export type Item = {
    * @maxItems 512
    */
   captions?: ItemCaption[];
+  /**
+   * SPEC v0.4.46 row 10: how this scene comes on air when the operator does not press a switch for it (the space bar, or a click with the View alone): a transition preset of the package, by its id. A pair in transitionFrom wins over it; it wins over the switch the operator picked.
+   */
+  transitionIn?: string;
+  /**
+   * SPEC v0.4.46 row 10: how this scene comes on air from a particular scene (a pair preset): the on-air item's id to a transition preset's id. The pair wins over transitionIn and over the switch the operator picked.
+   */
+  transitionFrom?: {
+    [k: string]: Id;
+  };
 } & {
   id: Id;
   kind: "sceneRef" | "clipRef" | "liveRef" | "slate";
@@ -50,6 +60,16 @@ export type Item = {
    * @maxItems 512
    */
   captions?: ItemCaption[];
+  /**
+   * SPEC v0.4.46 row 10: how this scene comes on air when the operator does not press a switch for it (the space bar, or a click with the View alone): a transition preset of the package, by its id. A pair in transitionFrom wins over it; it wins over the switch the operator picked.
+   */
+  transitionIn?: string;
+  /**
+   * SPEC v0.4.46 row 10: how this scene comes on air from a particular scene (a pair preset): the on-air item's id to a transition preset's id. The pair wins over transitionIn and over the switch the operator picked.
+   */
+  transitionFrom?: {
+    [k: string]: Id;
+  };
 };
 export type Element = {
   id: Id;

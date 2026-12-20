@@ -1000,6 +1000,9 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
     if sting_presets(&manifest_json, &mut report, house_frame_rate) {
         had_errors = true;
     }
+    if scene_transitions(&manifest_json, &mut report) {
+        had_errors = true;
+    }
 
     // Prompt 08 work item 5 (companion mapping): control.bindings reference
     // the registered §16 command list, and a present trigger must carry its
@@ -1201,6 +1204,63 @@ fn sting_presets(
 /// as something plainer is a warning: a transition preset of an unbuilt kind
 /// airs as a cut, and a declared plugin is never loaded. Returns true when it
 /// reported an error.
+/// SPEC v0.4.46 row 10: a scene's own transition (`transitionIn`) and its
+/// pairs (`transitionFrom`) name presets the package declares, and a pair
+/// names an item of the rundown. A dangling name would leave the space bar
+/// doing something other than what the package says, so it is an error.
+fn scene_transitions(manifest: &serde_json::Value, report: &mut PreflightReport) -> bool {
+    let presets: std::collections::HashSet<&str> = manifest
+        .get("transitions")
+        .and_then(|t| t.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("id").and_then(|i| i.as_str()))
+        .collect();
+    let items: Vec<&serde_json::Value> = manifest
+        .get("rundown")
+        .and_then(|r| r.get("items"))
+        .and_then(|i| i.as_array())
+        .into_iter()
+        .flatten()
+        .collect();
+    let item_ids: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|i| i.get("id").and_then(|v| v.as_str()))
+        .collect();
+    let mut had_errors = false;
+    for item in items {
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<unnamed>");
+        if let Some(p) = item.get("transitionIn").and_then(|v| v.as_str()) {
+            if !presets.contains(p) {
+                had_errors = true;
+                report.push_error(format!(
+                    "unknownTransition: item \"{id}\" comes on air by transition preset \"{p}\", which the package does not declare"
+                ));
+            }
+        }
+        let pairs = item.get("transitionFrom").and_then(|v| v.as_object());
+        for (from, p) in pairs.into_iter().flatten() {
+            if !item_ids.contains(from.as_str()) {
+                had_errors = true;
+                report.push_error(format!(
+                    "unknownTransition: item \"{id}\" has a transition from item \"{from}\", which is not in the rundown"
+                ));
+            }
+            let p = p.as_str().unwrap_or("");
+            if !presets.contains(p) {
+                had_errors = true;
+                report.push_error(format!(
+                    "unknownTransition: item \"{id}\" comes on air from \"{from}\" by transition preset \"{p}\", which the package does not declare"
+                ));
+            }
+        }
+    }
+    had_errors
+}
+
 fn unbuilt_features(manifest: &serde_json::Value, report: &mut PreflightReport) -> bool {
     // The table and the words are nbe-core's, so the engine's load check
     // refuses by the same names (v0.4.44 row 4).

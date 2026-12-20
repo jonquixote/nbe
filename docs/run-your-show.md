@@ -106,6 +106,13 @@ loudness. Each icon is underlined in its state's colour.
 
   A scene that has already played can simply be clicked again.
 
+  A scene can come on air its own way, if the show says so: a wipe, a
+  sting, or a particular way from one scene to another. Its tile says it
+  (e.g. **WIPE 0.7 s**). The space bar, and a click with the Preview off,
+  bring it in that way; when the next scene has its own way, the bar shows
+  it under the switches (**SPACE · STING · its own**). Pressing a switch
+  yourself always does what the switch says.
+
 - **Keys.** A key does what a click does, nothing more:
   - **1** to **9**, then **0**: the scene with that number in its corner.
   - **Space**: the next thing goes on air. With the Preview on, the Preview

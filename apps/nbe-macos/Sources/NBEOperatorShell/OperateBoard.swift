@@ -95,6 +95,8 @@ struct OperateBoard: View {
             HStack(alignment: .top, spacing: OperateLayout.gap) {
                 previewMonitor(width: l.previewWidth)
                 TransitionBar(model: model, previewOn: previewOn, switches: switches, inForce: transition,
+                              spaceGoes: TransitionSwitches.spaceGoes(show: model.show, viewItem: viewItem,
+                                                                      previewItem: previewItem, previewOn: previewOn),
                               hasPreview: previewItem != nil, picked: $picked, armed: $armed)
                     .frame(width: OperateLayout.bar, height: l.previewHeight + OperateLayout.label)
             }
@@ -107,7 +109,9 @@ struct OperateBoard: View {
     }
 
     private func click(_ item: ShowStateView.Item) {
-        switch SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition) {
+        let pair = TransitionSwitches.pair(to: item, from: viewItem, show: model.show)
+        switch SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition,
+                             pair: pair) {
         case .send(let commands):
             notice = nil
             Task { await model.runSequence(commands) }
@@ -323,6 +327,9 @@ struct TransitionBar: View {
     let previewOn: Bool
     let switches: [TransitionChoice]
     let inForce: TransitionChoice
+    /// v0.4.46 row 10: the next scene's own way on air, which the space bar
+    /// uses instead of the switch in force; nil when the switch decides.
+    let spaceGoes: TransitionChoice?
     let hasPreview: Bool
     @Binding var picked: String
     @Binding var armed: ArmedStops
@@ -364,7 +371,7 @@ struct TransitionBar: View {
                     if let length = s.length(rate: boardRate) {
                         Text(length).font(.system(size: 10, weight: .semibold)).opacity(0.8)
                     }
-                    if s == inForce && !model.readOnly {
+                    if s == inForce && spaceGoes == nil && !model.readOnly {
                         // What the space bar uses (`BoardKey.next`).
                         Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
                     }
@@ -377,6 +384,20 @@ struct TransitionBar: View {
             .help(previewOn
                   ? "Put the Preview on air with a \(s.kind.rawValue)" + (s == inForce ? ". Space does the same" : "")
                   : "Scenes you click go on air with a \(s.kind.rawValue). Space puts the next scene on air")
+        }
+        if let own = spaceGoes, !model.readOnly {
+            // v0.4.46 row 10: the next scene comes in its own way.
+            VStack(spacing: 1) {
+                Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
+                Text(own.label(rate: boardRate)).font(.system(size: 11, weight: .heavy))
+                Text("its own").font(.system(size: 9, weight: .semibold)).opacity(0.7)
+            }
+            .lineLimit(1).minimumScaleFactor(0.6)
+            .foregroundStyle(Color.ink(.next))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.ink(.next).opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+            .help("Space puts the next scene on air its own way: \(own.label(rate: boardRate).lowercased())")
         }
         Spacer(minLength: 0)
     }
@@ -534,6 +555,9 @@ struct SceneTileView: View {
                     Text(tile.detail).font(.system(size: 10, design: .monospaced))
                     if strong || tile.role == .fault || tile.role == .done {
                         Text(tile.word).font(.system(size: 9, weight: .heavy)).tracking(0.6)
+                    } else if let comesIn = tile.comesIn {
+                        // v0.4.46 row 10: the scene's own way on air.
+                        Text(comesIn).font(.system(size: 9, weight: .heavy)).tracking(0.6)
                     }
                 }
                 .opacity(0.85)
@@ -555,7 +579,9 @@ struct SceneTileView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(tile.name) (\(tile.id)): \(tile.word.lowercased())" + (key.map { ". Key \($0)" } ?? ""))
+        .help("\(tile.name) (\(tile.id)): \(tile.word.lowercased())"
+              + (tile.comesIn.map { ". Comes on air with its own \($0.lowercased())" } ?? "")
+              + (key.map { ". Key \($0)" } ?? ""))
     }
 }
 

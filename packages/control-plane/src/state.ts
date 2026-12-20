@@ -98,6 +98,10 @@ export interface PackageItem {
   audioPolicy?: string | undefined;
   /** SPEC v0.4.42 row 4: the item's captions, in frames from its start. */
   captions?: readonly PackageCaption[] | undefined;
+  /** SPEC v0.4.46 row 10: the preset this scene comes on air by when no switch is pressed for it. */
+  transitionIn?: string | undefined;
+  /** SPEC v0.4.46 row 10: pair presets, the on-air item's id to a preset's id; wins over `transitionIn`. */
+  transitionFrom?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface PackageElement {
@@ -748,6 +752,10 @@ export class ControlPlaneState {
               // The engine's words for a clip that failed on air and is held
               // (the View keeps its last frame); null otherwise.
               heldFailure: this.heldFailures.get(i.id) ?? null,
+              // v0.4.46 row 10: how the scene comes on air when no switch is
+              // pressed for it: its pairs (by the on-air item), else its own.
+              transitionIn: i.transitionIn ?? null,
+              transitionFrom: i.transitionFrom ?? null,
             })),
           }
         : null,

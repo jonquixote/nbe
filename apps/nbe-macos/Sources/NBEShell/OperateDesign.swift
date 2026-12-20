@@ -16,10 +16,15 @@ import NBEProtocol
 public struct TransitionChoice: Equatable, Sendable, Identifiable {
     public let kind: ShellCommand.Transition
     public let durationFrames: Int?
+    /// v0.4.46 row 10: the package preset this is, when it is a scene's own
+    /// or a pair's (the take is sent by the preset, which also carries a
+    /// wipe's edge or a sting's clip); nil for a switch.
+    public let preset: String?
 
-    public init(kind: ShellCommand.Transition, durationFrames: Int?) {
+    public init(kind: ShellCommand.Transition, durationFrames: Int?, preset: String? = nil) {
         self.kind = kind
-        self.durationFrames = kind == .cut ? nil : durationFrames
+        self.durationFrames = kind == .cut || kind == .sting ? nil : durationFrames
+        self.preset = preset
     }
 
     public static let cut = TransitionChoice(kind: .cut, durationFrames: nil)
@@ -37,7 +42,14 @@ public struct TransitionChoice: Equatable, Sendable, Identifiable {
     }
 
     /// The command that puts the Preview on air with this transition.
-    public var take: ShellCommand { .take(transition: kind, durationFrames: durationFrames) }
+    public var take: ShellCommand {
+        preset.map { .takePreset(preset: $0) } ?? .take(transition: kind, durationFrames: durationFrames)
+    }
+
+    /// Its word and length together, e.g. "WIPE 0.7 s", "STING".
+    public func label(rate: Int) -> String {
+        length(rate: rate).map { "\(word) \($0)" } ?? word
+    }
 }
 
 public enum TransitionSwitches {
@@ -70,6 +82,34 @@ public enum TransitionSwitches {
         if let pair { return pair }
         if let selected, let pick = switches.first(where: { $0.id == selected }) { return pick }
         return switches.first { $0.kind != .cut } ?? .cut
+    }
+
+    /// v0.4.46 row 10: how `item` comes on air from `viewItem` when no switch
+    /// is pressed for it: its pair with the item on air, else its own; nil
+    /// when it has neither (the switch in force decides), or names a preset
+    /// the show does not offer (preflight refuses that package).
+    public static func pair(to item: ShowStateView.Item?, from viewItem: String?, show: ShowStateView?) -> TransitionChoice? {
+        guard let item else { return nil }
+        let id = viewItem.flatMap { item.transitionFrom?[$0] } ?? item.transitionIn
+        guard let id, let p = show?.transitions?.first(where: { $0.id == id }),
+              let kind = p.kind.flatMap(ShellCommand.Transition.init(rawValue:)) else { return nil }
+        return TransitionChoice(kind: kind, durationFrames: p.durationFrames, preset: id)
+    }
+
+    /// What the space bar's go brings in by when that is not the switch in
+    /// force: the Preview's scene's own (Preview on), or the next scene's
+    /// (the View alone); nil when the switch marked SPACE decides.
+    public static func spaceGoes(show: ShowStateView?, viewItem: String?, previewItem: String?, previewOn: Bool) -> TransitionChoice? {
+        let items = show?.rundown?.items ?? []
+        let target: ShowStateView.Item?
+        if previewOn {
+            target = previewItem.flatMap { p in items.first { $0.id == p } }
+        } else {
+            let at = viewItem.flatMap { v in items.firstIndex { $0.id == v } }
+            let next = at.map { $0 + 1 } ?? 0
+            target = items.indices.contains(next) ? items[next] : nil
+        }
+        return pair(to: target, from: viewItem, show: show)
     }
 }
 
@@ -116,8 +156,11 @@ public enum SceneClick: Equatable, Sendable {
     /// Nothing to send, and why.
     case nothing(String)
 
+    /// `pair` is the scene's own way on air (`TransitionSwitches.pair`); with
+    /// the View alone it wins over the switch in force.
     public static func of(
-        item: ShowStateView.Item, viewItem: String?, previewItem: String?, previewOn: Bool, transition: TransitionChoice
+        item: ShowStateView.Item, viewItem: String?, previewItem: String?, previewOn: Bool, transition: TransitionChoice,
+        pair: TransitionChoice? = nil
     ) -> SceneClick {
         if item.id == viewItem || item.state == "LIVE" || item.state == "PLAYING" {
             return .nothing("\(item.id) is on air already")
@@ -127,8 +170,9 @@ public enum SceneClick: Equatable, Sendable {
             if item.id == previewItem { return .nothing("\(item.id) is in the Preview already") }
             return .send(again + [.previewSet(itemRef: item.id)])
         }
-        if transition.kind == .cut { return .send(again + [.cut(itemRef: item.id)]) }
-        return .send(again + [.previewSet(itemRef: item.id), transition.take])
+        let go = pair ?? transition
+        if go.kind == .cut { return .send(again + [.cut(itemRef: item.id)]) }
+        return .send(again + [.previewSet(itemRef: item.id), go.take])
     }
 }
 
@@ -192,9 +236,12 @@ public enum KeyAction: Equatable, Sendable {
             return .click(items[i])
         case .next:
             if previewOn {
-                guard previewItem != nil else { return .nothing("Nothing in the Preview: click a scene or press its number") }
-                guard may(transition.take) else { return .nothing("The Preview cannot go on air now") }
-                return .send(transition.take)
+                guard let previewItem else { return .nothing("Nothing in the Preview: click a scene or press its number") }
+                // v0.4.46 row 10: the Preview's scene's own way on air, else
+                // the switch in force.
+                let go = TransitionSwitches.pair(to: items.first { $0.id == previewItem }, from: viewItem, show: show) ?? transition
+                guard may(go.take) else { return .nothing("The Preview cannot go on air now") }
+                return .send(go.take)
             }
             let at = viewItem.flatMap { v in items.firstIndex { $0.id == v } }
             let next = at.map { $0 + 1 } ?? 0
@@ -521,6 +568,9 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
     public let detail: String
     public let role: BoardRole
     public let word: String
+    /// v0.4.46 row 10: the scene's own way on air from the item on air,
+    /// e.g. "WIPE 0.7 s"; nil when the switch in force decides.
+    public var comesIn: String? = nil
 
     public static func of(_ item: ShowStateView.Item, show: ShowStateView?, viewItem: String?, previewItem: String?,
                           fallback: Bool, rate: Int) -> SceneTile {
@@ -528,7 +578,11 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
         let name = scene?.name ?? item.sceneRef.map(SoundName.of) ?? item.id
         let length = item.durationFrames.map { " · " + BoardTime.clock(($0 + rate - 1) / max(1, rate)) } ?? ""
         let (role, word) = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
-        return SceneTile(id: item.id, name: name, detail: item.id + length, role: role, word: word)
+        var tile = SceneTile(id: item.id, name: name, detail: item.id + length, role: role, word: word)
+        if item.id != viewItem {
+            tile.comesIn = TransitionSwitches.pair(to: item, from: viewItem, show: show)?.label(rate: rate)
+        }
+        return tile
     }
 }
 

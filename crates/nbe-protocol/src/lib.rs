@@ -1255,6 +1255,16 @@ pub struct ShowStateItem {
     /// Defaulted on read: an older control plane's item has none.
     #[serde(default)]
     pub clip: bool,
+    /// The transition preset the scene comes on air by when no switch is
+    /// pressed for it (v0.4.46 row 10); `null` without one. Defaulted on
+    /// read: an older control plane's item has none.
+    #[serde(default)]
+    pub transition_in: Option<String>,
+    /// Pair presets: the on-air item's id to a preset's id; wins over
+    /// `transition_in` (v0.4.46 row 10); `null` without any. Defaulted on
+    /// read.
+    #[serde(default)]
+    pub transition_from: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// Item lifecycle events only the engine can observe (SPEC 5.9.3). Without
