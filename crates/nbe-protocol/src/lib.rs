@@ -524,6 +524,11 @@ pub struct TakePayload {
     /// `snapshot.recall` only: the snapshot's on-air overlays, wholesale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_overlays: Option<Vec<String>>,
+    /// A take the operator's hand holds (the T-bar, v0.4.46 row 9): a mix or
+    /// a wipe whose progress is this position, 0 to 1, not the clock's;
+    /// `view.tbar` moves it on, and 1 completes it. Absent for a timed take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_position: Option<f64>,
 }
 
 /// A take's audio object (§16.2): the mode, its ramp, and a crossfade length

@@ -333,31 +333,15 @@ struct TransitionBar: View {
             Text(previewOn ? "TO AIR" : "SCENES GO WITH")
                 .font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
                 .lineLimit(1).minimumScaleFactor(0.7)
-            ForEach(switches) { s in
-                Button {
-                    picked = s.id
-                    if previewOn { model.run(s.take) }
-                } label: {
-                    VStack(spacing: 1) {
-                        Text(s.word).font(.system(size: 15, weight: .heavy)).tracking(0.8)
-                        if let length = s.length(rate: boardRate) {
-                            Text(length).font(.system(size: 10, weight: .semibold)).opacity(0.8)
-                        }
-                        if s == inForce && !model.readOnly {
-                            // What the space bar uses (`BoardKey.next`).
-                            Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 36)
-                    .contentShape(Rectangle())
+            HStack(alignment: .top, spacing: 6) {
+                VStack(spacing: 6) { switchButtons }
+                if previewOn {
+                    // v0.4.46 row 9: the T-bar, beside the switches.
+                    TBarView(model: model, previewOn: previewOn, inForce: inForce)
+                        .frame(width: 22)
                 }
-                .buttonStyle(BoardButtonStyle(role: .next, lit: !previewOn && s == inForce))
-                .disabled(previewOn ? !(hasPreview && model.may(s.take)) : false)
-                .help(previewOn
-                      ? "Put the Preview on air with a \(s.kind.rawValue)" + (s == inForce ? ". Space does the same" : "")
-                      : "Scenes you click go on air with a \(s.kind.rawValue). Space puts the next scene on air")
             }
-            Spacer(minLength: 4)
+            .frame(maxHeight: .infinity)
             Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1)
             ArmedButton(model: model, armed: $armed, title: black ? "FROM BLACK" : "TO BLACK", command: .viewFtb(on: !black),
                         role: .warning, lit: black, compact: true)
@@ -367,6 +351,89 @@ struct TransitionBar: View {
         .padding(8)
         .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(BoardPalette.rule)))
+    }
+
+    @ViewBuilder private var switchButtons: some View {
+        ForEach(switches) { s in
+            Button {
+                picked = s.id
+                if previewOn { model.run(s.take) }
+            } label: {
+                VStack(spacing: 1) {
+                    Text(s.word).font(.system(size: 15, weight: .heavy)).tracking(0.8)
+                    if let length = s.length(rate: boardRate) {
+                        Text(length).font(.system(size: 10, weight: .semibold)).opacity(0.8)
+                    }
+                    if s == inForce && !model.readOnly {
+                        // What the space bar uses (`BoardKey.next`).
+                        Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(BoardButtonStyle(role: .next, lit: !previewOn && s == inForce))
+            .disabled(previewOn ? !(hasPreview && model.may(s.take)) : false)
+            .help(previewOn
+                  ? "Put the Preview on air with a \(s.kind.rawValue)" + (s == inForce ? ". Space does the same" : "")
+                  : "Scenes you click go on air with a \(s.kind.rawValue). Space puts the next scene on air")
+        }
+        Spacer(minLength: 0)
+    }
+}
+
+/// The T-bar (v0.4.46 row 9; principle 5): drag it down to bring the
+/// Preview on air by hand, as a mix (or the wipe in force). Let go part way
+/// and the blend holds; take hold again and it carries on; it never moves
+/// back; the bottom puts the item fully on air and the bar returns to the
+/// top. The part brought in is lit red: it is on air.
+struct TBarView: View {
+    @ObservedObject var model: ShellModel
+    let previewOn: Bool
+    let inForce: TransitionChoice
+    @State private var dragging: Double?
+    @State private var start = 0.0
+    @State private var finished = false
+
+    var body: some View {
+        let held = model.status.tbar
+        let usable = !model.readOnly
+            && TBar.usable(previewOn: previewOn, previewItem: model.status.previewItem, held: held)
+            && model.may(.viewTbar(position: 1, transition: nil, durationFrames: nil))
+        let shown = TBar.shown(dragging: dragging, status: model.status)
+        GeometryReader { g in
+            let h = g.size.height
+            ZStack(alignment: .top) {
+                RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.06))
+                RoundedRectangle(cornerRadius: 5).fill(Color.ink(.onAir).opacity(0.6)).frame(height: h * shown)
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.white.opacity(usable || held != nil ? 0.95 : 0.3))
+                    .frame(height: 12)
+                    .offset(y: max(0, min(h - 12, h * shown - 6)))
+            }
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(BoardPalette.rule)))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { v in
+                        if dragging == nil {
+                            start = held?.position ?? 0
+                            finished = false
+                        }
+                        guard usable, !finished else { return }
+                        let floor = max(held?.position ?? 0, dragging ?? 0)
+                        let p = TBar.position(start: start, dy: v.translation.height, height: h, held: floor)
+                        guard p > floor || dragging == nil else { return }
+                        dragging = p
+                        if p > 0 { model.setTbar(p, inForce: inForce) }
+                        if p >= 1 { finished = true }
+                    }
+                    .onEnded { _ in dragging = nil }
+            )
+        }
+        .help(held != nil
+              ? "A take is in your hand: drag down to carry it on; the bottom puts it fully on air"
+              : "Drag down to bring the Preview on air by hand; let go to hold it part way")
     }
 }
 

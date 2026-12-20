@@ -1108,6 +1108,12 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
   await setup("view.fallback");
   await setup("preview.set", { itemRef: "A1" });
   await probe("view.cut", { itemRef: "A1" });
+  // v0.4.46 row 9: the T-bar's first move is a take, held at the bar; its
+  // next moves carry it on and raise nothing more.
+  await setup("view.fallback");
+  await setup("preview.set", { itemRef: "A2" });
+  await probe("view.tbar", { position: 0.5 });
+  await probe("view.tbar", { position: 1 });
   await setup("view.cut", { itemRef: "AT" });
   await probe("item.stop", { itemId: "AT" });
   await probe("item.arm", { itemId: "A2" });

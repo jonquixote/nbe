@@ -537,6 +537,13 @@ export class ControlPlaneState {
    * played for and reads false once another is staged.
    */
   previewPlayingItem: string | null = null;
+  /**
+   * v0.4.46 row 9: the take the operator's hand holds on the T-bar: the item
+   * it brings in and how far, 0 to 1. Null when no take is in the hand: any
+   * other take, a cut, a recall, a load or an unload lets it go, and so does
+   * a resync (the engine then shows the View's item whole).
+   */
+  tbar: { item: string; position: number } | null = null;
   fallbackActive = false;
   /** SPEC §7.16 (v0.4.20 row 1): the View faded to black (`view.ftb`). */
   ftbActive = false;
@@ -722,6 +729,8 @@ export class ControlPlaneState {
       viewItem: this.viewItem,
       previewItem: this.previewItem,
       previewPlaying: this.previewPlaying(),
+      // v0.4.46 row 9: the take in the hand on the T-bar, if any.
+      tbar: this.tbar,
       rundown: pkg
         ? {
             id: [...pkg.sequences][0] ?? null,
@@ -824,6 +833,9 @@ export class ControlPlaneState {
     this.noteAiring(itemRef, this.viewItemStartFrame, this.viewItemStartFrame);
     if (this.previewItem === itemRef) this.previewItem = null;
     this.fallbackActive = false;
+    // A take lets go of the one in the hand (the T-bar's own first move sets
+    // it again after this).
+    this.tbar = null;
     return next;
   }
 
@@ -1034,6 +1046,7 @@ export class ControlPlaneState {
     }
     this.viewItem = snap.viewItem;
     this.previewItem = snap.previewItem;
+    this.tbar = null;
     this.itemStates = new Map(Object.entries(snap.itemStates));
     this.visibleOverlays = new Set(snap.visibleOverlays);
     // The snapshot snapshots WHAT is on air, not the transient animation
@@ -1111,6 +1124,7 @@ export class ControlPlaneState {
     this.showState = "LOADED";
     this.preflightPassed = false;
     this.viewItem = null;
+    this.tbar = null;
     this.viewItemTakenAtMs = null;
     this.packageLoadStateVersion = null;
     this.previewItem = null;
@@ -1224,6 +1238,7 @@ export class ControlPlaneState {
     this.liveCaptions = [];
     this.airings = [];
     this.viewItem = null;
+    this.tbar = null;
     this.viewItemTakenAtMs = null;
     this.packageLoadStateVersion = null;
     this.previewItem = null;
@@ -1298,6 +1313,8 @@ export class ControlPlaneState {
       viewItemStartFrame: this.viewItem === null ? null : this.viewItemStartFrame,
       previewItem: this.previewItem,
       previewPlaying: this.previewPlaying(),
+      // v0.4.46 row 9: the take in the hand on the T-bar, if any.
+      tbar: this.tbar,
       // Board v2: the live sources on the View and in the Preview, and the
       // buses' and guests' mutes (an open mic in the View's scene is on air).
       viewSources: this.sourcesOf(this.viewItem),

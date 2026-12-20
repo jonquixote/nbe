@@ -1453,6 +1453,11 @@ pub struct Transition {
     /// The underlay is FLAT (depth 1 by construction): chained mid-mix
     /// interrupts extend `layers`, never nest. See [`Underlay`].
     pub underlay: Option<Underlay>,
+    /// A take the operator's hand holds (the T-bar, v0.4.46 row 9): its
+    /// progress is this position, 0 to 1, wherever the clock is, until
+    /// `view.tbar` moves it on; 1 completes it. `None` for a timed take,
+    /// whose progress is the clock's over `duration_frames`.
+    pub hand: Option<f32>,
 }
 
 /// The frozen remains of interrupted mixes: the displayed composite as it
@@ -1502,7 +1507,13 @@ impl Transition {
         if frame < self.start_frame {
             return 0.0;
         }
-        if self.kind == TransitionKind::Cut || self.duration_frames == 0 {
+        if self.kind == TransitionKind::Cut {
+            return 1.0;
+        }
+        if let Some(hand) = self.hand {
+            return hand.clamp(0.0, 1.0);
+        }
+        if self.duration_frames == 0 {
             return 1.0;
         }
         let elapsed = frame - self.start_frame;

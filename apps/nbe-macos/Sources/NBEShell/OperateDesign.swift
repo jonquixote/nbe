@@ -281,6 +281,47 @@ public struct LevelQueue: Equatable, Sendable {
     }
 }
 
+// MARK: - The T-bar
+
+/// The T-bar (v0.4.46 row 9; principle 5): a vertical bar beside the
+/// transition switches. Dragged down from the top it brings the Preview on
+/// air as a take the hand holds; it moves one way, and the bottom completes
+/// it. 0 is the top, 1 the bottom.
+public enum TBar {
+    /// The key its sends queue under (`LevelQueue`; no fader is called this).
+    public static let queueKey = "tbar"
+
+    /// Where a drag puts the bar: `start` (where the hand took hold) moved
+    /// by `dy` points down a track `height` points tall, 0 to 1, and never
+    /// above `held` (once the incoming item shows, it is on air).
+    public static func position(start: Double, dy: Double, height: Double, held: Double) -> Double {
+        guard height > 0 else { return held }
+        return min(1, max(held, start + dy / height))
+    }
+
+    /// Where the bar shows: the hand while it drags, else the take the
+    /// control plane says is held, else the top.
+    public static func shown(dragging: Double?, status: StatusSnapshot) -> Double {
+        dragging ?? status.tbar?.position ?? 0
+    }
+
+    /// The command for `position`, carrying the switch in force: a mix or a
+    /// wipe brings the Preview in as itself, with its length (its sound's);
+    /// any other switch (a cut cannot be held) brings it in as a mix.
+    public static func command(position: Double, inForce: TransitionChoice) -> ShellCommand {
+        switch inForce.kind {
+        case .mix, .wipe: .viewTbar(position: position, transition: inForce.kind, durationFrames: inForce.durationFrames)
+        default: .viewTbar(position: position, transition: .mix, durationFrames: nil)
+        }
+    }
+
+    /// The bar can be taken hold of: the Preview is on, and either a take
+    /// is already in the hand or there is an item on the Preview to bring in.
+    public static func usable(previewOn: Bool, previewItem: String?, held: StatusSnapshot.HandTake?) -> Bool {
+        previewOn && (held != nil || previewItem != nil)
+    }
+}
+
 // MARK: - Armed stops
 
 /// The actions that arm before they fire (principle 10: dangerous actions

@@ -89,6 +89,13 @@ loudness. Each icon is underlined in its state's colour.
     BLACK** brings it back.
   - **SLATE** puts the fallback slate on air at once. The next transition
     clears it.
+  - **The T-bar**, the tall bar beside the switches (Preview on): drag it
+    down to bring the Preview on air by hand. It mixes (or wipes, if WIPE is
+    the switch you picked). Let go part way and the picture holds there;
+    take hold again and it carries on. It only goes down: once the new
+    scene shows, it is on air. At the bottom the scene is fully on air and
+    the bar springs back to the top. The sound comes in over the switch's
+    length from your first move; it does not yet follow your hand.
 - **The scenes** run along the bottom, in the show's order, each by its own
   name. One click on a scene:
   - **Preview on**: the scene goes to the Preview. Nothing changes on air

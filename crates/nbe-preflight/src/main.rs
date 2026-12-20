@@ -211,6 +211,8 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "preview.set",
     "preview.play",
     "view.take",
+    // v0.4.46 row 9: the T-bar.
+    "view.tbar",
     "view.cut",
     "view.fallback",
     "view.ftb",
@@ -278,6 +280,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "show.load" => &["packagePath"],
         "preview.set" => &["itemRef"],
         "preview.play" => &["playing"],
+        "view.tbar" => &["position"],
         "view.cut" => &["itemRef"],
         "scene.arm" | "scene.apply" => &["sceneId"],
         "item.arm" | "item.unarm" | "item.stop" | "item.reset" => &["itemId"],
