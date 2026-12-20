@@ -250,6 +250,8 @@ pub mod command {
         "view.cut",
         "view.fallback",
         "view.ftb",
+        // v0.4.46 row 9: the T-bar, a take the operator's hand holds.
+        "view.tbar",
         // 16.3 scene
         "scene.arm",
         "scene.apply",
