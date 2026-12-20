@@ -465,3 +465,64 @@ test("a package's plain clips are what a sting may play: video and alphaVideo, n
   const pkg = indexPackage(dir);
   assert.deepEqual([...(pkg.videoClips ?? [])].sort(), ["ALPHA", "CLIP"]);
 });
+
+// ---------------------------------------------------------------------------
+// SPEC v0.4.46 row 8: a guest's own level (`guest` + guestId) and their
+// return's (`guestReturn` + guestId) are a connected guest's, kept under
+// their own keys and forgotten when the engine forgets them (connect, drop).
+// ---------------------------------------------------------------------------
+
+test("audio.bus.set keeps a connected guest's own level and return level apart, and forwards the guestId", async () => {
+  const { deps, bridge, state } = makeShowDeps();
+  await run(deps, "audio.bus.set", { bus: "guest", guestId: "G1", gainDb: -6 });
+  await run(deps, "audio.bus.set", { bus: "guestReturn", guestId: "G1", gainDb: -12, muted: true });
+  await run(deps, "audio.bus.set", { bus: "guest", gainDb: -3 });
+  assert.deepEqual(state.audioBuses.get("guest:G1"), { muted: false, gainDb: -6 });
+  assert.deepEqual(state.audioBuses.get("guestReturn:G1"), { muted: true, gainDb: -12 });
+  assert.deepEqual(state.audioBuses.get("guest"), { muted: false, gainDb: -3 }, "the guest bus without a guestId is the bus");
+  const sent = bridge.drain().filter((d) => d.command === "audio.bus.set").map((d) => d.payload);
+  assert.deepEqual(sent, [
+    { bus: "guest", guestId: "G1", gainDb: -6 },
+    { bus: "guestReturn", guestId: "G1", gainDb: -12, muted: true },
+    { bus: "guest", gainDb: -3 },
+  ]);
+});
+
+test("audio.bus.set refuses a level for a guest who is not connected, and a guest's own mute (that is guest.mute)", async () => {
+  const { deps, bridge, state } = makeShowDeps();
+  for (const bus of ["guest", "guestReturn"]) {
+    const before = state.stateVersion;
+    await assert.rejects(run(deps, "audio.bus.set", { bus, guestId: "NOPE", gainDb: -6 }), (e: unknown) => {
+      const err = e as { code?: string; message?: string };
+      return err.code === "E_NOT_FOUND" && /guest NOPE is not connected/.test(String(err.message));
+    });
+    assert.equal(state.stateVersion, before, `${bus}: no bump`);
+    assert.equal(state.audioBuses.has(`${bus}:NOPE`), false);
+  }
+  await assert.rejects(run(deps, "audio.bus.set", { bus: "guest", guestId: "G1", muted: true }), (e: unknown) => {
+    const err = e as { code?: string; message?: string };
+    return err.code === "E_BAD_PAYLOAD" && /guest\.mute/.test(String(err.message));
+  });
+  assert.equal(state.audioBuses.has("guest:G1"), false);
+  assert.equal(state.guests.get("G1")!.muted, false);
+  await run(deps, "audio.bus.set", { bus: "guestReturn", guestId: "G1", muted: true });
+  assert.equal(state.audioBuses.get("guestReturn:G1")!.muted, true, "the return's own mute is allowed");
+  await run(deps, "audio.bus.set", { bus: "music", guestId: "NOPE", gainDb: -6 });
+  assert.equal(state.audioBuses.get("music")!.gainDb, -6, "other buses ignore a guestId (§16.8)");
+  assert.equal(bridge.drain().filter((d) => d.command === "audio.bus.set").length, 2, "refusals send nothing");
+});
+
+test("a guest's levels are forgotten when they drop and start at 0 dB when they connect again, as the engine's do", async () => {
+  const { deps, state } = makeShowDeps();
+  await run(deps, "audio.bus.set", { bus: "guest", guestId: "G1", gainDb: -6 });
+  await run(deps, "audio.bus.set", { bus: "guestReturn", guestId: "G1", gainDb: -12 });
+  await run(deps, "audio.bus.set", { bus: "mic", gainDb: -4 });
+  await run(deps, "guest.disconnect", { guestId: "G1" }, "producer");
+  assert.equal(state.audioBuses.has("guest:G1"), false);
+  assert.equal(state.audioBuses.has("guestReturn:G1"), false);
+  assert.equal(state.audioBuses.get("mic")!.gainDb, -4, "a drop forgets only that guest's levels");
+  // A stale belief left by an older control plane is cleared at connect too.
+  state.audioBuses.set("guest:G1", { muted: false, gainDb: -20 });
+  await run(deps, "guest.connect", { guestId: "G1", whipUrl: "http://127.0.0.1:8889/G1/whip" }, "producer");
+  assert.equal(state.audioBuses.has("guest:G1"), false);
+});

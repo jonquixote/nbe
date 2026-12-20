@@ -1174,8 +1174,9 @@ fn a_guest_mute_mid_buffer_ramps_in_every_other_return() {
     // This covers the guest-bus loop, which is the same code shape and had
     // nothing watching it: hoisting `next_gain()` out of its per-frame loop
     // left the whole suite green. `guest.mute` and
-    // `audio.bus.set{bus:"guestReturn"}` both land on `guest_bus_mut`, so a
-    // guest muted mid-block would step in every other guest's IFB.
+    // `audio.bus.set{bus:"guest", guestId}` both land on `guest_bus_mut`
+    // (v0.4.46 row 8; `guestReturn` has its own level since), so a guest
+    // muted mid-block would step in every other guest's IFB.
     let mut g = AudioGraph::new(HOUSE_RATE);
     g.upsert_guest("G", vec![]); // the listener
     g.upsert_guest(
@@ -2130,5 +2131,162 @@ fn an_ended_voice_reports_its_peak_and_the_sfx_bus_at_that_sample() {
         ended[0].frames_rendered < ended[0].frames_total,
         "a stopped voice rendered part of itself: {:?}",
         ended[0]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.46 row 8 — a guest's own level, and their return's (SPEC §16.8).
+// Path: apply(BusSet) -> guest_bus_mut / guest_return_level_mut ->
+// render + render_returns, as the driver runs them.
+// ---------------------------------------------------------------------------
+
+/// The program and each named guest's return over `blocks` blocks, rendered
+/// as the audio driver does: each program block, then every return for the
+/// same position.
+fn program_and_returns(
+    g: &mut AudioGraph,
+    gids: &[&str],
+    blocks: u64,
+) -> (Vec<f32>, BTreeMap<String, Vec<f32>>) {
+    let mut consumers = Vec::new();
+    for gid in gids {
+        let (producer, consumer) = nbe_engine::audio_ring::ring(BLOCK * 64);
+        g.set_guest_return(gid, producer);
+        consumers.push((gid.to_string(), consumer));
+    }
+    let (mut program, mut returns) = (Vec::new(), BTreeMap::<String, Vec<f32>>::new());
+    let mut buf = buffer(BLOCK);
+    let mut got = buffer(BLOCK);
+    for frame in 0..blocks {
+        g.render(&mut buf, frame);
+        g.render_returns(g.sample_for_master_frame(frame, 0), buf.len());
+        program.extend_from_slice(&buf);
+        for (gid, consumer) in consumers.iter_mut() {
+            let n = consumer.pop_into(&mut got);
+            returns
+                .entry(gid.clone())
+                .or_default()
+                .extend_from_slice(&got[..n]);
+        }
+    }
+    (program, returns)
+}
+
+/// The last quarter: past every 10 ms ramp.
+fn tail(buf: &[f32]) -> &[f32] {
+    &buf[buf.len() / 4 * 3..]
+}
+
+/// The host's mic at 440 Hz, guest G at 1 kHz, guest H at 700 Hz, all at
+/// -12 dBFS, with `set` applied before the first block.
+fn three_voices(set: Vec<AudioCommand>) -> (Vec<f32>, BTreeMap<String, Vec<f32>>) {
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    let tone = |hz: f32| {
+        vec![Source::Tone {
+            hz,
+            amplitude: 0.25,
+        }]
+    };
+    g.set_source(BusId::Mic, tone(440.0));
+    g.upsert_guest("G", tone(1000.0));
+    g.upsert_guest("H", tone(700.0));
+    apply(&mut g, set, &BTreeMap::new());
+    program_and_returns(&mut g, &["G", "H"], 24)
+}
+
+fn bus_set(
+    bus: &str,
+    guest: Option<&str>,
+    gain_db: Option<f32>,
+    muted: Option<bool>,
+) -> AudioCommand {
+    AudioCommand::BusSet {
+        bus: bus.into(),
+        guest_id: guest.map(str::to_string),
+        gain_db,
+        muted,
+    }
+}
+
+/// A guest's return level is what that guest hears, and nothing else. Before
+/// row 8 it landed on the guest's own bus: the audience heard G 12 dB down
+/// and G's return did not change.
+#[test]
+fn a_guests_return_level_changes_what_they_hear_and_nothing_the_audience_hears() {
+    let (p0, r0) = three_voices(vec![]);
+    let (p1, r1) = three_voices(vec![bus_set("guestReturn", Some("G"), Some(-12.0), None)]);
+
+    let (aired0, aired1) = (tone_dbfs(tail(&p0), 1000.0), tone_dbfs(tail(&p1), 1000.0));
+    assert!(
+        (aired1 - aired0).abs() < 0.5,
+        "the audience hears G as before: {aired0:.2} then {aired1:.2} dBFS"
+    );
+    for hz in [440.0, 700.0] {
+        let (heard0, heard1) = (tone_dbfs(tail(&r0["G"]), hz), tone_dbfs(tail(&r1["G"]), hz));
+        assert!(
+            (heard1 - (heard0 - 12.0)).abs() < 0.5,
+            "G hears {hz} Hz 12 dB down: {heard0:.2} then {heard1:.2} dBFS"
+        );
+    }
+    let (other0, other1) = (
+        tone_dbfs(tail(&r0["H"]), 1000.0),
+        tone_dbfs(tail(&r1["H"]), 1000.0),
+    );
+    assert!(
+        (other1 - other0).abs() < 0.5,
+        "H still hears G as before: {other0:.2} then {other1:.2} dBFS"
+    );
+    assert!(
+        tone_dbfs(tail(&r1["G"]), 1000.0) < -80.0,
+        "and G's own voice stays out of G's return (AC-18)"
+    );
+
+    let (p2, r2) = three_voices(vec![bus_set("guestReturn", Some("G"), None, Some(true))]);
+    assert!(
+        peak_dbfs(tail(&r2["G"])) < -80.0,
+        "a muted return is silent"
+    );
+    assert!(
+        (tone_dbfs(tail(&p2), 1000.0) - aired0).abs() < 0.5,
+        "and muting it leaves the program alone"
+    );
+}
+
+/// `audio.bus.set {bus: "guest", guestId}` is that guest's own voice: in the
+/// program and in every other guest's return, and no one else's.
+#[test]
+fn a_guests_own_level_is_theirs_alone_in_the_program_and_the_other_returns() {
+    let (p0, r0) = three_voices(vec![]);
+    let (p1, r1) = three_voices(vec![bus_set("guest", Some("G"), Some(-12.0), None)]);
+
+    // The program's master may compress: read G against H, which did not move.
+    let spread = |p: &[f32]| tone_dbfs(tail(p), 1000.0) - tone_dbfs(tail(p), 700.0);
+    let (s0, s1) = (spread(&p0), spread(&p1));
+    assert!(
+        (s1 - (s0 - 12.0)).abs() < 0.5,
+        "the audience hears G 12 dB further under H: {s0:.2} then {s1:.2} dB"
+    );
+    let (h0, h1) = (
+        tone_dbfs(tail(&r0["H"]), 1000.0),
+        tone_dbfs(tail(&r1["H"]), 1000.0),
+    );
+    assert!(
+        (h1 - (h0 - 12.0)).abs() < 0.5,
+        "H hears G 12 dB down: {h0:.2} then {h1:.2} dBFS"
+    );
+    for hz in [440.0, 700.0] {
+        let (g0, g1) = (tone_dbfs(tail(&r0["G"]), hz), tone_dbfs(tail(&r1["G"]), hz));
+        assert!(
+            (g1 - g0).abs() < 0.5,
+            "G's own return does not move at {hz} Hz: {g0:.2} then {g1:.2} dBFS"
+        );
+    }
+    let (n0, n1) = (
+        tone_dbfs(tail(&r0["G"]), 700.0),
+        tone_dbfs(tail(&r1["G"]), 700.0),
+    );
+    assert!(
+        (n1 - n0).abs() < 0.5,
+        "and H's voice is untouched: {n0:.2} then {n1:.2}"
     );
 }

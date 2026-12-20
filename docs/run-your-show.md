@@ -60,10 +60,13 @@ loudness. Each icon is underlined in its state's colour.
   name they gave. Double-click a name to call it what you like; press
   Return to keep it. Clear it and it goes back to the plain name. Names stay
   on this Mac from show to show.
-- **Levels.** The microphone has a level under its meter. Drag the white
-  knob to change it; a click alone changes nothing, and a double-click puts
-  it back to 0 dB (the tick on the line). The Sounds tab has one level for
-  every sound, and SOUND OUT has the whole program's.
+- **Levels.** The microphone has a level under its meter, and so does each
+  guest once they are connected: a guest's level moves that guest alone, in
+  the show and in what the other guests hear. Drag the white knob to change
+  it; a click alone changes nothing, and a double-click puts it back to 0 dB
+  (the tick on the line). A guest who drops and comes back starts again at
+  0 dB. The Sounds tab has one level for every sound, and SOUND OUT has the
+  whole program's.
 - Below it is the library, with a switcher on top:
   - **Sounds**: click one to play it. While it plays it shows in IN.
   - **Graphics**: pick a template, fill in its fields, then **SHOW** or

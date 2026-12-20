@@ -50,10 +50,21 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       if (bus === "guestReturn" && !guestId) {
         throw new CpError("E_BAD_PAYLOAD", "guestId required for guestReturn bus");
       }
-      if (bus !== "guestReturn" && guestId) {
-        // spec: ignored
+      // v0.4.46 row 8: with a guestId, `guest` is that guest's own voice (in
+      // the program and the other guests' returns) and `guestReturn` is what
+      // that guest hears. Both are a connected guest's: the engine has their
+      // buses only while they are connected, and starts both fresh at each
+      // connect, so a level for anyone else would be a belief with nothing
+      // under it. A guest's own mute is `guest.mute` (one truth, not two).
+      // Other buses ignore a guestId (§16.8).
+      const perGuest = (bus === "guest" || bus === "guestReturn") && guestId !== undefined;
+      if (perGuest && !ctx.state.guests.has(guestId)) {
+        throw new CpError("E_NOT_FOUND", `guest ${guestId} is not connected`);
       }
-      const key = bus === "guestReturn" ? `guestReturn:${guestId}` : bus;
+      if (bus === "guest" && guestId !== undefined && payload.muted !== undefined) {
+        throw new CpError("E_BAD_PAYLOAD", `guest ${guestId}'s own mute is guest.mute`);
+      }
+      const key = perGuest ? `${bus}:${guestId}` : bus;
       const existing = ctx.state.audioBuses.get(key) ?? { muted: false };
       ctx.state.audioBuses.set(key, {
         ...existing,

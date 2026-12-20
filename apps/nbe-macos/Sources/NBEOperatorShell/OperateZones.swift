@@ -208,7 +208,7 @@ struct FaderView: View {
     var body: some View {
         let reported = model.status.audioBuses?[bus]?.gainDb ?? 0
         let db = held ?? reported
-        let enabled = !model.readOnly && model.may(.audioBusGain(bus: bus, gainDb: 0))
+        let enabled = !model.readOnly && model.may(.level(bus, gainDb: 0))
         HStack(spacing: 8) {
             GeometryReader { g in
                 let w = g.size.width

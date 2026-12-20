@@ -358,9 +358,12 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// The name it has when the operator has given it none (principle 7);
     /// nil for a row that cannot be renamed (a sound, while it plays).
     public var defaultName: String? = nil
-    /// The bus its fader sets (sheet 2 A1); nil for no fader. The
-    /// microphone has one; a guest's waits for a level of its own (a guest
-    /// fader on the shared guest bus would move every guest).
+    /// The level its fader sets (sheet 2 A1), by the key the control plane
+    /// keeps it under; nil for no fader. The microphone's is `mic`; a
+    /// connected guest's is their own level, `guest:g1` (v0.4.46 row 8),
+    /// which moves that guest alone. A guest not connected has none: the
+    /// engine has no level for them until they connect, and starts it at
+    /// 0 dB when they do.
     public var fader: String? = nil
 }
 
@@ -446,7 +449,8 @@ public enum Inputs {
                 ? (.done, "not connected")
                 : fresh ? BannerTiles.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
             rows.append(InputRow(id: source, kind: .guest, name: names[source] ?? plain, detail: word, role: role,
-                                 level: peak[source] ?? nil, muted: muted, defaultName: plain))
+                                 level: peak[source] ?? nil, muted: muted, defaultName: plain,
+                                 fader: state == nil ? nil : source))
         }
         for v in t.soundboardVoices ?? [] {
             let left = max(0, v.durationMs - v.elapsedMs) / 1000
