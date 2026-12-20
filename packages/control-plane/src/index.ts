@@ -93,12 +93,57 @@ async function main(): Promise<void> {
     })(),
   });
 
+  closeOnSignals(server);
   console.log(`nbe control plane listening on ws://${process.env.NBE_HOST ?? "127.0.0.1"}:${server.port}/nbe/v0.3`);
   if (server.whepPort !== undefined) {
     console.log(`nbe control plane: WHEP only, on ${process.env.NBE_WHEP_LISTEN} (port ${server.whepPort})`);
   }
 }
 
+
+/** How long a signalled control plane waits for its own close before it exits anyway. */
+export const SIGNAL_CLOSE_MS = 4000;
+
+/**
+ * `scripts/nbe down` (and Ctrl-C) stop the control plane with a signal. With
+ * no handler Node exits on the spot: `close()` never ran, so a running show's
+ * record kept its running copy, `ended: null`, read afterwards as NOT proven
+ * with no end (the gap named on 2026-12-19). On SIGTERM or SIGINT the control
+ * plane now closes itself, which ends the record (`cp-shutdown`), and exits 0;
+ * a close that has not finished in `SIGNAL_CLOSE_MS` exits 1. A second signal
+ * while closing changes nothing.
+ */
+export function closeOnSignals(
+  server: { close(): Promise<void> },
+  proc: Pick<NodeJS.Process, "on"> = process,
+  exit: (code: number) => void = (code) => process.exit(code),
+  log: (line: string) => void = (line) => console.log(line),
+): void {
+  let closing = false;
+  const onSignal = (signal: string) => {
+    if (closing) return;
+    closing = true;
+    log(`nbe control plane: ${signal}, closing (a running show's record is ended)`);
+    const timer = setTimeout(() => {
+      log(`nbe control plane: close did not finish in ${SIGNAL_CLOSE_MS} ms; exiting`);
+      exit(1);
+    }, SIGNAL_CLOSE_MS);
+    timer.unref?.();
+    server.close().then(
+      () => {
+        clearTimeout(timer);
+        exit(0);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        log(`nbe control plane: close failed: ${String(e)}`);
+        exit(1);
+      },
+    );
+  };
+  proc.on("SIGTERM", () => onSignal("SIGTERM"));
+  proc.on("SIGINT", () => onSignal("SIGINT"));
+}
 
 /**
  * SPEC §7.15. Mirrors the engine's `.parse().ok().unwrap_or(30)` exactly.

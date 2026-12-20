@@ -205,12 +205,84 @@ test("up starts the control plane with tokens it accepts and never prints; down 
   } finally {
     const down = nbe(["down"], env);
     assert.equal(down.code, 0, down.out);
+    // down asks this session's control plane first (no show here, so
+    // nothing is stopped), and the control plane closes on its SIGTERM.
+    assert.match(down.out, /^  show: .*nothing to stop$/m);
     assert.match(down.out, /stopped engine/);
     assert.match(down.out, /stopped cp/);
     assert.match(down.out, /stopped mediamtx/);
     assert.match(down.out, /tokens deleted/);
     assert.ok(!existsSync(path.join(env.NBE_HOME, "tokens")));
+    const cpLog = readFileSync(path.join(env.NBE_HOME, "run", "cp.log"), "utf8");
+    assert.match(cpLog, /nbe control plane: SIGTERM, closing/, "the control plane closed itself, record and all");
   }
+});
+
+// 2026-12-19: `down` without STOP SHOW left a running show's record open
+// (`ended: null`, read as NOT proven). `down` now stops a RUNNING show with
+// show.stop, its outputs quiesced, before it stops anything. A stand-in
+// control plane answers /status and the WebSocket, so the RUNNING case runs
+// without an engine.
+test("stop-show stops a RUNNING show with show.stop (outputs quiesced) and leaves any other state alone", async () => {
+  const { createServer: createHttp } = await import("node:http");
+  const { WebSocketServer } = await import("ws");
+  const dir = mkdtempSync(path.join(tmpdir(), "nbe-stop-show-"));
+  const tokenFile = path.join(dir, "admin.token");
+  writeFileSync(tokenFile, "secret-admin-token\n", { mode: 0o600 });
+  let showState = "RUNNING";
+  const received: Array<{ command: string; payload: unknown; auth: string | undefined }> = [];
+  const http = createHttp((req, res) => {
+    if (req.url === "/nbe/v0.3/status") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ showState }));
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  const wss = new WebSocketServer({ server: http, path: "/nbe/v0.3" });
+  wss.on("connection", (ws, req) => {
+    ws.on("message", (b: Buffer) => {
+      const m = JSON.parse(b.toString()) as { id: string; command: string; payload: unknown };
+      received.push({ command: m.command, payload: m.payload, auth: req.headers.authorization });
+      if (m.command === "show.stop") showState = "STOPPED";
+      ws.send(JSON.stringify({ v: "0.3", requestId: m.id, status: "ok", data: {} }));
+    });
+  });
+  await new Promise<void>((r) => http.listen(0, "127.0.0.1", () => r()));
+  const port = (http.address() as AddressInfo).port;
+  const helper = fileURLToPath(new URL("../../../scripts/nbe-helper.mjs", import.meta.url));
+  const run = () =>
+    new Promise<{ code: number | null; out: string }>((res) => {
+      const c = spawn(process.execPath, [helper, "stop-show", String(port), tokenFile]);
+      let out = "";
+      c.stdout.on("data", (d) => (out += d));
+      c.stderr.on("data", (d) => (out += d));
+      c.on("close", (code) => res({ code, out }));
+    });
+  try {
+    const running = await run();
+    assert.equal(running.code, 0, running.out);
+    assert.match(running.out, /show: stopped \(show\.stop, outputs first\); its record is closed/);
+    assert.deepEqual(
+      received.map((r) => [r.command, r.payload]),
+      [["show.stop", { quiesceOutputs: true }]],
+    );
+    assert.equal(received[0]?.auth, "Bearer secret-admin-token", "as admin, from the token file");
+    assert.ok(!running.out.includes("secret-admin-token"), "the token is never printed");
+
+    const again = await run();
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /show: STOPPED, nothing to stop/);
+    assert.equal(received.length, 1, "a show that is not running is left alone");
+  } finally {
+    wss.close();
+    http.close();
+  }
+  // No control plane at all: said, exit 0, so down goes on.
+  const none = await run();
+  assert.equal(none.code, 0, none.out);
+  assert.match(none.out, /show: the control plane did not answer/);
 });
 
 // SPEC §9.6.4 (v0.4.42 row 5; build order B3a): --lan.
