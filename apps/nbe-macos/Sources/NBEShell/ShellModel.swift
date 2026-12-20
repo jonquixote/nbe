@@ -235,6 +235,14 @@ public final class ShellModel: ObservableObject {
         case .armed:
             loadFixture()
             fixtureArmed = [ArmedKey(key: "0/1/rec-stop", command: "record.stop", armedAtMs: 0, remainingMs: 2400)]
+        case .stopped:
+            loadFixture()
+            status.showState = "LOADED"
+            telemetry.showState = "LOADED"
+            status.streamState = "idle"; telemetry.streamState = "idle"
+            status.recordState = "idle"; telemetry.recordState = "idle"
+            telemetry.streamLiveSince = nil; telemetry.recordLiveSince = nil
+            telemetry.soundboardVoices = []
         }
     }
 
@@ -290,6 +298,22 @@ public final class ShellModel: ObservableObject {
         }
     }
 
+    /// Send `commands` in order, each once the one before is accepted (board
+    /// v3: a scene click can be a reset, a Preview and a take). Stops at the
+    /// first not sent or not accepted; its refusal is `lastProblem`. True
+    /// when every one was accepted.
+    @discardableResult
+    public func runSequence(_ commands: [ShellCommand]) async -> Bool {
+        for c in commands {
+            if case .fixture = connection {
+                note("→ \(c.name)")
+                continue
+            }
+            guard let r = await request(c), r.ok else { return false }
+        }
+        return true
+    }
+
     /// Ask `show.getState` again (after connect, and when a stateChange names
     /// the items or the package). A control plane without it says so once.
     public func refreshShow() async {
@@ -337,6 +361,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case audioLost
     /// STOP REC armed on the deck, waiting for its second press.
     case armed
+    /// Loaded and not started; the outputs off (board v3: the View's START SHOW).
+    case stopped
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
@@ -383,11 +409,16 @@ public enum Fixture {
     public static let show: ShowStateView = {
         let json = """
         {"stateVersion":413,"showState":"RUNNING","rundown":{"id":"rundown","items":[
-          {"id":"A1","kind":"clip","durationFrames":150,"autoFollow":true,"state":"DONE"},
+          {"id":"A1","kind":"clip","durationFrames":150,"autoFollow":true,"state":"DONE","sceneRef":"SCN_OPEN"},
+          {"id":"A2","kind":"scene","durationFrames":null,"autoFollow":false,"state":"READY","sceneRef":"SCN_HOST"},
           {"id":"B2","kind":"scene","durationFrames":null,"autoFollow":false,"state":"LIVE","sceneRef":"SCN_TWO_SHOT"},
-          {"id":"B3","kind":"scene","durationFrames":null,"autoFollow":false,"state":"ARMED"},
-          {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY"},
-          {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING"}]},
+          {"id":"B3","kind":"scene","durationFrames":null,"autoFollow":false,"state":"ARMED","sceneRef":"SCN_GUEST"},
+          {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY","sceneRef":"SCN_FIELD"},
+          {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING","sceneRef":"SCN_CLOSE"}]},
+         "viewItem":"B2","previewItem":"B3",
+         "scenes":[{"id":"SCN_OPEN","name":"Open"},{"id":"SCN_HOST","name":"Host camera"},{"id":"SCN_TWO_SHOT","name":"Host and guest"},
+                   {"id":"SCN_GUEST","name":"Guest"},{"id":"SCN_FIELD","name":"Field report"},{"id":"SCN_CLOSE","name":"Close"}],
+         "transitions":[{"id":"mix","kind":"mix","durationFrames":15},{"id":"wipe","kind":"wipe","durationFrames":20}],
          "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug"],
          "templates":[{"id":"tpl_name","kind":"lowerThirdName","fields":[{"name":"name","label":"Name"},{"name":"role","label":"Role / location"}]},
                       {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},

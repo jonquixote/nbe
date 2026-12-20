@@ -77,15 +77,23 @@ struct OperatorShellApp: App {
     var body: some Scene {
         WindowGroup(Self.board ? "nbe — board (read-only)" : Self.operate ? "nbe — operating" : "nbe — operator") {
             Group {
-                if Self.boardLayout { BoardWindow(model: model) } else { ShellWindow(model: model) }
+                // Board v3 (2026-12-19): operating has its own window; the
+                // read-only board keeps Board v2's.
+                if Self.operate {
+                    OperateBoard(model: model)
+                        .frame(minWidth: OperateLayout.minWidth, minHeight: OperateLayout.minHeight)
+                } else if Self.boardLayout {
+                    BoardWindow(model: model).frame(minWidth: 1100, minHeight: 720)
+                } else {
+                    ShellWindow(model: model).frame(minWidth: 1100, minHeight: 720)
+                }
             }
-            .frame(minWidth: 1100, minHeight: 720)
             .task { start() }
         }
         .commands {
             // The board's customisation: which panels show, and the Preview's
             // size. Kept between runs. Window size is the window's own.
-            if Self.boardLayout {
+            if Self.boardLayout && !Self.operate {
                 CommandMenu("Board") {
                     Toggle("Rundown", isOn: $showRundown).keyboardShortcut("1")
                     Toggle("Outputs", isOn: $showOutputs).keyboardShortcut("2")
@@ -231,7 +239,15 @@ enum Snapshot {
         model.readOnly = board && !operate
         configure(model)
         let size = board ? (OperatorShellApp.snapshotSize ?? NSSize(width: 1440, height: 900)) : NSSize(width: 1280, height: 820)
-        let root = Group { if board { AnyView(BoardWindow(model: model)) } else { AnyView(ShellWindow(model: model)) } }
+        let root = Group {
+            if board && operate {
+                AnyView(OperateBoard(model: model))
+            } else if board {
+                AnyView(BoardWindow(model: model))
+            } else {
+                AnyView(ShellWindow(model: model))
+            }
+        }
         render(root, size: size, to: url)
     }
 

@@ -15,6 +15,9 @@ public enum ShellCommand: Equatable, Sendable {
     case previewSet(itemRef: String)
     case take(transition: Transition, durationFrames: Int?)
     case cut(itemRef: String)
+    // 16.4: an item that played (DONE, MISSING, ERROR) back to READY, so a
+    // scene that aired can be picked again (board v3, 2026-12-19).
+    case itemReset(itemId: String)
     // 16.5 element/graphic
     case elementToggle(elementId: String, visible: Bool?)
     /// A template's graphic on air (a lower third), its fields as text.
@@ -46,6 +49,11 @@ public enum ShellCommand: Equatable, Sendable {
     // 16.8 soundboard
     case soundboardPlay(assetId: String)
     case soundboardStopAll
+    /// One sound stopped (board v3: a playing sound is a temporary element
+    /// with its own STOP).
+    case soundboardStop(assetId: String)
+    /// 16.8: a bus muted or unmuted (board v3: the microphone's MUTE).
+    case audioBusMute(bus: String, muted: Bool)
     /// v0.4.32: the operator's one-click switch for a master dynamics
     /// processor, `compressor` (off is a bypass) or `autoLevel`.
     case dynamicsSet(processor: DynamicsProcessor, active: Bool)
@@ -107,6 +115,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .previewSet: "preview.set"
         case .take: "view.take"
         case .cut: "view.cut"
+        case .itemReset: "item.reset"
         case .elementToggle: "element.toggle"
         case .graphicShow: "graphic.show"
         case .graphicHide: "graphic.hide"
@@ -123,6 +132,8 @@ public enum ShellCommand: Equatable, Sendable {
         case .viewFtb: "view.ftb"
         case .soundboardPlay: "soundboard.play"
         case .soundboardStopAll: "soundboard.stopAll"
+        case .soundboardStop: "soundboard.stop"
+        case .audioBusMute: "audio.bus.set"
         case .dynamicsSet: "audio.dynamics.set"
         case .compressorSet: "audio.compressor.set"
         case .analyzerSet: "audio.analyzer.set"
@@ -171,6 +182,9 @@ public enum ShellCommand: Equatable, Sendable {
             frames.map { ["transition": .string(t.rawValue), "durationFrames": .number(Double($0))] }
                 ?? ["transition": .string(t.rawValue)]
         case .cut(let ref): ["itemRef": .string(ref)]
+        case .itemReset(let id): ["itemId": .string(id)]
+        case .soundboardStop(let asset): ["assetId": .string(asset)]
+        case .audioBusMute(let bus, let muted): ["bus": .string(bus), "muted": .bool(muted)]
         case .elementToggle(let id, let visible):
             visible.map { ["elementId": .string(id), "visible": .bool($0)] } ?? ["elementId": .string(id)]
         case .graphicShow(let template, let fields):
@@ -200,7 +214,8 @@ public enum ShellCommand: Equatable, Sendable {
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
-        .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll,
+        .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll, .soundboardStop(assetId: "stab"),
+        .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false),
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),

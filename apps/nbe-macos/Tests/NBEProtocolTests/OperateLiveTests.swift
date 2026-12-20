@@ -67,6 +67,26 @@ final class OperateLiveTests: XCTestCase {
 
     private func overlays(_ t: Telemetry) -> [String] { t.engineOverlayState?.overlays ?? [] }
 
+    /// A scene tile's click as the board sends it: `SceneClick`'s commands,
+    /// in order, each accepted.
+    private func click(_ c: ControlPlaneClient, _ id: String, previewOn: Bool, transition: TransitionChoice) async throws {
+        let s = try await state(c)
+        let item = try XCTUnwrap(s.rundown?.items.first { $0.id == id }, id)
+        guard case .send(let commands) = SceneClick.of(
+            item: item, viewItem: s.viewItem, previewItem: s.previewItem, previewOn: previewOn, transition: transition)
+        else { return XCTFail("a click on \(id) (\(item.state)) sent nothing") }
+        for cmd in commands { try await ok(c, cmd, "a click on \(id)") }
+    }
+
+    private func until(_ what: String, seconds: Double, _ ok: () async throws -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if try await ok() { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTFail("\(what): not within \(seconds) s")
+    }
+
     func testTheOperatorRunsTheLiveShowFromTheBoard() async throws {
         let c = ControlPlaneClient(config: .init(url: url, token: token, role: .admin, responseGuard: .seconds(30)))
         _ = try await c.connect()
@@ -102,6 +122,22 @@ final class OperateLiveTests: XCTestCase {
         try await wait("A2 on air", ticks) { $0.viewItem == "A2" }
         try await ok(c, .cut(itemRef: "A3"), "rundown double click")
         try await wait("A3 on air", ticks) { $0.viewItem == "A3" }
+
+        // Board v3 (2026-12-19): one click on a scene, by the monitors on
+        // screen. The View alone: the scene goes on air with the transition
+        // in force.
+        try await click(c, "A2", previewOn: false, transition: TransitionChoice(kind: .mix, durationFrames: 15))
+        try await wait("A2 on air from one click", ticks) { $0.viewItem == "A2" }
+        // A clip that has played (DONE) is made ready again by the same
+        // click; with the Preview on, it is staged there and nothing else.
+        try await ok(c, .cut(itemRef: "A1"), "the open")
+        try await until("the open played out (DONE)", seconds: 20) { try await self.state(c).rundown?.items.first { $0.id == "A1" }?.state == "DONE" }
+        try await ok(c, .cut(itemRef: "A2"), "back to the host")
+        try await wait("A2 on air", ticks) { $0.viewItem == "A2" }
+        try await click(c, "A1", previewOn: true, transition: .cut)
+        try await wait("A1 staged in the Preview, the View untouched", ticks) { $0.previewItem == "A1" && $0.viewItem == "A2" }
+        try await ok(c, .take(transition: .cut, durationFrames: nil), "the open again")
+        try await wait("the open on air again", ticks) { $0.viewItem == "A1" }
 
         // The overlay toggles.
         try await ok(c, .overlayShow(overlayId: "ol_ticker"), "TICKER on")

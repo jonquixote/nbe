@@ -107,3 +107,28 @@ test("show.getState names the sounds, the guests and the template fields an oper
   assert.deepEqual(v.sounds, ["hit_soft", "bed_news", "sting_breaking"], "the audio assets, in manifest order");
   assert.deepEqual(v.guestIds, ["g1", "g2"], "each guest once, however many elements show it");
 });
+
+test("show.getState names each scene and the transition presets (board v3: scenes by what they show, switches with their lengths)", () => {
+  const s = new ControlPlaneState();
+  assert.equal(s.showStateView().scenes, null, "no package: no scenes");
+  assert.equal(s.showStateView().transitions, null, "no package: no transitions");
+  const p = pkg();
+  p.scenes = new Map([
+    ["SCN_HOST", { elements: [], name: "Host camera" }],
+    ["SCN_BARE", { elements: [] }],
+  ]);
+  p.transitionPresets = new Map<string, Record<string, unknown>>([
+    ["mix", { kind: "mix", durationFrames: 15 }],
+    ["cutp", { kind: "cut" }],
+  ]);
+  s.loadPackage(p);
+  const v = s.showStateView();
+  assert.deepEqual(v.scenes, [
+    { id: "SCN_HOST", name: "Host camera" },
+    { id: "SCN_BARE", name: null },
+  ]);
+  assert.deepEqual(v.transitions, [
+    { id: "mix", kind: "mix", durationFrames: 15 },
+    { id: "cutp", kind: "cut", durationFrames: null },
+  ]);
+});

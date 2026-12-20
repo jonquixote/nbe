@@ -128,7 +128,8 @@ export interface PackageInfo {
   qualityProfile: string | undefined;
   items: Map<string, PackageItem>;
   sequences: Set<string>;
-  scenes: Map<string, { elements: PackageElement[] }>;
+  /** Each scene's elements, and its `name` when the manifest gives one. */
+  scenes: Map<string, { elements: PackageElement[]; name?: string }>;
   elements: Map<string, PackageElement>;
   overlays: Set<string>;
   templates: Set<string>;
@@ -749,6 +750,18 @@ export class ControlPlaneState {
       // 2026-12-18: the operator runs the show from the app): the audio
       // assets in manifest order, and every guest a scene or overlay names.
       sounds: pkg ? (pkg.sounds ?? []) : null,
+      // Board v3 (the goal of 2026-12-19: operating by intuition): each
+      // scene by its own name, in manifest order, so a scene is offered by
+      // what it shows rather than by its item's id; and the package's
+      // transition presets, so the transition switches carry their lengths.
+      scenes: pkg ? [...pkg.scenes].map(([id, sc]) => ({ id, name: sc.name ?? null })) : null,
+      transitions: pkg
+        ? [...pkg.transitionPresets].map(([id, t]) => ({
+            id,
+            kind: typeof t.kind === "string" ? t.kind : null,
+            durationFrames: typeof t.durationFrames === "number" ? t.durationFrames : null,
+          }))
+        : null,
       // Read off the scenes' own elements, as `sourcesOf` reads them: the
       // element index keeps one entry per id and no live source.
       guestIds: pkg
