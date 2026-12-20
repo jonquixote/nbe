@@ -3,7 +3,7 @@
 //! Companion speaks the §5.4/§16 WS bus; the HTTP listener is §10.4's health
 //! endpoint, full stop. No second transport.
 
-import { linkTokenId, mediaAuthDecision, type MediaAuthRequest } from "./guest-links.js";
+import { linkTokenId, mediaAuthDecision, RefusalAudit, REFUSAL_WINDOW_MS, type MediaAuthRequest } from "./guest-links.js";
 import { handleWhep, isWhepPath, type WhepConfig, type WhepDeps } from "./whep.js";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
@@ -1525,6 +1525,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     res.end();
   });
 
+  /** v0.4.45 row 8: refused admissions audited one by one, to a bound per address. */
+  const mediaRefusals = new RefusalAudit();
+
   /**
    * The media server's admission hook (MediaMTX `authMethod: http`; SPEC
    * §9.6.1; `guest-links.ts`'s `mediaAuthDecision`): 200 admits, 401
@@ -1565,16 +1568,22 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       const d = mediaAuthDecision(state.guestLinks, body);
       // Guest publishes are audited either way; the loopback reads and
       // publishes the media server asks about on every connection are not
-      // (they are the engine and the board, many times an hour).
-      if (d.jti !== undefined || !d.allow) {
+      // (they are the engine and the board, many times an hour). Refusals
+      // are audited up to a bound per address (v0.4.45 row 8).
+      const remote = typeof body.ip === "string" ? body.ip : null;
+      const refusal = d.allow ? "audit" : mediaRefusals.refused(remote ?? "?");
+      if ((d.jti !== undefined || !d.allow) && refusal !== "skip") {
         audit.tryRecord({
           kind: "auth",
           event: "media.admission",
           outcome: d.allow ? "ok" : "rejected",
           role: null,
           tokenId: d.jti !== undefined ? linkTokenId(d.jti) : null,
-          remote: typeof body.ip === "string" ? body.ip : null,
-          reason: d.why,
+          remote,
+          reason:
+            refusal === "audit-last"
+              ? `${d.why}; further refusals from ${remote ?? "?"} in this ${REFUSAL_WINDOW_MS / 1000} s are not audited one by one`
+              : d.why,
           detail: { action: body.action ?? null, protocol: body.protocol ?? null, path: body.path ?? null },
         });
       }
