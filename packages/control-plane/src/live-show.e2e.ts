@@ -321,6 +321,16 @@ test("show.getState names what the operating board offers: the guest, the sounds
   const fields = (id: string) => v.templates.find((t) => t.id === id)?.fields.map((f) => f.name);
   assert.deepEqual(fields("tpl_name"), ["name", "role"]);
   assert.deepEqual(fields("tpl_lower_third"), ["headline", "subhead"]);
+  // Board v3: each scene tile carries the scene's own name, and each
+  // transition switch its preset's length.
+  const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null }> }).scenes;
+  assert.deepEqual(scenes.find((s) => s.id === "SCN_HOST"), { id: "SCN_HOST", name: "Host camera" });
+  assert.deepEqual(scenes.find((s) => s.id === "SCN_TWO_SHOT"), { id: "SCN_TWO_SHOT", name: "Host and guest" });
+  const transitions = (r["data"] as { transitions: Array<{ id: string; kind: string; durationFrames: number }> }).transitions;
+  assert.deepEqual(transitions, [
+    { id: "mix", kind: "mix", durationFrames: 15 },
+    { id: "wipe", kind: "wipe", durationFrames: 20 },
+  ]);
 });
 
 test("each take puts its rundown item on air", (t) => {

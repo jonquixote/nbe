@@ -23,6 +23,17 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public var stateLabel: String {
             heldFailure.map { "\(state), \($0)" } ?? state
         }
+
+        public init(id: String, kind: String = "sceneRef", durationFrames: Int? = nil, autoFollow: Bool? = nil, state: String,
+                    heldFailure: String? = nil, sceneRef: String? = nil) {
+            self.id = id
+            self.kind = kind
+            self.durationFrames = durationFrames
+            self.autoFollow = autoFollow
+            self.state = state
+            self.heldFailure = heldFailure
+            self.sceneRef = sceneRef
+        }
     }
     public struct Rundown: Decodable, Equatable, Sendable {
         public let id: String?
@@ -65,6 +76,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     public var breakingVisible: Bool?
     public var stateVersion: Int?
     public var showState: String?
+    /// The items on the View and in the Preview, as of this answer.
+    public var viewItem: String?
+    public var previewItem: String?
     public var rundown: Rundown?
     public var elements: [Element]?
     public var overlays: [String]?
@@ -74,6 +88,31 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     /// Every guest the package's scenes and overlays name.
     public var guestIds: [String]?
     public var ftbActive: Bool?
+    /// Board v3 (2026-12-19): each scene by its own name, in manifest order;
+    /// nil from an older control plane.
+    public var scenes: [Scene]?
+    /// The package's transition presets, for the transition switches.
+    public var transitions: [Transition]?
+
+    public struct Scene: Decodable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String?
+        public init(id: String, name: String?) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public struct Transition: Decodable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let kind: String?
+        public let durationFrames: Int?
+        public init(id: String, kind: String?, durationFrames: Int?) {
+            self.id = id
+            self.kind = kind
+            self.durationFrames = durationFrames
+        }
+    }
 
     public init() {}
 }

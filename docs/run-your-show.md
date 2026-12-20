@@ -43,65 +43,75 @@ Options you may want:
 
 ## The board
 
-**Top banner.** The show's state and clock, then a row of status icons: REC,
-STREAM, sounds, mics, guests, cameras. The words under the clock say
-**OPERATING**: this window sends commands.
+One screen, nothing to scroll. Inputs come in at the left, the program sits
+in the middle, and the outputs go out at the right. **Red** means on air and
+**green** means next, everywhere on the board. A glow around the window's
+edge shows the same.
 
-**Left side.**
-- **ON AIR**, the View: the engine's own View, shown as soon as the engine
-  runs, ten pictures a second. No stream is needed to see it. Without that
-  feed (`--no-view`), the picture appears once STREAM is on. The stream goes
-  to the local MediaMTX only; nothing leaves this Mac unless a stream target
-  says otherwise. For a smooth full-rate picture, open
-  `http://127.0.0.1:8889/live/first-show/` in a browser on this Mac while
-  streaming (the stream, over WHEP).
-- **NEXT**, the Preview, with the **TAKE** buttons beside it:
-  - **CUT**, **MIX** and **WIPE** put NEXT on air with that transition.
-  - **TO BLACK** fades the View to black. Press it again (**FROM BLACK**) to
-    come back.
-  - **SLATE** puts the fallback slate on air. The next take clears it.
+**Top strip.** NBE, the show's state and clock, then a quiet row of icons:
+the stream, the recording, the mics, the guests, the cameras, the sounds, the
+loudness. Each icon is underlined in its state's colour.
 
-**Middle column.**
-- **RUNDOWN.** Click an item to make it NEXT. Double-click it to cut it
-  straight to air.
-- **GRAPHICS.** Each template takes its own fields: NAME takes a name and a
-  role, HEADLINE takes a headline and a subhead, BREAKING takes a headline and
-  a subhead. Type the text, press **SHOW**, then press **HIDE** to take it off.
-- **OVERLAYS & TICKER.**
-  - **LOGO**, **TICKER** and **CLOCK** turn each overlay on and off (solid red
-    means on air).
-  - Type the ticker's items one per line, then press **SET TICKER**.
-  - **SHOW'S OWN** goes back to the package's own ticker text.
+**In (left).**
+- **IN** lists the microphone, each camera, each guest and every sound that
+  is playing. Each one has its own controls: **MUTE** for the microphone;
+  **CONNECT**, **MUTE** and a link button for a guest; **STOP** for a sound.
+- Below it is the library, with a switcher on top:
+  - **Sounds**: click one to play it. While it plays it shows in IN.
+  - **Graphics**: pick a template, fill in its fields, then **SHOW** or
+    **HIDE**.
+  - **Overlays**: turn the logo, ticker and clock on or off, and type the
+    ticker's items.
 
-**Right column.**
-- **SHOW.** **START SHOW** and **STOP SHOW**. Stop asks first. A refusal
-  appears here in red, in the control plane's words; click it to clear it.
-- **OUTPUTS.** **START REC** and **STOP REC**, **START STREAM** and **STOP
-  STREAM**. Both stops ask first. Recordings go to
-  `shows/live_show/recordings/`.
-- **SOUNDBOARD.** One pad per sound, and **STOP ALL SOUNDS**. **SOUNDS** below
-  it shows what is playing.
-- **GUESTS.** See below.
-- **HEALTH.** The audio device, dropped frames, the engine's load, the meters.
+**The program (middle).**
+- **VIEW** is on air: the engine's own picture, shown as soon as the engine
+  runs. No stream is needed to see it. While the show isn't running, the
+  View carries **START SHOW**; click it, or anywhere on the View, to start.
+- **PREVIEW** sits under the View. It's what goes on air next.
+- **The bar** on the Preview's right:
+  - **CUT**, **MIX** and **WIPE** put the Preview on air. This is the only
+    way anything gets to the View while the Preview is on.
+  - **TO BLACK** fades the View to black; it takes two presses. **FROM
+    BLACK** brings it back.
+  - **SLATE** puts the fallback slate on air at once. The next transition
+    clears it.
+- **The scenes** run along the bottom, in the show's order, each by its own
+  name. One click on a scene:
+  - **Preview on**: the scene goes to the Preview. Nothing changes on air
+    until you press a switch in the bar.
+  - **Preview off** (the eye on the Preview turns it off; click the dark
+    Preview to turn it back on): the scene goes straight to air, with the
+    switch you picked last in the bar (a mix until you pick one).
+
+  A scene that has already played can simply be clicked again.
+
+**Out (right).** **SHOW**, **STREAM** and **RECORDING**, each with its
+state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
+REC** take two presses: the first press arms the button (amber, counting
+down from 3) and the second press acts. There is no dialog. **SOUND OUT**
+shows the loudness against its target and the peak. A refusal from the
+control plane appears at the foot in red; click it to clear it.
 
 The Stream Deck still works beside the board. The deck's keys and the board
 send the same commands.
 
 ## A suggested first run
 
-1. Press **START SHOW**.
-2. Press **START STREAM** if you want the stream running (the View shows
-   its picture either way). Press **START REC** if you want a take to watch
-   back.
-3. In OVERLAYS, turn on **LOGO**, **CLOCK** and **TICKER**. Type two ticker
-   lines and press **SET TICKER**.
-4. Click **A2** (your camera), then **MIX**.
-5. Fill in the NAME graphic, press **SHOW**, wait, then press **HIDE**.
-6. Click **A3** (the two-shot), then **WIPE**. The guest's box stays empty
-   until a guest joins; the show stays on air.
-7. Play a sound pad.
-8. Click **C2**, then **CUT**. Then **STOP REC**, **STOP STREAM** and
-   **STOP SHOW**.
+1. Click **START SHOW** on the View.
+2. Press **START STREAM** if you want the stream running, and **START REC**
+   if you want a take to watch back.
+3. In the library's **Overlays**, turn on **LOGO**, **CLOCK** and
+   **TICKER**. Type two ticker lines and press **SET TICKER**.
+4. Click **Host camera** (A2): it goes to the Preview. Press **MIX**.
+5. In **Graphics**, fill in the name, press **SHOW**, wait, then press
+   **HIDE**.
+6. Click **Host and guest** (A3), then press **WIPE**. The guest's box stays
+   empty until a guest joins; the show stays on air.
+7. Play a sound from **Sounds**.
+8. Turn the Preview off (the eye). Click **Host camera**: it goes straight
+   to air with a mix. Turn the Preview back on.
+9. Click **Close** (C2), then **CUT**. Then **STOP REC**, **END STREAM** and
+   **STOP SHOW**, each pressed twice.
 
 ## A guest
 
@@ -110,17 +120,18 @@ A guest publishes from a web browser to MediaMTX. For now the guest is on
 machine. A guest on another device needs TLS on the media server, and that
 isn't built yet.
 
-1. In **GUESTS**, press **CONNECT** next to `g1`. The engine starts listening
-   for the guest's picture.
-2. Press **NEW LINK**. The board shows the page to open and the link.
+1. In **IN**, press **CONNECT** on the guest's row. The engine starts
+   listening for the guest's picture.
+2. Press the link button on that row. The row shows a line with
+   **Copy page** and **Copy link**.
 3. In Safari or Chrome on this Mac, open `http://127.0.0.1:8889/g1/publish`.
    When it asks for a sign-in, enter the user name `guest` and paste the link
-   as the password (**Copy link (password)** copies it). Allow the camera and
-   press publish.
-4. The guest row reads **PICTURE IN**. Take **B1** (the guest, full frame) or
-   **A3** (the two-shot).
+   as the password (**Copy link** copies it). Allow the camera and press
+   publish.
+4. The guest's row turns from amber (waiting) to live. Put **Guest** (B1,
+   full frame) or **Host and guest** (A3, the two-shot) on air.
 5. A link lasts an hour and admits 20 sign-ins. Every page load counts as
-   one, so reloading spends them. Press **NEW LINK** for another.
+   one, so reloading spends them. Press the link button again for another.
 
 ## Did the show drop frames?
 

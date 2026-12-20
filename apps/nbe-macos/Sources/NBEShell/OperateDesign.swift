@@ -1,0 +1,336 @@
+import Foundation
+import NBEProtocol
+
+// Board v3: operating by intuition (the operator's goal of 2026-12-19, "make
+// operating my show effortlessly intuitive"). The window's decisions live
+// here, apart from the views, so tests hold them:
+// - what a scene click sends, by the monitors on screen (principle 4);
+// - which transition it uses (principle 5);
+// - the stops that arm before they fire (principle 10);
+// - the inputs at the entrance (principle 7);
+// - a layout that fits one screen with nothing to scroll (principle 6).
+
+// MARK: - Transitions
+
+/// A transition the operator can pick: its kind and its length.
+public struct TransitionChoice: Equatable, Sendable, Identifiable {
+    public let kind: ShellCommand.Transition
+    public let durationFrames: Int?
+
+    public init(kind: ShellCommand.Transition, durationFrames: Int?) {
+        self.kind = kind
+        self.durationFrames = kind == .cut ? nil : durationFrames
+    }
+
+    public static let cut = TransitionChoice(kind: .cut, durationFrames: nil)
+
+    public var id: String { durationFrames.map { "\(kind.rawValue)-\($0)" } ?? kind.rawValue }
+
+    /// The switch's word.
+    public var word: String { kind.rawValue.uppercased() }
+
+    /// Its length in plain seconds, e.g. "0.5 s"; nil for a cut.
+    public func length(rate: Int) -> String? {
+        guard let f = durationFrames, f > 0, rate > 0 else { return nil }
+        let s = Double(f) / Double(rate)
+        return s < 10 ? String(format: "%.1f s", s) : String(format: "%.0f s", s)
+    }
+
+    /// The command that puts the Preview on air with this transition.
+    public var take: ShellCommand { .take(transition: kind, durationFrames: durationFrames) }
+}
+
+public enum TransitionSwitches {
+    /// The kinds a switch offers: the engine draws these from a kind and a
+    /// length alone (a sting needs its clip, and move and dve are drawn as
+    /// cuts, v0.4.40 row 2).
+    static let offered: [ShellCommand.Transition] = [.cut, .mix, .wipe]
+
+    /// From a control plane that names no presets: the live show's own.
+    static let fallback = [TransitionChoice.cut, TransitionChoice(kind: .mix, durationFrames: 15), TransitionChoice(kind: .wipe, durationFrames: 20)]
+
+    /// CUT, then one switch per kind the package's presets offer (the first
+    /// preset of each kind, in manifest order).
+    public static func of(_ show: ShowStateView?) -> [TransitionChoice] {
+        guard let presets = show?.transitions else { return fallback }
+        var out = [TransitionChoice.cut]
+        for p in presets {
+            guard let k = p.kind.flatMap(ShellCommand.Transition.init(rawValue:)), offered.contains(k), k != .cut,
+                  !out.contains(where: { $0.kind == k }) else { continue }
+            out.append(TransitionChoice(kind: k, durationFrames: p.durationFrames))
+        }
+        return out
+    }
+
+    /// Principle 5: a pair's preset, else the operator's pick, else the
+    /// default: the show's first transition that is not a cut, a cut without
+    /// one. Pair presets are not built (the package has no pair table yet);
+    /// `pair` is where one will enter.
+    public static func resolve(pair: TransitionChoice? = nil, selected: String?, switches: [TransitionChoice]) -> TransitionChoice {
+        if let pair { return pair }
+        if let selected, let pick = switches.first(where: { $0.id == selected }) { return pick }
+        return switches.first { $0.kind != .cut } ?? .cut
+    }
+}
+
+// MARK: - A scene click
+
+/// What one click on a scene does (principle 4: the monitors on screen set
+/// the safety level).
+/// - The Preview on: the scene goes to the Preview. Only a transition switch
+///   puts it on air; the View is guarded.
+/// - The View alone: the scene goes on air at once, with the transition in
+///   force.
+/// A scene that played (DONE), or failed (MISSING, ERROR), is made ready
+/// again first, so the same click works on every tile.
+public enum SceneClick: Equatable, Sendable {
+    /// Send these in order, each after the one before is accepted.
+    case send([ShellCommand])
+    /// Nothing to send, and why.
+    case nothing(String)
+
+    public static func of(
+        item: ShowStateView.Item, viewItem: String?, previewItem: String?, previewOn: Bool, transition: TransitionChoice
+    ) -> SceneClick {
+        if item.id == viewItem || item.state == "LIVE" || item.state == "PLAYING" {
+            return .nothing("\(item.id) is on air already")
+        }
+        let again: [ShellCommand] = ["DONE", "MISSING", "ERROR"].contains(item.state) ? [.itemReset(itemId: item.id)] : []
+        if previewOn {
+            if item.id == previewItem { return .nothing("\(item.id) is in the Preview already") }
+            return .send(again + [.previewSet(itemRef: item.id)])
+        }
+        if transition.kind == .cut { return .send(again + [.cut(itemRef: item.id)]) }
+        return .send(again + [.previewSet(itemRef: item.id), transition.take])
+    }
+}
+
+// MARK: - Armed stops
+
+/// The actions that arm before they fire (principle 10: dangerous actions
+/// are separated and armed; no dialog while live). The first press arms,
+/// the second fires inside the window; a second press quicker than a
+/// deliberate one (a double click) does not count, and the stop stays armed.
+public struct ArmedStops: Equatable, Sendable {
+    public static let window: TimeInterval = 3
+    public static let deliberate: TimeInterval = 0.35
+
+    public private(set) var armed: String?
+    public private(set) var armedAt: Date?
+
+    public init() {}
+
+    /// Ending the show, the stream or the recording, and fading to black:
+    /// what the audience sees or what is kept.
+    public static func needsArming(_ c: ShellCommand) -> Bool {
+        switch c {
+        case .showStop, .streamStop, .recordStop: true
+        case .viewFtb(let on): on
+        default: false
+        }
+    }
+
+    /// One press of `key` (a command's name): true when it fires now.
+    public mutating func press(_ key: String, now: Date) -> Bool {
+        if armed == key, let at = armedAt {
+            let since = now.timeIntervalSince(at)
+            if since < Self.deliberate { return false }
+            if since <= Self.window {
+                disarm()
+                return true
+            }
+        }
+        armed = key
+        armedAt = now
+        return false
+    }
+
+    public func isArmed(_ key: String, now: Date) -> Bool {
+        guard armed == key, let at = armedAt else { return false }
+        return now.timeIntervalSince(at) <= Self.window
+    }
+
+    /// Whole seconds left to confirm, for the button's words.
+    public func secondsLeft(_ key: String, now: Date) -> Int? {
+        guard isArmed(key, now: now), let at = armedAt else { return nil }
+        return max(1, Int((Self.window - now.timeIntervalSince(at)).rounded(.up)))
+    }
+
+    public mutating func disarm() {
+        armed = nil
+        armedAt = nil
+    }
+}
+
+// MARK: - The inputs at the entrance
+
+/// One row of the IN column: a thing that brings picture or sound into the
+/// show (principle 7: physical devices are elements; the operator names
+/// them). Its colour says where it is: red on air, green in the Preview.
+public struct InputRow: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable { case microphone, camera, guest, sound }
+    public let id: String
+    public let kind: Kind
+    public let name: String
+    public let detail: String
+    public let role: BoardRole
+    /// A level, dBFS, for the meter; nil for none.
+    public let level: Double?
+    public let muted: Bool
+    /// A playing sound's asset, for its STOP.
+    public var asset: String? = nil
+}
+
+public enum Inputs {
+    /// The microphone, each camera, each guest the show names, and each
+    /// sound playing (a temporary element while it plays, principle 9).
+    public static func rows(status: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?) -> [InputRow] {
+        var rows: [InputRow] = []
+        let peak = t.busPeakDbfs ?? [:]
+        // The microphone is the program's mic bus, as the banner reads it: an
+        // open mic is live whatever it hears. (`LiveInput.mic` says an input
+        // carries sound; a guest's does too, so it never names the mic.)
+        let micMuted = status.audioBuses?["mic"]?.muted == true
+        if status.audioBuses?["mic"] != nil || peak.keys.contains("mic") {
+            rows.append(InputRow(id: "mic", kind: .microphone, name: "Microphone", detail: micMuted ? "muted" : "live",
+                                 role: micMuted ? .muted : .onAir, level: peak["mic"] ?? nil, muted: micMuted))
+        }
+        for input in (t.liveInputs ?? []) where input.source.hasPrefix("camera:") {
+            let name = String(input.source.dropFirst("camera:".count))
+            let fresh = (input.ageMs ?? .infinity) < 1000
+            let (role, word) = BannerTiles.sourceRole(input.source, fresh: fresh, muted: false, status: status)
+            rows.append(InputRow(id: input.source, kind: .camera, name: "Camera \(name)", detail: word, role: role, level: nil, muted: false))
+        }
+        for g in show?.guestIds ?? [] {
+            let source = "guest:\(g)"
+            let state = status.guests?.first { $0.guestId == g }
+            let input = t.liveInputs?.first { $0.source == source }
+            let fresh = (input?.ageMs ?? .infinity) < 1000
+            let muted = state?.muted == true
+            let name = state?.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Guest \(g)"
+            let (role, word): (BoardRole, String) = state == nil
+                ? (.done, "not connected")
+                : fresh ? BannerTiles.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
+            rows.append(InputRow(id: source, kind: .guest, name: name, detail: word, role: role,
+                                 level: peak[source] ?? nil, muted: muted))
+        }
+        for v in t.soundboardVoices ?? [] {
+            let left = max(0, v.durationMs - v.elapsedMs) / 1000
+            rows.append(InputRow(id: "sound:\(v.playbackId)", kind: .sound, name: SoundName.of(v.assetId),
+                                 detail: "playing, \(BoardTime.clock(left)) left", role: .onAir, level: nil, muted: false, asset: v.assetId))
+        }
+        return rows
+    }
+}
+
+/// A sound's plain name: `bed_news` reads "Bed news".
+public enum SoundName {
+    public static func of(_ assetId: String) -> String {
+        let words = assetId.split(whereSeparator: { $0 == "_" || $0 == "-" }).map(String.init)
+        guard let first = words.first else { return assetId }
+        return ([first.prefix(1).uppercased() + first.dropFirst()] + words.dropFirst()).joined(separator: " ")
+    }
+}
+
+// MARK: - A scene tile
+
+/// A scene tile's words and colour: the scene's own name, its item's id and
+/// length small (principle 1: plain words).
+public struct SceneTile: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let detail: String
+    public let role: BoardRole
+    public let word: String
+
+    public static func of(_ item: ShowStateView.Item, show: ShowStateView?, viewItem: String?, previewItem: String?,
+                          fallback: Bool, rate: Int) -> SceneTile {
+        let scene = item.sceneRef.flatMap { ref in show?.scenes?.first { $0.id == ref } }
+        let name = scene?.name ?? item.sceneRef.map(SoundName.of) ?? item.id
+        let length = item.durationFrames.map { " · " + BoardTime.clock(($0 + rate - 1) / max(1, rate)) } ?? ""
+        let (role, word) = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
+        return SceneTile(id: item.id, name: name, detail: item.id + length, role: role, word: word)
+    }
+}
+
+/// The scenes' row: as many tiles across as fit at a readable width, in up
+/// to three rows; past that the tiles narrow rather than scroll.
+public enum SceneGrid {
+    public static let minTile = 110.0
+    public static let spacing = 6.0
+    public static let maxRows = 3
+
+    public static func shape(count: Int, width: Double) -> (columns: Int, rows: Int) {
+        guard count > 0 else { return (0, 0) }
+        let fit = max(1, Int((width + spacing) / (minTile + spacing)))
+        var columns = min(count, fit)
+        var rows = (count + columns - 1) / columns
+        if rows > maxRows {
+            rows = maxRows
+            columns = (count + rows - 1) / rows
+        }
+        return (columns, rows)
+    }
+}
+
+// MARK: - The layout
+
+/// Board v3's one screen: the inputs at the entrance on the left, the
+/// program in the centre (the View over the smaller Preview, the transition
+/// bar snug on the Preview's right under the View, the scenes below), the
+/// outputs at the door on the right. Nothing scrolls (principle 6): the
+/// pictures take what height leaves, and the columns the width the View does
+/// not need.
+public struct OperateLayout: Equatable, Sendable {
+    public static let strip = 52.0
+    public static let margin = 12.0
+    public static let gap = 10.0
+    /// A picture's label row.
+    public static let label = 24.0
+    /// The transition bar's width.
+    public static let bar = 118.0
+    /// The scenes' row.
+    public static let scenes = 84.0
+    public static let sideMin = 250.0
+    public static let sideMax = 480.0
+    /// The smallest window the board is laid out for.
+    public static let minWidth = 1024.0
+    public static let minHeight = 680.0
+
+    public let width: Double
+    public let height: Double
+    /// Each side column's width.
+    public let side: Double
+    /// The centre column's width.
+    public let centre: Double
+    public let viewWidth: Double
+
+    public var previewWidth: Double { max(0, viewWidth - Self.gap - Self.bar) }
+    public var viewHeight: Double { viewWidth * 9 / 16 }
+    public var previewHeight: Double { previewWidth * 9 / 16 }
+    /// The columns' height, under the strip.
+    public var body: Double { max(0, height - Self.strip - 2 * Self.margin) }
+    /// The View, the Preview row and their labels.
+    public var picturesHeight: Double { viewHeight + previewHeight + 2 * Self.label + Self.gap }
+
+    public static func compute(width rawWidth: Double, height rawHeight: Double) -> OperateLayout {
+        let width = max(minWidth, rawWidth), height = max(minHeight, rawHeight)
+        let body = max(0, height - strip - 2 * margin)
+        let pictures = body - scenes - gap
+        // viewW·9/16 + (viewW − gap − bar)·9/16 + 2·label + gap ≤ pictures
+        let byHeight = (pictures - 2 * label - gap + (gap + bar) * 9 / 16) / (9.0 / 8.0)
+        let byWidth = width - 2 * margin - 2 * gap - 2 * sideMin
+        let view = max(0, min(byHeight, byWidth))
+        let side = min(sideMax, (width - 2 * margin - 2 * gap - view) / 2)
+        let centre = width - 2 * margin - 2 * gap - 2 * side
+        return OperateLayout(width: width, height: height, side: side, centre: centre, viewWidth: view)
+    }
+
+    /// Everything inside the window: three columns across; the pictures, a
+    /// gap and the scenes down.
+    public var fits: Bool {
+        2 * Self.margin + 2 * side + 2 * Self.gap + centre <= width + 0.5
+            && picturesHeight + Self.gap + Self.scenes <= body + 0.5
+            && side >= Self.sideMin - 0.5 && viewWidth <= centre + 0.5
+    }
+}

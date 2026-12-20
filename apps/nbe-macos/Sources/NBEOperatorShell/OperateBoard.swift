@@ -1,0 +1,545 @@
+import AppKit
+import NBEClient
+import NBEProtocol
+import NBEShell
+import SwiftUI
+
+// Board v3: the operating window (`--operate`), laid out as the operator's
+// circulation plan of 2026-12-19. Inputs come in at the left, the program
+// sits in the centre, outputs go out at the right. Red is on air and green
+// is next, in every zone; every module shown is a working control; nothing
+// scrolls. The read-only board (`--board`) is unchanged.
+//
+// Decisions live in NBEShell (`OperateDesign.swift`), where tests hold them.
+
+struct OperateBoard: View {
+    @ObservedObject var model: ShellModel
+    @StateObject private var preview = ThumbFeed(bus: .preview)
+    @StateObject private var viewFeed = ThumbFeed(bus: .view)
+    @StateObject private var deck = ArmedFeed()
+    /// The Preview monitor on or off: the safety level (principle 4).
+    @AppStorage("operate.previewOn") private var previewOn = true
+    /// The transition the operator picked last, by its switch's id.
+    @AppStorage("operate.transition") private var picked = ""
+    @State private var armed = ArmedStops()
+    @State private var notice: String?
+
+    private var showState: String? { OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState) }
+    private var viewItem: String? { OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem) }
+    private var previewItem: String? { OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem) }
+    private var fallback: Bool { model.status.fallbackActive == true || model.telemetry.fallbackActive == true }
+    private var switches: [TransitionChoice] { TransitionSwitches.of(model.show) }
+    private var transition: TransitionChoice { TransitionSwitches.resolve(selected: picked.isEmpty ? nil : picked, switches: switches) }
+
+    var body: some View {
+        GeometryReader { geo in
+            let banners = BoardBanners.of(status: model.status, telemetry: model.telemetry, fallback: fallback,
+                                          armed: boardFixture ? model.fixtureArmed : deck.keys)
+            let bannerHeight = banners.isEmpty ? 0.0 : Double(banners.count) * 44 + 6
+            let l = OperateLayout.compute(width: geo.size.width, height: geo.size.height - bannerHeight)
+            ZStack(alignment: .top) {
+                Color(BoardPalette.background).ignoresSafeArea()
+                VStack(spacing: 0) {
+                    TopStrip(model: model)
+                        .frame(height: OperateLayout.strip)
+                    if !banners.isEmpty {
+                        VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
+                            .frame(height: bannerHeight - 6).padding(.horizontal, OperateLayout.margin).padding(.top, 6)
+                    }
+                    HStack(alignment: .top, spacing: OperateLayout.gap) {
+                        InColumn(model: model)
+                            .frame(width: l.side, height: l.body, alignment: .top)
+                        centre(l)
+                            .frame(width: l.centre, height: l.body, alignment: .top)
+                        OutColumn(model: model, armed: $armed)
+                            .frame(width: l.side, height: l.body, alignment: .top)
+                    }
+                    .padding(OperateLayout.margin)
+                    Spacer(minLength: 0)
+                }
+                .saturation(model.noContact ? 0 : 1)
+                .opacity(model.noContact ? 0.5 : 1)
+                // State as light around the frame (board v2 PR 4).
+                if !model.noContact {
+                    EdgeRingsView(rings: BoardEdge.rings(status: model.status, telemetry: model.telemetry, fallback: fallback))
+                        .ignoresSafeArea().allowsHitTesting(false)
+                }
+                if model.noContact {
+                    NoContactCurtain(seconds: model.contactAgeSeconds, retryAttempt: model.retryAttempt)
+                }
+            }
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - The centre: the View, the Preview and the bar, the scenes
+
+    private func centre(_ l: OperateLayout) -> some View {
+        VStack(spacing: OperateLayout.gap) {
+            viewMonitor(width: l.viewWidth)
+            HStack(alignment: .top, spacing: OperateLayout.gap) {
+                previewMonitor(width: l.previewWidth)
+                TransitionBar(model: model, previewOn: previewOn, switches: switches, inForce: transition,
+                              hasPreview: previewItem != nil, picked: $picked, armed: $armed)
+                    .frame(width: OperateLayout.bar, height: l.previewHeight + OperateLayout.label)
+            }
+            .frame(width: l.viewWidth, alignment: .leading)
+            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice) { item in
+                click(item)
+            }
+            .frame(width: l.centre, height: OperateLayout.scenes)
+        }
+    }
+
+    private func click(_ item: ShowStateView.Item) {
+        switch SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition) {
+        case .send(let commands):
+            notice = nil
+            Task { await model.runSequence(commands) }
+        case .nothing(let why):
+            notice = why
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if notice == why { notice = nil }
+            }
+        }
+    }
+
+    private func tile(_ id: String?) -> SceneTile? {
+        guard let id, let item = model.show?.rundown?.items.first(where: { $0.id == id }) else { return nil }
+        return SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
+    }
+
+    private func viewMonitor(width: Double) -> some View {
+        let program = ProgramMonitor.decide(
+            streamState: OperatorView.pick(telemetry: model.telemetry.streamState, status: model.status.streamState),
+            url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"])
+        let source = ViewSource.pick(thumbsReceiving: viewFeed.receiving, thumbsOff: viewFeed.offText, program: program)
+        let picture: BusPicture = {
+            switch source {
+            case .thumbnails: viewFeed.picture
+            case .stream(let url): .web(url)
+            case .off(let why): .off(why)
+            }
+        }()
+        let running = showState == "RUNNING"
+        let clock = BoardTime.onAir(
+            masterFrame: model.telemetry.masterClockFrame, startFrame: model.status.viewItemStartFrame,
+            durationFrames: model.show?.rundown?.items.first { $0.id == viewItem }?.durationFrames, rate: boardRate)
+        let start = ShellCommand.showStart
+        return Monitor(
+            role: fallback ? .fallback : running ? .onAir : .done,
+            tag: fallback ? "VIEW · SLATE" : running ? "VIEW · ON AIR" : "VIEW",
+            title: fallback ? "Slate" : tile(viewItem)?.name, detail: fallback ? nil : viewItem, clock: running ? clock : nil,
+            picture: picture, fixtureItem: viewItem, width: width, prominent: true
+        ) {
+            EmptyView()
+        } floating: {
+            // Principle 3: a monitor is a switch. With the show not running,
+            // the View is the way to start it.
+            if !running {
+                Button { model.run(start) } label: {
+                    Label("START SHOW", systemImage: "play.fill")
+                        .font(.system(size: 20, weight: .heavy)).tracking(1.2)
+                        .padding(.horizontal, 22).padding(.vertical, 12)
+                }
+                .buttonStyle(BoardButtonStyle(role: .next, lit: true))
+                .disabled(!model.may(start))
+                .help(model.may(start) ? "Start the show: the View goes on air" : model.why(start))
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { if !running, model.may(start) { model.run(start) } }
+    }
+
+    private func previewMonitor(width: Double) -> some View {
+        Group {
+            if previewOn {
+                Monitor(
+                    role: .next, tag: "PREVIEW · NEXT", title: tile(previewItem)?.name, detail: previewItem, clock: nil,
+                    picture: preview.picture, fixtureItem: previewItem, width: width, prominent: false
+                ) {
+                    Button { previewOn = false } label: {
+                        Image(systemName: "eye.slash").font(.system(size: 13, weight: .bold))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Color(BoardPalette.label))
+                    .help("Turn the Preview off: a scene you click then goes straight to air")
+                } floating: {
+                    EmptyView()
+                }
+            } else {
+                PreviewOff(width: width) { previewOn = true }
+            }
+        }
+    }
+}
+
+// MARK: - A monitor
+
+/// A picture with its label row: a coloured tag, the scene's own name, its
+/// item id small, a clock; a corner control; a floating control on the
+/// picture. The outline is the role's colour.
+struct Monitor<Corner: View, Floating: View>: View {
+    let role: BoardRole
+    let tag: String
+    let title: String?
+    let detail: String?
+    let clock: String?
+    let picture: BusPicture
+    let fixtureItem: String?
+    let width: Double
+    let prominent: Bool
+    @ViewBuilder var corner: Corner
+    @ViewBuilder var floating: Floating
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(tag)
+                    .font(.system(size: 11, weight: .heavy)).tracking(1.2)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.fill(role), in: Capsule())
+                    .foregroundStyle(.white)
+                Text(title ?? "—")
+                    .font(.system(size: prominent ? 16 : 14, weight: .bold))
+                    .foregroundStyle(Color.ink(title == nil ? .done : .neutral))
+                    .lineLimit(1)
+                if let detail {
+                    Text(detail).font(.system(size: 11, design: .monospaced)).foregroundStyle(Color(BoardPalette.label))
+                }
+                Spacer(minLength: 4)
+                if let clock {
+                    Text(clock).font(.system(size: prominent ? 15 : 13, weight: .semibold, design: .monospaced)).monospacedDigit()
+                        .foregroundStyle(Color.ink(role))
+                }
+                corner
+            }
+            .frame(height: OperateLayout.label - 4)
+            ZStack {
+                Rectangle().fill(Color.black)
+                if boardFixture {
+                    FixtureCard(item: fixtureItem, role: role)
+                } else {
+                    switch picture {
+                    case .web(let url): WebView(url: url)
+                    case .image(let image): Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                    case .off(let why):
+                        Text(why).font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+                            .multilineTextAlignment(.center).padding()
+                    }
+                }
+                floating
+            }
+            .frame(width: width, height: width * 9 / 16)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.ink(role), lineWidth: prominent ? 4 : 3))
+        }
+        .frame(width: width)
+    }
+}
+
+/// The Preview turned off: the View alone, so a scene goes straight to air.
+/// The whole tile is the switch to turn it back on.
+struct PreviewOff: View {
+    let width: Double
+    let turnOn: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("PREVIEW · OFF")
+                    .font(.system(size: 11, weight: .heavy)).tracking(1.2)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .overlay(Capsule().stroke(Color(BoardPalette.label)))
+                    .foregroundStyle(Color(BoardPalette.label))
+                Spacer()
+            }
+            .frame(height: OperateLayout.label - 4)
+            Button(action: turnOn) {
+                VStack(spacing: 8) {
+                    Image(systemName: "eye").font(.system(size: 26, weight: .semibold))
+                    Text("Preview off").font(.system(size: 16, weight: .bold))
+                    Text("A scene you click goes straight to air.\nClick here to stage scenes in the Preview first.")
+                        .font(.system(size: 12)).multilineTextAlignment(.center)
+                }
+                .foregroundStyle(Color(BoardPalette.label))
+                .frame(width: width, height: width * 9 / 16)
+                .background(Color.black.opacity(0.35), in: .rect(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(BoardPalette.rule), style: StrokeStyle(lineWidth: 2, dash: [6, 5])))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(width: width)
+    }
+}
+
+// MARK: - The transition bar
+
+/// Snug on the Preview's right, under the View (principle 5). With the
+/// Preview on, each switch puts the Preview on air with its transition (the
+/// only way anything goes on air). With the View alone, a switch picks the
+/// transition a clicked scene goes on air with. Below a rule: to black
+/// (armed) and the slate (at once: it is the safety).
+struct TransitionBar: View {
+    @ObservedObject var model: ShellModel
+    let previewOn: Bool
+    let switches: [TransitionChoice]
+    let inForce: TransitionChoice
+    let hasPreview: Bool
+    @Binding var picked: String
+    @Binding var armed: ArmedStops
+
+    var body: some View {
+        let black = model.show?.ftbActive == true
+        VStack(spacing: 6) {
+            Text(previewOn ? "TO AIR" : "SCENES GO WITH")
+                .font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
+                .lineLimit(1).minimumScaleFactor(0.7)
+            ForEach(switches) { s in
+                Button {
+                    picked = s.id
+                    if previewOn { model.run(s.take) }
+                } label: {
+                    VStack(spacing: 1) {
+                        Text(s.word).font(.system(size: 15, weight: .heavy)).tracking(0.8)
+                        if let length = s.length(rate: boardRate) {
+                            Text(length).font(.system(size: 10, weight: .semibold)).opacity(0.8)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(BoardButtonStyle(role: .next, lit: !previewOn && s == inForce))
+                .disabled(previewOn ? !(hasPreview && model.may(s.take)) : false)
+                .help(previewOn ? "Put the Preview on air with a \(s.kind.rawValue)" : "Scenes you click go on air with a \(s.kind.rawValue)")
+            }
+            Spacer(minLength: 4)
+            Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1)
+            ArmedButton(model: model, armed: $armed, title: black ? "FROM BLACK" : "TO BLACK", command: .viewFtb(on: !black),
+                        role: .warning, lit: black, compact: true)
+            ArmedButton(model: model, armed: $armed, title: "SLATE", command: .viewFallback(reason: "operator"),
+                        role: .fallback, compact: true)
+        }
+        .padding(8)
+        .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(BoardPalette.rule)))
+    }
+}
+
+/// A button whose command may arm first (`ArmedStops`): the first press
+/// arms it, amber, counting down; a second, deliberate press fires. Any
+/// other command fires at once. No dialog.
+struct ArmedButton: View {
+    @ObservedObject var model: ShellModel
+    @Binding var armed: ArmedStops
+    let title: String
+    let command: ShellCommand
+    var role: BoardRole = .neutral
+    var lit = false
+    var enabled = true
+    var compact = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { context in
+            let left = armed.secondsLeft(command.name, now: context.date)
+            Button {
+                if ArmedStops.needsArming(command) {
+                    if armed.press(command.name, now: Date()) { model.run(command) }
+                } else {
+                    model.run(command)
+                }
+            } label: {
+                Text(left.map { "CONFIRM \(title) · \($0)" } ?? title)
+                    .font(.system(size: compact ? 12 : 14, weight: .heavy)).tracking(0.6)
+                    .lineLimit(1).minimumScaleFactor(0.55)
+                    .frame(maxWidth: .infinity, minHeight: compact ? 28 : 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(BoardButtonStyle(role: left != nil ? .armed : role, lit: left != nil || lit))
+            .disabled(!enabled || !model.may(command))
+            .help(ArmedStops.needsArming(command) ? "Press twice: the first press arms, the second within 3 s acts" : model.why(command))
+        }
+    }
+}
+
+// MARK: - The scenes
+
+/// The show's scenes, as tiles in the rundown's order: the scene's own
+/// name, its item small. Red on air, green in the Preview. One click: the
+/// same gesture everywhere (`SceneClick`).
+struct SceneStrip: View {
+    @ObservedObject var model: ShellModel
+    let viewItem: String?
+    let previewItem: String?
+    let fallback: Bool
+    let notice: String?
+    let click: (ShowStateView.Item) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let items = model.show?.rundown?.items ?? []
+            let shape = SceneGrid.shape(count: items.count, width: g.size.width)
+            let s = SceneGrid.spacing
+            let w = shape.columns > 0 ? (g.size.width - Double(shape.columns - 1) * s) / Double(shape.columns) : 0
+            let h = shape.rows > 0 ? (g.size.height - Double(shape.rows - 1) * s) / Double(shape.rows) : 0
+            ZStack(alignment: .topTrailing) {
+                if items.isEmpty {
+                    Text("No scenes: load a show").font(.system(size: 14)).foregroundStyle(Color(BoardPalette.label))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                    let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
+                    SceneTileView(tile: t, compact: shape.rows > 1) { click(item) }
+                        .frame(width: w, height: h)
+                        .offset(x: Double(i % max(1, shape.columns)) * (w + s), y: Double(i / max(1, shape.columns)) * (h + s))
+                        .disabled(model.readOnly)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if let notice {
+                    Text(notice).font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.85), in: Capsule())
+                        .foregroundStyle(Color.ink(.warning))
+                        .offset(y: -26)
+                }
+            }
+        }
+    }
+}
+
+struct SceneTileView: View {
+    let tile: SceneTile
+    let compact: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let strong = tile.role == .onAir || tile.role == .next || tile.role == .fallback
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tile.name).font(.system(size: compact ? 13 : 15, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                HStack(spacing: 6) {
+                    Text(tile.detail).font(.system(size: 10, design: .monospaced))
+                    if strong || tile.role == .fault || tile.role == .done {
+                        Text(tile.word).font(.system(size: 9, weight: .heavy)).tracking(0.6)
+                    }
+                }
+                .opacity(0.85)
+                .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .foregroundStyle(strong ? Color.white : Color.ink(tile.role))
+            .background(strong ? Color.fill(tile.role) : Color(BoardPalette.panel), in: .rect(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.ink(tile.role).opacity(strong ? 0 : 0.6), lineWidth: 1.5))
+            .opacity(tile.role == .done ? 0.7 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(tile.name) (\(tile.id)): \(tile.word.lowercased())")
+    }
+}
+
+// MARK: - The top strip
+
+/// The NBE wordmark, the show's state and clock, then a quiet row of icons,
+/// each underlined in its state's colour.
+struct TopStrip: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let status = ShowStatus.of(OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState))
+        let tiles = BannerTiles.compute([.stream, .rec, .hostMic, .guests, .cameras, .sfx, .loudness, .disk, .network],
+                                        status: model.status, telemetry: model.telemetry)
+        HStack(spacing: 16) {
+            Text("NBE").font(.system(size: 22, weight: .black)).tracking(3).foregroundStyle(Color.ink(.neutral))
+            Rectangle().fill(Color(BoardPalette.rule)).frame(width: 1, height: 28)
+            HStack(spacing: 8) {
+                StateMark(role: status.role, size: 11)
+                Text(status.word).font(.system(size: 15, weight: .heavy)).tracking(0.8).foregroundStyle(Color.ink(status.role))
+                TimelineView(.periodic(from: .now, by: 1.0 / Double(boardRate))) { context in
+                    let running = (model.telemetry.masterClockState ?? model.status.masterClockState) == "RUNNING"
+                    let frame = BoardTime.liveFrame(frame: model.telemetry.masterClockFrame, receivedAt: model.telemetryAt,
+                                                    now: context.date, rate: boardRate, running: running)
+                    Text(BoardTime.timecode(frame: frame, rate: boardRate))
+                        .font(.system(size: 15, weight: .semibold, design: .monospaced)).monospacedDigit()
+                        .foregroundStyle(Color.ink(.neutral))
+                }
+            }
+            Spacer(minLength: 8)
+            ForEach(tiles) { t in
+                VStack(spacing: 3) {
+                    Image(systemName: BannerTiles.glyph(t)).font(.system(size: 15, weight: .semibold))
+                    Text(t.caption).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                    Rectangle().fill(Color.ink(t.role)).frame(width: 30, height: 3).opacity(t.lit ? 1 : 0.25)
+                }
+                .foregroundStyle(t.lit ? Color.ink(t.role) : Color(BoardPalette.label))
+                .frame(minWidth: 52)
+                .help("\(t.label): \(t.value)")
+            }
+            Rectangle().fill(Color(BoardPalette.rule)).frame(width: 1, height: 28)
+            Text(connection).font(.system(size: 10, weight: .semibold)).foregroundStyle(connectionInk).lineLimit(1)
+                .frame(maxWidth: 140, alignment: .trailing)
+        }
+        .padding(.horizontal, OperateLayout.margin + 4)
+        .frame(maxHeight: .infinity)
+        .background(Color(BoardPalette.panel))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1) }
+    }
+
+    private var connection: String {
+        switch model.connection {
+        case .disconnected: "disconnected"
+        case .connecting: "connecting…"
+        case .connected: "operating"
+        case .lost: "LOST CONTACT"
+        case .failed(let why): "failed: \(why)"
+        case .fixture: "fixture"
+        }
+    }
+
+    private var connectionInk: Color {
+        switch model.connection {
+        case .lost, .failed: .ink(.fault)
+        default: Color(BoardPalette.label)
+        }
+    }
+}
+
+// MARK: - The panels' frame
+
+struct ZonePanel<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 11, weight: .heavy)).tracking(1.6).foregroundStyle(Color(BoardPalette.label))
+            content
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(BoardPalette.rule)))
+    }
+}
+
+/// A small control button for rows (MUTE, STOP, CONNECT).
+struct RowButton: View {
+    @ObservedObject var model: ShellModel
+    let title: String
+    let command: ShellCommand
+    var role: BoardRole = .neutral
+    var lit = false
+    var enabled = true
+
+    var body: some View {
+        Button { model.run(command) } label: {
+            Text(title).font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1)
+                .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: role, lit: lit))
+        .disabled(!enabled || !model.may(command))
+        .help(model.why(command))
+    }
+}

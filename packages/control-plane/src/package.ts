@@ -555,7 +555,7 @@ export function indexPackage(packagePath: string): PackageInfo {
   const sequences = new Set<string>();
   indexSequence(manifest.rundown.id, manifest.rundown.items, items, sequences);
 
-  const scenes = new Map<string, { elements: PackageElement[] }>();
+  const scenes = new Map<string, { elements: PackageElement[]; name?: string }>();
   const elements = new Map<string, PackageElement>();
   // SPEC v0.4.44 row 5: an id may be declared in more than one scene or
   // overlay, and `element.set` changes every one: its box is fixed if any is.
@@ -564,7 +564,7 @@ export function indexPackage(packagePath: string): PackageInfo {
     elements.set(el.id, { id: el.id, kind: el.kind, visible: el.visible ?? true, boxFixed });
   };
   for (const s of manifest.scenes as Scene[]) {
-    scenes.set(s.id, { elements: s.elements });
+    scenes.set(s.id, s.name !== undefined ? { elements: s.elements, name: s.name } : { elements: s.elements });
     for (const el of s.elements) indexElement(el);
   }
   const overlays = new Set<string>();

@@ -1,0 +1,200 @@
+import Foundation
+import XCTest
+
+@testable import NBEProtocol
+@testable import NBEShell
+
+/// Board v3 (the operator's goal of 2026-12-19): the operating window's
+/// decisions, apart from its views.
+final class OperateDesignTests: XCTestCase {
+    private func decode<T: Decodable>(_ json: String) throws -> T {
+        try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+
+    private let mix = TransitionChoice(kind: .mix, durationFrames: 15)
+
+    // MARK: Transitions
+
+    func testTheSwitchesAreCutThenEachKindThePackageOffers() throws {
+        var show = ShowStateView()
+        show.transitions = [
+            .init(id: "mix", kind: "mix", durationFrames: 15), .init(id: "slow_mix", kind: "mix", durationFrames: 45),
+            .init(id: "wipe", kind: "wipe", durationFrames: 20), .init(id: "dve1", kind: "dve", durationFrames: 10),
+        ]
+        XCTAssertEqual(TransitionSwitches.of(show).map(\.id), ["cut", "mix-15", "wipe-20"],
+                       "one switch per kind (the first preset of it); a kind drawn as a cut offers none")
+        XCTAssertEqual(TransitionSwitches.of(nil).map(\.id), ["cut", "mix-15", "wipe-20"], "an older control plane: the live show's own")
+        show.transitions = []
+        XCTAssertEqual(TransitionSwitches.of(show).map(\.id), ["cut"], "a package with no presets: a cut only")
+        XCTAssertEqual(mix.length(rate: 30), "0.5 s")
+        XCTAssertNil(TransitionChoice.cut.length(rate: 30))
+        XCTAssertEqual(mix.take, .take(transition: .mix, durationFrames: 15))
+    }
+
+    func testAPairPresetThenThePickThenTheDefault() {
+        let switches = [TransitionChoice.cut, mix, TransitionChoice(kind: .wipe, durationFrames: 20)]
+        XCTAssertEqual(TransitionSwitches.resolve(selected: nil, switches: switches), mix, "the default: the first that is not a cut")
+        XCTAssertEqual(TransitionSwitches.resolve(selected: "wipe-20", switches: switches).kind, .wipe, "the operator's pick")
+        XCTAssertEqual(TransitionSwitches.resolve(selected: "gone", switches: switches), mix, "a pick the show no longer has: the default")
+        XCTAssertEqual(TransitionSwitches.resolve(pair: .cut, selected: "wipe-20", switches: switches), .cut, "a pair's preset wins")
+        XCTAssertEqual(TransitionSwitches.resolve(selected: nil, switches: [.cut]), .cut)
+    }
+
+    // MARK: A scene click
+
+    private func item(_ id: String, _ state: String) -> ShowStateView.Item { .init(id: id, state: state, sceneRef: "SCN_\(id)") }
+
+    func testWithThePreviewOnAClickStagesTheSceneAndNeverTouchesTheView() {
+        XCTAssertEqual(SceneClick.of(item: item("B3", "READY"), viewItem: "B2", previewItem: nil, previewOn: true, transition: mix),
+                       .send([.previewSet(itemRef: "B3")]))
+        XCTAssertEqual(SceneClick.of(item: item("B3", "READY"), viewItem: "B2", previewItem: "A1", previewOn: true, transition: .cut),
+                       .send([.previewSet(itemRef: "B3")]), "whatever transition is picked: the Preview only")
+        XCTAssertEqual(SceneClick.of(item: item("A1", "DONE"), viewItem: "B2", previewItem: nil, previewOn: true, transition: mix),
+                       .send([.itemReset(itemId: "A1"), .previewSet(itemRef: "A1")]), "a scene that played is made ready first")
+        XCTAssertEqual(SceneClick.of(item: item("B3", "ARMED"), viewItem: "B2", previewItem: "B3", previewOn: true, transition: mix),
+                       .nothing("B3 is in the Preview already"))
+    }
+
+    func testWithTheViewAloneAClickGoesToAirWithTheTransitionInForce() {
+        XCTAssertEqual(SceneClick.of(item: item("B3", "READY"), viewItem: "B2", previewItem: nil, previewOn: false, transition: mix),
+                       .send([.previewSet(itemRef: "B3"), .take(transition: .mix, durationFrames: 15)]))
+        XCTAssertEqual(SceneClick.of(item: item("B3", "READY"), viewItem: "B2", previewItem: nil, previewOn: false, transition: .cut),
+                       .send([.cut(itemRef: "B3")]))
+        XCTAssertEqual(SceneClick.of(item: item("C2", "ERROR"), viewItem: "B2", previewItem: nil, previewOn: false, transition: .cut),
+                       .send([.itemReset(itemId: "C2"), .cut(itemRef: "C2")]))
+        XCTAssertEqual(SceneClick.of(item: item("A1", "DONE"), viewItem: "B2", previewItem: "B3", previewOn: false, transition: mix),
+                       .send([.itemReset(itemId: "A1"), .previewSet(itemRef: "A1"), .take(transition: .mix, durationFrames: 15)]))
+    }
+
+    func testTheSceneOnAirIsLeftAlone() {
+        for previewOn in [true, false] {
+            XCTAssertEqual(SceneClick.of(item: item("B2", "LIVE"), viewItem: "B2", previewItem: nil, previewOn: previewOn, transition: mix),
+                           .nothing("B2 is on air already"))
+            XCTAssertEqual(SceneClick.of(item: item("A1", "PLAYING"), viewItem: nil, previewItem: nil, previewOn: previewOn, transition: mix),
+                           .nothing("A1 is on air already"))
+        }
+    }
+
+    // MARK: Armed stops
+
+    func testAStopArmsThenFiresOnADeliberateSecondPress() {
+        let t0 = Date(timeIntervalSince1970: 1000)
+        var a = ArmedStops()
+        XCTAssertFalse(a.press("show.stop", now: t0), "the first press arms")
+        XCTAssertTrue(a.isArmed("show.stop", now: t0.addingTimeInterval(1)))
+        XCTAssertEqual(a.secondsLeft("show.stop", now: t0.addingTimeInterval(0.5)), 3)
+        XCTAssertFalse(a.press("show.stop", now: t0.addingTimeInterval(0.1)), "a double click does not fire")
+        XCTAssertTrue(a.isArmed("show.stop", now: t0.addingTimeInterval(0.2)), "and leaves it armed")
+        XCTAssertTrue(a.press("show.stop", now: t0.addingTimeInterval(1.2)), "a deliberate second press fires")
+        XCTAssertNil(a.armed, "and disarms")
+    }
+
+    func testAnArmedStopLapsesAndOneArmsAtATime() {
+        let t0 = Date(timeIntervalSince1970: 1000)
+        var a = ArmedStops()
+        _ = a.press("stream.stop", now: t0)
+        XCTAssertFalse(a.isArmed("stream.stop", now: t0.addingTimeInterval(3.5)))
+        XCTAssertFalse(a.press("stream.stop", now: t0.addingTimeInterval(3.5)), "after the window a press arms again")
+        XCTAssertFalse(a.press("record.stop", now: t0.addingTimeInterval(4)), "another stop arms itself")
+        XCTAssertFalse(a.isArmed("stream.stop", now: t0.addingTimeInterval(4)), "and the first is no longer armed")
+        XCTAssertFalse(a.press("stream.stop", now: t0.addingTimeInterval(4.6)), "so its next press arms, never fires")
+    }
+
+    func testAnOpenMicIsLiveAndNoMicBusIsNoRow() throws {
+        let open: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}}"#)
+        let rows = Inputs.rows(status: open, telemetry: Telemetry(), show: nil)
+        XCTAssertEqual(rows.map(\.detail), ["live"])
+        XCTAssertEqual(rows.first?.role, .onAir)
+        // A guest's stale picture, with sound, says nothing about the mic.
+        let stale: Telemetry = try decode(#"{"liveInputs": [{"source": "guest:g1", "ageMs": 5000, "mic": true}]}"#)
+        XCTAssertEqual(Inputs.rows(status: open, telemetry: stale, show: nil).first?.detail, "live")
+        XCTAssertEqual(Inputs.rows(status: StatusSnapshot(), telemetry: Telemetry(), show: nil), [], "nothing reported: no rows")
+    }
+
+    func testWhatArms() {
+        XCTAssertTrue(ArmedStops.needsArming(.showStop(force: false)))
+        XCTAssertTrue(ArmedStops.needsArming(.streamStop))
+        XCTAssertTrue(ArmedStops.needsArming(.recordStop))
+        XCTAssertTrue(ArmedStops.needsArming(.viewFtb(on: true)), "to black arms")
+        XCTAssertFalse(ArmedStops.needsArming(.viewFtb(on: false)), "back from black does not")
+        XCTAssertFalse(ArmedStops.needsArming(.showStart))
+        XCTAssertFalse(ArmedStops.needsArming(.viewFallback(reason: "operator")), "the slate is the safety: at once")
+        XCTAssertFalse(ArmedStops.needsArming(.take(transition: .cut, durationFrames: nil)))
+    }
+
+    // MARK: Inputs
+
+    func testTheInputsAreTheMicTheCamerasTheGuestsAndWhatIsPlaying() throws {
+        let status: StatusSnapshot = try decode("""
+            {"audioBuses": {"mic": {"muted": true, "gainDb": 0}}, "guests": [{"guestId": "g1", "displayName": "Ana", "muted": false}],
+             "viewSources": ["camera:main"]}
+            """)
+        let t: Telemetry = try decode("""
+            {"busPeakDbfs": {"mic": -20.5, "guest:g1": -30}, "liveInputs": [
+               {"source": "guest:g1", "ageMs": 5000, "mic": true}, {"source": "camera:main", "ageMs": 40, "mic": true}],
+             "soundboardVoices": [{"playbackId": 7, "assetId": "bed_news", "elapsedMs": 2000, "durationMs": 62000}]}
+            """)
+        var show = ShowStateView()
+        show.guestIds = ["g1", "g2"]
+        let rows = Inputs.rows(status: status, telemetry: t, show: show)
+        XCTAssertEqual(rows.map(\.id), ["mic", "camera:main", "guest:g1", "guest:g2", "sound:7"],
+                       "one microphone, the mic bus: a guest's sound (listed first, mic true) is not it")
+        XCTAssertEqual(rows[0].role, .muted)
+        XCTAssertTrue(rows[0].muted)
+        XCTAssertEqual(rows[0].level, -20.5)
+        XCTAssertEqual(rows[1].name, "Camera main")
+        XCTAssertEqual(rows[1].role, .onAir, "red: in the View's scene")
+        XCTAssertEqual(rows[2].name, "Ana")
+        XCTAssertEqual(rows[2].detail, "waiting for the guest")
+        XCTAssertEqual(rows[3].detail, "not connected")
+        XCTAssertEqual(rows[3].name, "Guest g2")
+        XCTAssertEqual(rows[4].name, "Bed news")
+        XCTAssertEqual(rows[4].detail, "playing, 00:01:00 left".replacingOccurrences(of: "00:01:00", with: BoardTime.clock(60)))
+    }
+
+    // MARK: Scene tiles
+
+    func testASceneTileReadsTheScenesOwnName() {
+        var show = ShowStateView()
+        show.scenes = [.init(id: "SCN_HOST", name: "Host camera")]
+        let a2 = ShowStateView.Item(id: "A2", state: "LIVE", sceneRef: "SCN_HOST")
+        let tile = SceneTile.of(a2, show: show, viewItem: "A2", previewItem: nil, fallback: false, rate: 30)
+        XCTAssertEqual(tile.name, "Host camera")
+        XCTAssertEqual(tile.role, .onAir)
+        let a1 = ShowStateView.Item(id: "A1", durationFrames: 150, state: "ARMED", sceneRef: "SCN_OPEN")
+        let open = SceneTile.of(a1, show: show, viewItem: "A2", previewItem: "A1", fallback: false, rate: 30)
+        XCTAssertEqual(open.name, "SCN OPEN", "a scene with no name: its id, readable")
+        XCTAssertEqual(open.detail, "A1 · \(BoardTime.clock(5))")
+        XCTAssertEqual(open.role, .next)
+    }
+
+    func testTheScenesRowNeverScrolls() {
+        XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).columns, 8, "room for all: one row")
+        XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).rows, 1)
+        let tight = SceneGrid.shape(count: 8, width: 572)
+        XCTAssertEqual(tight.columns, 4)
+        XCTAssertEqual(tight.rows, 2, "a narrow centre: two rows")
+        let many = SceneGrid.shape(count: 40, width: 572)
+        XCTAssertEqual(many.rows, SceneGrid.maxRows, "never more than three rows")
+        XCTAssertGreaterThanOrEqual(many.columns * many.rows, 40, "every scene has a tile")
+        XCTAssertEqual(SceneGrid.shape(count: 0, width: 572).columns, 0)
+    }
+
+    // MARK: The layout
+
+    func testEverythingFitsOneScreenWithNothingToScroll() {
+        for (w, h) in [(1024.0, 680.0), (1280, 800), (1440, 900), (1512, 982), (1728, 1117), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let l = OperateLayout.compute(width: w, height: h)
+            XCTAssertTrue(l.fits, "\(w)x\(h): \(l)")
+            XCTAssertLessThan(l.previewWidth, l.viewWidth, "\(w)x\(h): the Preview is the smaller")
+            XCTAssertEqual(l.previewWidth + OperateLayout.gap + OperateLayout.bar, l.viewWidth, accuracy: 0.001,
+                           "\(w)x\(h): the bar sits snug on the Preview's right, under the View")
+            XCTAssertGreaterThanOrEqual(l.viewWidth, 440, "\(w)x\(h)")
+            XCTAssertGreaterThanOrEqual(l.side, OperateLayout.sideMin, "\(w)x\(h)")
+        }
+    }
+
+    func testASmallerWindowIsLaidOutAsTheSmallest() {
+        XCTAssertEqual(OperateLayout.compute(width: 800, height: 500), OperateLayout.compute(width: 1024, height: 680))
+    }
+}
