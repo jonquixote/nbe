@@ -127,19 +127,21 @@ final class OperateDesignTests: XCTestCase {
 
     // MARK: A scene's own way on air (v0.4.46 row 10)
 
-    /// A1 on air; A2 comes in by its own wipe, but by a mix from A1; B2 by a
-    /// sting; C1 names a preset the show does not offer; D1 has none.
+    /// A1 on air (it has a wipe of its own); A2 comes in by its own wipe, but
+    /// by a mix from A1; B2 by a sting; C1 names a preset the show does not
+    /// offer; D1 has none; E1 is a cut.
     private func ownWays() -> ShowStateView {
         var show = ShowStateView()
         show.transitions = [
             .init(id: "MIX", kind: "mix", durationFrames: 15), .init(id: "WIPE", kind: "wipe", durationFrames: 21),
             .init(id: "STING", kind: "sting", durationFrames: nil), .init(id: "CUT", kind: "cut", durationFrames: nil),
         ]
+        var a1 = item("A1", "LIVE"); a1.transitionIn = "WIPE"
         var a2 = item("A2", "READY"); a2.transitionIn = "WIPE"; a2.transitionFrom = ["A1": "MIX"]
         var b2 = item("B2", "READY"); b2.transitionIn = "STING"
         var c1 = item("C1", "READY"); c1.transitionIn = "GONE"
         var e1 = item("E1", "READY"); e1.transitionIn = "CUT"
-        show.rundown = .init(id: "r", items: [item("A1", "LIVE"), a2, b2, c1, item("D1", "READY"), e1])
+        show.rundown = .init(id: "r", items: [a1, a2, b2, c1, item("D1", "READY"), e1])
         return show
     }
 
