@@ -81,6 +81,9 @@ struct InputRowView: View {
             if let level = row.level {
                 LevelBar(dbfs: level).frame(height: 4).padding(.leading, 12)
             }
+            if let bus = row.fader {
+                FaderView(model: model, bus: bus, title: row.name).padding(.leading, 12)
+            }
             if row.kind == .guest, let link {
                 GuestLinkLine(guestId: String(row.id.dropFirst("guest:".count)), link: link)
             }
@@ -189,6 +192,76 @@ struct LevelBar: View {
     }
 }
 
+/// A level fader (sheet 2 A1): a thin track, the knob at the level, a tick
+/// at 0 dB, the level in plain dB beside it. A drag moves the knob from
+/// where it is (a click alone changes nothing); a double click sets 0 dB.
+/// No dialog, no menu: the hand on it is the control.
+struct FaderView: View {
+    @ObservedObject var model: ShellModel
+    let bus: String
+    let title: String
+    var readoutWidth: Double = 52
+    /// The level under the hand, until the control plane's state carries it back.
+    @State private var held: Double?
+    @State private var startDb: Double?
+
+    var body: some View {
+        let reported = model.status.audioBuses?[bus]?.gainDb ?? 0
+        let db = held ?? reported
+        let enabled = !model.readOnly && model.may(.audioBusGain(bus: bus, gainDb: 0))
+        HStack(spacing: 8) {
+            GeometryReader { g in
+                let w = g.size.width
+                let x = w * Fader.position(dB: db)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.1)).frame(height: 4)
+                    Capsule().fill(Color.white.opacity(0.35)).frame(width: max(0, x), height: 4)
+                    Rectangle().fill(Color.white.opacity(0.45)).frame(width: 1, height: 10).offset(x: w * Fader.position(dB: 0))
+                    RoundedRectangle(cornerRadius: 2).fill(Color.white).frame(width: 8, height: 14).offset(x: x - 4)
+                }
+                .frame(width: w, height: g.size.height)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { v in
+                            let start = startDb ?? db
+                            startDb = start
+                            let next = Fader.dragged(from: start, by: v.translation.width, width: w)
+                            if next != held {
+                                held = next
+                                model.setLevel(bus: bus, gainDb: next)
+                            }
+                        }
+                        .onEnded { _ in
+                            startDb = nil
+                            letGo()
+                        }
+                )
+                .simultaneousGesture(TapGesture(count: 2).onEnded {
+                    held = 0
+                    model.setLevel(bus: bus, gainDb: 0)
+                    letGo()
+                })
+            }
+            .frame(height: 16)
+            Text(Fader.readout(db)).font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .frame(width: readoutWidth, alignment: .trailing)
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
+        .help("\(title): \(Fader.readout(db)). Drag to change it; double-click for 0 dB")
+    }
+
+    /// Show the value let go of for a moment, then the control plane's.
+    private func letGo() {
+        let value = held
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if held == value { held = nil }
+        }
+    }
+}
+
 // MARK: - The library
 
 enum LibraryTab: String, CaseIterable {
@@ -262,6 +335,11 @@ struct SoundsPane: View {
                     .disabled(!model.may(.soundboardPlay(assetId: a)))
                     .help("Play \(SoundName.of(a))")
                 }
+            }
+            HStack(spacing: 8) {
+                Text("Level").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(BoardPalette.label))
+                    .frame(width: 40, alignment: .leading)
+                FaderView(model: model, bus: "sfx", title: "All sounds")
             }
             RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
         }
@@ -417,6 +495,10 @@ struct OutColumn: View {
                     LevelBar(dbfs: t.busPeakDbfs?["master"] ?? nil).frame(height: 6)
                     Text((t.busPeakDbfs?["master"] ?? nil).map { String(format: "%.1f dB", $0) } ?? "—")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 66, alignment: .trailing)
+                }
+                HStack(spacing: 8) {
+                    Text("Level").font(.system(size: 11, weight: .semibold)).frame(width: 64, alignment: .leading)
+                    FaderView(model: model, bus: "master", title: "The program", readoutWidth: 66)
                 }
             }
             if let p = model.lastProblem {

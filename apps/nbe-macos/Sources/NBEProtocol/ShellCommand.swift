@@ -56,6 +56,8 @@ public enum ShellCommand: Equatable, Sendable {
     case soundboardStop(assetId: String)
     /// 16.8: a bus muted or unmuted (board v3: the microphone's MUTE).
     case audioBusMute(bus: String, muted: Bool)
+    /// 16.8: a bus's level, dB (board v3: a fader, sheet 2 A1).
+    case audioBusGain(bus: String, gainDb: Double)
     /// v0.4.32: the operator's one-click switch for a master dynamics
     /// processor, `compressor` (off is a bypass) or `autoLevel`.
     case dynamicsSet(processor: DynamicsProcessor, active: Bool)
@@ -137,6 +139,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .soundboardStopAll: "soundboard.stopAll"
         case .soundboardStop: "soundboard.stop"
         case .audioBusMute: "audio.bus.set"
+        case .audioBusGain: "audio.bus.set"
         case .dynamicsSet: "audio.dynamics.set"
         case .compressorSet: "audio.compressor.set"
         case .analyzerSet: "audio.analyzer.set"
@@ -189,6 +192,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .itemReset(let id): ["itemId": .string(id)]
         case .soundboardStop(let asset): ["assetId": .string(asset)]
         case .audioBusMute(let bus, let muted): ["bus": .string(bus), "muted": .bool(muted)]
+        case .audioBusGain(let bus, let gainDb): ["bus": .string(bus), "gainDb": .number(gainDb)]
         case .elementToggle(let id, let visible):
             visible.map { ["elementId": .string(id), "visible": .bool($0)] } ?? ["elementId": .string(id)]
         case .graphicShow(let template, let fields):
@@ -221,6 +225,7 @@ public enum ShellCommand: Equatable, Sendable {
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll, .soundboardStop(assetId: "stab"),
         .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false),
+        .audioBusGain(bus: "mic", gainDb: -6.5), .audioBusGain(bus: "master", gainDb: 12), .audioBusGain(bus: "sfx", gainDb: -60),
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),

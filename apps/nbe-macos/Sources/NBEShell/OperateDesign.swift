@@ -206,6 +206,81 @@ public enum KeyAction: Equatable, Sendable {
     }
 }
 
+// MARK: - Faders
+
+/// A level fader (sheet 2 A1): where its knob sits, 0 to 1, and the level
+/// that is, -60 to +12 dB (the bounds `audio.bus.set` takes). The top three
+/// quarters run -30 to +12 dB, where levels are set; the bottom quarter
+/// runs on down to -60. 0 dB sits a little under four fifths of the way
+/// up, and holds the knob within 0.75 dB of it, so unity is easy to find.
+public enum Fader {
+    public static let minDb = -60.0
+    public static let maxDb = 12.0
+    static let kneeDb = -30.0
+    static let knee = 0.25
+
+    public static func position(dB: Double) -> Double {
+        let d = min(max(dB, minDb), maxDb)
+        return d >= kneeDb
+            ? knee + (d - kneeDb) / (maxDb - kneeDb) * (1 - knee)
+            : (d - minDb) / (kneeDb - minDb) * knee
+    }
+
+    /// The level at `position`, in half decibels, held at 0 dB near it.
+    public static func dB(position: Double) -> Double {
+        let p = min(max(position, 0), 1)
+        let raw = p >= knee
+            ? kneeDb + (p - knee) / (1 - knee) * (maxDb - kneeDb)
+            : minDb + p / knee * (kneeDb - minDb)
+        let half = (raw * 2).rounded() / 2
+        return abs(half) < 0.75 ? 0 : min(max(half, minDb), maxDb)
+    }
+
+    /// A drag moves the knob from where it was by the distance dragged, so
+    /// a click without a drag changes nothing (no jump on air).
+    public static func dragged(from startDb: Double, by dx: Double, width: Double) -> Double {
+        guard width > 0 else { return startDb }
+        return dB(position: position(dB: startDb) + dx / width)
+    }
+
+    /// "0 dB", "+3 dB", "-6.5 dB".
+    public static func readout(_ dB: Double) -> String {
+        let whole = dB == dB.rounded()
+        let n = whole ? String(format: "%.0f", abs(dB)) : String(format: "%.1f", abs(dB))
+        return dB == 0 ? "0 dB" : "\(dB > 0 ? "+" : "-")\(n) dB"
+    }
+}
+
+/// The levels on their way to the control plane, one bus at a time: one
+/// send in flight per bus, and the latest value the fader reached waits for
+/// its answer, then goes. A drag never floods the control plane, and the
+/// value a drag ends on always lands.
+public struct LevelQueue: Equatable, Sendable {
+    private var waiting: [String: Double] = [:]
+    private var sending: Set<String> = []
+
+    public init() {}
+
+    /// The fader on `bus` moved to `dB`: the value to send now, or nil while
+    /// one is on its way (this one is kept, replacing any kept before).
+    public mutating func want(_ bus: String, _ dB: Double) -> Double? {
+        if sending.contains(bus) {
+            waiting[bus] = dB
+            return nil
+        }
+        sending.insert(bus)
+        return dB
+    }
+
+    /// The send on `bus` was answered: the value to send next, if the fader
+    /// moved meanwhile, else nil and the bus is free.
+    public mutating func answered(_ bus: String) -> Double? {
+        if let next = waiting.removeValue(forKey: bus) { return next }
+        sending.remove(bus)
+        return nil
+    }
+}
+
 // MARK: - Armed stops
 
 /// The actions that arm before they fire (principle 10: dangerous actions
@@ -283,6 +358,10 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// The name it has when the operator has given it none (principle 7);
     /// nil for a row that cannot be renamed (a sound, while it plays).
     public var defaultName: String? = nil
+    /// The bus its fader sets (sheet 2 A1); nil for no fader. The
+    /// microphone has one; a guest's waits for a level of its own (a guest
+    /// fader on the shared guest bus would move every guest).
+    public var fader: String? = nil
 }
 
 /// Principle 7: a device is an element with a plain name the operator can
@@ -346,7 +425,7 @@ public enum Inputs {
         if status.audioBuses?["mic"] != nil || peak.keys.contains("mic") {
             rows.append(InputRow(id: "mic", kind: .microphone, name: names["mic"] ?? "Microphone", detail: micMuted ? "muted" : "live",
                                  role: micMuted ? .muted : .onAir, level: peak["mic"] ?? nil, muted: micMuted,
-                                 defaultName: "Microphone"))
+                                 defaultName: "Microphone", fader: "mic"))
         }
         let cameras = (t.liveInputs ?? []).filter { $0.source.hasPrefix("camera:") }.sorted { $0.source < $1.source }
         for (n, input) in cameras.enumerated() {

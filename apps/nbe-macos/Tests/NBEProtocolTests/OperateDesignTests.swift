@@ -125,6 +125,64 @@ final class OperateDesignTests: XCTestCase {
                        .nothing("No scenes: load a show"))
     }
 
+    // MARK: Faders
+
+    func testAFaderRunsMinus60ToPlus12WithRoomWhereLevelsAreSet() {
+        XCTAssertEqual(Fader.position(dB: -60), 0)
+        XCTAssertEqual(Fader.position(dB: 12), 1)
+        XCTAssertEqual(Fader.position(dB: -30), 0.25, "the bottom quarter is -60 to -30")
+        XCTAssertEqual(Fader.position(dB: 0), 0.25 + 30.0 / 42 * 0.75, accuracy: 1e-9)
+        XCTAssertEqual(Fader.position(dB: -99), 0, "past the bounds: held at them")
+        XCTAssertEqual(Fader.position(dB: 40), 1)
+        for db in stride(from: -60.0, through: 12, by: 0.5) where abs(db) >= 1 {
+            XCTAssertEqual(Fader.dB(position: Fader.position(dB: db)), db, "\(db) dB round-trips")
+        }
+        XCTAssertEqual(Fader.dB(position: Fader.position(dB: 0.5)), 0, "0 dB holds the knob near it")
+        XCTAssertEqual(Fader.dB(position: Fader.position(dB: -0.5)), 0)
+        XCTAssertEqual(Fader.dB(position: Fader.position(dB: 0.3) + 0.001), 0, "half decibels, then the hold")
+    }
+
+    func testADragMovesFromWhereTheKnobIsAndAClickMovesNothing() {
+        XCTAssertEqual(Fader.dragged(from: -6, by: 0, width: 200), -6, "no jump to where the hand landed")
+        XCTAssertEqual(Fader.dragged(from: 0, by: 200, width: 200), 12, "a whole width up: the top")
+        XCTAssertEqual(Fader.dragged(from: 0, by: -400, width: 200), -60, "past the bottom: the bottom")
+        let w = 300.0
+        let step = Fader.dragged(from: -10, by: w * (Fader.position(dB: -4) - Fader.position(dB: -10)), width: w)
+        XCTAssertEqual(step, -4, accuracy: 0.5)
+        XCTAssertEqual(Fader.dragged(from: -6, by: 50, width: 0), -6, "no width yet: no change")
+    }
+
+    func testTheLevelReadsInPlainDecibels() {
+        XCTAssertEqual(Fader.readout(0), "0 dB")
+        XCTAssertEqual(Fader.readout(3), "+3 dB")
+        XCTAssertEqual(Fader.readout(-6.5), "-6.5 dB")
+        XCTAssertEqual(Fader.readout(-60), "-60 dB")
+    }
+
+    func testOneLevelInFlightPerBusAndTheLastOneAlwaysLands() {
+        var q = LevelQueue()
+        XCTAssertEqual(q.want("mic", -3), -3, "nothing on its way: send now")
+        XCTAssertNil(q.want("mic", -4), "one on its way: kept")
+        XCTAssertNil(q.want("mic", -5), "the newer replaces the kept one")
+        XCTAssertEqual(q.want("master", 2), 2, "another bus is not held up")
+        XCTAssertEqual(q.answered("mic"), -5, "answered: the last value goes, -4 never does")
+        XCTAssertNil(q.answered("mic"), "nothing moved meanwhile: the bus is free")
+        XCTAssertEqual(q.want("mic", -1), -1)
+        XCTAssertNil(q.answered("master"))
+    }
+
+    func testTheMicrophoneHasAFaderAndAGuestWaitsForItsOwn() throws {
+        let status: StatusSnapshot = try decode("""
+            {"audioBuses": {"mic": {"muted": false, "gainDb": -4}}, "guests": [{"guestId": "g1", "displayName": "Ana", "muted": false}]}
+            """)
+        var show = ShowStateView()
+        show.guestIds = ["g1"]
+        let rows = Inputs.rows(status: status, telemetry: Telemetry(), show: show)
+        XCTAssertEqual(rows.map(\.fader), ["mic", nil], "the shared guest bus would move every guest")
+        XCTAssertEqual(ShellCommand.audioBusGain(bus: "mic", gainDb: -4).name, "audio.bus.set")
+        XCTAssertEqual(ShellCommand.audioBusGain(bus: "mic", gainDb: -4).payload, ["bus": .string("mic"), "gainDb": .number(-4)])
+    }
+
     // MARK: Armed stops
 
     func testAStopArmsThenFiresOnADeliberateSecondPress() {

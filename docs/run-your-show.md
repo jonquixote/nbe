@@ -60,6 +60,10 @@ loudness. Each icon is underlined in its state's colour.
   name they gave. Double-click a name to call it what you like; press
   Return to keep it. Clear it and it goes back to the plain name. Names stay
   on this Mac from show to show.
+- **Levels.** The microphone has a level under its meter. Drag the white
+  knob to change it; a click alone changes nothing, and a double-click puts
+  it back to 0 dB (the tick on the line). The Sounds tab has one level for
+  every sound, and SOUND OUT has the whole program's.
 - Below it is the library, with a switcher on top:
   - **Sounds**: click one to play it. While it plays it shows in IN.
   - **Graphics**: pick a template, fill in its fields, then **SHOW** or
@@ -108,7 +112,7 @@ loudness. Each icon is underlined in its state's colour.
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
 REC** take two presses: the first press arms the button (amber, counting
 down from 3) and the second press acts. There is no dialog. **SOUND OUT**
-shows the loudness against its target and the peak. A refusal from the
+shows the loudness against its target, the peak, and the program's level. A refusal from the
 control plane appears at the foot in red; click it to clear it.
 
 The Stream Deck still works beside the board. The deck's keys and the board
