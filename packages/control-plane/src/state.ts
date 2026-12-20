@@ -953,6 +953,9 @@ export class ControlPlaneState {
   }
 
   resyncSnapshot(nowMs: number = Date.now()): Record<string, unknown> {
+    // v0.4.46 row 9: a resync shows the View's item whole, so building one
+    // lets go of a take in the hand on the T-bar.
+    this.tbar = null;
     const viewItemEnd = this.viewItemEnd(nowMs);
     // The package identity (SPEC v0.4.8 row 5): the path and the load
     // generation travel as a pair, parsed before they are sent.

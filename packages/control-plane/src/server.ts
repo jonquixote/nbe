@@ -1436,9 +1436,6 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
    */
   function sendResync(session: ClientSession, omitViewItemEnd = false): boolean {
     const now = Date.now();
-    // v0.4.46 row 9: a resync shows the View's item whole, so a take in the
-    // hand on the T-bar is let go.
-    state.tbar = null;
     const payload = state.resyncSnapshot(now);
     // Review4 step 7b: the adopting resync sends no end, so the engine keeps
     // the one it has pending (a resync without one never cancels it, §5.9.4)

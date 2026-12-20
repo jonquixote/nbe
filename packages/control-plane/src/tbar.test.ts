@@ -15,8 +15,14 @@ const noPersist = { onDirty: () => {}, flushNow: () => {} };
 
 function makeDeps(): { deps: DispatchDeps; state: ControlPlaneState; bridge: MockRenderBridge } {
   const state = new ControlPlaneState();
-    const graphic: PackageElement = { id: "g", kind: "graphic" };
-  state.loadPackage({
+  state.loadPackage(packageInfo());
+  const bridge = new MockRenderBridge();
+  return { deps: { state, bridge, persistence: noPersist }, state, bridge };
+}
+
+function packageInfo(): PackageInfo {
+  const graphic: PackageElement = { id: "g", kind: "graphic" };
+  return {
     packagePath: "/tmp/none",
     showId: "show-1",
     houseRate: 30,
@@ -46,9 +52,7 @@ function makeDeps(): { deps: DispatchDeps; state: ControlPlaneState; bridge: Moc
     videoClips: new Set(),
     transitionPresets: new Map(),
     fallbackAssetId: undefined,
-  } as PackageInfo);
-  const bridge = new MockRenderBridge();
-  return { deps: { state, bridge, persistence: noPersist }, state, bridge };
+  } as PackageInfo;
 }
 
 async function run(d: DispatchDeps, command: string, payload: Record<string, unknown>, role = "operator") {
@@ -140,7 +144,7 @@ test("with nothing on the Preview the bar is refused and changes nothing", async
   assert.deepEqual(bridge.drain(), []);
 });
 
-test("any other take, a cut, a load or an unload lets go of the take in the hand", async () => {
+test("any other take, a cut, a load, an unload, a recall or a resync lets go of the take in the hand", async () => {
   {
     const { deps, state } = await staged();
     await run(deps, "view.tbar", { position: 0.4 });
@@ -160,6 +164,27 @@ test("any other take, a cut, a load or an unload lets go of the take in the hand
     await run(deps, "view.tbar", { position: 0.4 });
     state.unloadPackage();
     assert.equal(state.tbar, null, "an unload does");
+  }
+  {
+    const { deps, state } = await staged();
+    await run(deps, "view.tbar", { position: 0.4 });
+    state.loadPackage(packageInfo());
+    assert.equal(state.tbar, null, "a load does");
+  }
+  {
+    const { deps, state } = await staged();
+    const saved = await run(deps, "snapshot.save", { name: "s1" }, "admin");
+    assert.equal(saved.error, undefined, JSON.stringify(saved.error));
+    await run(deps, "view.tbar", { position: 0.4 });
+    const recalled = await run(deps, "snapshot.recall", { name: "s1" }, "admin");
+    assert.equal(recalled.error, undefined, JSON.stringify(recalled.error));
+    assert.equal(state.tbar, null, "a recall does");
+  }
+  {
+    const { deps, state } = await staged();
+    await run(deps, "view.tbar", { position: 0.4 });
+    state.resyncSnapshot();
+    assert.equal(state.tbar, null, "a resync to the render node does: it shows the View's item whole");
   }
   {
     const { deps, state, bridge } = await staged();
