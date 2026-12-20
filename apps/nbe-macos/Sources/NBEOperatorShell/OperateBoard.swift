@@ -463,11 +463,15 @@ struct SceneTileView: View {
 /// each underlined in its state's colour.
 struct TopStrip: View {
     @ObservedObject var model: ShellModel
+    @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
 
     var body: some View {
         let status = ShowStatus.of(OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState))
-        let tiles = BannerTiles.compute([.stream, .rec, .hostMic, .guests, .cameras, .sfx, .loudness, .disk, .network],
-                                        status: model.status, telemetry: model.telemetry)
+        let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
+        let tiles = InputNames.relabel(
+            BannerTiles.compute([.stream, .rec, .hostMic, .guests, .cameras, .sfx, .loudness, .disk, .network],
+                                status: model.status, telemetry: model.telemetry),
+            rows: rows)
         HStack(spacing: 16) {
             Text("NBE").font(.system(size: 22, weight: .black)).tracking(3).foregroundStyle(Color.ink(.neutral))
             Rectangle().fill(Color(BoardPalette.rule)).frame(width: 1, height: 28)

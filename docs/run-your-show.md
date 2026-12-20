@@ -56,6 +56,10 @@ loudness. Each icon is underlined in its state's colour.
 - **IN** lists the microphone, each camera, each guest and every sound that
   is playing. Each one has its own controls: **MUTE** for the microphone;
   **CONNECT**, **MUTE** and a link button for a guest; **STOP** for a sound.
+  Cameras are numbered (**Camera 1**, **Camera 2**) and a guest goes by the
+  name they gave. Double-click a name to call it what you like; press
+  Return to keep it. Clear it and it goes back to the plain name. Names stay
+  on this Mac from show to show.
 - Below it is the library, with a switcher on top:
   - **Sounds**: click one to play it. While it plays it shows in IN.
   - **Graphics**: pick a template, fill in its fields, then **SHOW** or

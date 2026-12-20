@@ -16,23 +16,29 @@ struct InColumn: View {
     @ObservedObject var model: ShellModel
     @State private var links: [String: GuestLinkInfo] = [:]
     @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
+    /// Principle 7: the operator's names for devices and guests, by source.
+    @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
 
     var body: some View {
-        let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show)
+        let names = InputNames.decode(namesJSON)
+        let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
         VStack(spacing: OperateLayout.gap) {
             ZonePanel(title: "IN") {
                 if rows.isEmpty {
                     Text("No inputs yet").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
                 }
                 ForEach(rows) { row in
-                    InputRowView(model: model, row: row, link: links[String(row.id.dropFirst("guest:".count))]) { g in
+                    InputRowView(model: model, row: row, link: links[String(row.id.dropFirst("guest:".count))], newLink: { g in
                         Task {
                             if let r = await model.request(.guestLink(guestId: g)), r.ok,
                                let info = try? r.data?.decode(GuestLinkInfo.self) {
                                 links[g] = info
                             }
                         }
-                    }
+                    }, rename: { name in
+                        namesJSON = InputNames.encode(
+                            InputNames.renamed(InputNames.decode(namesJSON), id: row.id, to: name, defaultName: row.defaultName))
+                    })
                 }
             }
             LibraryPanel(model: model, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
@@ -46,6 +52,10 @@ struct InputRowView: View {
     let row: InputRow
     let link: GuestLinkInfo?
     let newLink: (String) -> Void
+    let rename: (String) -> Void
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
 
     private var symbol: String {
         switch row.kind {
@@ -62,7 +72,7 @@ struct InputRowView: View {
                 RoundedRectangle(cornerRadius: 2).fill(Color.ink(row.role)).frame(width: 4, height: 28)
                 Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.ink(row.role)).frame(width: 20)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(row.name).font(.system(size: 13, weight: .bold)).lineLimit(1)
+                    name
                     Text(row.detail).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -76,6 +86,35 @@ struct InputRowView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    /// Principle 7: the name renames in place (a double click, or the
+    /// menu); Return keeps it, Escape leaves it as it was. No dialog.
+    @ViewBuilder private var name: some View {
+        if editing {
+            TextField(row.defaultName ?? "", text: $draft)
+                .textFieldStyle(.plain).font(.system(size: 13, weight: .bold))
+                .focused($focused)
+                .onAppear { focused = true }
+                .onSubmit { rename(draft); editing = false }
+                .onExitCommand { editing = false }
+        } else {
+            Text(row.name).font(.system(size: 13, weight: .bold)).lineLimit(1)
+                .onTapGesture(count: 2) { startRename() }
+                .help(row.defaultName == nil ? row.name : "Double-click to rename")
+                .contextMenu {
+                    if let plain = row.defaultName {
+                        Button("Rename") { startRename() }
+                        if plain != row.name { Button("Call it \(plain) again") { rename("") } }
+                    }
+                }
+        }
+    }
+
+    private func startRename() {
+        guard row.defaultName != nil else { return }
+        draft = row.name
+        editing = true
     }
 
     @ViewBuilder private var controls: some View {
