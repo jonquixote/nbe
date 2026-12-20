@@ -8,7 +8,7 @@ import { join } from "node:path";
 import WebSocket from "ws";
 
 import { AuditLog, type AuditRecord } from "./audit.js";
-import { GuestLinks, linkTokenId, mediaAuthDecision } from "./guest-links.js";
+import { GuestLinks, linkTokenId, mediaAuthDecision, RefusalAudit, REFUSALS_PER_WINDOW, REFUSAL_WINDOW_MS } from "./guest-links.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
 import { tempDir } from "./test-tmp.js";
@@ -187,4 +187,82 @@ test("guest.link and guest.revokeLink through the control plane, and its media a
   const all = JSON.stringify(rows);
   for (const tok of [data.token, second.token]) assert.ok(!all.includes(tok), "no audit row carries a link's token");
   for (const tok of [data.token, second.token]) assert.ok(!all.includes(tok.split(".")[2]!), "nor its signature");
+});
+
+// SPEC v0.4.45 row 8: hardening before a public show.
+test("a link binds to the first address it admits: the guest's reconnects pass, anyone else with it is refused and spends nothing", () => {
+  const links = new GuestLinks(SECRET);
+  const l = links.issue("g1", { maxUses: 5 });
+  const publish = (ip: string) => mediaAuthDecision(links, { action: "publish", protocol: "webrtc", path: "g1", ip, user: "guest", password: l.token });
+  assert.equal(publish("203.0.113.5").allow, true, "the guest's first join binds it");
+  const other = publish("198.51.100.7");
+  assert.equal(other.allow, false, "the leaked link, from elsewhere");
+  assert.match(other.why, /in use from another address/);
+  assert.equal(publish("203.0.113.5").allow, true, "the guest's reconnect");
+  assert.equal(publish("203.0.113.5").allow, true);
+  assert.equal(publish("203.0.113.5").allow, true);
+  assert.equal(publish("203.0.113.5").allow, true, "the refusal spent none of the five");
+  assert.equal(publish("203.0.113.5").allow, false, "and then they are spent");
+  // A refusal before the first admission binds nothing: the guest's own first join still binds.
+  const m = links.issue("g2");
+  assert.equal(links.admit(m.token, "g9", "198.51.100.7").ok, false, "wrong path");
+  assert.equal(links.admit(m.token, "g2", "203.0.113.9").ok, true);
+});
+
+test("a guest's own camera is never read over WebRTC, even from this machine; their return and the program are", () => {
+  const links = new GuestLinks(SECRET);
+  const d = (path: string) => mediaAuthDecision(links, { action: "read", protocol: "webrtc", path, ip: "127.0.0.1" });
+  assert.equal(d("g1").allow, true, "no link issued for g1 yet: not a guest's path");
+  links.issue("g1");
+  const g1 = d("g1");
+  assert.equal(g1.allow, false, "behind a local tunnel every reader is this machine: a guest before air is no one's to watch");
+  assert.match(g1.why, /guest's own camera/);
+  assert.equal(d("g1-return").allow, true, "the guest hears the show");
+  assert.equal(d("live/first-show").allow, true, "the board's program picture");
+  assert.equal(mediaAuthDecision(links, { action: "read", protocol: "rtsp", path: "g1", ip: "127.0.0.1" }).allow, true, "the engine's pull is RTSP");
+});
+
+test("an address's refusals are audited one by one up to the bound in a window, the last of them saying so, then again in the next window", () => {
+  let now = 0;
+  const audit = new RefusalAudit(() => now);
+  const seen: string[] = [];
+  for (let i = 0; i < REFUSALS_PER_WINDOW + 5; i++) seen.push(audit.refused("198.51.100.7"));
+  assert.equal(seen.filter((x) => x === "audit").length, REFUSALS_PER_WINDOW - 1);
+  assert.equal(seen[REFUSALS_PER_WINDOW - 1], "audit-last");
+  assert.ok(seen.slice(REFUSALS_PER_WINDOW).every((x) => x === "skip"));
+  assert.equal(audit.refused("203.0.113.5"), "audit", "another address has its own count");
+  now += REFUSAL_WINDOW_MS;
+  assert.equal(audit.refused("198.51.100.7"), "audit", "a new window");
+});
+
+test("through the server: refusals past the bound write no audit rows, and every request is still decided", async (t) => {
+  const PRODUCER = `p-${randomUUID()}`;
+  const rows: AuditRecord[] = [];
+  const log = new AuditLog(join(tempDir("nbe-links-throttle-"), "audit.jsonl"));
+  const orig = log.record.bind(log);
+  log.record = (rec) => {
+    const full = orig(rec);
+    rows.push(full);
+    return full;
+  };
+  const server = await createControlPlaneServer({
+    port: 0,
+    auth: { tokens: { [PRODUCER]: "producer" } },
+    audit: log,
+    state: new ControlPlaneState(),
+    persistence: { onDirty: () => {}, flushNow: () => {} },
+  });
+  t.after(() => server.close());
+  const hook = (body: unknown) =>
+    fetch(`http://127.0.0.1:${server.port}/nbe/v0.3/media/auth`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.status);
+  const attempts = REFUSALS_PER_WINDOW + 10;
+  for (let i = 0; i < attempts; i++) {
+    assert.equal(await hook({ action: "publish", protocol: "webrtc", path: "g1", ip: "198.51.100.7", password: `guess-${i}` }), 401);
+  }
+  // A flood from this machine (a tunnel's address) does not stop the engine's own pull.
+  for (let i = 0; i < attempts; i++) await hook({ action: "publish", protocol: "webrtc", path: "g1", ip: "127.0.0.1", password: "x" });
+  assert.equal(await hook({ action: "read", protocol: "rtsp", path: "g1", ip: "127.0.0.1" }), 200);
+  const refusals = rows.filter((r) => r.event === "media.admission" && r.remote === "198.51.100.7");
+  assert.equal(refusals.length, REFUSALS_PER_WINDOW, `${attempts} refused, ${REFUSALS_PER_WINDOW} audited`);
+  assert.match(String(refusals.at(-1)!.reason), /further refusals from 198\.51\.100\.7 in this 60 s are not audited one by one/);
 });
