@@ -562,6 +562,9 @@ struct SceneTileView: View {
                 }
                 .opacity(0.85)
                 .lineLimit(1)
+                // A scene's own way rides on this line: it shrinks to fit
+                // rather than cutting the length short.
+                .minimumScaleFactor(0.7)
             }
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
