@@ -165,14 +165,52 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(rows[0].role, .muted)
         XCTAssertTrue(rows[0].muted)
         XCTAssertEqual(rows[0].level, -20.5)
-        XCTAssertEqual(rows[1].name, "Camera main")
+        XCTAssertEqual(rows[1].name, "Camera 1", "a camera is numbered, not named by its source id")
         XCTAssertEqual(rows[1].role, .onAir, "red: in the View's scene")
         XCTAssertEqual(rows[2].name, "Ana")
         XCTAssertEqual(rows[2].detail, "waiting for the guest")
         XCTAssertEqual(rows[3].detail, "not connected")
-        XCTAssertEqual(rows[3].name, "Guest g2")
+        XCTAssertEqual(rows[3].name, "Guest 2", "a guest without a name is numbered in the show's order")
         XCTAssertEqual(rows[4].name, "Bed news")
         XCTAssertEqual(rows[4].detail, "playing, 00:01:00 left".replacingOccurrences(of: "00:01:00", with: BoardTime.clock(60)))
+    }
+
+    /// Principle 7: devices and guests by plain names the operator can
+    /// change; theirs wins, clearing it brings the default back.
+    func testTheOperatorNamesWinAndClearingBringsTheDefaultBack() throws {
+        let status: StatusSnapshot = try decode("""
+            {"audioBuses": {"mic": {"muted": false, "gainDb": 0}}, "guests": [{"guestId": "g1", "displayName": "Ana", "muted": false}]}
+            """)
+        let t: Telemetry = try decode("""
+            {"liveInputs": [{"source": "camera:side", "ageMs": 40}, {"source": "camera:main", "ageMs": 40}]}
+            """)
+        var show = ShowStateView()
+        show.guestIds = ["g1"]
+        let plain = Inputs.rows(status: status, telemetry: t, show: show)
+        XCTAssertEqual(plain.map(\.name), ["Microphone", "Camera 1", "Camera 2", "Ana"])
+        XCTAssertEqual(Array(plain.map(\.id)[1...2]), ["camera:main", "camera:side"], "numbered in source order, stable tick to tick")
+
+        var names = InputNames.renamed([:], id: "camera:side", to: "  Wide shot ", defaultName: "Camera 2")
+        names = InputNames.renamed(names, id: "guest:g1", to: "Dr. Ana Ruiz", defaultName: "Ana")
+        names = InputNames.renamed(names, id: "mic", to: "Host mic", defaultName: "Microphone")
+        let named = Inputs.rows(status: status, telemetry: t, show: show, names: InputNames.decode(InputNames.encode(names)))
+        XCTAssertEqual(named.map(\.name), ["Host mic", "Camera 1", "Wide shot", "Dr. Ana Ruiz"])
+        XCTAssertEqual(named[2].defaultName, "Camera 2", "the default stays known, to bring back")
+
+        XCTAssertNil(InputNames.renamed(names, id: "camera:side", to: "   ", defaultName: "Camera 2")["camera:side"], "cleared: the default again")
+        XCTAssertNil(InputNames.renamed(names, id: "mic", to: "Microphone", defaultName: "Microphone")["mic"], "the default's own words store nothing")
+        XCTAssertEqual(InputNames.renamed([:], id: "mic", to: String(repeating: "x", count: 99), defaultName: nil)["mic"]?.count, 40)
+        XCTAssertEqual(InputNames.decode("not json"), [:], "a damaged store reads as no names")
+
+        // The top strip calls them the same (principle 10). The engine lists
+        // its live inputs by source (`live.rs` `lines`), as IN numbers them.
+        let engineOrder: Telemetry = try decode("""
+            {"liveInputs": [{"source": "camera:main", "ageMs": 40}, {"source": "camera:side", "ageMs": 40}]}
+            """)
+        let tiles = InputNames.relabel(BannerTiles.compute([.cameras, .guests, .hostMic], status: status, telemetry: engineOrder), rows: named)
+        XCTAssertEqual(tiles.map(\.caption), ["CAMERA 1", "WIDE SHOT", "DR. ANA RUIZ", "HOST"],
+                       "cameras and guests as the IN column calls them; other items unchanged")
+        XCTAssertEqual(tiles[1].label, "Wide shot")
     }
 
     // MARK: Scene tiles

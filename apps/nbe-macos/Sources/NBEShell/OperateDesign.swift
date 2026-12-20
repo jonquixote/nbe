@@ -206,12 +206,63 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     public let muted: Bool
     /// A playing sound's asset, for its STOP.
     public var asset: String? = nil
+    /// The name it has when the operator has given it none (principle 7);
+    /// nil for a row that cannot be renamed (a sound, while it plays).
+    public var defaultName: String? = nil
+}
+
+/// Principle 7: a device is an element with a plain name the operator can
+/// change. Cameras are numbered in their sources' order ("Camera 1"), a
+/// guest is the name they gave the portal, else numbered in the show's order
+/// ("Guest 1"), the microphone is "Microphone". A name the operator gives
+/// wins over all of these; clearing it brings the default back. Names live
+/// on this Mac, by source (`camera:main`), so they hold across shows.
+public enum InputNames {
+    public static let storageKey = "operate.names"
+
+    public static func decode(_ json: String) -> [String: String] {
+        (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+    }
+
+    public static func encode(_ names: [String: String]) -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return (try? e.encode(names)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    /// The top strip's items for cameras and guests, called what the IN
+    /// column calls them (principle 10: one thing, one name): the caption
+    /// is the name in capitals, the tooltip the name as written.
+    public static func relabel(_ tiles: [BannerTile], rows: [InputRow]) -> [BannerTile] {
+        let byId = Dictionary(rows.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        return tiles.map { t in
+            let source: String? = t.id.hasPrefix("cam.") ? String(t.id.dropFirst("cam.".count))
+                : t.id.hasPrefix("guest.") ? "guest:\(t.id.dropFirst("guest.".count))" : nil
+            guard let source, let name = byId[source] else { return t }
+            return BannerTile(id: t.id, kind: t.kind, symbol: t.symbol, label: name, value: t.value, role: t.role,
+                              caption: name.uppercased(), lit: t.lit, meter: t.meter, meterMark: t.meterMark)
+        }
+    }
+
+    /// `names` with `id` called `name`; an empty name (or the default's own
+    /// words) drops the operator's name, so the default shows again.
+    public static func renamed(_ names: [String: String], id: String, to name: String, defaultName: String?) -> [String: String] {
+        var out = names
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == defaultName {
+            out[id] = nil
+        } else {
+            out[id] = String(trimmed.prefix(40))
+        }
+        return out
+    }
 }
 
 public enum Inputs {
     /// The microphone, each camera, each guest the show names, and each
     /// sound playing (a temporary element while it plays, principle 9).
-    public static func rows(status: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?) -> [InputRow] {
+    public static func rows(status: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?,
+                            names: [String: String] = [:]) -> [InputRow] {
         var rows: [InputRow] = []
         let peak = t.busPeakDbfs ?? [:]
         // The microphone is the program's mic bus, as the banner reads it: an
@@ -219,27 +270,30 @@ public enum Inputs {
         // carries sound; a guest's does too, so it never names the mic.)
         let micMuted = status.audioBuses?["mic"]?.muted == true
         if status.audioBuses?["mic"] != nil || peak.keys.contains("mic") {
-            rows.append(InputRow(id: "mic", kind: .microphone, name: "Microphone", detail: micMuted ? "muted" : "live",
-                                 role: micMuted ? .muted : .onAir, level: peak["mic"] ?? nil, muted: micMuted))
+            rows.append(InputRow(id: "mic", kind: .microphone, name: names["mic"] ?? "Microphone", detail: micMuted ? "muted" : "live",
+                                 role: micMuted ? .muted : .onAir, level: peak["mic"] ?? nil, muted: micMuted,
+                                 defaultName: "Microphone"))
         }
-        for input in (t.liveInputs ?? []) where input.source.hasPrefix("camera:") {
-            let name = String(input.source.dropFirst("camera:".count))
+        let cameras = (t.liveInputs ?? []).filter { $0.source.hasPrefix("camera:") }.sorted { $0.source < $1.source }
+        for (n, input) in cameras.enumerated() {
             let fresh = (input.ageMs ?? .infinity) < 1000
             let (role, word) = BannerTiles.sourceRole(input.source, fresh: fresh, muted: false, status: status)
-            rows.append(InputRow(id: input.source, kind: .camera, name: "Camera \(name)", detail: word, role: role, level: nil, muted: false))
+            let plain = "Camera \(n + 1)"
+            rows.append(InputRow(id: input.source, kind: .camera, name: names[input.source] ?? plain, detail: word, role: role,
+                                 level: nil, muted: false, defaultName: plain))
         }
-        for g in show?.guestIds ?? [] {
+        for (n, g) in (show?.guestIds ?? []).enumerated() {
             let source = "guest:\(g)"
             let state = status.guests?.first { $0.guestId == g }
             let input = t.liveInputs?.first { $0.source == source }
             let fresh = (input?.ageMs ?? .infinity) < 1000
             let muted = state?.muted == true
-            let name = state?.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Guest \(g)"
+            let plain = state?.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Guest \(n + 1)"
             let (role, word): (BoardRole, String) = state == nil
                 ? (.done, "not connected")
                 : fresh ? BannerTiles.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
-            rows.append(InputRow(id: source, kind: .guest, name: name, detail: word, role: role,
-                                 level: peak[source] ?? nil, muted: muted))
+            rows.append(InputRow(id: source, kind: .guest, name: names[source] ?? plain, detail: word, role: role,
+                                 level: peak[source] ?? nil, muted: muted, defaultName: plain))
         }
         for v in t.soundboardVoices ?? [] {
             let left = max(0, v.durationMs - v.elapsedMs) / 1000
