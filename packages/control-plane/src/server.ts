@@ -54,6 +54,7 @@ import { indexPackage } from "./package.js";
 import { describeTarget, LoudnessTargetWatch } from "./loudness-target.js";
 import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, PeakCursor, type WorldTelemetry } from "./telemetry.js";
 import { ALERT, AlertLane, OperatorSignals } from "./alerts.js";
+import { ShowRecords } from "./show-record.js";
 import { expireTickerItems, tickerDirectiveItems } from "./commands/ticker.js";
 
 // ---------------------------------------------------------------------------
@@ -301,6 +302,14 @@ export interface ServerOptions {
   /** Warning sink; defaults to console.warn. Tests assert exact strings. */
   warn?: (message: string) => void;
   /**
+   * AC-5 (the operator's rulings of 2026-12-18): the folder a show's
+   * dropped-frame record is written to, from show.start to show.stop
+   * (`show-record.ts`). No record is kept without one.
+   */
+  showRecordDir?: string;
+  /** Where a finished show's record line is told (default console.log). */
+  showRecordLog?: (line: string) => void;
+  /**
    * The automation evaluator's monotonic clock (default `performance.now`).
    * Test seam: the once-per-frame limiter keys on a frame index read from
    * this clock, and a test that must put two triggers in ONE frame cannot
@@ -521,6 +530,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     const before = state.stateVersion;
     const reason = unidentifiedHold?.reason ?? null;
     const out = state.adopt(pkg, hello, {}, Date.now());
+    syncShowRecord({ adopted: true });
     automation.load(pkg);
     try {
       audit.record({
@@ -600,6 +610,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     }
     const before = state.stateVersion;
     const out = state.adopt(pkg, hello, body, Date.now());
+    syncShowRecord({ adopted: true });
     automation.load(pkg);
     recovery!.resolved = true;
     opts.persistence.flushNow();
@@ -764,6 +775,34 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // not. (Adoption, case B, and what a restarted engine is re-issued, are
   // steps 7b and 7c.)
   let lastEngineInstanceId: string | null = null;
+
+  // AC-5: the show's dropped-frame record. Opened when the show is RUNNING
+  // and none is, closed when it is not; checked as each command gives up
+  // its turn and at each engine report (so no path to or from RUNNING is
+  // missed by more than a report).
+  const showRecords = opts.showRecordDir
+    ? new ShowRecords(opts.showRecordDir, opts.warn ?? ((m) => console.warn(m)))
+    : null;
+  function syncShowRecord(how: { adopted?: boolean; ended?: "show.stop" | "cp-shutdown" } = {}): void {
+    if (!showRecords) return;
+    const now = Date.now();
+    const running = state.showState === "RUNNING" && how.ended === undefined;
+    if (running && !showRecords.active) {
+      const last = world.last;
+      const fresh = last !== null && now - last.receivedAt <= ENGINE_TELEMETRY_TTL_MS && !how.adopted;
+      showRecords.start({
+        at: now,
+        showId: state.pkg?.showId ?? null,
+        packagePath: state.pkg?.packagePath ?? null,
+        houseRate: state.pkg?.houseRate ?? opts.houseRate ?? null,
+        engine: fresh ? { instanceId: lastEngineInstanceId, droppedFramesTotal: last!.frame.droppedFramesTotal } : null,
+        adopted: how.adopted === true,
+      });
+    } else if (!running && showRecords.active) {
+      const rec = showRecords.end(now, how.ended ?? "show.stop");
+      if (rec) (opts.showRecordLog ?? ((l: string) => console.log(l)))(rec.summary);
+    }
+  }
   /** Review4 case C: in force from a refusal until the operator takes
    * control (show.load or show.unload). While it is, every render connection
    * waits for its hello, so an engine that reconnects mid-hold is held again
@@ -1110,7 +1149,13 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   const commandQueue = new CommandQueue();
 
   async function runCommand(run: CommandRun): Promise<CommandResult> {
-    const release = await commandQueue.acquire();
+    const turn = await commandQueue.acquire();
+    // AC-5: a command that started or stopped the show opens or closes its
+    // record as it gives up its turn, before its reply waits on the engine.
+    const release = (): void => {
+      syncShowRecord();
+      turn();
+    };
     try {
       return await runInTurn(run, release);
     } finally {
@@ -1869,7 +1914,16 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         if (session.role !== "render") return;
         const frame = engine.data;
         if (frame.kind === "engineTelemetry") {
-          ingestEngineFrame(world, frame, Date.now());
+          const at = Date.now();
+          ingestEngineFrame(world, frame, at);
+          syncShowRecord();
+          showRecords?.report({
+            at,
+            instanceId: session.render?.hello?.engineInstanceId ?? lastEngineInstanceId,
+            droppedFramesTotal: frame.droppedFramesTotal,
+            masterClockFrame: frame.masterClockFrame,
+            masterClockState: frame.masterClockState ?? null,
+          });
           observeTransport(frame.streamTransportState);
           // v0.4.39: the loudness target in force, audited on each change the
           // tick shows (a load that applied a new one), and its clearing when
@@ -2084,6 +2138,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     automation,
     ...(whepHttp === null ? {} : { whepPort: (whepHttp.address() as { port: number }).port }),
     async close() {
+      syncShowRecord({ ended: "cp-shutdown" });
       for (const s of clients.values()) {
         s.closed = true;
         if (s.telemetryTimer) clearInterval(s.telemetryTimer);
