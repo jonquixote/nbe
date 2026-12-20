@@ -739,6 +739,9 @@ pub struct RenderLoop {
     /// Preview thumbnails for the local board (`thumbs.rs`, GUI PR 5), only
     /// with `NBE_PREVIEW_THUMBS` set. `None`: off, and nothing below runs.
     pub thumbs: Option<crate::thumbs::ThumbServer>,
+    /// The board's View thumbnails (`NBE_VIEW_THUMBS`; off unless set): the
+    /// View visible on the board with no stream (2026-12-19).
+    pub view_thumbs: Option<crate::thumbs::ThumbServer>,
 }
 
 impl RenderLoop {
@@ -854,6 +857,7 @@ impl RenderLoop {
             live_now: HashMap::new(),
             live_generation: u64::MAX,
             thumbs: None,
+            view_thumbs: None,
         };
         me.sync_package();
         Ok(me)
@@ -863,10 +867,31 @@ impl RenderLoop {
     /// `127.0.0.1:port` and read the Preview back while a client is
     /// connected. Returns the port bound.
     pub fn enable_thumbs(&mut self, port: u16, house_rate: u32) -> std::io::Result<u16> {
-        let server =
-            crate::thumbs::ThumbServer::start(&self.gpu, &self.targets.preview, port, house_rate)?;
+        let server = crate::thumbs::ThumbServer::start(
+            &self.gpu,
+            &self.targets.preview,
+            port,
+            house_rate,
+            crate::thumbs::ThumbBus::Preview,
+        )?;
         let bound = server.port();
         self.thumbs = Some(server);
+        Ok(bound)
+    }
+
+    /// Turn the View thumbnails on (`NBE_VIEW_THUMBS`): listen on
+    /// `127.0.0.1:port` and read the View back while a client is connected.
+    /// Returns the port bound.
+    pub fn enable_view_thumbs(&mut self, port: u16, house_rate: u32) -> std::io::Result<u16> {
+        let server = crate::thumbs::ThumbServer::start(
+            &self.gpu,
+            &self.targets.view,
+            port,
+            house_rate,
+            crate::thumbs::ThumbBus::View,
+        )?;
+        let bound = server.port();
+        self.view_thumbs = Some(server);
         Ok(bound)
     }
 
@@ -1612,6 +1637,7 @@ impl RenderLoop {
         }
         let view = self.render_bus(Bus::View, frame, &mut phases.view);
         phases.cpu.view = thread_cpu_time().saturating_sub(view_cpu);
+        let view_drew = view.is_ok();
         match view {
             Ok(submission) => {
                 self.view_submission = Some(submission);
@@ -1643,6 +1669,20 @@ impl RenderLoop {
         // When the View's submission went to the GPU: the frame's drop is
         // judged by it, not by when render_frame returns (2026-11-29).
         let view_submitted_at = Instant::now();
+        // The board's View thumbnail (off unless NBE_VIEW_THUMBS): a copy and
+        // a map request, never a wait; after the View's submission is
+        // stamped, so the drop judgement never waits on it. It reads
+        // wherever the View drew (a zero-copy surface is BGRA; the thumbnail
+        // swaps it back).
+        if view_drew {
+            if let Some(thumbs) = self.view_thumbs.as_mut() {
+                let target = match &self.view_surface {
+                    Some(s) => s.texture(),
+                    None => &self.targets.view,
+                };
+                thumbs.after_draw(&self.gpu, target, frame);
+            }
+        }
 
         // The Preview AFTER the View (2026-11-29). It was drawn first, so a
         // Preview stall delayed the View's submit and cost a View frame
@@ -1685,7 +1725,7 @@ impl RenderLoop {
                         Some(s) => s.texture(),
                         None => &self.targets.preview,
                     };
-                    thumbs.after_preview(&self.gpu, target, frame);
+                    thumbs.after_draw(&self.gpu, target, frame);
                 }
             }
             phases.cpu.preview = thread_cpu_time().saturating_sub(preview_cpu);

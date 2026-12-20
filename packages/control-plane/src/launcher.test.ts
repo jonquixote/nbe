@@ -47,7 +47,7 @@ async function sandbox() {
   const engine = path.join(home, "fake-engine.sh");
   writeFileSync(
     engine,
-    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho \"NBE_PREVIEW_PUBLISH=${NBE_PREVIEW_PUBLISH:-}\"\necho \"NBE_MICS=${NBE_MICS-unset}\"\necho \"NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
+    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho \"NBE_PREVIEW_PUBLISH=${NBE_PREVIEW_PUBLISH:-}\"\necho \"NBE_MICS=${NBE_MICS-unset}\"\necho \"NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}\"\necho \"NBE_VIEW_THUMBS=${NBE_VIEW_THUMBS:-}\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
   );
   chmodSync(engine, 0o755);
   const mediamtx = path.join(home, "fake-mediamtx.sh");
@@ -63,6 +63,7 @@ async function sandbox() {
     NBE_RTSP_PORT: String(await freePort()),
     NBE_WEBRTC_PORT: String(await freePort()),
     NBE_PREVIEW_PORT: String(await freePort()),
+    NBE_VIEW_PORT: String(await freePort()),
   };
   return { home, env };
 }
@@ -168,6 +169,9 @@ test("up starts the control plane with tokens it accepts and never prints; down 
     // the board's Preview thumbnails on.
     assert.match(engineLog, /^NBE_MICS=main=default$/m, "the camera takes the default mic");
     assert.match(engineLog, new RegExp(`^NBE_PREVIEW_THUMBS=${env.NBE_PREVIEW_PORT}$`, "m"));
+    // The View's thumbnails too (2026-12-19): the board's View is visible
+    // with no stream running.
+    assert.match(engineLog, new RegExp(`^NBE_VIEW_THUMBS=${env.NBE_VIEW_PORT}$`, "m"));
 
     const tok = path.join(env.NBE_HOME, "tokens");
     assert.equal(statSync(tok).mode & 0o777, 0o700);
@@ -635,14 +639,15 @@ test("up loads the live show and opens the operating board as admin; --read-only
   assert.match(plan(["--show", fileURLToPath(new URL("../../../shows/first_show", import.meta.url))]), /would load the show: .*\/shows\/first_show$/m);
 });
 
-test("--no-mic leaves the camera with no mic, even with NBE_MICS in the environment; --no-preview turns the thumbnails off", async () => {
+test("--no-mic leaves the camera with no mic, even with NBE_MICS in the environment; --no-preview and --no-view turn the thumbnails off", async () => {
   const { env } = await sandbox();
-  const up = nbe(["up", "--no-deck", "--no-board", "--no-load", "--no-build", "--no-mic", "--no-preview"], { ...env, NBE_MICS: "main=default" });
+  const up = nbe(["up", "--no-deck", "--no-board", "--no-load", "--no-build", "--no-mic", "--no-preview", "--no-view"], { ...env, NBE_MICS: "main=default" });
   try {
     assert.equal(up.code, 0, up.out);
     const engineLog = readFileSync(path.join(env.NBE_HOME, "run", "engine.log"), "utf8");
     assert.match(engineLog, /^NBE_MICS=unset$/m);
     assert.match(engineLog, /^NBE_PREVIEW_THUMBS=$/m);
+    assert.match(engineLog, /^NBE_VIEW_THUMBS=$/m);
   } finally {
     nbe(["down"], env);
   }
@@ -663,6 +668,7 @@ test("up opens the operating board on this session's control plane with the admi
       'echo "token_sha=$(printf %s "$NBE_SHELL_TOKEN" | shasum -a 256 | cut -c1-64)"\n' +
       'echo "NBE_MONITOR_URL=$NBE_MONITOR_URL"\n' +
       'echo "NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}"\n' +
+      'echo "NBE_VIEW_THUMBS=${NBE_VIEW_THUMBS:-}"\n' +
       "exec sleep 600\n",
   );
   chmodSync(board, 0o755);
@@ -672,7 +678,7 @@ test("up opens the operating board on this session's control plane with the admi
     assert.equal(up.code, 0, up.out);
     assert.match(up.out, /started board/);
     const log = (): string => readFileSync(path.join(env.NBE_HOME, "run", "board.log"), "utf8");
-    for (let i = 0; i < 50 && !log().includes("NBE_PREVIEW_THUMBS="); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 50 && !log().includes("NBE_VIEW_THUMBS="); i++) await new Promise((r) => setTimeout(r, 100));
     const out = log();
     assert.match(out, /^args=--operate$/m);
     assert.match(out, new RegExp(`^NBE_SHELL_URL=ws://127\\.0\\.0\\.1:${env.NBE_CP_PORT}/nbe/v0\\.3$`, "m"), "this session's control plane, not 8462");
@@ -682,6 +688,7 @@ test("up opens the operating board on this session's control plane with the admi
     assert.ok(!out.includes(admin) && !up.out.includes(admin), "the token is never printed");
     assert.match(out, new RegExp(`^NBE_MONITOR_URL=http://127\\.0\\.0\\.1:${env.NBE_WEBRTC_PORT}/live/first-show/$`, "m"), "this session's media server");
     assert.match(out, new RegExp(`^NBE_PREVIEW_THUMBS=${env.NBE_PREVIEW_PORT}$`, "m"));
+    assert.match(out, new RegExp(`^NBE_VIEW_THUMBS=${env.NBE_VIEW_PORT}$`, "m"), "the board reads the View from the engine");
   } finally {
     const down = nbe(["down"], e);
     assert.match(down.out, /stopped board/);

@@ -32,14 +32,37 @@ public enum PreviewPicture {
     }
 
     /// The pane's words when there is no picture.
-    public static func offText(port: UInt16?, status: PreviewThumbsClient.Status?) -> String {
+    public static func offText(port: UInt16?, status: PreviewThumbsClient.Status?, bus: ThumbBus = .preview) -> String {
         guard let port else {
-            return "Preview picture: off (start the engine and the board with NBE_PREVIEW_THUMBS=<port>)"
+            return "\(bus.title) picture: off (start the engine and the board with \(bus.environmentKey)=<port>)"
         }
         switch status {
-        case .waiting(let why): return "Preview picture: waiting — \(why)"
-        case .connecting, nil: return "Preview picture: connecting to 127.0.0.1:\(port)…"
-        case .receiving: return "Preview picture: receiving"
+        case .waiting(let why): return "\(bus.title) picture: waiting — \(why)"
+        case .connecting, nil: return "\(bus.title) picture: connecting to 127.0.0.1:\(port)…"
+        case .receiving: return "\(bus.title) picture: receiving"
         }
+    }
+}
+
+/// Where the board's View picture comes from (2026-12-19, the operator's
+/// principle 3: "nothing waits for START SHOW / START STREAM to be
+/// visible"). The engine's own View, read back on loopback
+/// (`NBE_VIEW_THUMBS`), whenever its frames arrive: no stream needed, and
+/// the least delay. Without them, the stream played back while it is live,
+/// as before. Otherwise the reason, in the operator's words: the View
+/// feed's own when the board was given one, else the stream's.
+public enum ViewSource: Equatable, Sendable {
+    case thumbnails
+    case stream(URL)
+    case off(String)
+
+    /// `thumbsOff`: the View feed's words while it has no frame; nil when the
+    /// board was given no View feed.
+    public static func pick(thumbsReceiving: Bool, thumbsOff: String?, program: ProgramMonitor) -> ViewSource {
+        if thumbsReceiving { return .thumbnails }
+        if case .playing(let url) = program { return .stream(url) }
+        if let thumbsOff { return .off(thumbsOff) }
+        if case .off(let why) = program { return .off(why) }
+        return .off("no View picture")
     }
 }

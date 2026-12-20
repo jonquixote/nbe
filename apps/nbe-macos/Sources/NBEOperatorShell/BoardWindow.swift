@@ -52,7 +52,10 @@ extension EnvironmentValues {
 struct BoardWindow: View {
     @ObservedObject var model: ShellModel
     /// The Preview's thumbnails (GUI PR 6), when NBE_PREVIEW_THUMBS names a port.
-    @StateObject private var preview = PreviewFeed()
+    @StateObject private var preview = ThumbFeed(bus: .preview)
+    /// The View's (2026-12-19), when NBE_VIEW_THUMBS names a port: the View
+    /// visible with no stream running.
+    @StateObject private var viewFeed = ThumbFeed(bus: .view)
     /// The deck's armed stops, from the bridge (`GET /armed`).
     @StateObject private var armed = ArmedFeed()
     @AppStorage(BoardSettings.rundown) private var showRundown = true
@@ -201,10 +204,17 @@ struct BoardWindow: View {
         let clock = BoardTime.onAir(
             masterFrame: model.telemetry.masterClockFrame, startFrame: model.status.viewItemStartFrame,
             durationFrames: item(viewItem)?.durationFrames, rate: boardRate)
-        let picture: BusPicture = boardFixture
-            ? .off("") : BusPicture(ProgramMonitor.decide(
-                streamState: OperatorView.pick(telemetry: model.telemetry.streamState, status: model.status.streamState),
-                url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"]))
+        let program = ProgramMonitor.decide(
+            streamState: OperatorView.pick(telemetry: model.telemetry.streamState, status: model.status.streamState),
+            url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"])
+        let source = ViewSource.pick(thumbsReceiving: viewFeed.receiving, thumbsOff: viewFeed.offText, program: program)
+        let picture: BusPicture = boardFixture ? .off("") : {
+            switch source {
+            case .thumbnails: viewFeed.picture
+            case .stream(let url): .web(url)
+            case .off(let why): .off(why)
+            }
+        }()
         return BusPane(
             role: fallback ? .fallback : .onAir, tag: fallback ? "FALLBACK" : "ON AIR",
             item: fallback ? "slate" : viewItem, clock: fallback ? nil : clock,
@@ -1001,29 +1011,47 @@ final class ArmedFeed: ObservableObject {
     deinit { poller?.stop() }
 }
 
-// MARK: - The Preview feed
+// MARK: - The thumbnail feeds
 
-/// The Preview's thumbnail feed for the board (GUI PR 6): the engine's
-/// loopback port from `NBE_PREVIEW_THUMBS`; the newest frame as an image.
+/// A bus's thumbnail feed for the board: the Preview's (GUI PR 6,
+/// `NBE_PREVIEW_THUMBS`) or the View's (2026-12-19, `NBE_VIEW_THUMBS`); the
+/// engine's loopback port, the newest frame as an image.
 @MainActor
-final class PreviewFeed: ObservableObject {
+final class ThumbFeed: ObservableObject {
     @Published private(set) var picture: BusPicture
+    /// A frame is arriving (the last word from the client was a frame).
+    @Published private(set) var receiving = false
     private var client: PreviewThumbsClient?
     private let port: UInt16?
+    private let bus: ThumbBus
 
-    init() {
-        port = PreviewThumbsClient.port(fromEnvironment: ProcessInfo.processInfo.environment["NBE_PREVIEW_THUMBS"])
-        picture = .off(PreviewPicture.offText(port: port, status: nil))
+    /// The feed's words while it has no frame; nil when the board was given
+    /// no port for it.
+    var offText: String? {
+        guard port != nil, !receiving, case .off(let why) = picture else { return nil }
+        return why
+    }
+
+    init(bus: ThumbBus) {
+        self.bus = bus
+        port = PreviewThumbsClient.port(fromEnvironment: ProcessInfo.processInfo.environment[bus.environmentKey])
+        picture = .off(PreviewPicture.offText(port: port, status: nil, bus: bus))
         guard let port, !boardFixture else { return }
         client = PreviewThumbsClient(
-            port: port,
+            port: port, bus: bus,
             onFrame: { [weak self] frame in
                 guard let image = PreviewPicture.image(frame) else { return }
-                Task { @MainActor in self?.picture = .image(image) }
+                Task { @MainActor in
+                    self?.picture = .image(image)
+                    self?.receiving = true
+                }
             },
             onStatus: { [weak self] status in
                 guard status != .receiving else { return }
-                Task { @MainActor in self?.picture = .off(PreviewPicture.offText(port: port, status: status)) }
+                Task { @MainActor in
+                    self?.receiving = false
+                    self?.picture = .off(PreviewPicture.offText(port: port, status: status, bus: bus))
+                }
             })
         client?.start()
     }

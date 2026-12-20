@@ -6,9 +6,39 @@ import Network
 /// loopback-only TCP stream: per frame a 32-byte little-endian header
 /// (magic `NBEPVW01`, width u32, height u32, sequence u64, master frame u64),
 /// then width x height x 4 bytes of RGBA, rows top to bottom.
+///
+/// The View too (2026-12-19, `NBE_VIEW_THUMBS`): the same stream on its own
+/// port under its own magic, `NBEVIW01`, so the board's View is visible with
+/// no stream running, and one bus is never drawn as the other.
+public enum ThumbBus: String, Sendable, CaseIterable {
+    case preview, view
+
+    public var magic: [UInt8] {
+        switch self {
+        case .preview: Array("NBEPVW01".utf8)
+        case .view: Array("NBEVIW01".utf8)
+        }
+    }
+
+    /// The variable naming its port.
+    public var environmentKey: String {
+        switch self {
+        case .preview: "NBE_PREVIEW_THUMBS"
+        case .view: "NBE_VIEW_THUMBS"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .preview: "Preview"
+        case .view: "View"
+        }
+    }
+}
+
 public struct ThumbHeader: Equatable, Sendable {
     public static let length = 32
-    public static let magic = Array("NBEPVW01".utf8)
+    public static let magic = ThumbBus.preview.magic
 
     public let width: Int
     public let height: Int
@@ -17,12 +47,12 @@ public struct ThumbHeader: Equatable, Sendable {
 
     public var pixelBytes: Int { width * height * 4 }
 
-    /// Nil for anything that is not a header: wrong length, wrong magic, or
-    /// a size no Preview has (each side 1 to 4096).
-    public static func parse(_ data: Data) -> ThumbHeader? {
+    /// Nil for anything that is not a header of `bus`: wrong length, another
+    /// bus's magic or none, or a size no bus has (each side 1 to 4096).
+    public static func parse(_ data: Data, bus: ThumbBus = .preview) -> ThumbHeader? {
         guard data.count == length else { return nil }
         let b = [UInt8](data)
-        guard Array(b[0..<8]) == magic else { return nil }
+        guard Array(b[0..<8]) == bus.magic else { return nil }
         func u32(_ o: Int) -> Int { Int(b[o]) | Int(b[o + 1]) << 8 | Int(b[o + 2]) << 16 | Int(b[o + 3]) << 24 }
         func u64(_ o: Int) -> UInt64 { (0..<8).reduce(UInt64(0)) { $0 | UInt64(b[o + $1]) << (8 * $1) } }
         let w = u32(8), h = u32(12)
@@ -58,10 +88,12 @@ public final class PreviewThumbsClient: @unchecked Sendable {
     private var started = false
     private let onFrame: @Sendable (ThumbFrame) -> Void
     private let onStatus: @Sendable (Status) -> Void
+    private let bus: ThumbBus
 
-    public init?(port: UInt16, onFrame: @escaping @Sendable (ThumbFrame) -> Void, onStatus: @escaping @Sendable (Status) -> Void = { _ in }) {
+    public init?(port: UInt16, bus: ThumbBus = .preview, onFrame: @escaping @Sendable (ThumbFrame) -> Void, onStatus: @escaping @Sendable (Status) -> Void = { _ in }) {
         guard port > 0, let p = NWEndpoint.Port(rawValue: port) else { return nil }
         self.port = p
+        self.bus = bus
         self.onFrame = onFrame
         self.onStatus = onStatus
     }
@@ -126,8 +158,11 @@ public final class PreviewThumbsClient: @unchecked Sendable {
     private func readHeader(_ c: NWConnection) {
         c.receive(minimumIncompleteLength: ThumbHeader.length, maximumLength: ThumbHeader.length) { [weak self] data, _, done, error in
             guard let self else { return }
-            guard error == nil, !done, let data, let header = ThumbHeader.parse(data) else {
-                self.onStatus(.waiting("the thumbnail stream ended"))
+            guard error == nil, !done, let data, let header = ThumbHeader.parse(data, bus: self.bus) else {
+                let prefix = data.map { Array($0.prefix(8)) }
+                let other = ThumbBus.allCases.first { bus in bus != self.bus && prefix == bus.magic }
+                self.onStatus(.waiting(other.map { "port \(self.port.rawValue) carries the \($0.title), not the \(self.bus.title)" }
+                    ?? "the thumbnail stream ended"))
                 self.retry(c)
                 return
             }

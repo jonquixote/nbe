@@ -69,6 +69,20 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
+    // 2026-12-19: the board's View thumbnails, by the same rules (off unless
+    // set): the View visible on the board with no stream.
+    if let Ok(v) = std::env::var(nbe_engine::thumbs::VIEW_THUMBS_ENV) {
+        match nbe_engine::thumbs::port_from_env(Some(&v)) {
+            Some(port) => {
+                if let Err(e) = render.enable_view_thumbs(port, house_rate) {
+                    tracing::error!(error = %e, port, "view thumbnails could not start; running without them");
+                }
+            }
+            None => {
+                tracing::warn!(value = %v, "NBE_VIEW_THUMBS is not a port; view thumbnails stay off")
+            }
+        }
+    }
     // A test seam for the real binary: `NBE_FORCE_NO_ENCODER=1` makes the
     // encoder probe answer "none", as `record::set_force_no_encoder` does for
     // the crate's tests, so `record.start` and `stream.start` are refused as
