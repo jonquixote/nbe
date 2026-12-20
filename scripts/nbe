@@ -438,6 +438,12 @@ status() {
 
 down() {
   local n stopped=0 failed=0 pid i
+  # A running show is stopped first, as STOP SHOW stops it: its outputs end
+  # cleanly and its record closes (2026-12-19: `down` without STOP left the
+  # record open, read as NOT proven). Only this session's control plane.
+  if ours cp && [ -f "$TOK/admin.token" ]; then
+    node "$REPO/scripts/nbe-helper.mjs" stop-show "$CP_PORT" "$TOK/admin.token"
+  fi
   for n in board bridge engine cp mediamtx; do
     [ -f "$RUN/$n.pid" ] || continue
     pid=$(pid_of "$n")

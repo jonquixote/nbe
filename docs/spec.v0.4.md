@@ -18,6 +18,15 @@ Schema impact: `schemas/manifest.v0.4.json` removes the `sequenceRef` hook and a
 
 *Amended 2026-09-22 (§2c). The sentence read:* ~~"A v0.3 manifest that does not use `sequenceRef` is a valid v0.4 manifest."~~ *v0.4.5 narrowed `outputs.stream.protocol` to `["rtmp"]`, which made that false for a manifest declaring `srt` or `whip` — and the exception was stated only in v0.4.5's changelog entry and in §9.4, so a reader of this preamble learned a rule the tree no longer keeps. PR #29's two-key pass proved it against the v0.3 fixture: adding `protocol: "srt"` to a `sequenceRef`-free v0.3 manifest yields* `manifest declares stream protocol "srt", which this build does not implement`. *The first half stands unchanged: `url` and `tapPath` are optional, so v0.4.5 still adds no new required fields.*
 
+v0.4.46 — **drafted by engineering under the operator's goal of 2026-12-19
+("make operating my show effortlessly intuitive: I can run a live show by
+intuition alone, with every control where my hand expects it"); each row
+ratified by the merge of the PR that built it.**
+
+| # | Change | Sections | Built by |
+|---|---|---|---|
+| 1 | **`scripts/nbe down` ends a running show as STOP does, and the control plane closes on its signal** (AC-5's record; the gap the operator named on 2026-12-19). `down` sent SIGTERM to each component; the control plane had no handler, so Node exited at once, `close()` never ran, and a running show's record kept its running copy (`ended: null`), read afterwards as NOT proven with no end. Two changes. (a) `down` first asks this session's control plane, as admin, for `show.stop` with `quiesceOutputs` when the show is RUNNING: the engine ends the recording and the stream cleanly, and the record closes as a stopped show's (proven when its evidence holds). Any other state, or no answer, is said and left alone, and `down` goes on. (b) On SIGTERM or SIGINT the control plane closes itself, which ends an open record (`cp-shutdown`, NOT proven: the show was not stopped), and exits 0; a close that has not finished in 4 s exits 1. | AC-5, launcher | `index.ts` `closeOnSignals`; `nbe-helper.mjs stop-show`; `scripts/nbe` `down`; `close-on-signals.test.ts`; `launcher.test.ts` |
+
 v0.4.45 — **drafted by engineering under the operator's goal of 2026-12-18
 ("enable me to run my show": assemble everything needed to operate a real
 live show in the Swift app, build what is missing, merge as you go); each row

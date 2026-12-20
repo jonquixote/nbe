@@ -7,6 +7,11 @@
 //       show.load as admin, then wait until the engine has applied it (the
 //       control plane leaves LOADING). Prints status, showState and error
 //       codes only. Exit 1 on a refusal.
+//   node scripts/nbe-helper.mjs stop-show <cpPort> <adminTokenFile>
+//       `down`'s first step: a RUNNING show is stopped with show.stop (its
+//       outputs quiesced first), so the show record and the recording end
+//       as a stopped show's do. Anything else is said and left alone. Exits
+//       0 whatever happens: `down` goes on stopping the components.
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -73,6 +78,51 @@ if (cmd === "token-map") {
       process.exit(1);
     }
   });
+} else if (cmd === "stop-show") {
+  const [port, tokenFile] = args;
+  const base = `127.0.0.1:${port}/nbe/v0.3`;
+  const say = (line) => console.log(`  show: ${line}`);
+  const showState = async () => {
+    const r = await fetch(`http://${base}/status`, { signal: AbortSignal.timeout(3000) });
+    return (await r.json()).showState;
+  };
+  let state;
+  try {
+    state = await showState();
+  } catch (e) {
+    say(`the control plane did not answer (${e?.name ?? "error"}); nothing stopped`);
+    process.exit(0);
+  }
+  if (state !== "RUNNING") {
+    say(`${state ?? "none loaded"}, nothing to stop`);
+    process.exit(0);
+  }
+  const require = createRequire(path.join(here, "../packages/control-plane/package.json"));
+  const WebSocket = require("ws");
+  const ws = new WebSocket(`ws://${base}`, {
+    headers: { authorization: `Bearer ${read(tokenFile)}`, "x-nbe-role": "admin" },
+  });
+  const id = randomUUID();
+  // show.stop waits for the engine to quiesce the outputs (a 2 s grace);
+  // 20 s is the most `down` waits before it stops the components anyway.
+  const giveUp = setTimeout(() => {
+    say("show.stop had no answer in 20 s; stopping the components anyway");
+    process.exit(0);
+  }, 20000);
+  ws.on("error", (e) => {
+    say(`cannot reach the control plane (${e.message}); nothing stopped`);
+    process.exit(0);
+  });
+  ws.on("open", () => ws.send(JSON.stringify({ v: "0.3", id, command: "show.stop", payload: { quiesceOutputs: true } })));
+  ws.on("message", (b) => {
+    const m = JSON.parse(b.toString());
+    if (m.requestId !== id) return;
+    clearTimeout(giveUp);
+    if (m.status === "ok") say("stopped (show.stop, outputs first); its record is closed");
+    else say(`show.stop refused: ${m.error?.code} ${m.error?.message ?? ""}`);
+    ws.close();
+    process.exit(0);
+  });
 } else if (cmd === "show-record") {
   // AC-5: the last show's dropped-frame record line (control-plane
   // show-record.ts writes it). `down` reads a record the control plane never
@@ -97,6 +147,8 @@ if (cmd === "token-map") {
     }
   }
 } else {
-  console.error("usage: nbe-helper.mjs token-map <dir> | load <pkg> <port> <adminTokenFile> | show-record <dir> [status|down]");
+  console.error(
+    "usage: nbe-helper.mjs token-map <dir> | load <pkg> <port> <adminTokenFile> | stop-show <port> <adminTokenFile> | show-record <dir> [status|down]",
+  );
   process.exit(2);
 }

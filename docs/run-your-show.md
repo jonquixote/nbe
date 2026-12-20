@@ -130,7 +130,10 @@ in `~/.nbe/run/shows/`. `scripts/nbe status` prints the running show's line;
 ```
 
 "Proven" means the engine reported the whole time, never went quiet for more
-than 2 seconds, never restarted, and the show ended with STOP. If any of
+than 2 seconds, never restarted, and the show ended with STOP.
+`scripts/nbe down` with the show still running stops it first, as STOP
+does: the recording and the stream end cleanly and the record closes with
+the show. If any of
 those failed, the line says "NOT proven" and why; the count is still there.
 The `.json` file beside it is the evidence.
 
