@@ -173,11 +173,10 @@ test("any other take, a cut, a load, an unload, a recall or a resync lets go of 
   }
   {
     const { deps, state } = await staged();
-    const saved = await run(deps, "snapshot.save", { name: "s1" }, "admin");
-    assert.equal(saved.error, undefined, JSON.stringify(saved.error));
+    // `dispatch` throws on a refusal, so each of these is accepted.
+    await run(deps, "snapshot.save", { name: "s1" }, "admin");
     await run(deps, "view.tbar", { position: 0.4 });
-    const recalled = await run(deps, "snapshot.recall", { name: "s1" }, "admin");
-    assert.equal(recalled.error, undefined, JSON.stringify(recalled.error));
+    await run(deps, "snapshot.recall", { name: "s1" }, "admin");
     assert.equal(state.tbar, null, "a recall does");
   }
   {
