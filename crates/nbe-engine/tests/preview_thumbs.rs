@@ -5,7 +5,10 @@
 
 use nbe_engine::render::RenderLoop;
 use nbe_engine::state::EngineState;
-use nbe_engine::thumbs::{every_nth, port_from_env, HEADER_LEN, MAGIC};
+use nbe_engine::thumbs::{
+    every_nth, every_nth_at, port_from_env, ThumbBus, HEADER_LEN, MAGIC, VIEW_MAGIC,
+    VIEW_THUMBS_ENV, VIEW_THUMBS_PER_SECOND,
+};
 use std::io::Read;
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -185,7 +188,7 @@ async fn busy_buffers_skip_a_due_frame_and_the_render_thread_never_waits() {
     let thumbs = r.thumbs.as_mut().unwrap();
     let t = Instant::now();
     for f in [6, 12, 18, 19] {
-        thumbs.after_preview(gpu, preview, f);
+        thumbs.after_draw(gpu, preview, f);
     }
     let spent = t.elapsed();
     let c = thumbs.counts();
@@ -272,4 +275,73 @@ async fn a_preview_drawn_into_a_publish_surface_reaches_clients_as_rgba() {
         pixels == reference,
         "a BGRA publish surface's thumbnail is the RGBA Preview"
     );
+}
+
+/// 2026-12-19 (the operator's principle 3: "nothing waits for START SHOW /
+/// START STREAM to be visible"): the board's View had a picture only while
+/// the stream was live. `NBE_VIEW_THUMBS` serves the View by the Preview's
+/// rules, ten a second, on its own port and under its own magic, so a
+/// client can never take one bus for the other.
+#[test]
+fn the_views_flag_rate_and_magic_are_its_own() {
+    assert_eq!(VIEW_THUMBS_ENV, "NBE_VIEW_THUMBS");
+    assert_eq!(VIEW_THUMBS_PER_SECOND, 10);
+    assert_eq!(every_nth_at(30, VIEW_THUMBS_PER_SECOND), 3);
+    assert_eq!(every_nth_at(25, VIEW_THUMBS_PER_SECOND), 2);
+    assert_eq!(every_nth_at(5, VIEW_THUMBS_PER_SECOND), 1);
+    assert_eq!(ThumbBus::View.magic(), VIEW_MAGIC);
+    assert_eq!(ThumbBus::Preview.magic(), MAGIC);
+    assert_ne!(VIEW_MAGIC, MAGIC, "one bus is never read as the other");
+}
+
+#[tokio::test]
+async fn a_view_client_gets_the_views_own_pixels_and_the_preview_reads_nothing_back() {
+    let Some(mut r) = render().await else { return };
+    assert!(r.view_thumbs.is_none(), "no flag, no View thumbnails");
+    let view_port = r.enable_view_thumbs(0, 30).expect("binds");
+    let preview_port = r.enable_thumbs(0, 30).expect("binds");
+    assert_ne!(view_port, preview_port, "each bus its own port");
+
+    let client = TcpStream::connect(("127.0.0.1", view_port)).expect("loopback connect");
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<([u8; HEADER_LEN], Vec<u8>)>();
+    std::thread::spawn(move || {
+        let mut c = client;
+        let mut h = [0u8; HEADER_LEN];
+        if c.read_exact(&mut h).is_err() {
+            return;
+        }
+        let w = u32::from_le_bytes(h[8..12].try_into().unwrap()) as usize;
+        let ht = u32::from_le_bytes(h[12..16].try_into().unwrap()) as usize;
+        let mut px = vec![0u8; w * ht * 4];
+        if c.read_exact(&mut px).is_ok() {
+            let _ = tx.send((h, px));
+        }
+    });
+    let start = Instant::now();
+    while r.view_thumbs.as_ref().unwrap().counts().clients == 0
+        && start.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut got = None;
+    frames_until(&mut r, 0, 240, |_| {
+        if got.is_none() {
+            got = rx.try_recv().ok();
+        }
+        got.is_some()
+    });
+    let (header, pixels) = got.expect("a whole View frame within 240 frames");
+    assert_eq!(&header[0..8], VIEW_MAGIC, "the View's own magic");
+    let w = u32::from_le_bytes(header[8..12].try_into().unwrap());
+    let h = u32::from_le_bytes(header[12..16].try_into().unwrap());
+    let master = u64::from_le_bytes(header[24..32].try_into().unwrap());
+    assert_eq!((w, h), (1920, 1080), "the View at its own size");
+    assert_eq!(master % 3, 0, "taken on a due frame: {master}");
+    let reference = r.gpu.readback_rgba(&r.targets.view).await;
+    assert!(pixels == reference, "the client's bytes are the View's");
+    let c = r.thumbs.as_ref().unwrap().counts();
+    assert_eq!(c.taken, 0, "no Preview client, no Preview readback: {c:?}");
 }

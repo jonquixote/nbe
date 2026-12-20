@@ -48,11 +48,13 @@ STREAM, sounds, mics, guests, cameras. The words under the clock say
 **OPERATING**: this window sends commands.
 
 **Left side.**
-- **ON AIR**, the View: the picture appears once STREAM is on. The stream goes
+- **ON AIR**, the View: the engine's own View, shown as soon as the engine
+  runs, ten pictures a second. No stream is needed to see it. Without that
+  feed (`--no-view`), the picture appears once STREAM is on. The stream goes
   to the local MediaMTX only; nothing leaves this Mac unless a stream target
-  says otherwise. For a bigger picture, open
-  `http://127.0.0.1:8889/live/first-show/` in a browser on this Mac (the same
-  feed, over WHEP).
+  says otherwise. For a smooth full-rate picture, open
+  `http://127.0.0.1:8889/live/first-show/` in a browser on this Mac while
+  streaming (the stream, over WHEP).
 - **NEXT**, the Preview, with the **TAKE** buttons beside it:
   - **CUT**, **MIX** and **WIPE** put NEXT on air with that transition.
   - **TO BLACK** fades the View to black. Press it again (**FROM BLACK**) to
@@ -88,8 +90,9 @@ send the same commands.
 ## A suggested first run
 
 1. Press **START SHOW**.
-2. Press **START STREAM**, so the View shows the picture. Press **START REC**
-   if you want a take to watch back.
+2. Press **START STREAM** if you want the stream running (the View shows
+   its picture either way). Press **START REC** if you want a take to watch
+   back.
 3. In OVERLAYS, turn on **LOGO**, **CLOCK** and **TICKER**. Type two ticker
    lines and press **SET TICKER**.
 4. Click **A2** (your camera), then **MIX**.

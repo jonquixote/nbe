@@ -17,6 +17,9 @@
 #   --preview PORT    the board's Preview thumbnails (loopback only; default
 #                     8471, so the operating board shows what is NEXT)
 #   --no-preview      no Preview thumbnails (the engine reads nothing back)
+#   --view PORT       the board's View thumbnails (loopback only; default
+#                     8472, so the View is visible with no stream running)
+#   --no-view         no View thumbnails (the View is seen only while streaming)
 #   --stream-url-file FILE  START STREAM's target: a 0600 file holding the
 #                     platform's rtmp(s):// URL with its key (default
 #                     ~/.nbe/stream-url when it exists; else the package's)
@@ -82,6 +85,7 @@ SHOW=$REPO/shows/live_show
 DECK=$CP_DIR/decks/first-show.deck.json
 AUDIO=device
 PREVIEW=${NBE_PREVIEW_PORT:-8471}
+VIEWTHUMBS=${NBE_VIEW_PORT:-8472}
 BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0; READONLY_BOARD=0
 # The host's voice: the camera "main" takes the default input device, unless
 # NBE_MICS says otherwise (an empty NBE_MICS, or --no-mic: no mic at all).
@@ -218,7 +222,7 @@ check() {
   fi
 
   local p
-  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports) $([ "$LAN" = 1 ] && echo "$WHEP_PORT") $([ -n "$PREVIEW" ] && echo "$PREVIEW"); do
+  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports) $([ "$LAN" = 1 ] && echo "$WHEP_PORT") $([ -n "$PREVIEW" ] && echo "$PREVIEW") $([ -n "$VIEWTHUMBS" ] && echo "$VIEWTHUMBS"); do
     port_busy "$p" && fail "port $p is already in use (scripts/nbe status; scripts/nbe down)" || ok "port $p free"
   done
   # --lan's WHEP listener is plain HTTP (TLS for --lan is not built), so a
@@ -366,6 +370,7 @@ up() {
         NBE_MEDIA_RTSP_PORT="$RTSP_PORT" RUST_LOG="${RUST_LOG:-info}"
       if [ -n "$MICS" ]; then export NBE_MICS="$MICS"; else unset NBE_MICS; fi
       [ -n "$PREVIEW" ] && export NBE_PREVIEW_THUMBS="$PREVIEW"
+      [ -n "$VIEWTHUMBS" ] && export NBE_VIEW_THUMBS="$VIEWTHUMBS"
       # --lan (SPEC v0.4.42 row 6): the Preview, video only, to MediaMTX on loopback.
       [ "$LAN" = 1 ] && export NBE_PREVIEW_PUBLISH="rtmp://127.0.0.1:$RTMP_PORT/$PREVIEW_PATH"
       [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
@@ -409,6 +414,7 @@ up() {
             NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" \
             NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}"
           [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"
+          [ -z "$VIEWTHUMBS" ] || export NBE_VIEW_THUMBS="$VIEWTHUMBS"
           start board - "$bin" "$BOARD_FLAG" )
       }
       start_board & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=
@@ -497,6 +503,8 @@ while [ $# -gt 0 ]; do
     --preview) PREVIEW=$2; shift ;;
     --stream-url-file) STREAM_URL_FILE=$2; shift ;;
     --no-preview) PREVIEW= ;;
+    --view) VIEWTHUMBS=$2; shift ;;
+    --no-view) VIEWTHUMBS= ;;
     --no-build) BUILD=0 ;;
     --no-mediamtx) MEDIAMTX=0 ;;
     --lan) LAN=1 ;;

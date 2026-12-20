@@ -27,6 +27,15 @@
 //! header is little-endian: magic `NBEPVW01` (8 bytes), width (u32), height
 //! (u32), sequence (u64), master frame (u64). A slow client skips frames;
 //! nothing queues for it.
+//!
+//! **The View too (2026-12-19, the operator's principle 3: "nothing waits
+//! for START SHOW / START STREAM to be visible").** The board's View showed
+//! a picture only while the stream was live: its one picture was the
+//! stream, played back from the media server. `NBE_VIEW_THUMBS=<port>` runs
+//! a second server, by the same rules, on the View (1920x1080, ten a
+//! second): its own port, its own magic `NBEVIW01`, so a client can never
+//! take one bus for the other. The View's copy is requested after the
+//! View's submission is stamped, so the drop judgement never waits on it.
 
 use crate::lock::LockExt;
 use std::io::Write;
@@ -43,8 +52,57 @@ pub const THUMBS_ENV: &str = "NBE_PREVIEW_THUMBS";
 /// Thumbnails a second.
 pub const THUMBS_PER_SECOND: u32 = 5;
 
-/// The header's magic.
+/// The header's magic (the Preview's).
 pub const MAGIC: &[u8; 8] = b"NBEPVW01";
+
+/// The View's flag: its own port, loopback only. Unset: off.
+pub const VIEW_THUMBS_ENV: &str = "NBE_VIEW_THUMBS";
+
+/// The View's thumbnails a second: a confidence monitor, so smoother than
+/// the Preview's.
+pub const VIEW_THUMBS_PER_SECOND: u32 = 10;
+
+/// The View's header magic.
+pub const VIEW_MAGIC: &[u8; 8] = b"NBEVIW01";
+
+/// Which bus a server reads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThumbBus {
+    Preview,
+    View,
+}
+
+impl ThumbBus {
+    pub fn magic(self) -> &'static [u8; 8] {
+        match self {
+            ThumbBus::Preview => MAGIC,
+            ThumbBus::View => VIEW_MAGIC,
+        }
+    }
+
+    /// The flag that turns it on.
+    pub fn env(self) -> &'static str {
+        match self {
+            ThumbBus::Preview => THUMBS_ENV,
+            ThumbBus::View => VIEW_THUMBS_ENV,
+        }
+    }
+
+    pub fn per_second(self) -> u32 {
+        match self {
+            ThumbBus::Preview => THUMBS_PER_SECOND,
+            ThumbBus::View => VIEW_THUMBS_PER_SECOND,
+        }
+    }
+
+    /// The word in its log lines and thread names.
+    pub fn label(self) -> &'static str {
+        match self {
+            ThumbBus::Preview => "preview",
+            ThumbBus::View => "view",
+        }
+    }
+}
 
 /// The header's length in bytes.
 pub const HEADER_LEN: usize = 32;
@@ -55,14 +113,21 @@ pub fn port_from_env(value: Option<&str>) -> Option<u16> {
     value.and_then(|v| v.trim().parse::<u16>().ok())
 }
 
-/// Read back on frames where `frame % every == 0`.
+/// Read back on frames where `frame % every == 0` (the Preview's rate).
 pub fn every_nth(house_rate: u32) -> u64 {
-    (house_rate / THUMBS_PER_SECOND).max(1) as u64
+    every_nth_at(house_rate, THUMBS_PER_SECOND)
 }
 
-/// One Preview frame, tight rows.
+/// Read back on frames where `frame % every == 0`, at `per_second`.
+pub fn every_nth_at(house_rate: u32, per_second: u32) -> u64 {
+    (house_rate / per_second.max(1)).max(1) as u64
+}
+
+/// One frame of a bus, tight rows.
 #[derive(Debug)]
 pub struct ThumbFrame {
+    /// Its bus's magic: the first 8 bytes of its header.
+    pub magic: &'static [u8; 8],
     pub width: u32,
     pub height: u32,
     pub seq: u64,
@@ -74,7 +139,7 @@ impl ThumbFrame {
     /// The 32-byte header a client receives before the pixels.
     pub fn header(&self) -> [u8; HEADER_LEN] {
         let mut h = [0u8; HEADER_LEN];
-        h[0..8].copy_from_slice(MAGIC);
+        h[0..8].copy_from_slice(self.magic);
         h[8..12].copy_from_slice(&self.width.to_le_bytes());
         h[12..16].copy_from_slice(&self.height.to_le_bytes());
         h[16..24].copy_from_slice(&self.seq.to_le_bytes());
@@ -125,6 +190,7 @@ pub struct ThumbCounts {
 }
 
 pub struct ThumbServer {
+    bus: ThumbBus,
     shared: Arc<Shared>,
     slots: Vec<Slot>,
     every: u64,
@@ -143,25 +209,23 @@ impl Drop for ThumbServer {
 
 impl ThumbServer {
     /// Listen on `127.0.0.1:port` (0: any free port; [`port`](Self::port)
-    /// says which) and start the collector and the accept thread.
+    /// says which) and start the collector and the accept thread. `target`
+    /// is the bus's texture, for its size.
     pub fn start(
         gpu: &Gpu,
-        preview: &wgpu::Texture,
+        target: &wgpu::Texture,
         port: u16,
         house_rate: u32,
+        bus: ThumbBus,
     ) -> std::io::Result<Self> {
         let listener = bind(port)?;
         let port = listener.local_addr()?.port();
-        let (width, height) = (preview.width(), preview.height());
+        let (width, height) = (target.width(), target.height());
         let padded_row = aligned_bytes_per_row(width * 4);
         let slots: Vec<Slot> = (0..2)
             .map(|i| Slot {
                 buffer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(if i == 0 {
-                        "preview-thumb-0"
-                    } else {
-                        "preview-thumb-1"
-                    }),
+                    label: Some(&format!("{}-thumb-{i}", bus.label())),
                     size: padded_row as u64 * height as u64,
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
@@ -195,23 +259,26 @@ impl ThumbServer {
             .collect();
         let sh = shared.clone();
         std::thread::Builder::new()
-            .name("nbe-thumbs-collect".into())
-            .spawn(move || collector(sh, collect, width, height, padded_row))?;
+            .name(format!("nbe-thumbs-collect-{}", bus.label()))
+            .spawn(move || collector(sh, collect, width, height, padded_row, bus))?;
         let sh = shared.clone();
         std::thread::Builder::new()
-            .name("nbe-thumbs-accept".into())
+            .name(format!("nbe-thumbs-accept-{}", bus.label()))
             .spawn(move || accept(listener, sh))?;
         tracing::warn!(
             port,
-            per_second = THUMBS_PER_SECOND,
+            per_second = bus.per_second(),
             width,
             height,
-            "preview thumbnails ON (NBE_PREVIEW_THUMBS): loopback only, read back only while a client is connected; a local-monitor exception to SPEC §5.8, never for dress or soak runs"
+            "{} thumbnails ON ({}): loopback only, read back only while a client is connected; a local-monitor exception to SPEC §5.8, never for dress or soak runs",
+            bus.label(),
+            bus.env()
         );
         Ok(Self {
+            bus,
             shared,
             slots,
-            every: every_nth(house_rate),
+            every: every_nth_at(house_rate, bus.per_second()),
             port,
             width,
             height,
@@ -221,6 +288,10 @@ impl ThumbServer {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn bus(&self) -> ThumbBus {
+        self.bus
     }
 
     pub fn counts(&self) -> ThumbCounts {
@@ -237,10 +308,10 @@ impl ThumbServer {
         self.shared.latest.locked().clone()
     }
 
-    /// On the render thread, after the Preview drew on `frame`: on a due
-    /// frame with a client connected, copy it into a free staging buffer and
-    /// ask for the buffer mapped. Never waits.
-    pub fn after_preview(&mut self, gpu: &Gpu, preview: &wgpu::Texture, frame: u64) {
+    /// On the render thread, after the bus drew on `frame`: on a due frame
+    /// with a client connected, copy it into a free staging buffer and ask
+    /// for the buffer mapped. Never waits.
+    pub fn after_draw(&mut self, gpu: &Gpu, target: &wgpu::Texture, frame: u64) {
         if self.shared.clients.load(Ordering::Relaxed) == 0 || !frame.is_multiple_of(self.every) {
             return;
         }
@@ -255,17 +326,20 @@ impl ThumbServer {
         slot.state.store(IN_FLIGHT, Ordering::Release);
         slot.frame.store(frame, Ordering::Relaxed);
         slot.bgra.store(
-            preview.format() == wgpu::TextureFormat::Bgra8Unorm,
+            target.format() == wgpu::TextureFormat::Bgra8Unorm,
             Ordering::Relaxed,
         );
         let mut enc = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("preview-thumb"),
+                label: Some(match self.bus {
+                    ThumbBus::Preview => "preview-thumb",
+                    ThumbBus::View => "view-thumb",
+                }),
             });
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: preview,
+                texture: target,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -320,6 +394,7 @@ fn collector(
     width: u32,
     height: u32,
     padded_row: u32,
+    bus: ThumbBus,
 ) {
     let mut seq = 0u64;
     // A count line every 10 s while readbacks happen: what CI's flag-on
@@ -334,7 +409,8 @@ fn collector(
                 skipped = shared.skipped.load(Ordering::Relaxed),
                 sent = shared.sent.load(Ordering::Relaxed),
                 clients = shared.clients.load(Ordering::Relaxed),
-                "preview thumbnails: counts"
+                "{} thumbnails: counts",
+                bus.label()
             );
             logged_at = std::time::Instant::now();
             logged_taken = taken;
@@ -370,6 +446,7 @@ fn collector(
                     }
                     seq += 1;
                     let f = Arc::new(ThumbFrame {
+                        magic: bus.magic(),
                         width,
                         height,
                         seq,
@@ -464,10 +541,20 @@ mod tests {
             height: 540,
             seq: 7,
             master_frame: 42,
+            magic: ThumbBus::Preview.magic(),
             rgba: vec![],
         };
         let h = f.header();
         assert_eq!(&h[0..8], MAGIC);
+        let v = ThumbFrame {
+            magic: ThumbBus::View.magic(),
+            ..f
+        };
+        assert_eq!(
+            &v.header()[0..8],
+            VIEW_MAGIC,
+            "the View's frames carry the View's magic"
+        );
         assert_eq!(u32::from_le_bytes(h[8..12].try_into().unwrap()), 960);
         assert_eq!(u32::from_le_bytes(h[12..16].try_into().unwrap()), 540);
         assert_eq!(u64::from_le_bytes(h[16..24].try_into().unwrap()), 7);

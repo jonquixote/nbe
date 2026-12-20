@@ -130,4 +130,95 @@ final class PreviewThumbsTests: XCTestCase {
     private func header(_ w: UInt32, _ h: UInt32, _ seq: UInt64, _ frame: UInt64) -> Data {
         header(w: w, h: h, seq: seq, frame: frame)
     }
+
+    // MARK: - The View's feed (2026-12-19)
+
+    /// The View's frames carry their own magic; a client of one bus never
+    /// takes the other's frames for its own.
+    func testEachBusParsesOnlyItsOwnMagic() {
+        let view = header(w: 1920, h: 1080, seq: 3, frame: 90, magic: "NBEVIW01")
+        XCTAssertEqual(ThumbHeader.parse(view, bus: .view), ThumbHeader(width: 1920, height: 1080, seq: 3, masterFrame: 90))
+        XCTAssertNil(ThumbHeader.parse(view), "a Preview client refuses the View's frames")
+        XCTAssertNil(ThumbHeader.parse(header(w: 960, h: 540, seq: 1, frame: 1), bus: .view), "a View client refuses the Preview's")
+        XCTAssertEqual(ThumbBus.view.environmentKey, "NBE_VIEW_THUMBS")
+        XCTAssertTrue(PreviewPicture.offText(port: nil, status: nil, bus: .view).contains("NBE_VIEW_THUMBS"))
+        XCTAssertTrue(PreviewPicture.offText(port: 18961, status: nil, bus: .view).hasPrefix("View picture"))
+    }
+
+    /// Live: a View client reads the View's frames; pointed at a port that
+    /// serves the Preview, it says so and draws nothing.
+    func testAViewClientReadsTheViewAndNamesAWrongBus() throws {
+        func serve(_ magic: String) throws -> (NWListener, UInt16) {
+            let listener = try NWListener(using: .tcp, on: .any)
+            let pixels = Data(repeating: 7, count: 2 * 2 * 4)
+            listener.newConnectionHandler = { [busHeader] conn in
+                conn.start(queue: .global())
+                var payload = busHeader(2, 2, 1, 30, magic)
+                payload.append(pixels)
+                conn.send(content: payload, completion: .idempotent)
+            }
+            let ready = expectation(description: "listening \(magic)")
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+            listener.start(queue: .global())
+            wait(for: [ready], timeout: 5)
+            return (listener, try XCTUnwrap(listener.port?.rawValue))
+        }
+        let (viewListener, viewPort) = try serve("NBEVIW01")
+        let got = expectation(description: "a View frame")
+        let viewClient = try XCTUnwrap(PreviewThumbsClient(port: viewPort, bus: .view, onFrame: { f in
+            if f.header.masterFrame == 30 { got.fulfill() }
+        }))
+        viewClient.start()
+        wait(for: [got], timeout: 10)
+        viewClient.stop()
+        viewListener.cancel()
+
+        let (previewListener, previewPort) = try serve("NBEPVW01")
+        let named = expectation(description: "the wrong bus named")
+        let lock = NSLock()
+        var frames = 0
+        let wrong = try XCTUnwrap(PreviewThumbsClient(port: previewPort, bus: .view, onFrame: { _ in
+            lock.lock(); frames += 1; lock.unlock()
+        }, onStatus: { status in
+            if case .waiting(let why) = status, why.contains("carries the Preview, not the View") { named.fulfill() }
+        }))
+        wrong.start()
+        wait(for: [named], timeout: 10)
+        wrong.stop()
+        previewListener.cancel()
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(frames, 0, "no Preview frame is drawn as the View")
+    }
+
+    private func busHeader(_ w: UInt32, _ h: UInt32, _ seq: UInt64, _ frame: UInt64, _ magic: String) -> Data {
+        header(w: w, h: h, seq: seq, frame: frame, magic: magic)
+    }
+}
+
+/// Where the board's View picture comes from (2026-12-19, principle 3:
+/// nothing waits for START STREAM to be visible).
+final class ViewSourceTests: XCTestCase {
+    private let live = ProgramMonitor.decide(streamState: "live", url: nil)
+    private let idle = ProgramMonitor.decide(streamState: "idle", url: nil)
+
+    func testTheEnginesViewWinsWheneverItsFramesArrive() {
+        XCTAssertEqual(ViewSource.pick(thumbsReceiving: true, thumbsOff: nil, program: idle), .thumbnails, "no stream needed")
+        XCTAssertEqual(ViewSource.pick(thumbsReceiving: true, thumbsOff: nil, program: live), .thumbnails, "the least delay, even while live")
+    }
+
+    func testWithoutItsFramesTheLiveStreamIsTheView() {
+        XCTAssertEqual(
+            ViewSource.pick(thumbsReceiving: false, thumbsOff: "View picture: connecting…", program: live),
+            .stream(URL(string: ProgramMonitor.defaultURL)!))
+    }
+
+    func testOtherwiseTheReasonIsTheFeedsOwnWhenTheBoardHasOne() {
+        XCTAssertEqual(
+            ViewSource.pick(thumbsReceiving: false, thumbsOff: "View picture: connecting to 127.0.0.1:8472…", program: idle),
+            .off("View picture: connecting to 127.0.0.1:8472…"), "not the stream's words: the stream is not needed")
+        guard case .off(let why) = ViewSource.pick(thumbsReceiving: false, thumbsOff: nil, program: idle) else {
+            return XCTFail("no picture without a feed or a stream")
+        }
+        XCTAssertTrue(why.contains("STREAM is off"), why)
+    }
 }
