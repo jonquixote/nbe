@@ -132,6 +132,80 @@ public enum SceneClick: Equatable, Sendable {
     }
 }
 
+// MARK: - Keys
+
+/// The board's keys (sheet 1 C10, sheet 3 C5: every control where the hand
+/// expects it). A key does what a click does, never more (principle 10):
+/// - 1 to 9, then 0: the scene on that tile (the first ten), as a click;
+/// - Space: the next thing goes on air. With the Preview on, the Preview
+///   goes with the transition in force, as its switch would; with the View
+///   alone, the scene after the one on air goes, as a click on its tile;
+/// - Escape: an armed stop stands down.
+/// Stops have no key: they arm and fire by hand. A key held down does not
+/// repeat, keys with Command, Control or Option belong to the menus, and
+/// while a name is being typed every key is the name's.
+public enum BoardKey: Equatable, Sendable {
+    /// A scene tile, counted from 0.
+    case scene(Int)
+    case next
+    case escape
+
+    public static func of(characters: String?, isRepeat: Bool, menuModifier: Bool) -> BoardKey? {
+        guard !isRepeat, !menuModifier, let c = characters, c.count == 1 else { return nil }
+        switch c {
+        case " ": return .next
+        case "\u{1b}": return .escape
+        case "0": return .scene(9)
+        default:
+            guard let d = Int(c), (1...9).contains(d) else { return nil }
+            return .scene(d - 1)
+        }
+    }
+
+    /// The tile's key, as shown on it: "1" to "9", then "0"; nil past ten.
+    public static func label(tile index: Int) -> String? {
+        switch index {
+        case 0..<9: String(index + 1)
+        case 9: "0"
+        default: nil
+        }
+    }
+}
+
+/// What a key does, on the board as it stands.
+public enum KeyAction: Equatable, Sendable {
+    /// A click on this scene's tile (`SceneClick` decides what it sends).
+    case click(ShowStateView.Item)
+    case send(ShellCommand)
+    case disarm
+    /// Nothing, and why, for the board to say.
+    case nothing(String)
+
+    public static func of(_ key: BoardKey, show: ShowStateView?, viewItem: String?, previewItem: String?, previewOn: Bool,
+                          transition: TransitionChoice, may: (ShellCommand) -> Bool) -> KeyAction {
+        let items = show?.rundown?.items ?? []
+        switch key {
+        case .escape:
+            return .disarm
+        case .scene(let i):
+            guard items.indices.contains(i) else { return .nothing("No scene \(BoardKey.label(tile: i) ?? "") on the board") }
+            return .click(items[i])
+        case .next:
+            if previewOn {
+                guard previewItem != nil else { return .nothing("Nothing in the Preview: click a scene or press its number") }
+                guard may(transition.take) else { return .nothing("The Preview cannot go on air now") }
+                return .send(transition.take)
+            }
+            let at = viewItem.flatMap { v in items.firstIndex { $0.id == v } }
+            let next = at.map { $0 + 1 } ?? 0
+            guard items.indices.contains(next) else {
+                return .nothing(items.isEmpty ? "No scenes: load a show" : "The last scene is on air")
+            }
+            return .click(items[next])
+        }
+    }
+}
+
 // MARK: - Armed stops
 
 /// The actions that arm before they fire (principle 10: dangerous actions
