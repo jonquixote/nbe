@@ -1844,6 +1844,18 @@
       }
     },
     {
+      "name": "stream.dump",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {},
+        "strict": true
+      }
+    },
+    {
       "name": "stream.start",
       "roles": [
         "operator",
@@ -1866,6 +1878,17 @@
             "nullable": false,
             "value": {
               "type": "string"
+            }
+          },
+          "delaySeconds": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 0,
+              "max": 60
             }
           }
         },

@@ -122,6 +122,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "record.stop": {},
   "stream.start": { url: "rtmp://example.test/live" },
   "stream.stop": {},
+  "stream.dump": {},
   "system.status": {},
   "system.telemetry.subscribe": { intervalMs: 1000 },
   "system.telemetry.unsubscribe": {},

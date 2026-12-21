@@ -314,6 +314,7 @@ pub mod command {
         "record.stop",
         "stream.start",
         "stream.stop",
+        "stream.dump",
         // 16.15 system
         "system.status",
         "system.telemetry.subscribe",
@@ -941,6 +942,15 @@ pub struct EngineTelemetry {
     /// row 3). Absent with no stream session, and before its first frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_base_frame: Option<u64>,
+    /// How far behind the audience the live stream runs, ms (spec v0.4.46
+    /// row 14: its delay, set before it went live). Absent with no stream
+    /// session or no delay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_delay_ms: Option<u64>,
+    /// DUMPs the live stream has taken (spec v0.4.46 row 14). Absent with no
+    /// delayed stream session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_dumps: Option<u64>,
     pub record_space_mib: f64,
     pub master_clock_drift_ms: f64,
     pub fallback_active: bool,

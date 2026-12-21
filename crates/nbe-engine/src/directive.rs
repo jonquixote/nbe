@@ -262,6 +262,7 @@ impl DirectiveHandler {
                 self.on_stream_start(d)?
             }
             "stream.stop" => self.on_stream_stop(d).await?,
+            "stream.dump" => self.on_stream_dump()?,
             "marker.add" => self.on_marker_add(d)?,
             "caption.cue" => self.on_caption_cue(d)?,
             "snapshot.recall" => self.on_recall(d)?,
@@ -1633,6 +1634,27 @@ impl DirectiveHandler {
     /// `select_with_override` with the manifest's `outputs.stream.tapPath` —
     /// the B2 stream side, record-WU2 shape), and flips to Live. The transport
     /// dials in WU5; WU4 owns the bookkeeping the ack waits for.
+    /// DUMP (spec v0.4.46 row 14): what the live stream's delay holds never
+    /// reaches the audience. Refused with no delayed stream: nothing is held.
+    fn on_stream_dump(&self) -> Result<(), DirectiveError> {
+        let session = self.state.stream_session.locked();
+        match session.as_ref() {
+            Some(s) if s.dump() => {
+                info!(
+                    delay_ms = s.params().delay_ms,
+                    "stream.dump: the delay's hold is dropped"
+                );
+                Ok(())
+            }
+            Some(_) => Err(DirectiveError::ForbiddenState(
+                "stream.dump: the stream runs with no delay, so nothing is held".into(),
+            )),
+            None => Err(DirectiveError::ForbiddenState(
+                "stream.dump: no stream is live".into(),
+            )),
+        }
+    }
+
     fn on_stream_start(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
         let started = Instant::now();
         if !self.state.is_running() {
@@ -1658,6 +1680,19 @@ impl DirectiveHandler {
                     "E_BAD_PAYLOAD: stream.start url must be a string".into(),
                 ));
             }
+        };
+        // Spec v0.4.46 row 14: how far behind the audience runs, whole
+        // seconds, at most a minute; absent or 0 is live.
+        let delay_ms = match d.payload.get("delaySeconds") {
+            None | Some(serde_json::Value::Null) => 0,
+            Some(v) => match v.as_u64() {
+                Some(s) if s <= crate::record::delay::MAX_DELAY.as_secs() => (s * 1000) as u32,
+                _ => {
+                    return Err(DirectiveError::Invalid(
+                        "E_BAD_PAYLOAD: stream.start delaySeconds must be a whole number of seconds, 0 to 60".into(),
+                    ));
+                }
+            },
         };
         // One manifest read for the whole start: url, tapPath, bitrates.
         let output = stream_manifest_output(&self.state);
@@ -1735,7 +1770,8 @@ impl DirectiveHandler {
             VIEW_H,
             self.state.house_rate(),
         )
-        .with_output(output.as_ref());
+        .with_output(output.as_ref())
+        .with_delay_ms(delay_ms);
         // Spawns the publisher (it dials in the background) and the stream
         // thread (it opens the encoders on itself) — nothing here waits on
         // either.

@@ -200,6 +200,8 @@ fn render_channel_frames_round_trip() {
             texture_cache_used_mib: 512.0,
             stream_buffer_ms: 210.0,
             stream_base_frame: Some(9000),
+            stream_delay_ms: Some(7000),
+            stream_dumps: Some(1),
             record_space_mib: 512000.0,
             master_clock_drift_ms: 0.2,
             fallback_active: false,
@@ -546,6 +548,8 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         stream_buffer_ms: nbe_protocol::STREAM_BUFFER_NO_SESSION_MS,
         // Optional: sampled with a value, per the rule below (v0.4.42 row 3).
         stream_base_frame: Some(9000),
+        stream_delay_ms: Some(7000),
+        stream_dumps: Some(1),
         record_space_mib: 0.0,
         master_clock_drift_ms: 0.0,
         fallback_active: false,

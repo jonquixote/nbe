@@ -82,6 +82,7 @@ use super::rtmp::{
     parse_rtmp_url, spawn_publisher_with_envelope, PublisherHandle, PublisherState,
     AUDIO_BITRATE_BPS, PREVIEW_BITRATE_BPS, VIDEO_BITRATE_BPS,
 };
+use crate::record::delay::{DelayLine, Kind as DelayKind};
 use crate::record::tap_path::Selection;
 use crate::record::{encode_after_draw, AudioTap, AwaitDraw, CountSkip, DrawDone, SkipPath};
 
@@ -279,6 +280,10 @@ pub struct StreamParams {
     /// No audio track: the AAC converter is never opened and no audio is
     /// published. The Preview publish (v0.4.42 row 6) is a picture only.
     pub video_only: bool,
+    /// How far behind the audience is, ms (spec v0.4.46 row 14; 0: live).
+    /// Every payload waits this long in the stream's [`DelayLine`] before it
+    /// goes to the publisher; the recording is never delayed.
+    pub delay_ms: u32,
 }
 
 impl StreamParams {
@@ -292,7 +297,14 @@ impl StreamParams {
             video_bitrate_bps: VIDEO_BITRATE_BPS as u32,
             audio_bitrate_bps: AUDIO_BITRATE_BPS as u32,
             video_only: false,
+            delay_ms: 0,
         }
+    }
+
+    /// The audience `delay_ms` behind (at most [`crate::record::delay::MAX_DELAY`]).
+    pub fn with_delay_ms(mut self, delay_ms: u32) -> Self {
+        self.delay_ms = delay_ms.min(crate::record::delay::MAX_DELAY.as_millis() as u32);
+        self
     }
 
     /// Apply the manifest's `outputs.stream.videoBitrateKbps` /
@@ -342,6 +354,8 @@ pub enum StreamMsg {
 #[derive(Debug)]
 enum StreamControl {
     Stop,
+    /// DUMP (spec v0.4.46 row 14): drop what the delay holds.
+    Dump,
 }
 
 /// A boundary on the stream session's teardown path — R11's exit-path
@@ -487,6 +501,14 @@ pub struct StreamStats {
     pub encode_us_total: AtomicU64,
     pub video_units_published: AtomicU64,
     pub audio_packets_published: AtomicU64,
+    /// The delay this stream runs at, ms (its params', set at open).
+    pub delay_ms: AtomicU64,
+    /// DUMPs taken (spec v0.4.46 row 14).
+    pub dumps: AtomicU64,
+    /// Video units a dump dropped, held or made before the next keyframe.
+    pub dumped_video_units: AtomicU64,
+    /// Audio packets a dump replaced with silence.
+    pub silenced_audio_packets: AtomicU64,
     /// The stream's base frame plus one, 0 until its first video frame: the
     /// master frame its video PTS count from (PTS 0). The live caption
     /// sidecar is timed from it (SPEC §10.6, v0.4.42 row 3); see
@@ -595,6 +617,9 @@ impl StreamSession {
         let publisher = maybe_spawn_publisher(&endpoint, params.envelope_bps()).map(Arc::new);
         let tap = Arc::new(AudioTap::with_capacity(STREAM_TAP_CAPACITY_SAMPLES));
         let stats = Arc::new(StreamStats::default());
+        stats
+            .delay_ms
+            .store(params.delay_ms as u64, Ordering::SeqCst);
         let mut session = Self {
             endpoint,
             selection,
@@ -634,6 +659,17 @@ impl StreamSession {
             session.handle = Some(handle);
         }
         session
+    }
+
+    /// DUMP (spec v0.4.46 row 14): the stream thread drops what its delay
+    /// holds. False with no delay (nothing is held) or no thread.
+    pub fn dump(&self) -> bool {
+        if self.params.delay_ms == 0 {
+            return false;
+        }
+        self.control_tx
+            .as_ref()
+            .is_some_and(|c| c.send(StreamControl::Dump).is_ok())
     }
 
     /// The publish target this session was opened on.
@@ -985,6 +1021,14 @@ struct StreamThread {
     seq_sent: bool,
     priming_to_skip: u64,
     audio_packets: u64,
+    /// Every payload passes here on its way to the publisher (spec v0.4.46
+    /// row 14); with no delay it goes straight through.
+    line: DelayLine,
+    /// One silent AAC frame as an FLV tag, what a dump puts in place of the
+    /// held audio; built only for a delayed stream with audio.
+    silent_audio: Option<Vec<u8>>,
+    /// A dump asked for the next frame to be a keyframe.
+    want_keyframe: bool,
 }
 
 impl StreamThread {
@@ -1017,6 +1061,11 @@ impl StreamThread {
         } else {
             Self::open_aac(a, *p)
         };
+        let silent_audio = if p.delay_ms > 0 && aac.is_some() {
+            silent_aac_tag(p.audio_bitrate_bps)
+        } else {
+            None
+        };
         Self {
             encoder,
             aac,
@@ -1024,7 +1073,58 @@ impl StreamThread {
             seq_sent: false,
             priming_to_skip: AAC_PRIMING_TRIM_PACKETS,
             audio_packets: 0,
+            line: DelayLine::new(Duration::from_millis(p.delay_ms as u64)),
+            silent_audio,
+            want_keyframe: false,
         }
+    }
+
+    /// Hand the publisher every payload whose time has come, counted as the
+    /// direct publish was: a unit out, or a shed.
+    fn flush(&mut self, a: &StreamThreadArgs) {
+        let now = Instant::now();
+        while let Some(h) = self.line.pop_due(now) {
+            match h.kind {
+                DelayKind::Video => {
+                    let header =
+                        h.payload.len() >= 2 && h.payload[0] == 0x17 && h.payload[1] == 0x00;
+                    if a.publisher.try_publish_video(h.payload, h.ts_ms) {
+                        if !header {
+                            a.stats.video_units_published.fetch_add(1, Ordering::SeqCst);
+                        }
+                    } else {
+                        Self::drop_frame(a, SkipPath::Shed, 1);
+                    }
+                }
+                DelayKind::Audio => {
+                    if a.publisher.try_publish_audio(h.payload, h.ts_ms) {
+                        a.stats
+                            .audio_packets_published
+                            .fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    }
+
+    /// DUMP: the held pictures go, the held sound becomes silence in its
+    /// place, and the next picture made is a keyframe.
+    fn dump(&mut self, a: &StreamThreadArgs) {
+        let d = self.line.dump(self.silent_audio.as_deref());
+        self.want_keyframe = true;
+        a.stats.dumps.fetch_add(1, Ordering::SeqCst);
+        a.stats
+            .dumped_video_units
+            .fetch_add(d.video_dropped, Ordering::SeqCst);
+        a.stats
+            .silenced_audio_packets
+            .fetch_add(d.audio_silenced, Ordering::SeqCst);
+        tracing::info!(
+            video_dropped = d.video_dropped,
+            audio_silenced = d.audio_silenced,
+            audio_dropped = d.audio_dropped,
+            "stream: dump"
+        );
     }
 
     /// The stream's AAC converter, its AudioSpecificConfig published at the
@@ -1059,6 +1159,7 @@ impl StreamThread {
         loop {
             match a.control_rx.try_recv() {
                 Ok(StreamControl::Stop) | Err(TryRecvError::Disconnected) => return,
+                Ok(StreamControl::Dump) => self.dump(a),
                 Err(TryRecvError::Empty) => {}
             }
             match a.frame_rx.recv_timeout(AUDIO_POLL) {
@@ -1071,6 +1172,7 @@ impl StreamThread {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.drain_audio(a);
+            self.flush(a);
         }
     }
 
@@ -1099,6 +1201,9 @@ impl StreamThread {
             Self::drop_frame(a, SkipPath::BeforeFirst, 1);
             return;
         };
+        if std::mem::take(&mut self.want_keyframe) {
+            enc.request_keyframe();
+        }
         let encoded = encode_when_drawn(drawn, &*a.skipped, frame, || {
             let started = Instant::now();
             let result = enc.encode_pixel_buffer_at(surface.pixel_buffer(), pts_index);
@@ -1137,24 +1242,30 @@ impl StreamThread {
                 Self::drop_frame(a, SkipPath::NoSequenceHeader, units.len() as u64);
                 return;
             };
-            // Cached at send time even if shed, so a redial re-announces it.
-            if !a
-                .publisher
-                .try_publish_video(seq, media_ts_ms(units[0].pts_seconds))
-            {
-                Self::drop_frame(a, SkipPath::Shed, 1);
-            }
+            // Cached at send time even if shed, so a redial re-announces it
+            // (through the delay line, in order: it goes out first).
+            let now = Instant::now();
+            self.line.push(
+                DelayKind::Video,
+                seq,
+                media_ts_ms(units[0].pts_seconds),
+                now,
+            );
             self.seq_sent = true;
         }
+        let now = Instant::now();
         for u in &units {
-            if a.publisher
-                .try_publish_video(flv_video_tag(u), media_ts_ms(u.pts_seconds))
-            {
-                a.stats.video_units_published.fetch_add(1, Ordering::SeqCst);
-            } else {
-                Self::drop_frame(a, SkipPath::Shed, 1);
+            if !self.line.push(
+                DelayKind::Video,
+                flv_video_tag(u),
+                media_ts_ms(u.pts_seconds),
+                now,
+            ) {
+                // Made after a dump, before its keyframe: its reference is gone.
+                a.stats.dumped_video_units.fetch_add(1, Ordering::SeqCst);
             }
         }
+        self.flush(a);
     }
 
     fn drain_audio(&mut self, a: &StreamThreadArgs) {
@@ -1181,11 +1292,7 @@ impl StreamThread {
                     let mut tag = Vec::with_capacity(2 + f.data.len());
                     tag.extend_from_slice(&[0xAF, 0x01]);
                     tag.extend_from_slice(&f.data);
-                    if a.publisher.try_publish_audio(tag, ts) {
-                        a.stats
-                            .audio_packets_published
-                            .fetch_add(1, Ordering::SeqCst);
-                    }
+                    self.line.push(DelayKind::Audio, tag, ts, Instant::now());
                 }
             }
             Err(e) => {
@@ -1194,6 +1301,24 @@ impl StreamThread {
             }
         }
     }
+}
+
+/// One silent AAC frame at the stream's bitrate as an FLV audio tag: what a
+/// DUMP puts in place of each held audio packet (spec v0.4.46 row 14). Made
+/// on its own converter, so the stream's own timeline is untouched; the
+/// frames past the converter's priming are steady silence.
+pub fn silent_aac_tag(bitrate_bps: u32) -> Option<Vec<u8>> {
+    let mut enc = nbe_decode::aac::AacEncoder::with_bitrate(bitrate_bps).ok()?;
+    let packets = (AAC_PRIMING_TRIM_PACKETS + 4) as usize;
+    let zeros = vec![0.0f32; nbe_decode::aac::FRAMES_PER_PACKET * 2 * packets];
+    let frames = enc.encode_interleaved_f32(&zeros).ok()?;
+    let f = frames
+        .into_iter()
+        .nth(AAC_PRIMING_TRIM_PACKETS as usize + 1)?;
+    let mut tag = Vec::with_capacity(2 + f.data.len());
+    tag.extend_from_slice(&[0xAF, 0x01]);
+    tag.extend_from_slice(&f.data);
+    Some(tag)
 }
 
 /// A video unit's RTMP timestamp: its PTS in whole milliseconds.

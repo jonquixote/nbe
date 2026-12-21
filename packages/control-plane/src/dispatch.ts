@@ -252,6 +252,8 @@ const OPERATOR_COMMANDS = new Set([
   "record.stop",
   "stream.start",
   "stream.stop",
+  // v0.4.46 row 14: DUMP.
+  "stream.dump",
   // `plugin.reload` is admin-only (SPEC §16.0): it loads code, which makes it
   // a configuration action rather than a live one.
 ]);

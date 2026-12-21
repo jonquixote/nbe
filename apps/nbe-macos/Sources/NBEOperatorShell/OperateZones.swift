@@ -532,6 +532,8 @@ struct OverlaysPane: View {
 struct OutColumn: View {
     @ObservedObject var model: ShellModel
     @Binding var armed: ArmedStops
+    /// v0.4.46 row 14: the delay the next START STREAM uses, kept on this Mac.
+    @AppStorage("operate.streamDelaySeconds") private var streamDelay = 0
 
     var body: some View {
         let t = model.telemetry, s = model.status
@@ -550,16 +552,28 @@ struct OutColumn: View {
             }
             ZonePanel(title: "STREAM") {
                 let o = OutputRole.of(stream)
+                let behind = streamOn ? (s.streamDelaySeconds ?? 0) : 0
                 TimelineView(.periodic(from: .now, by: 1)) { c in
                     let up = BannerTiles.liveFor(t.streamLiveSince, now: c.date)
                     let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
-                    OutLine(role: o.role, word: o.word, detail: [streamOn ? up : nil, streamOn ? buffer : nil].compactMap { $0 }.joined(separator: " · "))
+                    OutLine(role: o.role, word: o.word,
+                            detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil].compactMap { $0 }.joined(separator: " · "))
                 }
                 if let f = OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure) {
                     Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
                 }
+                // v0.4.46 row 14: the delay is chosen before the stream goes
+                // live; while it runs behind, DUMP stands apart from END STREAM.
+                if !streamOn {
+                    DelayChoice(seconds: $streamDelay)
+                } else if behind > 0 {
+                    RowButton(model: model, title: StreamDelay.dumpTitle(behind), command: .streamDump, role: .warning)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(StreamDelay.dumpHelp(behind))
+                }
                 ArmedButton(model: model, armed: $armed, title: streamOn ? "END STREAM" : "START STREAM",
-                            command: streamOn ? .streamStop : .streamStart(outputId: nil), role: .onAir, lit: streamOn)
+                            command: streamOn ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: .onAir, lit: streamOn)
+                    .help(StreamDelay.endHelp(behind) ?? "")
             }
             ZonePanel(title: "RECORDING") {
                 let o = OutputRole.of(rec)
@@ -625,5 +639,26 @@ struct OutLine: View {
             Text(detail).font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color(BoardPalette.label))
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
+    }
+}
+
+/// v0.4.46 row 14: how far behind the audience the next stream runs. One
+/// press picks; the choice is kept for the next show.
+struct DelayChoice: View {
+    @Binding var seconds: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("Delay").font(.system(size: 11, weight: .semibold)).frame(width: 40, alignment: .leading)
+            ForEach(StreamDelay.choices, id: \.self) { c in
+                Button { seconds = c } label: {
+                    Text(StreamDelay.label(c)).font(.system(size: 11, weight: .heavy)).lineLimit(1)
+                        .padding(.horizontal, 4).frame(minWidth: 34, minHeight: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(BoardButtonStyle(role: .next, lit: seconds == c))
+            }
+            Spacer(minLength: 0)
+        }
+        .help("How far behind the audience runs: time to DUMP what must not air. Chosen before the stream starts.")
     }
 }

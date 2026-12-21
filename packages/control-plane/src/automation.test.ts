@@ -1140,7 +1140,9 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
   await setup("automation.hold", { hold: false });
   await probe("record.start", {});
   await probe("record.stop", {});
-  await probe("stream.start", {});
+  // v0.4.46 row 14: a stream started behind, and its DUMP.
+  await probe("stream.start", { delaySeconds: 5 });
+  await probe("stream.dump", {});
   await probe("stream.stop", {});
   // `scene.arm` writes `previewItem` only when the preview is empty
   // (`armScene`) — the path the two-key pass of 2026-09-29 found this probe

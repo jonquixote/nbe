@@ -198,6 +198,29 @@ async function loadAndStart(automation: unknown[] = []): Promise<WebSocket> {
 
 // --- D3: held is output-active, and the output commands name it ------------------
 
+test("v0.4.46 row 14: DUMP needs a live stream started behind; the status says how far behind", { skip: NO_PREFLIGHT }, async (t) => {
+  const admin = await loadAndStart();
+  t.after(() => admin.close());
+  const none = await send(admin, "stream.dump", {});
+  assert.deepEqual(none.error, { code: "E_FORBIDDEN_STATE", message: "no stream is live" });
+  const tooFar = await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k", delaySeconds: 61 });
+  assert.equal((tooFar.error as { code?: string } | undefined)?.code, "E_BAD_PAYLOAD", "a minute is the most");
+  assert.equal((await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k" })).status, "ok");
+  assert.equal(state.statusSnapshot()["streamDelaySeconds"], 0, "started live");
+  const live = await send(admin, "stream.dump", {});
+  assert.deepEqual(live.error, { code: "E_FORBIDDEN_STATE", message: "the stream runs with no delay, so nothing is held to dump" });
+  assert.equal((await send(admin, "stream.stop", {})).status, "ok");
+  assert.equal((await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k", delaySeconds: 7 })).status, "ok");
+  assert.equal(state.statusSnapshot()["streamDelaySeconds"], 7);
+  assert.equal((await send(admin, "stream.dump", {})).status, "ok", "DUMP on a stream 7 s behind");
+  assert.equal(state.streamState, "live", "the stream stays live");
+  assert.equal((await send(admin, "stream.dump", {})).status, "ok", "and DUMP is ready again at once");
+  assert.equal((await send(admin, "stream.stop", {})).status, "ok");
+  assert.equal(state.statusSnapshot()["streamDelaySeconds"], 0, "no stream: nobody is behind");
+  const after = await send(admin, "stream.dump", {});
+  assert.equal(after.status, "error", "a stopped stream holds nothing");
+});
+
 test("D3: stream.start refuses held by name; stream.stop accepts held and refuses idle by name", { skip: NO_PREFLIGHT }, async (t) => {
   const admin = await loadAndStart();
   t.after(() => admin.close());

@@ -264,6 +264,9 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public var tbar: HandTake?
     /// v0.4.46 row 11: the talk in progress; nil when no one is talking.
     public var talkback: Talkback?
+    /// v0.4.46 row 14: how far behind the audience is, seconds (0: live, or
+    /// no stream).
+    public var streamDelaySeconds: Int?
     /// The live sources each bus's item puts on air (`camera:<id>`, `guest:<id>`).
     public var viewSources: [String]?
     public var previewSources: [String]?
@@ -308,7 +311,7 @@ private struct EncodableSnapshot: Encodable {
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
         case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, viewItemStartFrame, previewItem, tbar, talkback,
-             viewSources, previewSources, audioBuses, guests,
+             streamDelaySeconds, viewSources, previewSources, audioBuses, guests,
              visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, engineRefusal, automationHold, qualityProfile, lastError, alerts
     }
     func encode(to encoder: Encoder) throws {
@@ -323,6 +326,7 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.previewItem, forKey: .previewItem)
         try c.encodeIfPresent(s.tbar, forKey: .tbar)
         try c.encodeIfPresent(s.talkback, forKey: .talkback)
+        try c.encodeIfPresent(s.streamDelaySeconds, forKey: .streamDelaySeconds)
         try c.encodeIfPresent(s.viewSources, forKey: .viewSources)
         try c.encodeIfPresent(s.previewSources, forKey: .previewSources)
         try c.encodeIfPresent(s.audioBuses, forKey: .audioBuses)

@@ -356,6 +356,9 @@ pub struct EncodeSession {
     /// The last caller-supplied PTS index ([`Self::encode_pixel_buffer_at`]),
     /// so a non-increasing one is refused before VideoToolbox sees it.
     last_pts_index: Option<u64>,
+    /// [`Self::request_keyframe`]: the next [`Self::encode_pixel_buffer_at`]
+    /// is forced to an IDR.
+    keyframe_requested: bool,
 }
 
 impl EncodeSession {
@@ -504,6 +507,7 @@ impl EncodeSession {
                 fps,
                 frame_index: 0,
                 last_pts_index: None,
+                keyframe_requested: false,
             })
         }
     }
@@ -638,11 +642,20 @@ impl EncodeSession {
         };
         unsafe {
             check_zero_copy_buffer(buffer, self.width, self.height)?;
-            submit_frame_at(session, buffer, pts_index, self.fps, self.frame_index == 0)?;
+            let force = self.frame_index == 0 || self.keyframe_requested;
+            submit_frame_at(session, buffer, pts_index, self.fps, force)?;
         }
+        self.keyframe_requested = false;
         self.frame_index += 1;
         self.last_pts_index = Some(pts_index);
         Ok(take_new_units(&self.state))
+    }
+
+    /// Force the next [`Self::encode_pixel_buffer_at`] to an IDR: a live
+    /// output that dropped units (the stream's DUMP, spec v0.4.46 row 14)
+    /// restarts its audience's decoder on a frame that needs no other.
+    pub fn request_keyframe(&mut self) {
+        self.keyframe_requested = true;
     }
 
     /// Flush all pending frames and return every access unit of the stream,

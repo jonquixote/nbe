@@ -464,8 +464,17 @@ export const CommandPayloadSchemas = {
   // 16.14 output
   "record.start": z.object({ outputId: id.optional() }).strict(),
   "record.stop": z.object({}).strict(),
-  "stream.start": z.object({ outputId: id.optional(), url: z.string().optional() }).strict(),
+  "stream.start": z
+    .object({
+      outputId: id.optional(),
+      url: z.string().optional(),
+      // v0.4.46 row 14: the audience this far behind, whole seconds; at most a minute.
+      delaySeconds: z.number().int().min(0).max(60).optional(),
+    })
+    .strict(),
   "stream.stop": z.object({}).strict(),
+  // v0.4.46 row 14: DUMP. What the stream's delay holds never reaches the audience.
+  "stream.dump": z.object({}).strict(),
 
   // 16.15 system
   "system.status": z.object({}).strict(),
@@ -666,6 +675,9 @@ export const EngineTelemetryFrameSchema = z
     // count from (its first frame). Absent with no stream session, and before
     // its first frame; the live caption sidecar is timed from it.
     streamBaseFrame: z.number().int().nonnegative().optional(),
+    // v0.4.46 row 14: the live stream's delay and its DUMPs, while it runs delayed.
+    streamDelayMs: z.number().int().nonnegative().optional(),
+    streamDumps: z.number().int().nonnegative().optional(),
     recordSpaceMib: z.number(),
     masterClockDriftMs: z.number(),
     fallbackActive: z.boolean(),

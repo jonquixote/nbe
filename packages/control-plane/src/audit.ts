@@ -141,6 +141,8 @@ export const ON_AIR_COMMANDS: ReadonlySet<string> = new Set([
   "record.stop",
   "stream.start",
   "stream.stop",
+  // v0.4.46 row 14: DUMP must not wait on the audit disk.
+  "stream.dump",
   "guest.mute",
   // v0.4.46 row 11: talkback takes the mic off the air; ending it must not
   // wait on the audit disk.

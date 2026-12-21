@@ -63,8 +63,9 @@
     "clock.configure": { "valid": [{ "name": "a wall clock patch", "payload": { "elementId": "C1", "clock": { "mode": "wall" } } }], "invalid": [{ "name": "an unknown field", "payload": { "elementId": "C1", "clock": { "mode": "wall" }, "bogusField": 1 } }] },
     "record.start": { "valid": [{ "name": "defaults", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "record.stop": { "valid": [{ "name": "empty", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
-    "stream.start": { "valid": [{ "name": "defaults", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
+    "stream.start": { "valid": [{ "name": "defaults", "payload": {} }, { "name": "seven seconds behind (v0.4.46 row 14)", "payload": { "delaySeconds": 7 } }, { "name": "a minute behind, the most", "payload": { "delaySeconds": 60 } }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }, { "name": "past a minute", "payload": { "delaySeconds": 61 } }, { "name": "part of a second", "payload": { "delaySeconds": 2.5 } }, { "name": "behind by less than nothing", "payload": { "delaySeconds": -1 } }] },
     "stream.stop": { "valid": [{ "name": "empty", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
+    "stream.dump": { "valid": [{ "name": "empty (v0.4.46 row 14)", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "system.status": { "valid": [{ "name": "empty", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "system.telemetry.subscribe": { "valid": [{ "name": "default interval", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "system.telemetry.unsubscribe": { "valid": [{ "name": "empty", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] }

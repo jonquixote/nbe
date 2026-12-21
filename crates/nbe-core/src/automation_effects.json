@@ -39,6 +39,7 @@
     "view.ftb": {},
     "stream.start": { "stateChange": ["streamState"], "deferred": ["streamHealth"] },
     "stream.stop": { "stateChange": ["streamState"], "deferred": ["streamHealth"] },
+    "stream.dump": { "note": "v0.4.46 row 14: the stream stays live and the delay stays; what the audience is shown changes, which is no field a rule names" },
     "record.start": { "stateChange": ["recordState"] },
     "record.stop": { "stateChange": ["recordState"] },
     "soundboard.play": { "deferred": ["audioLevel"] },
