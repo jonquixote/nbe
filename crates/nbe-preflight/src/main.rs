@@ -266,6 +266,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "record.stop",
     "stream.start",
     "stream.stop",
+    "stream.dump",
     "system.status",
     "system.telemetry.subscribe",
     "system.telemetry.unsubscribe",

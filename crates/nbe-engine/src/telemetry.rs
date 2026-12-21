@@ -283,7 +283,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // never waits on the socket. `streamTransportState` (§10.1, v0.4.6) is
     // read in the same scope: the publisher's own view of the socket, which
     // `streamState` ("as commanded") deliberately does not follow (§9.5).
-    let (stream_buffer_ms, transport, stream_base_frame) = {
+    let (stream_buffer_ms, transport, stream_base_frame, stream_delay) = {
         let session = state.stream_session.locked();
         (
             session
@@ -292,6 +292,17 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
                 .unwrap_or(nbe_protocol::STREAM_BUFFER_NO_SESSION_MS),
             session.as_ref().map(|s| s.publisher_state()),
             session.as_ref().and_then(|s| s.base_frame()),
+            // v0.4.46 row 14: the live stream's delay and its dumps, while
+            // it runs delayed.
+            session
+                .as_ref()
+                .filter(|s| s.params().delay_ms > 0)
+                .map(|s| {
+                    (
+                        s.params().delay_ms as u64,
+                        s.stats().dumps.load(std::sync::atomic::Ordering::SeqCst),
+                    )
+                }),
         )
     };
     // No session: `"closed"` once any stream has opened (the socket is gone),
@@ -341,6 +352,8 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         texture_cache_used_mib: 0.0,
         stream_buffer_ms,
         stream_base_frame,
+        stream_delay_ms: stream_delay.map(|d| d.0),
+        stream_dumps: stream_delay.map(|d| d.1),
         record_space_mib: state.record_space.read(record_dir),
         master_clock_drift_ms: 0.0,
         fallback_active: state.fallback_active(),

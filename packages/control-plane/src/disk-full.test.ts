@@ -147,7 +147,8 @@ test("the on-air set names real commands, and only the ruling's families", () =>
   const families = new Set([...ON_AIR_COMMANDS].map(family));
   assert.deepEqual(
     [...families].sort(),
-    ["guest", "item.stop", "record.start", "record.stop", "show.stop", "stream.start", "stream.stop", "view.cut", "view.take"],
+    // v0.4.46 row 14: DUMP, of the ruling's "stream".
+    ["guest", "item.stop", "record.start", "record.stop", "show.stop", "stream.dump", "stream.start", "stream.stop", "view.cut", "view.take"],
   );
   const guests = CommandNames.filter((c) => c.startsWith("guest."));
   assert.deepEqual(guests.filter((c) => !ON_AIR_COMMANDS.has(c)), [], "every guest command");
@@ -182,6 +183,18 @@ test("with the audit file unwritable, a T-bar take and talkback are accepted as 
   const stop = await send(admin, "audio.talkback", { on: false });
   assert.equal(stop?.status, "ok", `and so is its end: ${JSON.stringify(stop)}`);
   assert.equal(r.state.talkback, null);
+});
+
+test("with the audit file unwritable, DUMP is accepted as the stream's stop is (v0.4.46 row 14)", async (t) => {
+  const r = await rig(t, { bridge: new MockRenderBridge() });
+  const admin = r.conn("admin", ADMIN);
+  await open(admin);
+  const start = await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k", delaySeconds: 7 });
+  assert.equal(start?.status, "ok", `a delayed stream starts while the sink works: ${JSON.stringify(start)}`);
+  chmodSync(r.auditPath, 0o444);
+  const dump = await send(admin, "stream.dump", {});
+  assert.equal(dump?.status, "ok", `DUMP is accepted: ${JSON.stringify(dump)}`);
+  assert.equal(r.audit.sinkOk, false, "its row failed, as arranged");
 });
 
 test("with the audit file unwritable, a refused on-air command replies its own error under its own id", async (t) => {

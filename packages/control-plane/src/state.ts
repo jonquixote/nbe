@@ -365,6 +365,12 @@ export class ControlPlaneState {
    * journal). `seenLive`: the engine reported this start's stream live once.
    */
   streamStart: { version: number; at: number; seenLive: boolean } | null = null;
+  /**
+   * v0.4.46 row 14: how far behind the audience the commanded stream runs,
+   * whole seconds (0: live). Set by the accepted `stream.start`; the status
+   * shows it only while the stream is commanded live.
+   */
+  streamDelaySeconds = 0;
   recordStart: { version: number; at: number } | null = null;
   /** How long an output may stay STARTING before it is shown FAILED. */
   outputStartTimeoutMs = 10_000;
@@ -1338,6 +1344,8 @@ export class ControlPlaneState {
       tbar: this.tbar,
       // v0.4.46 row 11: who the mic is talking to, off the air, if anyone.
       talkback: this.talkback === null ? null : { guestId: this.talkback.guestId },
+      // v0.4.46 row 14: how far behind the audience is (0: live, or no stream).
+      streamDelaySeconds: this.streamState === "live" ? this.streamDelaySeconds : 0,
       // Board v2: the live sources on the View and in the Preview, and the
       // buses' and guests' mutes (an open mic in the View's scene is on air).
       viewSources: this.sourcesOf(this.viewItem),

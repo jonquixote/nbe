@@ -415,6 +415,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       "renderNode",
       "showState",
       "stateVersion",
+      // v0.4.46 row 14: how far behind the audience is.
+      "streamDelaySeconds",
       "streamFailure",
       "streamState",
       // v0.4.46 row 11: who the mic is talking to, off the air.

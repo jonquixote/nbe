@@ -26,6 +26,7 @@ pub mod aac;
 pub mod align;
 pub mod audio_tap;
 pub mod captions;
+pub mod delay;
 pub mod feed;
 pub mod markers;
 pub mod pool;

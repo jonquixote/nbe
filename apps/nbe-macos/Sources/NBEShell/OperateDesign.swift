@@ -793,3 +793,36 @@ public struct OperateLayout: Equatable, Sendable {
             && side >= Self.sideMin - 0.5 && viewWidth <= centre + 0.5
     }
 }
+
+// MARK: - Stream delay (v0.4.46 row 14)
+
+/// The stream's delay, chosen before it goes live (sheet 4 A8: "seconds up
+/// to the user, coder picks a reasonable maximum, not always on"), and the
+/// words the STREAM panel says about it.
+public enum StreamDelay {
+    /// The choices: off, a news delay, and up to the engine's most, a minute.
+    public static let choices = [0, 5, 10, 30, 60]
+
+    public static func label(_ seconds: Int) -> String { seconds == 0 ? "Off" : "\(seconds) s" }
+
+    /// The live line's words while the audience is behind; nil when live.
+    public static func behind(_ seconds: Int?) -> String? {
+        guard let seconds, seconds > 0 else { return nil }
+        return "audience \(seconds) s behind"
+    }
+
+    /// DUMP's label: what it takes away.
+    public static func dumpTitle(_ seconds: Int) -> String { "DUMP LAST \(seconds) s" }
+
+    /// What a press does, in the operator's words.
+    public static func dumpHelp(_ seconds: Int) -> String {
+        "The audience never sees the last \(seconds) s: they see the picture before it, still, in silence, "
+            + "then the show goes on, still \(seconds) s behind, so DUMP is ready again at once."
+    }
+
+    /// What END STREAM costs while the audience is behind.
+    public static func endHelp(_ seconds: Int?) -> String? {
+        guard let seconds, seconds > 0 else { return nil }
+        return "The audience is \(seconds) s behind: END STREAM cuts what they have not seen yet. Wait \(seconds) s after your goodbye."
+    }
+}

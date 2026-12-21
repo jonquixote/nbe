@@ -365,3 +365,44 @@ async fn a_view_that_did_not_draw_hands_the_stream_nothing() {
     assert_eq!(skipped, 1, "the frame is a counted stream drop");
     assert_eq!(no_draw, 1, "with no draw to wait on (R46)");
 }
+
+/// Spec v0.4.46 row 14: after a DUMP the stream asks the encoder for a
+/// keyframe, so the audience's decoder restarts on a frame that needs no
+/// other. The frame after the request is an IDR; those around it are not.
+/// Falsified by `request_keyframe` setting nothing.
+#[tokio::test]
+async fn a_requested_keyframe_is_the_next_frame_and_only_that_one() {
+    if !nbe_engine::record::encoder_available() {
+        eprintln!("SKIP: no hardware H.264 encoder on this machine (SPEC §9.2)");
+        return;
+    }
+    let Some((_state, _render, pool)) = chain_or_skip().await else {
+        return;
+    };
+    let (w, h) = pool.dimensions();
+    let mut enc = nbe_decode::encode::EncodeSession::open(w, h, 30, 8_000_000)
+        .expect("the encoder opens at pool geometry");
+    for i in 0..12u64 {
+        if i == 7 {
+            enc.request_keyframe();
+        }
+        let surface = pool.acquire().expect("a free surface");
+        enc.encode_pixel_buffer_at(surface.pixel_buffer(), i)
+            .expect("the frame is accepted");
+        drop(surface);
+        // Let VideoToolbox release the buffer before the pool hands it out again.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let units = enc.finish().expect("the units");
+    let keys: Vec<u64> = units
+        .iter()
+        .filter(|u| u.is_keyframe)
+        .map(|u| (u.pts_seconds * 30.0).round() as u64)
+        .collect();
+    assert_eq!(
+        keys,
+        [0, 7],
+        "the first frame and the requested one: {} units",
+        units.len()
+    );
+}

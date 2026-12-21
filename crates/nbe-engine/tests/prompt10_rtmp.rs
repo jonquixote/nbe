@@ -3182,3 +3182,165 @@ async fn the_preview_publish_sends_the_preview_video_only_at_its_size() {
         state.skipped_preview_frames.by_path()
     );
 }
+
+/// `streamDelayMs` and `streamDumps` as the §10.1 tick carries them (spec
+/// v0.4.46 row 14).
+fn tick_stream_delay(state: &Arc<EngineState>) -> (Option<u64>, Option<u64>) {
+    match nbe_engine::telemetry::build_tick_for_dir(state, None) {
+        EngineFrame::EngineTelemetry { fields, .. } => {
+            (fields.stream_delay_ms, fields.stream_dumps)
+        }
+        _ => panic!("build_tick_for_dir must emit engineTelemetry"),
+    }
+}
+
+/// Spec v0.4.46 row 14, end to end on the production loop: a stream started
+/// 2 s behind sends the server nothing of the show for its first second;
+/// DUMP then drops every picture held, sends the held sound as silence at
+/// its own timestamps (the audio timeline has no hole), and the next picture
+/// the server sees is a keyframe. The stream stays up and stays behind.
+/// Falsified by: the stream thread ignoring `Dump` (held pictures arrive);
+/// `DelayLine::dump` dropping the audio (the timeline has a hole); the dump
+/// not asking for a keyframe (the first picture after it is an inter frame).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delayed_stream_holds_the_show_and_a_dump_drops_what_it_held() {
+    let _serial = SERIAL.lock().await;
+    let (state, handler, _) = harness();
+    let Some(mut render) = live_rig_or_skip(&state).await else {
+        return;
+    };
+    let audio = nbe_engine::audio_driver::spawn(state.clone(), 30);
+    let dbl = TestDouble::start();
+    let (_pkg, pkg_path) = write_package(&dbl.url("live", "delay"));
+    load_and_start(&handler, &pkg_path).await;
+    handler
+        .apply(&directive(
+            "stream.start",
+            3,
+            serde_json::json!({ "delaySeconds": 2 }),
+        ))
+        .await
+        .expect("a delayed stream.start opens");
+    assert_eq!(
+        tick_stream_delay(&state),
+        (Some(2000), Some(0)),
+        "the tick says how far behind"
+    );
+
+    // A second and a half of show, so the dump falls mid-GOP (the encoder's
+    // own keyframe comes every second): all of it is still held.
+    let before = run_frames(&mut render, &state, 30, 45).await;
+    let sent_before = before.iter().filter(|r| r.stream_sent).count() as u32;
+    assert!(
+        sent_before > 30,
+        "the loop handed the stream its frames ({sent_before})"
+    );
+    let base = tick_stream_base_frame(&state).expect("the stream has its first frame");
+    let last = before
+        .iter()
+        .rev()
+        .find_map(|r| r.master_frame)
+        .expect("a master frame");
+    dbl.with(|r| {
+        assert!(
+            r.publish_ok,
+            "the publish is up: the delay holds the show, not the connection"
+        );
+        assert_eq!(
+            r.video_media().len(),
+            0,
+            "no picture of the show before its delay"
+        );
+        assert_eq!(
+            r.audio_media().len(),
+            0,
+            "no sound of the show before its delay"
+        );
+    });
+
+    handler
+        .apply(&directive("stream.dump", 4, serde_json::json!({})))
+        .await
+        .expect("DUMP is taken on a delayed stream");
+    // The held second comes due as silence; then the show after the dump.
+    let _after = run_frames(&mut render, &state, 30, 120).await;
+    let arrived = poll_until(Duration::from_secs(5), || {
+        dbl.with(|r| r.video_media().len() >= 30)
+    })
+    .await;
+    let after_tick = tick_stream_delay(&state);
+    handler
+        .apply(&directive("stream.stop", 5, serde_json::json!({})))
+        .await
+        .expect("stream.stop");
+    audio.stop();
+
+    // What was made before the dump, in the stream's own time. Frames still
+    // queued to the encoder when the dump landed may come after it (the
+    // channel's bound): allow them.
+    let dump_ts = ((last - base) * 1000 / 30) as u32;
+    let slack = 400;
+    dbl.with(|r| {
+        assert_eq!(r.parse_error, None);
+        assert!(
+            arrived,
+            "the show after the dump arrives ({} pictures)",
+            r.video_media().len()
+        );
+        let video = r.video_media();
+        let first = video.first().expect("a picture");
+        assert!(
+            first.2.starts_with(&[0x17, 0x01]),
+            "the first picture the audience gets is a keyframe (ts {})",
+            first.1
+        );
+        // The encoder was asked for it: it is the picture made at the dump,
+        // not the GOP's next one half a second on.
+        assert!(
+            first.1 < dump_ts + 300,
+            "the keyframe is the dump's, not the GOP's (first picture {} ms, dump at {dump_ts} ms)",
+            first.1
+        );
+        let held: Vec<u32> = video
+            .iter()
+            .map(|v| v.1)
+            .filter(|t| *t + slack < dump_ts)
+            .collect();
+        assert!(
+            held.is_empty(),
+            "no held picture airs: {held:?} (dump at {dump_ts} ms)"
+        );
+        let audio = r.audio_media();
+        let silent: Vec<&(u32, u32, Vec<u8>)> = audio
+            .iter()
+            .copied()
+            .filter(|a| a.1 + slack < dump_ts)
+            .collect();
+        assert!(
+            silent.len() >= 20,
+            "the held second airs, as sound packets ({})",
+            silent.len()
+        );
+        let first_silent = &silent[0].2;
+        assert!(
+            silent.iter().all(|a| &a.2 == first_silent),
+            "every held packet airs as the one silent frame"
+        );
+        let ts: Vec<u32> = audio.iter().map(|a| a.1).collect();
+        let worst_gap = ts
+            .windows(2)
+            .map(|w| w[1].saturating_sub(w[0]))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            worst_gap <= 22,
+            "the sound's timeline has no hole (worst step {worst_gap} ms)"
+        );
+        assert_eq!(r.connections, 1, "the stream stayed up through the dump");
+    });
+    assert_eq!(
+        after_tick,
+        (Some(2000), Some(1)),
+        "one dump, the delay unchanged"
+    );
+}

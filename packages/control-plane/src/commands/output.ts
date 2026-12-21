@@ -38,7 +38,7 @@ export function outputHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
 
   reg.set("stream.start", {
     forward: true,
-    handler: (ctx): HandlerOutput => {
+    handler: (ctx, payload): HandlerOutput => {
       const state = ctx.state;
       if (state.showState !== "RUNNING") throw new CpError("E_FORBIDDEN_STATE", "show is not running");
       // SPEC §16, v0.4.8 row 11 (D3): a stream starts only from `idle`. A
@@ -61,9 +61,24 @@ export function outputHandlers(reg: CommandRegistry, _deps: DispatchDeps): void 
           return unreachable(state.streamState);
       }
       state.streamState = "live";
+      // v0.4.46 row 14: the delay is chosen before the stream goes live.
+      state.streamDelaySeconds = typeof payload["delaySeconds"] === "number" ? payload["delaySeconds"] : 0;
       // The public stream state (STARTING until the engine reports it
       // publishing) measures from this command's version and acceptance.
       return { afterBump: (sv) => (state.streamStart = { version: sv, at: Date.now(), seenLive: false }) };
+    },
+  });
+
+  // v0.4.46 row 14: DUMP. The engine drops what its delay holds: the held
+  // pictures never air, the held sound airs as silence, and the delay stays.
+  reg.set("stream.dump", {
+    forward: true,
+    handler: (ctx): HandlerOutput => {
+      if (ctx.state.streamState !== "live") throw new CpError("E_FORBIDDEN_STATE", "no stream is live");
+      if (ctx.state.streamDelaySeconds === 0) {
+        throw new CpError("E_FORBIDDEN_STATE", "the stream runs with no delay, so nothing is held to dump");
+      }
+      return {};
     },
   });
 

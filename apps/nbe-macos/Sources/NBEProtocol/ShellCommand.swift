@@ -90,8 +90,12 @@ public enum ShellCommand: Equatable, Sendable {
     // 16.14 outputs
     case recordStart(outputId: String?)
     case recordStop
-    case streamStart(outputId: String?)
+    /// v0.4.46 row 14: `delaySeconds` puts the audience that far behind
+    /// (0: live; at most 60).
+    case streamStart(outputId: String?, delaySeconds: Int = 0)
     case streamStop
+    /// v0.4.46 row 14: DUMP. What the stream's delay holds never airs.
+    case streamDump
     /// The fallback slate to air (design rule 3: the F key).
     case viewFallback(reason: String?)
     // 16.15 system
@@ -170,6 +174,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .recordStop: "record.stop"
         case .streamStart: "stream.start"
         case .streamStop: "stream.stop"
+        case .streamDump: "stream.dump"
         case .viewFallback: "view.fallback"
         case .status: "system.status"
         case .telemetrySubscribe: "system.telemetry.subscribe"
@@ -189,7 +194,7 @@ public enum ShellCommand: Equatable, Sendable {
     public var payload: [String: JSONValue] {
         switch self {
         case .showLoad(let path): ["packagePath": .string(path)]
-        case .showPreflight, .showStart, .getState, .breakingHide, .soundboardStopAll, .recordStop, .streamStop, .status,
+        case .showPreflight, .showStart, .getState, .breakingHide, .soundboardStopAll, .recordStop, .streamStop, .streamDump, .status,
              .tickerClearOverride: [:]
         case .overlayShow(let id), .overlayHide(let id): ["overlayId": .string(id)]
         case .tickerOverride(let items):
@@ -234,7 +239,10 @@ public enum ShellCommand: Equatable, Sendable {
         case .dynamicsSet(let processor, let active): ["processor": .string(processor.rawValue), "active": .bool(active)]
         case .compressorSet(let change): change.payload
         case .analyzerSet(let active): ["active": .bool(active)]
-        case .recordStart(let id), .streamStart(let id): id.map { ["outputId": .string($0)] } ?? [:]
+        case .recordStart(let id): id.map { ["outputId": .string($0)] } ?? [:]
+        case .streamStart(let id, let delay):
+            (id.map { ["outputId": JSONValue.string($0)] } ?? [:])
+                .merging(delay > 0 ? ["delaySeconds": .number(Double(delay))] : [:]) { a, _ in a }
         case .telemetrySubscribe(let ms): ["intervalMs": .number(Double(ms))]
         }
     }
@@ -267,7 +275,8 @@ public enum ShellCommand: Equatable, Sendable {
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),
         .analyzerSet(active: true),
         .recordStart(outputId: "ep01"), .recordStart(outputId: nil), .recordStop,
-        .streamStart(outputId: nil), .streamStop, .status, .telemetrySubscribe(intervalMs: 100),
+        .streamStart(outputId: nil), .streamStart(outputId: nil, delaySeconds: 7), .streamStop, .streamDump,
+        .status, .telemetrySubscribe(intervalMs: 100),
     ]
 }
 

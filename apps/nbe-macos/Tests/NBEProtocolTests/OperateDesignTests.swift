@@ -633,6 +633,43 @@ final class OperateDesignTests: XCTestCase {
         }
     }
 
+    // MARK: Stream delay (v0.4.46 row 14)
+
+    func testTheDelayChoicesRunFromOffToTheEnginesMinute() {
+        XCTAssertEqual(StreamDelay.choices.first, 0, "off is a choice, and the first")
+        XCTAssertEqual(StreamDelay.choices.max(), 60, "the engine's most (MAX_DELAY)")
+        XCTAssertEqual(StreamDelay.choices.map(StreamDelay.label), ["Off", "5 s", "10 s", "30 s", "60 s"])
+    }
+
+    func testTheLiveLineSaysHowFarBehindOnlyWhenBehind() {
+        XCTAssertEqual(StreamDelay.behind(7), "audience 7 s behind")
+        XCTAssertNil(StreamDelay.behind(0), "live: nothing to say")
+        XCTAssertNil(StreamDelay.behind(nil), "a control plane that says nothing")
+        XCTAssertEqual(StreamDelay.dumpTitle(7), "DUMP LAST 7 s")
+        XCTAssertNil(StreamDelay.endHelp(0))
+        XCTAssertTrue(StreamDelay.endHelp(7)?.contains("Wait 7 s") == true)
+    }
+
+    func testStartStreamCarriesTheDelayOnlyWhenThereIsOne() {
+        XCTAssertEqual(ShellCommand.streamStart(outputId: nil, delaySeconds: 7).payload, ["delaySeconds": .number(7)])
+        XCTAssertEqual(ShellCommand.streamStart(outputId: nil).payload, [:], "live: the payload is the one it always was")
+        XCTAssertEqual(ShellCommand.streamStart(outputId: "yt", delaySeconds: 10).payload,
+                       ["outputId": .string("yt"), "delaySeconds": .number(10)])
+        XCTAssertEqual(ShellCommand.streamDump.name, "stream.dump")
+        XCTAssertEqual(ShellCommand.streamDump.payload, [:])
+        XCTAssertFalse(ArmedStops.needsArming(.streamDump), "one press, as FALLBACK: speed is the point")
+    }
+
+    func testTheStatusSaysHowFarBehindTheStreamRuns() throws {
+        let behind: StatusSnapshot = try decode(#"{"streamState": "live", "streamDelaySeconds": 7}"#)
+        XCTAssertEqual(behind.streamDelaySeconds, 7)
+        var merged = behind
+        let change = try JSONDecoder().decode(StateChange.self, from: Data(
+            #"{"v":"0.3","kind":"stateChange","stateVersion":9,"changed":["streamState","streamDelaySeconds"],"state":{"streamState":"idle","streamDelaySeconds":0}}"#.utf8))
+        merged.apply(change)
+        XCTAssertEqual(merged.streamDelaySeconds, 0, "a stateChange carries it")
+    }
+
     func testASmallerWindowIsLaidOutAsTheSmallest() {
         XCTAssertEqual(OperateLayout.compute(width: 800, height: 500), OperateLayout.compute(width: 1024, height: 680))
     }
