@@ -3617,7 +3617,7 @@ The control plane holds beliefs about its outputs (`streamState`, `recordState`)
 It clears when the sink accepts a write. ~~What the control plane does after a failed write is unchanged here: that is R18's queued question.~~ *(§2c, v0.4.9 row 2.)*
 
 **After a failed write** (R18's question; the user's ruling of 2026-11-16 23:45; v0.4.9 row 2):
-- An on-air command (`view.take`, `view.cut`, `show.stop`, `item.stop`, `record.start`, `record.stop`, `stream.start`, `stream.stop`, every `guest.*`) whose audit row cannot be written is not rejected. It takes effect, its reply is the one it would have had, and `audit.sinkFailed` raises.
+- An on-air command (`view.take`, `view.cut`, `view.tbar` *(v0.4.46 row 9: its first move is a take)*, `show.stop`, `item.stop`, `record.start`, `record.stop`, `stream.start`, `stream.stop`, every `guest.*`, `audio.talkback` *(v0.4.46 row 11)*) whose audit row cannot be written is not rejected. It takes effect, its reply is the one it would have had, and `audit.sinkFailed` raises.
 - A row with no command behind it (an engine item event, a belief correction, a resync, an automation outcome) is lost the same way, and never stops what it records.
 - Any other command's reply is `E_ENGINE`.
 - A new connection whose auth row cannot be written is refused with HTTP 503 and `E_DISK`; one already open is unaffected.
