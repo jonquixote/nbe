@@ -390,7 +390,11 @@ struct SoundsPane: View {
                     .frame(width: 40, alignment: .leading)
                 FaderView(model: model, bus: "sfx", title: "All sounds")
             }
-            RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
+            HStack(spacing: 6) {
+                RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
+                Spacer(minLength: 0)
+                OpenSoundboardButton()
+            }
         }
     }
 }

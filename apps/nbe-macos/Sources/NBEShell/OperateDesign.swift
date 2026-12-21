@@ -638,6 +638,52 @@ public enum SoundName {
     }
 }
 
+// MARK: - The soundboard
+
+/// One pad of the soundboard window (v0.4.46 row 12; sheet 2 A10: the
+/// soundboard is a window of its own, its pads a view of the show's
+/// sounds). A pad is a sound in the show, in the show's order. A click
+/// plays it, as the Sounds tab's pad does, again over itself if it is
+/// playing (principle 10: same gesture, same result). While it plays it
+/// says how long its newest start has left, the one the ear follows, and
+/// how many starts are playing; its STOP stops them all, as the IN row's
+/// STOP does.
+public struct SoundPad: Equatable, Sendable, Identifiable {
+    public let assetId: String
+    public let name: String
+    /// How many starts of it are playing (0: it is not).
+    public let playing: Int
+    /// The newest start's time left, whole seconds; nil while not playing.
+    public let leftSeconds: Int?
+    /// How far the newest start is through, 0 to 1; nil while not playing.
+    public let progress: Double?
+
+    public var id: String { assetId }
+
+    public static func pads(sounds: [String], voices: [SoundboardVoice]) -> [SoundPad] {
+        sounds.map { a in
+            let mine = voices.filter { $0.assetId == a }
+            guard let newest = mine.max(by: { $0.playbackId < $1.playbackId }) else {
+                return SoundPad(assetId: a, name: SoundName.of(a), playing: 0, leftSeconds: nil, progress: nil)
+            }
+            let left = max(0, newest.durationMs - newest.elapsedMs)
+            let through = newest.durationMs > 0 ? min(1, max(0, Double(newest.elapsedMs) / Double(newest.durationMs))) : 1
+            // Whole seconds down, as the IN row's "playing, 0:47 left" counts
+            // them: one sound reads one time wherever it shows.
+            return SoundPad(assetId: a, name: SoundName.of(a), playing: mine.count,
+                            leftSeconds: left / 1000, progress: through)
+        }
+    }
+
+    /// The pad's second line: "0:47 left", "0:47 left · 2 playing", or
+    /// nothing while it is not playing.
+    public var line: String? {
+        guard let leftSeconds else { return nil }
+        let left = "\(BoardTime.clock(leftSeconds)) left"
+        return playing > 1 ? "\(left) · \(playing) playing" : left
+    }
+}
+
 // MARK: - A scene tile
 
 /// A scene tile's words and colour: the scene's own name, its item's id and

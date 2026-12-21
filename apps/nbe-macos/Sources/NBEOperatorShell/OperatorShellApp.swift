@@ -48,6 +48,14 @@ struct OperatorShellApp: App {
             Snapshot.render(BoardLayoutsWindow(), size: NSSize(width: 860, height: 600), to: URL(fileURLWithPath: args[i + 1]))
             exit(0)
         }
+        // `--snapshot-soundboard <path.png>`: the soundboard window, the
+        // fixture's sounds with one playing (v0.4.46 row 12).
+        if let i = args.firstIndex(of: "--snapshot-soundboard"), i + 1 < args.count {
+            let m = ShellModel()
+            m.loadFixture()
+            Snapshot.render(SoundboardWindow(model: m), size: NSSize(width: 660, height: 400), to: URL(fileURLWithPath: args[i + 1]))
+            exit(0)
+        }
         // `--snapshot-all <dir>`: every fixture state, one PNG each, for review.
         if let i = args.firstIndex(of: "--snapshot-all"), i + 1 < args.count {
             let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
@@ -130,6 +138,11 @@ struct OperatorShellApp: App {
         // Board v2 PR 7: the presets, the saved layouts, the banner's items.
         Window("Board Layouts", id: "board-layouts") { BoardLayoutsWindow() }
             .defaultSize(width: 820, height: 560)
+        // v0.4.46 row 12 (sheet 2 A10): the soundboard, a window of its own
+        // over the board; the Sounds tab's SOUNDBOARD and Shift-Command-S open it.
+        Window("Soundboard", id: SoundboardWindow.id) { SoundboardWindow(model: model) }
+            .defaultSize(width: 660, height: 400)
+            .keyboardShortcut("s", modifiers: [.command, .shift])
     }
 
     @MainActor private func start() {
