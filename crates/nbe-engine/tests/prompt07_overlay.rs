@@ -523,6 +523,7 @@ fn install_transition_directly(state: &Arc<EngineState>, start: u64, duration: u
         duration_frames: duration,
         start_frame: start,
         underlay: None,
+        hand: None,
     });
     *state.view_item.lock().unwrap() = Some("A2".into());
 }

@@ -84,6 +84,50 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.46 row 9 (the operator's principle 5; sheet 1 C7): the T-bar. Its
+  // first move off the top brings the Preview on air as a take the hand
+  // holds: the switch in force if it is a mix or a wipe, else a mix, whose
+  // progress is the bar's position. The item is on air from that move, as
+  // with any take; later moves carry the take on, never back (the audience
+  // would see the item the board says is gone), and the end completes it.
+  reg.set("view.tbar", {
+    forward: false,
+    sends: true,
+    handler: (ctx, payload): HandlerOutput => {
+      const state = ctx.state;
+      const position = Number(payload.position);
+      const held = state.tbar;
+      if (held !== null) {
+        // One way: a move back, or to where it is, changes nothing.
+        if (position <= held.position) return { data: { tbar: held } };
+        state.tbar = position >= 1 ? null : { item: held.item, position };
+        return {
+          data: { tbar: state.tbar, item: held.item, position },
+          extraDirectives: [{ command: "view.tbar", target: {}, payload: { position } }],
+        };
+      }
+      if (position <= 0) return { data: { tbar: null } };
+      const preview = state.previewItem;
+      if (!preview) throw new CpError("E_FORBIDDEN_STATE", "nothing is on the Preview to bring in");
+      state.requireItem(preview);
+      // Built and validated before the take mutates anything (the take
+      // invariant, on `takePayload` below).
+      const asked: Record<string, unknown> = { transition: payload.transition ?? "mix" };
+      if (payload.durationFrames !== undefined) asked.durationFrames = payload.durationFrames;
+      if (payload.direction !== undefined) asked.direction = payload.direction;
+      const transition = resolveTransition(state, asked);
+      const directive = {
+        command: "view.take",
+        target: { itemRef: preview },
+        payload: { ...takePayload(state, preview, transition), handPosition: Math.min(position, 1) },
+      };
+      TakeDirectivePayloadSchema.parse(directive.payload);
+      const next = state.take(preview);
+      state.tbar = position >= 1 ? null : { item: preview, position };
+      return { data: { item: preview, state: next, tbar: state.tbar }, extraDirectives: [directive] };
+    },
+  });
+
   reg.set("view.cut", {
     forward: false,
     sends: true,

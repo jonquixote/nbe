@@ -67,6 +67,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "show.getState": {},
   "preview.set": { itemRef: "A1" },
   "preview.play": { playing: true },
+  "view.tbar": { position: 0.5, transition: "mix" },
   "view.take": { transition: "mix", durationFrames: 15, audio: { transition: "follow" } },
   "view.cut": { itemRef: "A1" },
   "view.fallback": {},

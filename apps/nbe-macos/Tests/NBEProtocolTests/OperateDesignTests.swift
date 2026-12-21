@@ -194,6 +194,52 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(ShellCommand.level("guest:g:2", gainDb: 0).payload["guestId"], .string("g:2"), "the id is all after the first colon")
     }
 
+    // MARK: The T-bar (v0.4.46 row 9)
+
+    func testTheBarFollowsTheHandDownAndNeverBack() {
+        XCTAssertEqual(TBar.position(start: 0, dy: 50, height: 200, held: 0), 0.25)
+        XCTAssertEqual(TBar.position(start: 0.25, dy: 100, height: 200, held: 0.25), 0.75, "taken hold of again, it carries on from where it was")
+        XCTAssertEqual(TBar.position(start: 0.5, dy: -100, height: 200, held: 0.5), 0.5, "pulled back, it holds")
+        XCTAssertEqual(TBar.position(start: 0.5, dy: -40, height: 200, held: 0.6), 0.6, "never above what is already on air")
+        XCTAssertEqual(TBar.position(start: 0.9, dy: 500, height: 200, held: 0), 1, "the bottom is the end")
+        XCTAssertEqual(TBar.position(start: 0, dy: 50, height: 0, held: 0.3), 0.3, "no track, no move")
+    }
+
+    func testTheFirstMoveCarriesTheSwitchInForceAndACutComesInAsAMix() {
+        let mix = TransitionChoice(kind: .mix, durationFrames: 15)
+        let wipe = TransitionChoice(kind: .wipe, durationFrames: 20)
+        XCTAssertEqual(TBar.command(position: 0.3, inForce: mix).name, "view.tbar")
+        XCTAssertEqual(TBar.command(position: 0.3, inForce: mix).payload,
+                       ["position": .number(0.3), "transition": .string("mix"), "durationFrames": .number(15)])
+        XCTAssertEqual(TBar.command(position: 0.3, inForce: wipe).payload["transition"], .string("wipe"))
+        XCTAssertEqual(TBar.command(position: 0.3, inForce: .cut).payload,
+                       ["position": .number(0.3), "transition": .string("mix")], "a cut cannot be held")
+    }
+
+    func testTheBarIsUsableWithThePreviewOnAndSomethingToBringInOrHeld() {
+        let held = StatusSnapshot.HandTake(item: "B3", position: 0.4)
+        XCTAssertTrue(TBar.usable(previewOn: true, previewItem: "B3", held: nil))
+        XCTAssertTrue(TBar.usable(previewOn: true, previewItem: nil, held: held), "a take in the hand carries on with the Preview empty")
+        XCTAssertFalse(TBar.usable(previewOn: true, previewItem: nil, held: nil), "nothing to bring in")
+        XCTAssertFalse(TBar.usable(previewOn: false, previewItem: "B3", held: nil), "with the Preview off, a click is the take")
+    }
+
+    func testTheBarShowsTheHandThenTheHeldTakeThenTheTop() throws {
+        var status: StatusSnapshot = try decode(#"{"previewItem": null, "tbar": {"item": "B3", "position": 0.4}}"#)
+        XCTAssertEqual(status.tbar, StatusSnapshot.HandTake(item: "B3", position: 0.4))
+        XCTAssertEqual(TBar.shown(dragging: 0.7, status: status), 0.7)
+        XCTAssertEqual(TBar.shown(dragging: nil, status: status), 0.4)
+        // A state change about something else keeps the take in the hand; one
+        // that lets it go puts the bar back at the top.
+        let other = try JSONDecoder().decode(StateChange.self, from: Data(#"{"v":"0.3","kind":"stateChange","stateVersion":9,"changed":[],"state":{"previewItem":"C1"}}"#.utf8))
+        status.apply(other)
+        XCTAssertEqual(status.tbar?.position, 0.4)
+        let done = try JSONDecoder().decode(StateChange.self, from: Data(#"{"v":"0.3","kind":"stateChange","stateVersion":10,"changed":[],"state":{"tbar":null}}"#.utf8))
+        status.apply(done)
+        XCTAssertNil(status.tbar)
+        XCTAssertEqual(TBar.shown(dragging: nil, status: status), 0)
+    }
+
     // MARK: Armed stops
 
     func testAStopArmsThenFiresOnADeliberateSecondPress() {

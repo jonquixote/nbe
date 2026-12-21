@@ -11,6 +11,7 @@
   ],
   "valid": [
     { "name": "a cut to an untimed item", "payload": { "transition": "cut" } },
+    { "name": "a mix the hand holds on the T-bar (v0.4.46 row 9)", "payload": { "transition": "mix", "handPosition": 0.2, "audio": { "transition": "follow", "rampMs": 10 } } },
     {
       "name": "a sting, its clip and its cut point (v0.4.43 row 2)",
       "payload": { "transition": "sting", "stingAssetId": "STING", "cutPointFrame": 12, "audio": { "transition": "follow", "rampMs": 10 } }

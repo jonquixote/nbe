@@ -277,6 +277,7 @@ impl DirectiveHandler {
             "item.stop" => self.on_item_stop(d),
             "preview.set" => self.on_preview_set(d),
             "preview.play" => self.on_preview_play(d),
+            "view.tbar" => self.on_tbar(d)?,
             "guest.connect" => self.on_guest_connect(d)?,
             "guest.disconnect" => self.on_guest_disconnect(d),
             nbe_protocol::command::RESYNC => self.on_resync(d).await?,
@@ -1008,6 +1009,29 @@ impl DirectiveHandler {
             } else {
                 None
             };
+            // v0.4.46 row 9: a take the operator's hand holds (the T-bar) is
+            // a mix or a wipe at the hand's position; the control plane sends
+            // no other.
+            let hand = match p.hand_position {
+                None => None,
+                Some(h) if !h.is_finite() || !(0.0..=1.0).contains(&h) => {
+                    return Err(DirectiveError::Invalid(format!(
+                        "{}: handPosition {h} is not between 0 and 1",
+                        d.command
+                    )));
+                }
+                Some(h) => match kind {
+                    crate::scene::TransitionKind::Mix | crate::scene::TransitionKind::Wipe => {
+                        Some(h as f32)
+                    }
+                    _ => {
+                        return Err(DirectiveError::Invalid(format!(
+                            "{}: a take the hand holds is a mix or a wipe",
+                            d.command
+                        )));
+                    }
+                },
+            };
             // The frame the incoming item goes on air: the take's boundary,
             // or a sting's cut point.
             let on_air_frame = start_frame + sting.as_ref().map_or(0, |(_, cut)| *cut);
@@ -1151,6 +1175,7 @@ impl DirectiveHandler {
                 },
                 start_frame: on_air_frame,
                 underlay,
+                hand,
             });
             if let Some((asset_id, _)) = &sting {
                 *self.state.sting.locked() = Some(crate::scene::StingPlay {
@@ -3097,6 +3122,31 @@ impl DirectiveHandler {
     /// it waits on (`playing: true`), or pause it on the frame it shows
     /// (`false`), from the next frame boundary. A live input or a loop on the
     /// Preview runs whatever this says.
+    /// v0.4.46 row 9: the T-bar moves the take the hand holds on to
+    /// `position`. It never moves back: once the incoming item shows, the
+    /// control plane says it is on air, and a bar pulled back would show the
+    /// audience the item it says is gone. A move with no take in the hand
+    /// (a take or a cut since replaced it) changes nothing.
+    fn on_tbar(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let position = d
+            .payload
+            .get("position")
+            .and_then(|v| v.as_f64())
+            .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
+            .ok_or_else(|| {
+                DirectiveError::Invalid(format!("{}: position must be 0 to 1", d.command))
+            })? as f32;
+        let mut transition = self.state.transition.locked();
+        match transition.as_mut() {
+            Some(t) if t.hand.is_some() => {
+                let held = t.hand.unwrap_or(0.0);
+                t.hand = Some(held.max(position));
+            }
+            _ => tracing::info!(position, "view.tbar: no take in the hand; nothing moves"),
+        }
+        Ok(())
+    }
+
     fn on_preview_play(&self, d: &DirectiveFrame) {
         let Some(playing) = d.payload.get("playing").and_then(|v| v.as_bool()) else {
             return;

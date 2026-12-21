@@ -200,6 +200,8 @@ export interface RateLimiter {
 const OPERATOR_COMMANDS = new Set([
   "preview.set",
   "preview.play",
+  // v0.4.46 row 9: the T-bar.
+  "view.tbar",
   "view.take",
   "view.cut",
   "view.fallback",

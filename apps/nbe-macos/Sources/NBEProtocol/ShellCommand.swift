@@ -15,6 +15,11 @@ public enum ShellCommand: Equatable, Sendable {
     case previewSet(itemRef: String)
     /// v0.4.46 row 4: run the Preview's clip from its cue, or pause it.
     case previewPlay(playing: Bool)
+    /// v0.4.46 row 9: the T-bar at `position`, 0 (top) to 1 (bottom). The
+    /// first move off the top brings the Preview in as a take the hand
+    /// holds, by the switch in force (`transition`, `durationFrames`); the
+    /// control plane reads those only then.
+    case viewTbar(position: Double, transition: Transition?, durationFrames: Int?)
     case take(transition: Transition, durationFrames: Int?)
     case cut(itemRef: String)
     // 16.4: an item that played (DONE, MISSING, ERROR) back to READY, so a
@@ -127,6 +132,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .getState: "show.getState"
         case .previewSet: "preview.set"
         case .previewPlay: "preview.play"
+        case .viewTbar: "view.tbar"
         case .take: "view.take"
         case .cut: "view.cut"
         case .itemReset: "item.reset"
@@ -193,6 +199,10 @@ public enum ShellCommand: Equatable, Sendable {
         case .showStop(let force): ["force": .bool(force)]
         case .previewSet(let ref): ["itemRef": .string(ref)]
         case .previewPlay(let playing): ["playing": .bool(playing)]
+        case .viewTbar(let position, let transition, let frames):
+            ["position": .number(position)]
+                .merging(transition.map { ["transition": .string($0.rawValue)] } ?? [:]) { a, _ in a }
+                .merging(frames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
         case .viewFallback(let reason): reason.map { ["reason": .string($0)] } ?? [:]
         case .take(let t, let frames):
             frames.map { ["transition": .string(t.rawValue), "durationFrames": .number(Double($0))] }
@@ -227,6 +237,7 @@ public enum ShellCommand: Equatable, Sendable {
     public static let samples: [ShellCommand] = [
         .showLoad(packagePath: "/shows/dress"), .showPreflight, .showStart, .showStop(force: false), .getState,
         .previewSet(itemRef: "B2"), .previewPlay(playing: true), .previewPlay(playing: false),
+        .viewTbar(position: 0.25, transition: .wipe, durationFrames: 20), .viewTbar(position: 1, transition: nil, durationFrames: nil),
         .take(transition: .cut, durationFrames: nil),
         .take(transition: .mix, durationFrames: 12), .cut(itemRef: "B3"),
         .elementToggle(elementId: "lt1", visible: true), .elementToggle(elementId: "lt1", visible: nil),

@@ -28,6 +28,7 @@
     "show.preflight": {},
     "preview.set": { "stateChange": ["previewItem", "itemState"] },
     "preview.play": { "note": "v0.4.46 row 4: runs or pauses the Preview's clip; it changes no stateChange field (whether the Preview's clip runs is not one)" },
+    "view.tbar": { "stateChange": ["viewItem", "previewItem", "fallbackActive", "itemState"], "mediaStart": true, "deferred": ["mediaEnd", "audioLevel"], "note": "v0.4.46 row 9: the bar's first move off the top is a take (the Preview's item on air, held at the bar's position); a later move changes none of these" },
     "item.arm": { "stateChange": ["itemState"] },
     "item.unarm": { "stateChange": ["itemState"] },
     "item.reset": { "stateChange": ["itemState"] },

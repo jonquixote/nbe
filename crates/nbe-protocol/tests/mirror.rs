@@ -982,6 +982,7 @@ fn rust_and_typescript_agree_on_the_take_payload_fields() {
             ramp_ms: Some(10.0),
         }),
         visible_overlays: Some(vec!["lower_third".into()]),
+        hand_position: Some(0.25),
     };
     let value = serde_json::to_value(&full).unwrap();
     let ours: BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();
@@ -992,6 +993,7 @@ fn rust_and_typescript_agree_on_the_take_payload_fields() {
             "cutPointFrame",
             "direction",
             "durationFrames",
+            "handPosition",
             "itemDurationFrames",
             "stingAssetId",
             "transition",

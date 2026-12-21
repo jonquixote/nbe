@@ -292,6 +292,42 @@ public final class ShellModel: ObservableObject {
         if let now = levels.want(bus, gainDb) { sendLevel(bus, now) }
     }
 
+    private var tbarSwitch: TransitionChoice = .cut
+
+    /// The T-bar moved to `position` (v0.4.46 row 9), with the switch in
+    /// force for its first move: queued as a fader's level is (one send in
+    /// flight, the latest waiting), and no show refresh after each (the
+    /// state change that follows carries `tbar` back).
+    public func setTbar(_ position: Double, inForce: TransitionChoice) {
+        tbarSwitch = inForce
+        let command = TBar.command(position: position, inForce: inForce)
+        if readOnly {
+            note("read-only board: \(command.name) not sent")
+            return
+        }
+        note("→ \(command.name) \(String(describing: command.payload))")
+        if case .fixture = connection { return }
+        guard session != nil else { return }
+        if let now = levels.want(TBar.queueKey, position) { sendTbar(now) }
+    }
+
+    private func sendTbar(_ position: Double) {
+        guard let session else {
+            levels = LevelQueue()
+            return
+        }
+        let command = TBar.command(position: position, inForce: tbarSwitch)
+        Task {
+            do {
+                let r = try await session.send(command)
+                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+            } catch {
+                lastProblem = "\(command.name): \(error)"
+            }
+            if let next = levels.answered(TBar.queueKey) { sendTbar(next) }
+        }
+    }
+
     private func sendLevel(_ bus: String, _ gainDb: Double) {
         guard let session else {
             levels = LevelQueue()
