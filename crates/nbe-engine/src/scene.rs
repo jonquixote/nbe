@@ -861,25 +861,37 @@ impl PackageIndex {
     /// nothing yields an empty scene, which renders as black — a defined
     /// picture, not an error.
     pub fn resolve(&self, item_ref: Option<&str>) -> ResolvedScene {
+        ResolvedScene {
+            layers: self
+                .resolve_identified(item_ref)
+                .into_iter()
+                .map(|(_, l)| l)
+                .collect(),
+        }
+    }
+
+    /// [`Self::resolve`]'s layers, each with the id of the element that
+    /// draws it: the Move pairs elements by id (v0.4.46 row 18). One walk,
+    /// so the two cannot disagree.
+    pub fn resolve_identified(&self, item_ref: Option<&str>) -> IdentifiedLayers {
         let Some(item) = item_ref else {
-            return ResolvedScene::default();
+            return Vec::new();
         };
         if self.item_kind.get(item).map(String::as_str) == Some("slate") {
-            return ResolvedScene {
-                layers: vec![Layer {
+            return vec![(
+                None,
+                Layer {
                     source: LayerSource::Solid(SLATE_COLOR),
                     rect: FULL_RECT,
                     opacity: 1.0,
                     z: 0,
-                }],
-            };
+                },
+            )];
         }
-        let layers = self
-            .drawn_elements(item)
+        self.drawn_elements(item)
             .into_iter()
-            .filter_map(|e| self.layer_for(e))
-            .collect();
-        ResolvedScene { layers }
+            .filter_map(|e| self.layer_for(e).map(|l| (Some(e.id.clone()), l)))
+            .collect()
     }
 
     /// The elements this item actually puts on screen, in draw order.
@@ -1368,14 +1380,195 @@ pub enum TransitionKind {
     /// one-shot of their own ([`StingPlay`]), which a later take does not
     /// stop.
     Sting,
+    /// The Move (v0.4.46 row 18; sheet 1 A9, the visual half): what is in
+    /// both scenes moves from where it was to where it goes, and the rest
+    /// fades ([`move_between`]).
+    Move,
 }
 
 impl TransitionKind {
     /// A timed transition: it runs over `duration_frames`, both items on the
-    /// View while it does (a mix or a wipe; a cut snaps).
+    /// View while it does (a mix, a wipe or a move; a cut snaps).
     pub fn is_timed(self) -> bool {
-        matches!(self, Self::Mix | Self::Wipe)
+        matches!(self, Self::Mix | Self::Wipe | Self::Move)
     }
+}
+
+/// Which item's clock a moved layer reads (§12.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveSide {
+    /// In the outgoing scene only: it reads the outgoing item's clock.
+    From,
+    /// In the incoming scene (alone, or in both): it reads the incoming
+    /// item's clock, so nothing jumps when the move completes.
+    To,
+}
+
+/// Where a layer comes from, for the Move's second pairing: the same source
+/// in both scenes is the same thing moving (principle 7: an element is a
+/// thing in a scene, its source where it comes from). A solid fill comes
+/// from nowhere: it pairs only by its element's id.
+fn move_key(source: &LayerSource) -> Option<String> {
+    match source {
+        LayerSource::Live { source_id } => Some(format!("live:{source_id}")),
+        LayerSource::Video { asset_id, .. } => Some(format!("video:{asset_id}")),
+        LayerSource::Image(asset_id) => Some(format!("image:{asset_id}")),
+        LayerSource::Text(t) => Some(format!("text:{}", t.element_id)),
+        LayerSource::Solid(_) => None,
+    }
+}
+
+/// The Move's easing (§7.9: a preset's `easing`; v0.4.46 row 18). The
+/// schema's `cubicBezier` and `spring` name no parameters to draw them by:
+/// the control plane sends neither, preflight warns (`moveEasing`), and the
+/// move is drawn `easeInOut`, the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MoveEasing {
+    Linear,
+    EaseIn,
+    EaseOut,
+    /// Slow out, slow in.
+    #[default]
+    EaseInOut,
+}
+
+impl MoveEasing {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "linear" => Some(Self::Linear),
+            "easeIn" => Some(Self::EaseIn),
+            "easeOut" => Some(Self::EaseOut),
+            "easeInOut" => Some(Self::EaseInOut),
+            _ => None,
+        }
+    }
+
+    /// How far along the way `progress` of the time is (cubic curves).
+    pub fn apply(self, progress: f32) -> f32 {
+        let p = progress.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => p,
+            Self::EaseIn => p * p * p,
+            Self::EaseOut => 1.0 - (1.0 - p).powi(3),
+            Self::EaseInOut => p * p * (3.0 - 2.0 * p),
+        }
+    }
+}
+
+/// The default easing's curve, [`MoveEasing::EaseInOut`].
+pub fn move_ease(progress: f32) -> f32 {
+    MoveEasing::EaseInOut.apply(progress)
+}
+
+/// A scene's layers with the id of the element each draws (`None` for one
+/// no element declares: a slate's solid).
+pub type IdentifiedLayers = Vec<(Option<String>, Layer)>;
+
+/// The View `progress` of the way through a Move from `from` to `to`
+/// (v0.4.46 row 18; §7.9's state diff, AC-23), bottom-up.
+///
+/// An element in both scenes moves: its rect and opacity (a fill's colour
+/// too) go from the outgoing scene's to the incoming's on `easing`, at the
+/// incoming scene's z. Elements pair by id first (§7.9: "two element-state
+/// maps keyed by element ID"), when the two draw the same source or are
+/// both fills; what is left pairs by source, in order, so a camera moves
+/// whatever its element is called in each scene.
+///
+/// An element in the incoming scene only fades in over the first half of
+/// the time; one in the outgoing scene only fades out over the second half:
+/// two full-frame backgrounds never dip to black between them, and the
+/// outgoing one is under the incoming one at the same z.
+pub fn move_between(
+    from: &[(Option<String>, Layer)],
+    to: &[(Option<String>, Layer)],
+    progress: f32,
+    easing: MoveEasing,
+) -> Vec<(Layer, MoveSide)> {
+    let p = progress.clamp(0.0, 1.0);
+    let e = easing.apply(p);
+    let fade_in = (2.0 * p).min(1.0);
+    let fade_out = (2.0 * (1.0 - p)).min(1.0);
+    let lerp = |a: f32, b: f32| a + (b - a) * e;
+    let same_thing = |a: &LayerSource, b: &LayerSource| match (a, b) {
+        (LayerSource::Solid(_), LayerSource::Solid(_)) => true,
+        _ => move_key(a).is_some() && move_key(a) == move_key(b),
+    };
+    let mut used = vec![false; from.len()];
+    let mut pair: Vec<Option<usize>> = vec![None; to.len()];
+    for (n, (id, l)) in to.iter().enumerate() {
+        let Some(id) = id else { continue };
+        if let Some(i) = (0..from.len()).find(|&i| {
+            !used[i]
+                && from[i].0.as_deref() == Some(id.as_str())
+                && same_thing(&from[i].1.source, &l.source)
+        }) {
+            used[i] = true;
+            pair[n] = Some(i);
+        }
+    }
+    for (n, (_, l)) in to.iter().enumerate() {
+        let Some(k) = (pair[n].is_none()).then(|| move_key(&l.source)).flatten() else {
+            continue;
+        };
+        if let Some(i) = (0..from.len())
+            .find(|&i| !used[i] && move_key(&from[i].1.source).as_deref() == Some(k.as_str()))
+        {
+            used[i] = true;
+            pair[n] = Some(i);
+        }
+    }
+    // (z, rank, order): the outgoing scene's layers under the incoming's at
+    // the same z; otherwise each scene's own order.
+    let mut out: Vec<((i64, u8, usize), Layer, MoveSide)> = Vec::new();
+    for (n, (_, l)) in to.iter().enumerate() {
+        let layer = match pair[n] {
+            Some(i) => {
+                let f = &from[i].1;
+                let source = match (&f.source, &l.source) {
+                    (LayerSource::Solid(a), LayerSource::Solid(b)) => LayerSource::Solid([
+                        lerp(a[0], b[0]),
+                        lerp(a[1], b[1]),
+                        lerp(a[2], b[2]),
+                        lerp(a[3], b[3]),
+                    ]),
+                    _ => l.source.clone(),
+                };
+                Layer {
+                    source,
+                    rect: [
+                        lerp(f.rect[0], l.rect[0]),
+                        lerp(f.rect[1], l.rect[1]),
+                        lerp(f.rect[2], l.rect[2]),
+                        lerp(f.rect[3], l.rect[3]),
+                    ],
+                    opacity: lerp(f.opacity, l.opacity),
+                    z: l.z,
+                }
+            }
+            None => Layer {
+                opacity: l.opacity * fade_in,
+                ..l.clone()
+            },
+        };
+        out.push(((l.z, 1, n), layer, MoveSide::To));
+    }
+    for (n, (_, f)) in from.iter().enumerate() {
+        if !used[n] {
+            out.push((
+                (f.z, 0, n),
+                Layer {
+                    opacity: f.opacity * fade_out,
+                    ..f.clone()
+                },
+                MoveSide::From,
+            ));
+        }
+    }
+    out.sort_by_key(|(k, _, _)| *k);
+    out.into_iter()
+        .filter(|(_, l, _)| l.opacity > 0.0)
+        .map(|(_, l, s)| (l, s))
+        .collect()
 }
 
 /// A sting playing over the View (v0.4.43 row 2): its clip, full frame, from
@@ -1458,6 +1651,8 @@ pub struct Transition {
     /// `view.tbar` moves it on; 1 completes it. `None` for a timed take,
     /// whose progress is the clock's over `duration_frames`.
     pub hand: Option<f32>,
+    /// A move's easing (v0.4.46 row 18); read only for [`TransitionKind::Move`].
+    pub easing: MoveEasing,
 }
 
 /// The frozen remains of interrupted mixes: the displayed composite as it
@@ -1501,6 +1696,16 @@ pub struct FrozenLayer {
 }
 
 impl Transition {
+    /// The clock a moved layer reads (§12.1; v0.4.46 row 18): an element
+    /// only in the outgoing scene the outgoing item's, every other the
+    /// incoming item's.
+    pub fn move_t0(&self, side: MoveSide) -> u64 {
+        match side {
+            MoveSide::From => self.from_start_frame,
+            MoveSide::To => self.start_frame,
+        }
+    }
+
     /// Progress at `frame`: 0.0 before the start, 1.0 once complete. A cut is
     /// a mix of duration zero.
     pub fn progress(&self, frame: u64) -> f32 {
@@ -1621,5 +1826,264 @@ mod budget_tests {
             small.loop_budget("nosuch").per_loop_mib(),
             loop_cache::DEFAULT_PER_LOOP_MIB
         );
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    //! v0.4.46 row 18: the Move's layers, frame by frame.
+    use super::*;
+
+    fn live(id: &str, rect: [f32; 4], z: i64) -> Layer {
+        Layer {
+            source: LayerSource::Live {
+                source_id: id.into(),
+            },
+            rect,
+            opacity: 1.0,
+            z,
+        }
+    }
+    fn image(id: &str, rect: [f32; 4], z: i64) -> Layer {
+        Layer {
+            source: LayerSource::Image(id.into()),
+            rect,
+            opacity: 1.0,
+            z,
+        }
+    }
+    /// Each layer its own element id, `e0`, `e1`, … unless given.
+    fn scene(layers: Vec<Layer>) -> IdentifiedLayers {
+        layers
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| (Some(format!("e{i}")), l))
+            .collect()
+    }
+    fn ided(layers: Vec<(&str, Layer)>) -> IdentifiedLayers {
+        layers
+            .into_iter()
+            .map(|(id, l)| (Some(id.to_string()), l))
+            .collect()
+    }
+    fn move_between(a: &IdentifiedLayers, b: &IdentifiedLayers, p: f32) -> Vec<(Layer, MoveSide)> {
+        super::move_between(a, b, p, MoveEasing::EaseInOut)
+    }
+    const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const LEFT_HALF: [f32; 4] = [0.0, 0.25, 0.5, 0.5];
+
+    #[test]
+    fn the_same_camera_in_both_scenes_moves_from_where_it_was_to_where_it_goes() {
+        let a = scene(vec![live("camera:host", FULL, 0)]);
+        let b = scene(vec![
+            image("bg", FULL, 0),
+            live("camera:host", LEFT_HALF, 1),
+        ]);
+        let at = |p: f32| move_between(&a, &b, p);
+        let cam = |p: f32| {
+            at(p)
+                .into_iter()
+                .find(|(l, _)| {
+                    l.source
+                        == LayerSource::Live {
+                            source_id: "camera:host".into(),
+                        }
+                })
+                .unwrap()
+        };
+        assert_eq!(cam(0.0).0.rect, FULL, "it starts where it was");
+        assert_eq!(cam(1.0).0.rect, LEFT_HALF, "it ends where it goes");
+        let mid = cam(0.5).0.rect;
+        assert_eq!(
+            mid,
+            [0.0, 0.125, 0.75, 0.75],
+            "halfway on the ease is halfway"
+        );
+        assert!(
+            cam(0.25).0.rect[2] > 0.75 + 0.1,
+            "slow out: a quarter of the time is less than a quarter of the way"
+        );
+        assert_eq!(
+            cam(0.5).1,
+            MoveSide::To,
+            "it reads the incoming item's clock"
+        );
+        assert_eq!(
+            at(0.5).last().unwrap().0.source,
+            LayerSource::Live {
+                source_id: "camera:host".into()
+            },
+            "at the incoming z: over the background"
+        );
+    }
+
+    #[test]
+    fn what_is_in_one_scene_only_fades_and_two_backgrounds_never_dip() {
+        let a = scene(vec![image("bgA", FULL, 0)]);
+        let b = scene(vec![image("bgB", FULL, 0)]);
+        let op = |p: f32, id: &str| {
+            move_between(&a, &b, p)
+                .into_iter()
+                .find(|(l, _)| l.source == LayerSource::Image(id.into()))
+                .map(|(l, _)| l.opacity)
+        };
+        assert_eq!(
+            op(0.0, "bgB"),
+            None,
+            "nothing of the incoming one at the start"
+        );
+        assert_eq!(
+            op(0.25, "bgB"),
+            Some(0.5),
+            "it fades in over the first half"
+        );
+        assert_eq!(
+            op(0.25, "bgA"),
+            Some(1.0),
+            "the outgoing one stays whole under it"
+        );
+        assert_eq!(op(0.5, "bgB"), Some(1.0));
+        assert_eq!(
+            op(0.75, "bgA"),
+            Some(0.5),
+            "it fades out over the second half, under the incoming one"
+        );
+        assert_eq!(op(1.0, "bgA"), None);
+        let order: Vec<_> = move_between(&a, &b, 0.4)
+            .into_iter()
+            .map(|(l, s)| (l.source, s))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (LayerSource::Image("bgA".into()), MoveSide::From),
+                (LayerSource::Image("bgB".into()), MoveSide::To)
+            ],
+            "the outgoing one under the incoming one at the same z, on its own clock"
+        );
+    }
+
+    #[test]
+    fn elements_pair_by_id_first_then_by_source_in_order() {
+        // AC-23: "match elements by persistent identity". The second camera
+        // element of A is the first of B by id: it is the one that moves
+        // there, whatever the order.
+        let a = ided(vec![
+            ("wide", live("cam", FULL, 1)),
+            ("inset", live("cam", LEFT_HALF, 2)),
+        ]);
+        let b = ided(vec![
+            ("inset", live("cam", [0.5, 0.25, 0.5, 0.5], 1)),
+            ("other", live("cam", FULL, 2)),
+        ]);
+        let end = move_between(&a, &b, 1.0);
+        let start = move_between(&a, &b, 0.0);
+        assert_eq!(
+            start.iter().map(|(l, _)| l.rect).collect::<Vec<_>>(),
+            vec![LEFT_HALF, FULL],
+            "inset from its own box; the rest by source"
+        );
+        assert_eq!(
+            end.iter().map(|(l, _)| l.rect).collect::<Vec<_>>(),
+            vec![[0.5, 0.25, 0.5, 0.5], FULL]
+        );
+        // The same id over another source is not the same thing: it fades.
+        let a = ided(vec![("box", image("one", FULL, 1))]);
+        let b = ided(vec![("box", image("two", LEFT_HALF, 1))]);
+        let mid = move_between(&a, &b, 0.25);
+        assert_eq!(mid.len(), 2, "one out, one in: {mid:?}");
+        assert_eq!(mid[0].0.rect, FULL, "the outgoing one stays where it was");
+    }
+
+    #[test]
+    fn a_fill_pairs_by_its_id_alone_and_its_colour_moves_too() {
+        let fill = |c: f32, rect: [f32; 4]| Layer {
+            source: LayerSource::Solid([c, c, c, 1.0]),
+            rect,
+            opacity: 1.0,
+            z: 0,
+        };
+        let a = ided(vec![("bg", fill(0.0, FULL))]);
+        let b = ided(vec![("bg", fill(1.0, LEFT_HALF))]);
+        let mid = move_between(&a, &b, 0.5);
+        assert_eq!(mid.len(), 1, "{mid:?}");
+        assert_eq!(mid[0].0.source, LayerSource::Solid([0.5, 0.5, 0.5, 1.0]));
+        assert_eq!(mid[0].0.rect, [0.0, 0.125, 0.75, 0.75]);
+        // Two fills under different ids are two things: never paired by source.
+        let b = ided(vec![("panel", fill(1.0, LEFT_HALF))]);
+        assert_eq!(move_between(&a, &b, 0.5).len(), 2);
+    }
+
+    #[test]
+    fn a_source_in_a_scene_twice_pairs_first_with_first() {
+        let a = scene(vec![
+            live("cam", [0.0, 0.0, 0.5, 0.5], 1),
+            live("cam", [0.5, 0.5, 0.5, 0.5], 2),
+        ]);
+        let b = ided(vec![
+            ("x", live("cam", [0.0, 0.0, 1.0, 1.0], 1)),
+            ("y", live("cam", [0.25, 0.25, 0.5, 0.5], 2)),
+        ]);
+        let cams: Vec<_> = move_between(&a, &b, 0.5)
+            .into_iter()
+            .map(|(l, _)| l.rect)
+            .collect();
+        assert_eq!(cams, vec![[0.0, 0.0, 0.75, 0.75], [0.375, 0.375, 0.5, 0.5]]);
+    }
+
+    #[test]
+    fn each_easing_draws_its_curve() {
+        let a = scene(vec![live("cam", [0.0, 0.0, 1.0, 1.0], 1)]);
+        let b = scene(vec![live("cam", [1.0, 0.0, 1.0, 1.0], 1)]);
+        let x = |easing: MoveEasing, p: f32| super::move_between(&a, &b, p, easing)[0].0.rect[0];
+        assert_eq!(x(MoveEasing::Linear, 0.25), 0.25);
+        assert_eq!(x(MoveEasing::EaseIn, 0.5), 0.125, "slow out of the start");
+        assert_eq!(x(MoveEasing::EaseOut, 0.5), 0.875, "slow into the end");
+        assert_eq!(x(MoveEasing::EaseInOut, 0.5), 0.5);
+        assert!(x(MoveEasing::EaseInOut, 0.25) < 0.25 && x(MoveEasing::EaseInOut, 0.75) > 0.75);
+        for e in [
+            MoveEasing::Linear,
+            MoveEasing::EaseIn,
+            MoveEasing::EaseOut,
+            MoveEasing::EaseInOut,
+        ] {
+            assert_eq!(
+                (x(e, 0.0), x(e, 1.0)),
+                (0.0, 1.0),
+                "{e:?} starts and ends where the scenes are"
+            );
+        }
+        assert_eq!(
+            MoveEasing::parse("spring"),
+            None,
+            "no parameters to draw it by"
+        );
+        assert_eq!(MoveEasing::default(), MoveEasing::EaseInOut);
+    }
+
+    #[test]
+    fn an_outgoing_only_element_keeps_its_items_clock_and_every_other_reads_the_incoming() {
+        let t = Transition {
+            from_item: Some("A".into()),
+            from_start_frame: 100,
+            to_item: "B".into(),
+            kind: TransitionKind::Move,
+            direction: WipeDirection::default(),
+            duration_frames: 20,
+            start_frame: 400,
+            underlay: None,
+            hand: None,
+            easing: MoveEasing::default(),
+        };
+        assert_eq!(t.move_t0(MoveSide::From), 100);
+        assert_eq!(t.move_t0(MoveSide::To), 400);
+    }
+
+    #[test]
+    fn a_move_is_timed_like_a_mix() {
+        assert!(TransitionKind::Move.is_timed());
+        assert_eq!(move_ease(0.0), 0.0);
+        assert_eq!(move_ease(1.0), 1.0);
+        assert_eq!(move_ease(0.5), 0.5);
     }
 }

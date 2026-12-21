@@ -2,10 +2,10 @@
 //!
 //! - A take resolves its preset's kind when the payload names none. A zod
 //!   default of "cut" on `view.take` made every preset-only take a cut.
-//! - move and DVE are not drawn: a take through one resolves as the cut it
-//!   airs as, and its result says so. (The wipe is drawn since v0.4.43 row 1:
-//!   it resolves as itself, with its direction; the sting since row 2, with
-//!   its clip and cut point.)
+//! - DVE is not drawn: a take through one resolves as the cut it airs as,
+//!   and its result says so. (The wipe is drawn since v0.4.43 row 1: it
+//!   resolves as itself, with its direction; the sting since row 2, with its
+//!   clip and cut point; the move since v0.4.46 row 18, with its length.)
 //! - `plugin.reload` is refused: there is no plugin runtime.
 //! - `ticker.refreshRss` answers `refreshed: false`: no feed is fetched.
 //!
@@ -58,6 +58,9 @@ function makeDeps(): { deps: DispatchDeps; bridge: MockRenderBridge } {
       ["P_STING", { kind: "sting", durationFrames: 20, stingAssetId: "STING", cutPointFrame: 12 }],
       ["P_STING_BARE", { kind: "sting" }],
       ["P_MOVE", { kind: "move", durationFrames: 20 }],
+      ["P_DVE", { kind: "dve", durationFrames: 20 }],
+      ["P_MOVE_OUT", { kind: "move", durationFrames: 30, easing: "easeOut" }],
+      ["P_MOVE_SPRING", { kind: "move", durationFrames: 30, easing: "spring" }],
       ["P_PLAIN", { durationFrames: 9 }],
     ]),
     fallbackAssetId: undefined,
@@ -107,7 +110,7 @@ test("a take naming neither a transition nor a preset kind is a cut", async () =
 });
 
 test("an unbuilt transition resolves as the cut it airs as, and the result says so", async () => {
-  for (const kind of ["move", "dve"]) {
+  for (const kind of ["dve"]) {
     const { data, directive } = await take({ transition: kind, durationFrames: 30 });
     assert.equal(directive.transition, "cut", kind);
     assert.equal(directive.durationFrames, undefined, `${kind}: a cut carries no transition length`);
@@ -119,9 +122,38 @@ test("an unbuilt transition resolves as the cut it airs as, and the result says 
 });
 
 test("an unbuilt preset kind resolves the same way", async () => {
-  const { data, directive } = await take({ preset: "P_MOVE" });
+  const { data, directive } = await take({ preset: "P_DVE" });
   assert.equal(directive.transition, "cut");
-  assert.equal((data.transition as Record<string, unknown>).requested, "move");
+  assert.equal((data.transition as Record<string, unknown>).requested, "dve");
+});
+
+// v0.4.46 row 18: the move is drawn. It resolves as itself, with its length,
+// and its audio follows over that length; a 0-frame move is a cut.
+test("a move is drawn: it resolves as itself with its length, its audio follows, and a 0-frame move is a cut", async () => {
+  {
+    const { data, directive } = await take({ preset: "P_MOVE" });
+    assert.deepEqual([directive.transition, directive.durationFrames], ["move", 20], "the preset's kind and length");
+    assert.equal((directive.audio as Record<string, unknown>).durationFrames, 20, "the audio follows over the move");
+    assert.equal(data.transition, undefined, "nothing to say: it airs as asked");
+    assert.equal(directive.easing, undefined, "no easing named: the engine's easeInOut");
+  }
+  {
+    const { directive } = await take({ preset: "P_MOVE_OUT" });
+    assert.equal(directive.easing, "easeOut", "the preset's easing");
+  }
+  {
+    const { directive } = await take({ preset: "P_MOVE_SPRING" });
+    assert.equal(directive.easing, undefined, "a spring names nothing to draw it by: unsent, drawn easeInOut");
+  }
+  {
+    const { directive } = await take({ preset: "P_MIX", transition: "mix" });
+    assert.equal(directive.easing, undefined, "only a move carries one");
+  }
+  {
+    const { directive } = await take({ transition: "move", durationFrames: 0 });
+    assert.equal(directive.transition, "cut");
+    assert.equal(directive.durationFrames, undefined);
+  }
 });
 
 // v0.4.43 row 2 (build order C2): the sting is drawn.

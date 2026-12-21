@@ -965,6 +965,8 @@ impl DirectiveHandler {
                 Some("wipe") => crate::scene::TransitionKind::Wipe,
                 // v0.4.43 row 2 (build order C2).
                 Some("sting") => crate::scene::TransitionKind::Sting,
+                // v0.4.46 row 18 (sheet 1 A9, the visual half).
+                Some("move") => crate::scene::TransitionKind::Move,
                 _ => crate::scene::TransitionKind::Cut,
             };
             // A wipe's edge direction; `right` when the payload names none
@@ -974,6 +976,17 @@ impl DirectiveHandler {
                 Some(w) => crate::scene::WipeDirection::parse(w).ok_or_else(|| {
                     DirectiveError::Invalid(format!(
                         "{}: unknown wipe direction {w:?} (right, left, down, up)",
+                        d.command
+                    ))
+                })?,
+            };
+            // A move's easing (v0.4.46 row 18); `easeInOut` when the payload
+            // names none (the control plane resolves the preset's).
+            let easing = match p.easing.as_deref() {
+                None => crate::scene::MoveEasing::default(),
+                Some(e) => crate::scene::MoveEasing::parse(e).ok_or_else(|| {
+                    DirectiveError::Invalid(format!(
+                        "{}: unknown move easing {e:?} (linear, easeIn, easeOut, easeInOut)",
                         d.command
                     ))
                 })?,
@@ -1032,12 +1045,12 @@ impl DirectiveHandler {
                     )));
                 }
                 Some(h) => match kind {
-                    crate::scene::TransitionKind::Mix | crate::scene::TransitionKind::Wipe => {
-                        Some(h as f32)
-                    }
+                    crate::scene::TransitionKind::Mix
+                    | crate::scene::TransitionKind::Wipe
+                    | crate::scene::TransitionKind::Move => Some(h as f32),
                     _ => {
                         return Err(DirectiveError::Invalid(format!(
-                            "{}: a take the hand holds is a mix or a wipe",
+                            "{}: a take the hand holds is a mix, a wipe or a move",
                             d.command
                         )));
                     }
@@ -1084,7 +1097,15 @@ impl DirectiveHandler {
             let underlay = match kind {
                 crate::scene::TransitionKind::Mix | crate::scene::TransitionKind::Wipe => {
                     match &previous_transition {
-                        Some(old) if old.kind.is_timed() && !old.is_complete(frozen_frame) => {
+                        // v0.4.46 row 18: an interrupted move is not frozen
+                        // (its picture is per element, not one item at one
+                        // alpha): it snaps done, and the new take starts
+                        // from its incoming item, whole.
+                        Some(old)
+                            if old.kind.is_timed()
+                                && old.kind != crate::scene::TransitionKind::Move
+                                && !old.is_complete(frozen_frame) =>
+                        {
                             // Collapse: reuse the already-frozen layers verbatim
                             // (they ARE the displayed composite's base), then
                             // append the outgoing transition's to_item at its
@@ -1146,7 +1167,11 @@ impl DirectiveHandler {
                 }
                 // A cut landing mid-mix snaps: overwrite, no underlay (GAP-8).
                 // A sting is a cut at its cut point, under its clip.
-                crate::scene::TransitionKind::Cut | crate::scene::TransitionKind::Sting => None,
+                // A move landing mid-mix snaps the mix done and moves from
+                // its incoming item (v0.4.46 row 18).
+                crate::scene::TransitionKind::Cut
+                | crate::scene::TransitionKind::Sting
+                | crate::scene::TransitionKind::Move => None,
             };
             // SPEC §12.1: the incoming item's timeline starts at the frame it
             // goes on air, and the outgoing item keeps reading from its own
@@ -1187,6 +1212,7 @@ impl DirectiveHandler {
                 start_frame: on_air_frame,
                 underlay,
                 hand,
+                easing,
             });
             if let Some((asset_id, _)) = &sting {
                 *self.state.sting.locked() = Some(crate::scene::StingPlay {

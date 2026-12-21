@@ -534,6 +534,11 @@ pub struct TakePayload {
     /// `view.tbar` moves it on, and 1 completes it. Absent for a timed take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand_position: Option<f64>,
+    /// A move's easing (v0.4.46 row 18): `linear`, `easeIn`, `easeOut` or
+    /// `easeInOut`; absent means `easeInOut`. Carried only with
+    /// `transition: "move"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<String>,
 }
 
 /// A take's audio object (§16.2): the mode, its ramp, and a crossfade length

@@ -20,8 +20,8 @@ pub const UNBUILT_ELEMENT_KINDS: &[(&str, &str)] =
 /// Transition kinds the schema accepts and the engine airs as a cut. A take
 /// still airs, so these warn rather than refuse.
 /// The wipe left this table in v0.4.43 row 1 (build order C1), the sting in
-/// row 2 (C2).
-pub const UNBUILT_TRANSITION_KINDS: &[&str] = &["move", "dve"];
+/// row 2 (C2), the move in v0.4.46 row 18.
+pub const UNBUILT_TRANSITION_KINDS: &[&str] = &["dve"];
 
 /// Whether a finding refuses the package or only warns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +106,15 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
         if UNBUILT_TRANSITION_KINDS.contains(&kind) {
             warnings.push(format!(
                 "unbuiltTransition: transition preset \"{}\" is kind \"{kind}\", which airs as a cut until it is built (SPEC §7.9)",
+                id_of(&preset)
+            ));
+        }
+        // v0.4.46 row 18: the move draws four easings; the schema's other
+        // two name no parameters to draw them by.
+        let easing = preset.get("easing").and_then(|e| e.as_str()).unwrap_or("");
+        if kind == "move" && matches!(easing, "cubicBezier" | "spring") {
+            warnings.push(format!(
+                "moveEasing: transition preset \"{}\" declares easing \"{easing}\", which names no parameters to draw it by; the move is drawn easeInOut (SPEC v0.4.46 row 18)",
                 id_of(&preset)
             ));
         }
@@ -224,7 +233,7 @@ mod tests {
         m["scenes"][0]["elements"][0]["chromaKey"] =
             serde_json::json!({ "enabled": true, "color": "green" });
         m["features"] = serde_json::json!({ "ndi": { "enabled": true } });
-        m["transitions"] = serde_json::json!([{ "id": "T_MOVE", "kind": "move" }]);
+        m["transitions"] = serde_json::json!([{ "id": "T_DVE", "kind": "dve" }]);
         m["plugins"] = serde_json::json!([
             { "id": "fx", "kind": "effect", "source": "plugins/fx.wgsl", "version": "0.1.0", "permissions": [] }
         ]);

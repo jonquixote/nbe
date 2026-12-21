@@ -2372,7 +2372,8 @@
               "type": "string",
               "enum": [
                 "mix",
-                "wipe"
+                "wipe",
+                "move"
               ]
             }
           },
