@@ -833,3 +833,83 @@ public enum StreamDelay {
         return "audience seeing the end · \(Int((leftMs / 1000).rounded(.up))) s"
     }
 }
+
+// MARK: - Quitting
+
+/// Quitting the board (the operator's word of 2026-12-21: "make it turn off
+/// when the app closes"). The board `scripts/nbe up` opened turns the whole
+/// session off when it quits (the engine, so the camera and the microphone,
+/// the control plane, MediaMTX, the deck bridge). Off the air, the first
+/// Command-Q does it. On the air (the stream or the recording running or
+/// on its way), Command-Q arms instead and the board says so; a second
+/// Command-Q within `armSeconds` quits, and the turn-off stops the show as
+/// STOP SHOW does (the outputs end cleanly) before stopping anything. No
+/// dialog: the same armed press as every other stop. Closing the window
+/// while on the air leaves the show running and the app open (the Dock icon
+/// brings the window back); off the air it quits.
+public enum QuitGuard {
+    /// How long the first Command-Q stays armed.
+    public static let armSeconds = 3.0
+
+    /// Whether the stream or the recording is running or on its way, as the
+    /// board last heard.
+    public static func isLive(streamState: String?, recordState: String?) -> Bool {
+        let streamOn: Set<String> = ["live", "starting", "reconnecting", "held"]
+        let recordOn: Set<String> = ["recording", "starting"]
+        return streamState.map(streamOn.contains) == true || recordState.map(recordOn.contains) == true
+    }
+
+    public enum Decision: Equatable, Sendable {
+        /// Quit now: nothing is on the air.
+        case quit
+        /// On the air and not armed: arm, and stay.
+        case arm
+        /// On the air and armed: quit; the turn-off stops the show first.
+        case stopThenQuit
+    }
+
+    public static func decide(live: Bool, armedUntil: Date?, now: Date) -> Decision {
+        guard live else { return .quit }
+        if let until = armedUntil, now < until { return .stopThenQuit }
+        return .arm
+    }
+
+    /// What the board says while the quit is armed.
+    public static let warning = "On the air: press ⌘Q again to stop the show and turn everything off"
+}
+
+/// Runs `scripts/nbe down` for the session that opened this board, detached,
+/// so it outlives the board (its first act is to stop the board). `nbe up`
+/// hands the board `NBE_DOWN_ON_QUIT` (the script) and `NBE_DOWN_ON_QUIT_LOG`;
+/// a board started any other way turns nothing off.
+public enum DownOnQuit {
+    public enum Outcome: Equatable, Sendable {
+        case started
+        /// No session to turn off: the board was not opened by `nbe up`.
+        case notAsked
+        case failed(String)
+    }
+
+    /// The shell's arguments: the script and the log are `$0` and `$1`,
+    /// never spliced into the command text.
+    public static func arguments(script: String, log: String) -> [String] {
+        ["-c", "nohup \"$0\" down >>\"$1\" 2>&1 </dev/null &", script, log]
+    }
+
+    @discardableResult
+    public static func run(environment env: [String: String]) -> Outcome {
+        guard let script = env["NBE_DOWN_ON_QUIT"], !script.isEmpty else { return .notAsked }
+        guard FileManager.default.isExecutableFile(atPath: script) else { return .failed("\(script) is not executable") }
+        let log = env["NBE_DOWN_ON_QUIT_LOG"].flatMap { $0.isEmpty ? nil : $0 } ?? "/dev/null"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = arguments(script: script, log: log)
+        do {
+            try p.run()
+            p.waitUntilExit()
+            return p.terminationStatus == 0 ? .started : .failed("sh exited \(p.terminationStatus)")
+        } catch {
+            return .failed("\(error)")
+        }
+    }
+}

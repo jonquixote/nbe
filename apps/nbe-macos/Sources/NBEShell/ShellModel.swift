@@ -269,6 +269,9 @@ public final class ShellModel: ObservableObject {
         }
     }
 
+    /// A Command-Q on the air armed the quit until then (`QuitGuard`).
+    @Published public var quitArmedUntil: Date?
+
     /// The graphics kept for this show (v0.4.46 row 13), in the order kept;
     /// saved per show package on this Mac.
     @Published public var graphicPages: [GraphicPage] = []

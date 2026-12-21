@@ -669,6 +669,8 @@ test("up opens the operating board on this session's control plane with the admi
       'echo "NBE_MONITOR_URL=$NBE_MONITOR_URL"\n' +
       'echo "NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}"\n' +
       'echo "NBE_VIEW_THUMBS=${NBE_VIEW_THUMBS:-}"\n' +
+      'echo "NBE_DOWN_ON_QUIT=${NBE_DOWN_ON_QUIT:-}"\n' +
+      'echo "NBE_DOWN_ON_QUIT_LOG=${NBE_DOWN_ON_QUIT_LOG:-}"\n' +
       "exec sleep 600\n",
   );
   chmodSync(board, 0o755);
@@ -689,9 +691,48 @@ test("up opens the operating board on this session's control plane with the admi
     assert.match(out, new RegExp(`^NBE_MONITOR_URL=http://127\\.0\\.0\\.1:${env.NBE_WEBRTC_PORT}/live/first-show/$`, "m"), "this session's media server");
     assert.match(out, new RegExp(`^NBE_PREVIEW_THUMBS=${env.NBE_PREVIEW_PORT}$`, "m"));
     assert.match(out, new RegExp(`^NBE_VIEW_THUMBS=${env.NBE_VIEW_PORT}$`, "m"), "the board reads the View from the engine");
+    // The operator's word of 2026-12-21: quitting the board turns the session off.
+    assert.ok(out.split("\n").includes(`NBE_DOWN_ON_QUIT=${path.resolve(path.dirname(NBE), "..", "scripts", "nbe")}`), "this session's own script");
+    assert.ok(out.split("\n").includes(`NBE_DOWN_ON_QUIT_LOG=${path.join(env.NBE_HOME, "run", "down-on-quit.log")}`));
   } finally {
     const down = nbe(["down"], e);
     assert.match(down.out, /stopped board/);
+  }
+});
+
+// The operator's word of 2026-12-21: "make it turn off when the app closes".
+// A stand-in board quits as the real one does (DownOnQuit's own shell line:
+// `scripts/nbe down`, detached, into the log) a moment after it opens. The
+// whole session goes: the engine (the camera and the microphone with it),
+// the control plane, the media server, and the tokens.
+test("a board that quits turns its session off: engine, control plane, media server, tokens", async () => {
+  const { home, env } = await sandbox();
+  const board = path.join(home, "quitting-board.sh");
+  writeFileSync(
+    board,
+    "#!/bin/bash\n" +
+      "sleep 1\n" +
+      // DownOnQuit.arguments(script:log:), as the board's quit runs it.
+      `/bin/sh -c 'nohup "$0" down >>"$1" 2>&1 </dev/null &' "$NBE_DOWN_ON_QUIT" "$NBE_DOWN_ON_QUIT_LOG"\n` +
+      "exit 0\n",
+  );
+  chmodSync(board, 0o755);
+  const e = { ...env, NBE_BOARD_BIN: board };
+  const up = nbe(["up", "--no-deck", "--no-load", "--no-build"], e);
+  try {
+    assert.equal(up.code, 0, up.out);
+    const log = path.join(env.NBE_HOME, "run", "down-on-quit.log");
+    const read = (): string => (existsSync(log) ? readFileSync(log, "utf8") : "");
+    for (let i = 0; i < 150 && !read().includes("down: tokens deleted"); i++) await new Promise((r) => setTimeout(r, 100));
+    const out = read();
+    assert.match(out, /stopped engine/, out);
+    assert.match(out, /stopped cp/, out);
+    assert.match(out, /stopped mediamtx/, out);
+    assert.match(out, /down: tokens deleted/, out);
+    assert.ok(!existsSync(path.join(env.NBE_HOME, "tokens")), "the tokens are gone");
+    assert.match(nbe(["status"], e).out, /nothing is running/);
+  } finally {
+    nbe(["down"], e);
   }
 });
 

@@ -13,6 +13,8 @@ import SwiftUI
 @main
 struct OperatorShellApp: App {
     @StateObject private var model = ShellModel()
+    /// Quitting turns the session off (`QuitGuard`, `DownOnQuit`).
+    @NSApplicationDelegateAdaptor(QuitDelegate.self) private var quitDelegate
     /// `--board`: read-only, monitor role, the board layout.
     static let board = CommandLine.arguments.contains("--board")
     /// `--operate`: the board with its controls live, for the operator running
@@ -96,6 +98,7 @@ struct OperatorShellApp: App {
                     ShellWindow(model: model).frame(minWidth: 1100, minHeight: 720)
                 }
             }
+            .overlay(alignment: .top) { QuitBanner(model: model) }
             .task { start() }
         }
         .commands {
@@ -147,6 +150,7 @@ struct OperatorShellApp: App {
 
     @MainActor private func start() {
         let env = ProcessInfo.processInfo.environment
+        QuitDelegate.model = model
         model.readOnly = Self.board
         if CommandLine.arguments.contains("--fixture") {
             let args = CommandLine.arguments

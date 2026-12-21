@@ -153,6 +153,18 @@ send the same commands.
 9. Click **Close** (C2), then **CUT**. Then **STOP REC**, **END STREAM** and
    **STOP SHOW**, each pressed twice.
 
+## When you are done
+
+Quit the board (**⌘Q**) and everything turns off: the engine (so the camera
+and the microphone), the control plane, the media server and the deck
+bridge, as `scripts/nbe down` does. On the air (streaming or recording), the
+first **⌘Q** only arms: the board says so, and a second **⌘Q** within 3
+seconds stops the show as **STOP SHOW** does, then turns everything off.
+Closing the board's window on the air leaves the show running; click the
+Dock icon to bring the window back. Off the air, closing the window quits.
+`scripts/nbe down` still turns everything off by hand; what it did on quit
+is in `~/.nbe/run/down-on-quit.log`.
+
 ## A guest
 
 A guest publishes from a web browser to MediaMTX. For now the guest is on
