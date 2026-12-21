@@ -257,11 +257,12 @@ impl DirectiveHandler {
                 // closes first, so §9.1's one live stream still holds.
                 if self.stream_replaceable() {
                     info!("stream.start: replacing a stream that is not publishing (fresh start)");
-                    self.on_stream_stop(d).await?;
+                    // Not publishing: there is no audience to drain to.
+                    self.on_stream_stop(d, false).await?;
                 }
                 self.on_stream_start(d)?
             }
-            "stream.stop" => self.on_stream_stop(d).await?,
+            "stream.stop" => self.on_stream_stop(d, true).await?,
             "stream.dump" => self.on_stream_dump()?,
             "marker.add" => self.on_marker_add(d)?,
             "caption.cue" => self.on_caption_cue(d)?,
@@ -1662,6 +1663,15 @@ impl DirectiveHandler {
                 "stream.start requires a running show".into(),
             ));
         }
+        // v0.4.46 row 15: a stopped delayed stream still sending its audience
+        // the end holds the destination; a start waits for it.
+        if let Some(until) = *self.state.stream_drain_until.locked() {
+            let left = until.saturating_duration_since(Instant::now());
+            return Err(DirectiveError::ForbiddenState(format!(
+                "stream.start: the last stream is still sending its audience the end ({} s left)",
+                left.as_secs() + 1
+            )));
+        }
         // Defined behavior: a second start while Live is refused — the live
         // session is preserved (§9.1 ceiling: exactly one live stream).
         if *self.state.stream_state.locked() == StreamState::Live {
@@ -1823,7 +1833,13 @@ impl DirectiveHandler {
         )
     }
 
-    async fn on_stream_stop(&self, _d: &DirectiveFrame) -> Result<(), DirectiveError> {
+    ///
+    /// `drain` (v0.4.46 row 15, the operator's END STREAM): a stream running
+    /// behind is taken off the loop at once and the stop is acknowledged at
+    /// once, and the stream closes on its own task once the audience has
+    /// been sent everything made before the stop (the delay, at most a
+    /// minute: never on the directive path, which runs one at a time).
+    async fn on_stream_stop(&self, _d: &DirectiveFrame, drain: bool) -> Result<(), DirectiveError> {
         // Take the session under one short sync scope (state check + take
         // atomically, so concurrent stops cannot interleave); the guard is
         // dropped BEFORE the await below, so this future stays Send and the
@@ -1844,6 +1860,28 @@ impl DirectiveHandler {
             // Taken, not borrowed: the close runs without holding any state lock.
             session_guard.take()
         };
+        if drain && session.as_ref().is_some_and(|s| !s.delay().is_zero()) {
+            let mut s = session.take().expect("checked above");
+            let delay = s.delay();
+            *self.state.stream_drain_until.locked() = Some(Instant::now() + delay);
+            *self.state.stream_state.locked() = StreamState::Idle;
+            *self.state.stream_tap_selection.locked() = None;
+            *self.state.stream_tap.locked() = None;
+            info!(
+                delay_ms = delay.as_millis() as u64,
+                "stream.stop: the audience is behind; the stream closes once they have seen the end"
+            );
+            let state = self.state.clone();
+            tokio::spawn(async move {
+                let result = s.drain_and_close().await;
+                *state.stream_drain_until.locked() = None;
+                match result {
+                    Ok(()) => info!("stream.stop: drained and closed"),
+                    Err(e) => tracing::warn!(err = %e, "stream.stop: drained, teardown failed"),
+                }
+            });
+            return Ok(());
+        }
         let result = match session.as_mut() {
             Some(s) => s.stop_and_close().await.map(|_| ()).map_err(stream_err),
             // No session to own the close: flip to Idle, close nothing.

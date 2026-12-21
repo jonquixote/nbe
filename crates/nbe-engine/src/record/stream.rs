@@ -142,6 +142,10 @@ pub const STREAM_CHANNEL_BOUND: usize = 2;
 /// (`docs/prompt-map-07-13.md`, Finding R11).
 pub const STREAM_THREAD_EXIT_BACKSTOP: Duration = Duration::from_millis(1005);
 
+/// How often a draining stream thread looks for payloads come due (v0.4.46
+/// row 15): under an audio packet's 21 ms, so the sound keeps its pace.
+const DRAIN_POLL: Duration = Duration::from_millis(5);
+
 /// Where the stream thread is in its life — R11's capture. Stored in
 /// [`StreamStats::phase`] as the thread moves, read by `stop_thread` when the
 /// exit backstop expires, so a sighting says where the thread was instead of
@@ -356,6 +360,9 @@ enum StreamControl {
     Stop,
     /// DUMP (spec v0.4.46 row 14): drop what the delay holds.
     Dump,
+    /// END STREAM on a delayed stream (spec v0.4.46 row 15): encode what is
+    /// queued, send every held payload when it comes due, then exit.
+    Drain,
 }
 
 /// A boundary on the stream session's teardown path — R11's exit-path
@@ -770,13 +777,43 @@ impl StreamSession {
     /// and closes nothing (the caller still ends `Live`; dropping the session
     /// then abandons it).
     pub async fn stop_and_close(&mut self) -> Result<(), StreamError> {
+        self.close_with(StreamControl::Stop, STREAM_THREAD_EXIT_BACKSTOP)
+            .await
+    }
+
+    /// How far behind the audience runs (spec v0.4.46 row 14; zero: live).
+    pub fn delay(&self) -> Duration {
+        Duration::from_millis(self.params.delay_ms as u64)
+    }
+
+    /// END STREAM on a delayed stream (spec v0.4.46 row 15): the audience
+    /// sees everything made before the stop, then the stream closes. The
+    /// thread encodes the frames still queued, sends each held payload when
+    /// it comes due, and exits once the delay line is empty; the transport
+    /// then closes as [`Self::stop_and_close`] closes it. Bounded by the
+    /// delay plus the thread's backstop. With no delay it is that close.
+    pub async fn drain_and_close(&mut self) -> Result<(), StreamError> {
+        let bound = self.delay() + STREAM_THREAD_EXIT_BACKSTOP;
+        let first = if self.delay().is_zero() {
+            StreamControl::Stop
+        } else {
+            StreamControl::Drain
+        };
+        self.close_with(first, bound).await
+    }
+
+    async fn close_with(
+        &mut self,
+        first: StreamControl,
+        bound: Duration,
+    ) -> Result<(), StreamError> {
         if FORCE_CLOSE_ERROR.load(Ordering::SeqCst) {
             return Err(StreamError::Teardown(
                 "stream teardown failed (injected): transport did not confirm shutdown".into(),
             ));
         }
         // Thread first, so nothing is published into a closing transport.
-        let thread_exited = self.stop_thread().await;
+        let thread_exited = self.stop_thread(first, bound).await;
         let transport_closed = match self.publisher.take() {
             Some(p) => p.shutdown_and_wait(PublisherHandle::stop_timeout()).await,
             None => true,
@@ -794,7 +831,7 @@ impl StreamSession {
         if let Err(capture) = thread_exited {
             return Err(StreamError::Teardown(format!(
                 "stream thread did not exit within {} ms ({capture})",
-                STREAM_THREAD_EXIT_BACKSTOP.as_millis()
+                bound.as_millis()
             )));
         }
         if !transport_closed {
@@ -831,16 +868,25 @@ impl StreamSession {
     ///
     /// ~~Polled `try_recv` every 5 ms against a 500 ms wall cap~~ (§2c): the
     /// event was there all along; the wall clock was the assertion.
-    async fn stop_thread(&mut self) -> Result<(), String> {
+    ///
+    /// `first` is what the thread is told: `Stop`, or a delayed stream's
+    /// `Drain` (v0.4.46 row 15), whose bound is the delay plus the backstop.
+    /// The control channel stays open while the thread works (a closed one
+    /// is the thread's signal to exit) and is dropped after the wait, so a
+    /// drain that outlives its bound is ended.
+    async fn stop_thread(&mut self, first: StreamControl, bound: Duration) -> Result<(), String> {
         self.stats.teardown.mark(TeardownMark::StopRequested);
         self.frame_tx.take();
-        if let Some(c) = self.control_tx.take() {
-            let _ = c.send(StreamControl::Stop);
+        let control = self.control_tx.take();
+        if let Some(c) = &control {
+            let _ = c.send(first);
         }
         let Some(rx) = self.done_rx.take() else {
             return Ok(());
         };
-        match tokio::time::timeout(STREAM_THREAD_EXIT_BACKSTOP, rx).await {
+        let waited = tokio::time::timeout(bound, rx).await;
+        drop(control);
+        match waited {
             // Fired, or dropped unfired (a panicked thread has exited too):
             // either way it is no longer running.
             Ok(Ok(())) | Ok(Err(_)) => {
@@ -854,7 +900,7 @@ impl StreamSession {
             Err(_elapsed) => {
                 let capture = self.stats.capture();
                 tracing::error!(
-                    backstop_ms = STREAM_THREAD_EXIT_BACKSTOP.as_millis() as u64,
+                    backstop_ms = bound.as_millis() as u64,
                     capture = %capture,
                     "stream thread did not exit within its backstop (R11 capture)"
                 );
@@ -1160,6 +1206,10 @@ impl StreamThread {
             match a.control_rx.try_recv() {
                 Ok(StreamControl::Stop) | Err(TryRecvError::Disconnected) => return,
                 Ok(StreamControl::Dump) => self.dump(a),
+                Ok(StreamControl::Drain) => {
+                    self.drain_out(a);
+                    return;
+                }
                 Err(TryRecvError::Empty) => {}
             }
             match a.frame_rx.recv_timeout(AUDIO_POLL) {
@@ -1173,6 +1223,34 @@ impl StreamThread {
             }
             self.drain_audio(a);
             self.flush(a);
+        }
+    }
+
+    /// END STREAM on a delayed stream (v0.4.46 row 15): the frames already
+    /// queued were made before the stop, so they are encoded; the sound the
+    /// tap still holds is drained; then every held payload goes out when it
+    /// comes due, and the thread exits once the line is empty. A `Stop`, or
+    /// the session closing the control channel at its bound, ends it at once.
+    fn drain_out(&mut self, a: &StreamThreadArgs) {
+        while let Ok(StreamMsg::Surface {
+            surface,
+            drawn,
+            frame,
+        }) = a.frame_rx.try_recv()
+        {
+            self.encode_video(a, surface, &drawn, frame);
+        }
+        self.drain_audio(a);
+        loop {
+            self.flush(a);
+            if self.line.held() == 0 {
+                return;
+            }
+            match a.control_rx.recv_timeout(DRAIN_POLL) {
+                Ok(StreamControl::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(StreamControl::Dump) => self.dump(a),
+                Ok(StreamControl::Drain) | Err(RecvTimeoutError::Timeout) => {}
+            }
         }
     }
 

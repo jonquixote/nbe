@@ -678,6 +678,8 @@ export const EngineTelemetryFrameSchema = z
     // v0.4.46 row 14: the live stream's delay and its DUMPs, while it runs delayed.
     streamDelayMs: z.number().int().nonnegative().optional(),
     streamDumps: z.number().int().nonnegative().optional(),
+    // v0.4.46 row 15: a stopped delayed stream still sending its audience the end.
+    streamDrainLeftMs: z.number().int().nonnegative().optional(),
     recordSpaceMib: z.number(),
     masterClockDriftMs: z.number(),
     fallbackActive: z.boolean(),

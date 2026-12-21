@@ -951,6 +951,10 @@ pub struct EngineTelemetry {
     /// delayed stream session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_dumps: Option<u64>,
+    /// v0.4.46 row 15: a stopped delayed stream still sending its audience
+    /// the end, ms until it closes. Absent when no drain runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_drain_left_ms: Option<u64>,
     pub record_space_mib: f64,
     pub master_clock_drift_ms: f64,
     pub fallback_active: bool,

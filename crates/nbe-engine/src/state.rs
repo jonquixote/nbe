@@ -419,6 +419,10 @@ pub struct EngineState {
     /// via the directive path. `stream.stop` closes it before the ack;
     /// `show.stop` quiesces it the same way.
     pub stream_session: Mutex<Option<crate::record::stream::StreamSession>>,
+    /// v0.4.46 row 15: while a stopped delayed stream is still sending its
+    /// audience the seconds they had not seen, when that ends. `None` when
+    /// no drain runs. A start waits for it (one stream to the destination).
+    pub stream_drain_until: Mutex<Option<std::time::Instant>>,
     /// The frame path the live stream selected, and why (ZERO-COPY Phase 2
     /// shape, record-mirrored). `None` until a stream has selected one.
     /// ~~Not cleared at stop: the field reads as the path the LAST stream
@@ -600,6 +604,7 @@ impl EngineState {
             record_dir: Mutex::new(None),
             stream_state: Mutex::new(StreamState::Idle),
             stream_session: Mutex::new(None),
+            stream_drain_until: Mutex::new(None),
             stream_tap_selection: Mutex::new(None),
             stream_transport_opened: AtomicBool::new(false),
             skipped_stream_frames: Arc::default(),

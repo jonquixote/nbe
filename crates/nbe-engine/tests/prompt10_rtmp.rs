@@ -3344,3 +3344,125 @@ async fn a_delayed_stream_holds_the_show_and_a_dump_drops_what_it_held() {
         "one dump, the delay unchanged"
     );
 }
+
+/// `streamDrainLeftMs` as the §10.1 tick carries it (spec v0.4.46 row 15).
+fn tick_drain_left(state: &Arc<EngineState>) -> Option<u64> {
+    match nbe_engine::telemetry::build_tick_for_dir(state, None) {
+        EngineFrame::EngineTelemetry { fields, .. } => fields.stream_drain_left_ms,
+        _ => panic!("build_tick_for_dir must emit engineTelemetry"),
+    }
+}
+
+/// Spec v0.4.46 row 15, end to end on the production loop: END STREAM on a
+/// stream running 2 s behind is acknowledged at once, and the audience is
+/// still sent everything made before the press (the pictures up to it, the
+/// sound with no hole), over the one connection, before it closes. While it
+/// does, the tick says how long is left and a new start is refused by name;
+/// after it, a start is taken.
+/// Falsified by: the stop closing the session as before (the last seconds
+/// never arrive); the drain on the directive path (the stop takes the delay);
+/// the start not waiting (a second publisher to the same destination).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn end_stream_on_a_delayed_stream_sends_the_audience_the_end_first() {
+    let _serial = SERIAL.lock().await;
+    let (state, handler, _) = harness();
+    let Some(mut render) = live_rig_or_skip(&state).await else {
+        return;
+    };
+    let audio = nbe_engine::audio_driver::spawn(state.clone(), 30);
+    let dbl = TestDouble::start();
+    let (_pkg, pkg_path) = write_package(&dbl.url("live", "drain"));
+    load_and_start(&handler, &pkg_path).await;
+    handler
+        .apply(&directive(
+            "stream.start",
+            3,
+            serde_json::json!({ "delaySeconds": 2 }),
+        ))
+        .await
+        .expect("a delayed stream.start opens");
+    let before = run_frames(&mut render, &state, 30, 75).await;
+    let base = tick_stream_base_frame(&state).expect("the stream has its first frame");
+    let last = before
+        .iter()
+        .rev()
+        .find_map(|r| r.master_frame)
+        .expect("a master frame");
+    let stop_ts = ((last - base) * 1000 / 30) as u32;
+    let seen_at_press = dbl.with(|r| r.video_media().len());
+
+    let pressed = Instant::now();
+    handler
+        .apply(&directive("stream.stop", 4, serde_json::json!({})))
+        .await
+        .expect("END STREAM is taken");
+    let took = pressed.elapsed();
+    assert!(
+        took < Duration::from_millis(300),
+        "the stop is not held for the delay ({took:?})"
+    );
+    assert_eq!(
+        *state.stream_state.lock().unwrap(),
+        StreamState::Idle,
+        "the stream is stopped at once"
+    );
+    let left = tick_drain_left(&state).expect("the tick says the end is still going out");
+    assert!(
+        left > 1000 && left <= 2000,
+        "about the delay is left ({left} ms)"
+    );
+    let refused = handler
+        .apply(&directive("stream.start", 5, serde_json::json!({})))
+        .await
+        .expect_err("a start waits for the last stream's end");
+    assert!(
+        refused
+            .to_string()
+            .contains("still sending its audience the end"),
+        "refused by name: {refused}"
+    );
+
+    // The loop runs on, its frames going nowhere; the end goes out on its own.
+    let _after = run_frames(&mut render, &state, 30, 90).await;
+    let done = poll_until(Duration::from_secs(3), || tick_drain_left(&state).is_none()).await;
+    assert!(
+        done,
+        "the drain ends ({:?} ms left)",
+        tick_drain_left(&state)
+    );
+    audio.stop();
+    dbl.with(|r| {
+        assert_eq!(r.parse_error, None);
+        let video = r.video_media();
+        let last_seen = video.last().map(|v| v.1).unwrap_or(0);
+        assert!(
+            video.len() > seen_at_press + 30,
+            "the held pictures went out after the press ({} at the press, {} now)",
+            seen_at_press,
+            video.len()
+        );
+        assert!(
+            last_seen + 200 >= stop_ts,
+            "the audience saw up to the press (last picture {last_seen} ms, press at {stop_ts} ms)"
+        );
+        let ts: Vec<u32> = r.audio_media().iter().map(|a| a.1).collect();
+        let worst_gap = ts
+            .windows(2)
+            .map(|w| w[1].saturating_sub(w[0]))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            worst_gap <= 22,
+            "the sound went out whole (worst step {worst_gap} ms)"
+        );
+        assert_eq!(r.connections, 1, "over the one connection");
+    });
+    handler
+        .apply(&directive("stream.start", 6, serde_json::json!({})))
+        .await
+        .expect("once the end is out, a start is taken");
+    handler
+        .apply(&directive("stream.stop", 7, serde_json::json!({})))
+        .await
+        .expect("and stopped");
+}

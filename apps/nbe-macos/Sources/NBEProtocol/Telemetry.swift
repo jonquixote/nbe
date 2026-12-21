@@ -51,6 +51,9 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     public var decodeSessions: Int?
     public var streamState: String?
     public var streamBufferMs: Double?
+    /// v0.4.46 row 15: a stopped delayed stream still sending its audience
+    /// the end, ms until it closes; nil when none.
+    public var streamDrainLeftMs: Double?
     public var streamTransportState: String?
     /// The engine's take: `state` is "recording", "failed" (its record thread
     /// ended without a stop; `reason` says why) or "none".

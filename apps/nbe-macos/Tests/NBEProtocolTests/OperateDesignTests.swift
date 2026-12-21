@@ -647,7 +647,12 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertNil(StreamDelay.behind(nil), "a control plane that says nothing")
         XCTAssertEqual(StreamDelay.dumpTitle(7), "DUMP LAST 7 s")
         XCTAssertNil(StreamDelay.endHelp(0))
-        XCTAssertTrue(StreamDelay.endHelp(7)?.contains("Wait 7 s") == true)
+        XCTAssertTrue(StreamDelay.endHelp(7)?.contains("everything up to your press") == true)
+        // v0.4.46 row 15: after END STREAM, while the audience is sent the end.
+        XCTAssertEqual(StreamDelay.finishing(4200), "audience seeing the end · 5 s", "rounded up")
+        XCTAssertEqual(StreamDelay.finishing(1), "audience seeing the end · 1 s")
+        XCTAssertNil(StreamDelay.finishing(0))
+        XCTAssertNil(StreamDelay.finishing(nil))
     }
 
     func testStartStreamCarriesTheDelayOnlyWhenThereIsOne() {
