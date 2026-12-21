@@ -270,13 +270,14 @@ export const CommandPayloadSchemas = {
     .strict(),
   "view.cut": z.object({ itemRef: id }).strict(),
   // v0.4.46 row 9: the T-bar. `position` 0 (the top) to 1 (the end); the
-  // first move off the top brings the Preview in as a mix or a wipe the hand
-  // holds (`transition`, `durationFrames` and `direction` are read then, the
-  // switch in force on the board), later moves carry it on, never back.
+  // first move off the top brings the Preview in as a mix, a wipe or a move
+  // (v0.4.46 row 18) the hand holds (`transition`, `durationFrames` and
+  // `direction` are read then, the switch in force on the board), later
+  // moves carry it on, never back.
   "view.tbar": z
     .object({
       position: z.number().min(0).max(1),
-      transition: z.enum(["mix", "wipe"]).optional(),
+      transition: z.enum(["mix", "wipe", "move"]).optional(),
       durationFrames: z.number().int().min(1).max(600).optional(),
       direction: WipeDirectionSchema.optional(),
     })
@@ -893,9 +894,12 @@ export const TakeDirectivePayloadSchema = z
       .strict()
       .optional(),
     visibleOverlays: z.array(z.string()).optional(),
-    // v0.4.46 row 9: a take the operator's hand holds (the T-bar): a mix or
-    // a wipe whose progress is this position, not the clock's.
+    // v0.4.46 row 9: a take the operator's hand holds (the T-bar): a mix, a
+    // wipe or a move whose progress is this position, not the clock's.
     handPosition: z.number().min(0).max(1).optional(),
+    // v0.4.46 row 18: a move's easing, its preset's; the engine draws
+    // `easeInOut` when none is named.
+    easing: z.enum(["linear", "easeIn", "easeOut", "easeInOut"]).optional(),
   })
   .strict();
 export type TakeDirectivePayload = z.infer<typeof TakeDirectivePayloadSchema>;

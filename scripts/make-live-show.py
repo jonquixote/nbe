@@ -176,6 +176,9 @@ def manifest(loudness):
         "transitions": [
             {"id": "mix", "kind": "mix", "durationFrames": 15},
             {"id": "wipe", "kind": "wipe", "durationFrames": 20},
+            # v0.4.46 row 18: the host's camera moves from the whole frame
+            # into the two-shot's box, and the guest fades in beside it.
+            {"id": "move", "kind": "move", "durationFrames": 20},
         ],
         "rundown": rundown,
         "control": {"bindings": []},

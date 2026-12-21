@@ -478,6 +478,11 @@
       "id": "wipe",
       "kind": "wipe",
       "durationFrames": 20
+    },
+    {
+      "id": "move",
+      "kind": "move",
+      "durationFrames": 20
     }
   ],
   "rundown": {

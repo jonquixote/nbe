@@ -90,15 +90,17 @@ loudness. Each icon is underlined in its state's colour.
   on the Preview runs it to check it, and **STOP** puts it back on its first
   frame.
 - **The bar** on the Preview's right:
-  - **CUT**, **MIX** and **WIPE** put the Preview on air. This is the only
-    way anything gets to the View while the Preview is on.
+  - **CUT**, **MIX**, **WIPE** and **MOVE** put the Preview on air. This is
+    the only way anything gets to the View while the Preview is on. **MOVE**
+    flies what is in both scenes from where it is to where it goes (the
+    host's camera into its box in Host and guest) and fades the rest.
   - **TO BLACK** fades the View to black; it takes two presses. **FROM
     BLACK** brings it back.
   - **SLATE** puts the fallback slate on air at once. The next transition
     clears it.
   - **The T-bar**, the tall bar beside the switches (Preview on): drag it
-    down to bring the Preview on air by hand. It mixes (or wipes, if WIPE is
-    the switch you picked). Let go part way and the picture holds there;
+    down to bring the Preview on air by hand. It mixes (or wipes or moves,
+    if WIPE or MOVE is the switch you picked). Let go part way and the picture holds there;
     take hold again and it carries on. It only goes down: once the new
     scene shows, it is on air. At the bottom the scene is fully on air and
     the bar springs back to the top. The sound comes in over the switch's
@@ -152,8 +154,9 @@ send the same commands.
 4. Click **Host camera** (A2): it goes to the Preview. Press **MIX**.
 5. In **Graphics**, fill in the name, press **SHOW**, wait, then press
    **HIDE**.
-6. Click **Host and guest** (A3), then press **WIPE**. The guest's box stays
-   empty until a guest joins; the show stays on air.
+6. Click **Host and guest** (A3), then press **MOVE**. Your camera flies
+   from the whole frame into its box, and the guest's box fades in beside
+   it; it stays empty until a guest joins, and the show stays on air.
 7. Play a sound from **Sounds**.
 8. Turn the Preview off (the eye). Click **Host camera**: it goes straight
    to air with a mix. Turn the Preview back on.

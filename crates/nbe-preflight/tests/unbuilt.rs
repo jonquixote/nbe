@@ -186,19 +186,48 @@ fn an_unbuilt_transition_preset_warns_and_the_built_kinds_do_not() {
         ]);
     });
     let (code, errors, warnings) = run(pkg.path());
-    for id in ["T_MOVE", "T_DVE"] {
-        assert!(
-            has(&warnings, "unbuiltTransition", &format!("\"{id}\"")),
-            "{id}: {warnings:?}"
-        );
-    }
+    assert!(
+        has(&warnings, "unbuiltTransition", "\"T_DVE\""),
+        "T_DVE: {warnings:?}"
+    );
     // The wipe is drawn since v0.4.43 row 1, the sting since row 2 (this
     // one names no clip, which `stingNoClip` reports, below).
     assert!(
         !has(&warnings, "unbuiltTransition", "\"T_STING\""),
         "{warnings:?}"
     );
-    for id in ["T_CUT", "T_MIX", "T_WIPE"] {
+    // The move is drawn since v0.4.46 row 18.
+    for id in ["T_CUT", "T_MIX", "T_WIPE", "T_MOVE"] {
+        assert!(
+            !warnings.iter().any(|w| w.contains(&format!("\"{id}\""))),
+            "{id}: {warnings:?}"
+        );
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(code, 1, "warnings only: {warnings:?}");
+}
+
+/// v0.4.46 row 18: the move draws four easings; the schema's `cubicBezier`
+/// and `spring` name no parameters, so a move that declares one warns that
+/// it is drawn `easeInOut`. Only a move's easing is read.
+#[test]
+fn a_move_easing_with_nothing_to_draw_it_by_warns() {
+    let pkg = package(|m| {
+        m["transitions"] = serde_json::json!([
+            { "id": "T_OUT", "kind": "move", "easing": "easeOut" },
+            { "id": "T_SPRING", "kind": "move", "easing": "spring" },
+            { "id": "T_BEZIER", "kind": "move", "easing": "cubicBezier" },
+            { "id": "T_MIX_SPRING", "kind": "mix", "easing": "spring" }
+        ]);
+    });
+    let (code, errors, warnings) = run(pkg.path());
+    for id in ["T_SPRING", "T_BEZIER"] {
+        assert!(
+            has(&warnings, "moveEasing", &format!("\"{id}\"")),
+            "{id}: {warnings:?}"
+        );
+    }
+    for id in ["T_OUT", "T_MIX_SPRING"] {
         assert!(
             !warnings.iter().any(|w| w.contains(&format!("\"{id}\""))),
             "{id}: {warnings:?}"
@@ -367,7 +396,7 @@ fn the_engines_load_check_refuses_by_the_names_preflight_reports() {
         m["scenes"][0]["elements"][0]["chromaKey"] =
             serde_json::json!({ "enabled": true, "color": "green" });
         m["features"] = serde_json::json!({ "ndi": { "enabled": true } });
-        m["transitions"] = serde_json::json!([{ "id": "T_MOVE", "kind": "move" }]);
+        m["transitions"] = serde_json::json!([{ "id": "T_DVE", "kind": "dve" }]);
         m["assets"][0]["pulldown"] = serde_json::json!({ "mode": "pattern", "pattern": [2, 3] });
     });
     let (code, errors, warnings) = run(pkg.path());

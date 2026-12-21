@@ -1892,6 +1892,29 @@ impl RenderLoop {
                     clip: None,
                 }]
             }
+            // A move (v0.4.46 row 18): each element where it is on its way,
+            // bottom-up (`scene::move_between`), each on its own item's
+            // clock: an element only in the outgoing scene reads the
+            // outgoing item's, every other the incoming item's.
+            Some(t) if t.kind == crate::scene::TransitionKind::Move && !t.is_complete(frame) => {
+                let from = index.resolve_identified(t.from_item.as_deref());
+                let to = index.resolve_identified(Some(&t.to_item));
+                crate::scene::move_between(&from, &to, t.progress(frame), t.easing)
+                    .into_iter()
+                    .map(|(layer, side)| {
+                        let t0 = t.move_t0(side);
+                        BusScene {
+                            scene: ResolvedScene {
+                                layers: vec![layer],
+                            },
+                            alpha: 1.0,
+                            t0,
+                            clip_t0: t0,
+                            clip: None,
+                        }
+                    })
+                    .collect()
+            }
             // A mix, or a wipe (v0.4.43 row 1): the same layering; only how
             // the incoming item draws differs (`Transition::incoming_at`: a
             // mix's alpha over the whole frame, a wipe's whole item over the

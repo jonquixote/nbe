@@ -345,6 +345,7 @@ test("show.getState names what the operating board offers: the guest, the sounds
   assert.deepEqual(transitions, [
     { id: "mix", kind: "mix", durationFrames: 15 },
     { id: "wipe", kind: "wipe", durationFrames: 20 },
+    { id: "move", kind: "move", durationFrames: 20 },
   ]);
 });
 
