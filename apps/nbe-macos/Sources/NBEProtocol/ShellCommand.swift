@@ -72,6 +72,9 @@ public enum ShellCommand: Equatable, Sendable {
     /// guest, `guest` is that guest's own level and `guestReturn` what they
     /// hear (v0.4.46 row 8).
     case audioBusGain(bus: String, gainDb: Double, guestId: String? = nil)
+    /// v0.4.46 row 17: the library's (the `sfx` bus's) level in one item, dB;
+    /// nil puts the item back on every scene's level.
+    case audioSceneLevel(itemId: String, gainDb: Double?)
 
     /// A fader's key as its level command: `mic` is the mic bus, `guest:g1`
     /// guest g1's own level, the key the control plane keeps it under.
@@ -167,6 +170,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .soundboardStop: "soundboard.stop"
         case .audioBusMute: "audio.bus.set"
         case .audioBusGain: "audio.bus.set"
+        case .audioSceneLevel: "audio.sceneLevel.set"
         case .dynamicsSet: "audio.dynamics.set"
         case .compressorSet: "audio.compressor.set"
         case .analyzerSet: "audio.analyzer.set"
@@ -209,6 +213,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .guestLink(let id): ["guestId": .string(id), "maxUses": .number(Double(ShellCommand.browserLinkUses))]
         case .guestMute(let id, let muted): ["guestId": .string(id), "muted": .bool(muted)]
         case .audioTalkback(let on, let id): id.map { ["on": .bool(on), "guestId": .string($0)] } ?? ["on": .bool(on)]
+        case .audioSceneLevel(let item, let db): ["itemId": .string(item), "bus": .string("sfx"), "gainDb": db.map { .number($0) } ?? .null]
         case .viewFtb(let on): ["on": .bool(on)]
         case .showStop(let force): ["force": .bool(force)]
         case .previewSet(let ref): ["itemRef": .string(ref)]
@@ -266,6 +271,7 @@ public enum ShellCommand: Equatable, Sendable {
         .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false),
         .audioBusGain(bus: "mic", gainDb: -6.5), .audioBusGain(bus: "master", gainDb: 12), .audioBusGain(bus: "sfx", gainDb: -60),
         .audioBusGain(bus: "guest", gainDb: -6, guestId: "g1"),
+        .audioSceneLevel(itemId: "A1", gainDb: -6), .audioSceneLevel(itemId: "A1", gainDb: nil),
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),

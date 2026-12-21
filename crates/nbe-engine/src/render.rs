@@ -1439,6 +1439,7 @@ impl RenderLoop {
                 mode: "follow".to_string(),
                 ramp_ms: 500.0,
                 crossfade_frames: 0,
+                library_db: self.state.library_level_on_view(),
             });
         self.state.item_events.locked().push((
             item,

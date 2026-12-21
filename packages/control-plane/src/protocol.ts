@@ -368,6 +368,9 @@ export const CommandPayloadSchemas = {
       muted: z.boolean().optional(),
     })
     .strict(),
+  // v0.4.46 row 17: the library's (the soundboard's) own level in one item,
+  // or null to return that item to the shared level.
+  "audio.sceneLevel.set": z.object({ itemId: id, bus: z.literal("sfx"), gainDb: gainDb.nullable() }).strict(),
   // v0.4.32: the operator's one-click switch for a master dynamics processor.
   "audio.dynamics.set": z.object({ processor: z.enum(["compressor", "autoLevel"]), active: z.boolean() }).strict(),
   // v0.4.35: the master spectrum analyzer, off by default; it reads the

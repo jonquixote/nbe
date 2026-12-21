@@ -258,6 +258,47 @@
       }
     },
     {
+      "name": "audio.sceneLevel.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "itemId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "bus": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "literal": "sfx"
+            }
+          },
+          "gainDb": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": true,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": -60,
+              "max": 12
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "audio.talkback",
       "roles": [
         "operator",

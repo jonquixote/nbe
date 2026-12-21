@@ -104,6 +104,7 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     tickerSource: state.tickerSource,
     tickerItems: state.tickerItems,
     audioBuses: obj(state.audioBuses),
+    libraryLevels: obj(state.libraryLevels),
     guests: obj(state.guests),
     automationHold: state.automationHold,
     automationRules: obj(state.automationRules),

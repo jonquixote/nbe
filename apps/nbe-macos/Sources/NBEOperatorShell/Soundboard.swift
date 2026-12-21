@@ -31,9 +31,8 @@ struct SoundboardWindow: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
-                Text("Level").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(BoardPalette.label))
-                    .frame(width: 40, alignment: .leading)
-                FaderView(model: model, bus: "sfx", title: "All sounds")
+                SceneScopeKey(model: model)
+                FaderView(model: model, bus: "sfx", title: "All sounds", sceneItem: model.status.viewItem)
             }
         }
         .padding(14)

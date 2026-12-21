@@ -75,6 +75,23 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.46 row 17: the library is in every scene; an item may set its own
+  // level for it, which its take moves to over the transition's length. Kept
+  // for the loaded show (a load starts every item at the shared level).
+  reg.set("audio.sceneLevel.set", {
+    forward: true,
+    handler: (ctx, payload): HandlerOutput => {
+      const pkg = ctx.state.pkg;
+      if (!pkg) throw new CpError("E_FORBIDDEN_STATE", "audio.sceneLevel.set: no show is loaded");
+      const itemId = String(payload.itemId);
+      if (!pkg.items.has(itemId)) throw new CpError("E_NOT_FOUND", `audio.sceneLevel.set: no item ${itemId} in the loaded show`);
+      const gainDb = payload.gainDb as number | null;
+      if (gainDb === null) ctx.state.libraryLevels.delete(itemId);
+      else ctx.state.libraryLevels.set(itemId, gainDb);
+      return {};
+    },
+  });
+
   reg.set("audio.duck", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {

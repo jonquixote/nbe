@@ -96,6 +96,7 @@ fn take(state: &EngineState, t0: u64, looping: bool) {
             mode: "cut".into(),
             ramp_ms: 5.0,
             crossfade_frames: 0,
+            library_db: None,
         });
 }
 

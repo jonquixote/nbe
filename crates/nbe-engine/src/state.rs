@@ -423,6 +423,10 @@ pub struct EngineState {
     /// audience the seconds they had not seen, when that ends. `None` when
     /// no drain runs. A start waits for it (one stream to the destination).
     pub stream_drain_until: Mutex<Option<std::time::Instant>>,
+    /// v0.4.46 row 17: the library's own level in each item that sets one
+    /// (`audio.sceneLevel.set`), item id to dB; an item not here plays the
+    /// library at the operator's level. Cleared by `show.load`.
+    pub library_levels: Mutex<std::collections::HashMap<String, f32>>,
     /// The frame path the live stream selected, and why (ZERO-COPY Phase 2
     /// shape, record-mirrored). `None` until a stream has selected one.
     /// ~~Not cleared at stop: the field reads as the path the LAST stream
@@ -480,6 +484,18 @@ impl EngineState {
     /// [`AUDIO_COMMANDS_CAP`] it is queued and this returns true; at the cap it
     /// is refused, counted in `audio_commands_refused_total`, logged on the
     /// first refusal, and this returns false.
+    /// The library's own level in `item` (v0.4.46 row 17), if it sets one.
+    pub fn library_level(&self, item: &str) -> Option<f32> {
+        self.library_levels.locked().get(item).copied()
+    }
+
+    /// The library's own level in the item on the View, if it sets one: what
+    /// a take that re-issues the View's audio keeps.
+    pub fn library_level_on_view(&self) -> Option<f32> {
+        let view = self.view_item.locked().clone();
+        view.and_then(|v| self.library_level(&v))
+    }
+
     pub fn push_audio_command(&self, cmd: crate::audio_control::AudioCommand) -> bool {
         let mut pending = self.audio_commands.locked();
         if pending.len() >= AUDIO_COMMANDS_CAP {
@@ -605,6 +621,7 @@ impl EngineState {
             stream_state: Mutex::new(StreamState::Idle),
             stream_session: Mutex::new(None),
             stream_drain_until: Mutex::new(None),
+            library_levels: Mutex::new(std::collections::HashMap::new()),
             stream_tap_selection: Mutex::new(None),
             stream_transport_opened: AtomicBool::new(false),
             skipped_stream_frames: Arc::default(),

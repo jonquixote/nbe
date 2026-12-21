@@ -274,6 +274,8 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public var viewSources: [String]?
     public var previewSources: [String]?
     public var audioBuses: [String: Bus]?
+    /// v0.4.46 row 17: the library's own level in each item that sets one, dB.
+    public var libraryLevels: [String: Double]?
     public var guests: [Guest]?
     public var visibleOverlays: [String]?
     public var fallbackActive: Bool?
@@ -314,7 +316,7 @@ private struct EncodableSnapshot: Encodable {
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
         case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, viewItemStartFrame, previewItem, tbar, talkback,
-             streamDelaySeconds, viewSources, previewSources, audioBuses, guests,
+             streamDelaySeconds, viewSources, previewSources, audioBuses, libraryLevels, guests,
              visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, engineRefusal, automationHold, qualityProfile, lastError, alerts
     }
     func encode(to encoder: Encoder) throws {
@@ -333,6 +335,7 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.viewSources, forKey: .viewSources)
         try c.encodeIfPresent(s.previewSources, forKey: .previewSources)
         try c.encodeIfPresent(s.audioBuses, forKey: .audioBuses)
+        try c.encodeIfPresent(s.libraryLevels, forKey: .libraryLevels)
         try c.encodeIfPresent(s.guests, forKey: .guests)
         try c.encodeIfPresent(s.visibleOverlays, forKey: .visibleOverlays)
         try c.encodeIfPresent(s.fallbackActive, forKey: .fallbackActive)

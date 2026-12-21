@@ -266,6 +266,9 @@ public final class ShellModel: ObservableObject {
             status.streamState = "idle"; telemetry.streamState = "idle"
             telemetry.streamLiveSince = nil
             telemetry.streamDrainLeftMs = 4200
+        case .sceneLevel:
+            loadFixture()
+            if let item = status.viewItem { status.libraryLevels = [item: -12] }
         }
     }
 
@@ -359,6 +362,40 @@ public final class ShellModel: ObservableObject {
         if let now = levels.want(bus, gainDb) { sendLevel(bus, now) }
     }
 
+    private var sceneLevels = LatestQueue<Double?>()
+
+    /// The library's level in `itemId` (v0.4.46 row 17; nil: back to every
+    /// scene's), by the same queue as a fader: a drag never floods the
+    /// control plane, and the value it ends on, or a clear, always lands.
+    public func setSceneLevel(itemId: String, gainDb: Double?) {
+        let command = ShellCommand.audioSceneLevel(itemId: itemId, gainDb: gainDb)
+        if readOnly {
+            note("read-only board: \(command.name) not sent")
+            return
+        }
+        note("→ \(command.name) \(String(describing: command.payload))")
+        if case .fixture = connection { return }
+        guard session != nil else { return }
+        if let now = sceneLevels.want(itemId, gainDb) { sendSceneLevel(itemId, now) }
+    }
+
+    private func sendSceneLevel(_ itemId: String, _ gainDb: Double?) {
+        guard let session else {
+            sceneLevels = LatestQueue()
+            return
+        }
+        let command = ShellCommand.audioSceneLevel(itemId: itemId, gainDb: gainDb)
+        Task {
+            do {
+                let r = try await session.send(command)
+                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+            } catch {
+                lastProblem = "\(command.name): \(error)"
+            }
+            if let next = sceneLevels.answered(itemId) { sendSceneLevel(itemId, next) }
+        }
+    }
+
     private var talk = TalkQueue()
 
     /// A TALK key's press or release (v0.4.46 row 11), by `TalkQueue`: one
@@ -412,6 +449,7 @@ public final class ShellModel: ObservableObject {
     private func sendTbar(_ position: Double) {
         guard let session else {
             levels = LevelQueue()
+            sceneLevels = LatestQueue()
             return
         }
         let command = TBar.command(position: position, inForce: tbarSwitch)
@@ -429,6 +467,7 @@ public final class ShellModel: ObservableObject {
     private func sendLevel(_ bus: String, _ gainDb: Double) {
         guard let session else {
             levels = LevelQueue()
+            sceneLevels = LatestQueue()
             return
         }
         let command = ShellCommand.level(bus, gainDb: gainDb)
@@ -541,6 +580,9 @@ public enum FixtureState: String, CaseIterable, Sendable {
     /// END STREAM pressed on a delayed stream: the audience still being sent
     /// the end (v0.4.46 row 15).
     case finishing
+    /// The scene on the air with its own library level, -12 dB under every
+    /// scene's 0 dB (v0.4.46 row 17): THIS SCENE ONLY lit.
+    case sceneLevel
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own

@@ -543,6 +543,7 @@ async fn midmix_take_queues_fresh_take_at_new_t0() {
             mode: _,
             ramp_ms: _,
             crossfade_frames: _,
+            library_db: _,
         } => (item_ref.clone(), *t0),
         other => panic!("take path must queue TakeItem, got {other:?}"),
     };
