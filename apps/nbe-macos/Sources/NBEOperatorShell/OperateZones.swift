@@ -557,7 +557,8 @@ struct OutColumn: View {
                     let up = BannerTiles.liveFor(t.streamLiveSince, now: c.date)
                     let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
                     OutLine(role: o.role, word: o.word,
-                            detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil].compactMap { $0 }.joined(separator: " · "))
+                            detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil,
+                                     streamOn ? nil : StreamDelay.finishing(t.streamDrainLeftMs)].compactMap { $0 }.joined(separator: " · "))
                 }
                 if let f = OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure) {
                     Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
@@ -571,9 +572,13 @@ struct OutColumn: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .help(StreamDelay.dumpHelp(behind))
                 }
+                // v0.4.46 row 15: the last stream holds the destination
+                // until its audience has seen the end.
+                let finishing = !streamOn && StreamDelay.finishing(t.streamDrainLeftMs) != nil
                 ArmedButton(model: model, armed: $armed, title: streamOn ? "END STREAM" : "START STREAM",
-                            command: streamOn ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: .onAir, lit: streamOn)
-                    .help(StreamDelay.endHelp(behind) ?? "")
+                            command: streamOn ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: .onAir, lit: streamOn,
+                            enabled: !finishing)
+                    .help(StreamDelay.endHelp(behind) ?? (finishing ? "Ready once the audience has seen the end of the last stream." : ""))
             }
             ZonePanel(title: "RECORDING") {
                 let o = OutputRole.of(rec)

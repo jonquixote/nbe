@@ -354,6 +354,12 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         stream_base_frame,
         stream_delay_ms: stream_delay.map(|d| d.0),
         stream_dumps: stream_delay.map(|d| d.1),
+        // v0.4.46 row 15: a stopped delayed stream still sending the end.
+        stream_drain_left_ms: state.stream_drain_until.locked().map(|until| {
+            until
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis() as u64
+        }),
         record_space_mib: state.record_space.read(record_dir),
         master_clock_drift_ms: 0.0,
         fallback_active: state.fallback_active(),

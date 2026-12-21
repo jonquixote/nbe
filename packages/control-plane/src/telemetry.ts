@@ -24,6 +24,9 @@ export interface TelemetryTick {
   vramUsedMib: number;
   textureCacheUsedMib: number;
   streamBufferMs: number;
+  /** v0.4.46 row 15: a stopped delayed stream still sending its audience the
+   *  end, ms until it closes; null when no drain runs or no fresh report. */
+  streamDrainLeftMs: number | null;
   recordSpaceMib: number;
   masterClockDriftMs: number;
   fallbackActive: boolean;
@@ -209,6 +212,7 @@ export function buildTick(
     // (`f8ff895`), struck per §2c; §10.1 never carried that sentence, and
     // v0.4.6 wrote the one it does.
     streamBufferMs: f?.streamBufferMs ?? STREAM_BUFFER_NO_SESSION_MS,
+    streamDrainLeftMs: f?.streamDrainLeftMs ?? null,
     recordSpaceMib: f?.recordSpaceMib ?? 0,
     recordMinutesLeft: f !== null && f.recordSpaceMib > 0 ? recordMinutesLeft(f.recordSpaceMib) : null,
     masterClockDriftMs: f?.masterClockDriftMs ?? 0,

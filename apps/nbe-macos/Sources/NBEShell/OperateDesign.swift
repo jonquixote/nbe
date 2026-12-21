@@ -820,9 +820,16 @@ public enum StreamDelay {
             + "then the show goes on, still \(seconds) s behind, so DUMP is ready again at once."
     }
 
-    /// What END STREAM costs while the audience is behind.
+    /// What END STREAM does while the audience is behind (v0.4.46 row 15).
     public static func endHelp(_ seconds: Int?) -> String? {
         guard let seconds, seconds > 0 else { return nil }
-        return "The audience is \(seconds) s behind: END STREAM cuts what they have not seen yet. Wait \(seconds) s after your goodbye."
+        return "The audience is \(seconds) s behind: they see everything up to your press, then the stream ends \(seconds) s later."
+    }
+
+    /// After END STREAM on a delayed stream: the audience is still being
+    /// sent the end. Whole seconds left, rounded up; nil when it is over.
+    public static func finishing(_ leftMs: Double?) -> String? {
+        guard let leftMs, leftMs > 0 else { return nil }
+        return "audience seeing the end · \(Int((leftMs / 1000).rounded(.up))) s"
     }
 }

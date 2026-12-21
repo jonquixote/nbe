@@ -258,6 +258,14 @@ public final class ShellModel: ObservableObject {
             graphicPages = [ana, GraphicPage(templateId: "tpl_name", values: ["name": "Ben Ode", "role": "Economist"]),
                             GraphicPage(templateId: "tpl_name", values: ["name": "Cy Laurent", "role": "Live from the harbour"])]
             shownPages = ["tpl_name": ana.id]
+        case .delayed:
+            loadFixture()
+            status.streamDelaySeconds = 7
+        case .finishing:
+            loadFixture()
+            status.streamState = "idle"; telemetry.streamState = "idle"
+            telemetry.streamLiveSince = nil
+            telemetry.streamDrainLeftMs = 4200
         }
     }
 
@@ -525,6 +533,11 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case talking
     /// Three kept graphics, Ana's name up (v0.4.46 row 13).
     case kept
+    /// The stream live 7 s behind, DUMP ready (v0.4.46 row 14).
+    case delayed
+    /// END STREAM pressed on a delayed stream: the audience still being sent
+    /// the end (v0.4.46 row 15).
+    case finishing
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
