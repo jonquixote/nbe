@@ -21,6 +21,10 @@ public enum ShellCommand: Equatable, Sendable {
     /// control plane reads those only then.
     case viewTbar(position: Double, transition: Transition?, durationFrames: Int?)
     case take(transition: Transition, durationFrames: Int?)
+    /// v0.4.46 row 10: the Preview on air by a transition preset of the
+    /// package (a scene's own, or a pair's): the control plane resolves its
+    /// kind, length, wipe edge or sting clip.
+    case takePreset(preset: String)
     case cut(itemRef: String)
     // 16.4: an item that played (DONE, MISSING, ERROR) back to READY, so a
     // scene that aired can be picked again (board v3, 2026-12-19).
@@ -133,7 +137,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .previewSet: "preview.set"
         case .previewPlay: "preview.play"
         case .viewTbar: "view.tbar"
-        case .take: "view.take"
+        case .take, .takePreset: "view.take"
         case .cut: "view.cut"
         case .itemReset: "item.reset"
         case .elementToggle: "element.toggle"
@@ -207,6 +211,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .take(let t, let frames):
             frames.map { ["transition": .string(t.rawValue), "durationFrames": .number(Double($0))] }
                 ?? ["transition": .string(t.rawValue)]
+        case .takePreset(let preset): ["preset": .string(preset)]
         case .cut(let ref): ["itemRef": .string(ref)]
         case .itemReset(let id): ["itemId": .string(id)]
         case .soundboardStop(let asset): ["assetId": .string(asset)]
@@ -239,7 +244,7 @@ public enum ShellCommand: Equatable, Sendable {
         .previewSet(itemRef: "B2"), .previewPlay(playing: true), .previewPlay(playing: false),
         .viewTbar(position: 0.25, transition: .wipe, durationFrames: 20), .viewTbar(position: 1, transition: nil, durationFrames: nil),
         .take(transition: .cut, durationFrames: nil),
-        .take(transition: .mix, durationFrames: 12), .cut(itemRef: "B3"),
+        .take(transition: .mix, durationFrames: 12), .takePreset(preset: "WIPE_IN"), .cut(itemRef: "B3"),
         .elementToggle(elementId: "lt1", visible: true), .elementToggle(elementId: "lt1", visible: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),

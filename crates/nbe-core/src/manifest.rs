@@ -910,6 +910,16 @@ pub struct Item {
     /// View's airing log; a cue never outlives the item's time on air.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captions: Vec<ItemCaption>,
+    /// SPEC v0.4.46 row 10: the transition preset this scene comes on air
+    /// by when the operator presses no switch for it (the board's space
+    /// bar, or a click with the View alone). The control plane and the
+    /// board read it; the engine never does (it draws the take it is sent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_in: Option<String>,
+    /// SPEC v0.4.46 row 10: pair presets: the on-air item's id to the preset
+    /// this scene comes on air by from it. Wins over `transition_in`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub transition_from: std::collections::BTreeMap<String, String>,
 }
 
 /// One caption of an item (`Item.captions`, v0.4.42 row 4). `text` follows

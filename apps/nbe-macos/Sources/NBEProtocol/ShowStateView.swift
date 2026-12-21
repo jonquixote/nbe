@@ -21,6 +21,13 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// it waits on its first frame until played (v0.4.46 row 4); nil
         /// from an older control plane.
         public var clip: Bool?
+        /// v0.4.46 row 10: the transition preset this scene comes on air by
+        /// when no switch is pressed for it; nil without one or from an older
+        /// control plane.
+        public var transitionIn: String?
+        /// v0.4.46 row 10: pair presets, the on-air item's id to a preset's
+        /// id; a pair wins over `transitionIn`.
+        public var transitionFrom: [String: String]?
 
         /// The state as the rundown draws it: a held failure carries its
         /// words, which begin "held:" (the engine's HELD_DETAIL_PREFIX).
