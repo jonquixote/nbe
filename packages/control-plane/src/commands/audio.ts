@@ -131,5 +131,24 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.46 row 11 (sheet 2 B6): talkback. The mic talks to a guest, or to
+  // every guest, off the air; a surface's hold-to-talk and its latch both
+  // send this. The engine mixes it (audio.rs set_talkback).
+  reg.set("audio.talkback", {
+    forward: true,
+    handler: (ctx, payload): HandlerOutput => {
+      if (payload.on !== true) {
+        ctx.state.talkback = null;
+        return {};
+      }
+      const guestId = payload.guestId === undefined ? null : String(payload.guestId);
+      if (guestId !== null && !ctx.state.guests.has(guestId)) {
+        throw new CpError("E_NOT_FOUND", `no such guest: ${guestId}`);
+      }
+      ctx.state.talkback = { guestId, by: ctx.connectionId ?? null };
+      return {};
+    },
+  });
+
   void deps;
 }

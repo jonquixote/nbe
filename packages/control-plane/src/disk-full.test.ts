@@ -139,7 +139,10 @@ const alertIds = (s: ControlPlaneState): string[] => s.alerts.map((a) => a.id);
 test("the on-air set names real commands, and only the ruling's families", () => {
   const known = new Set<string>(CommandNames);
   for (const c of ON_AIR_COMMANDS) assert.ok(known.has(c), `${c} is a registered command`);
-  const families = new Set([...ON_AIR_COMMANDS].map((c) => (c.startsWith("guest.") ? "guest" : c)));
+  // v0.4.46 row 11: talkback is the operator talking to the guests, of the
+  // ruling's "guest" family.
+  const family = (c: string): string => (c.startsWith("guest.") || c === "audio.talkback" ? "guest" : c);
+  const families = new Set([...ON_AIR_COMMANDS].map(family));
   assert.deepEqual(
     [...families].sort(),
     ["guest", "item.stop", "record.start", "record.stop", "show.stop", "stream.start", "stream.stop", "view.cut", "view.take"],

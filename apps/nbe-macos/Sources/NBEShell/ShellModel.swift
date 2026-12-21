@@ -292,6 +292,37 @@ public final class ShellModel: ObservableObject {
         if let now = levels.want(bus, gainDb) { sendLevel(bus, now) }
     }
 
+    private var talk = TalkQueue()
+
+    /// A TALK key's press or release (v0.4.46 row 11), by `TalkQueue`: one
+    /// send at a time, the latest waiting, none dropped.
+    public func setTalk(_ command: ShellCommand) {
+        if readOnly {
+            note("read-only board: \(command.name) not sent")
+            return
+        }
+        note("→ \(command.name) \(String(describing: command.payload))")
+        if case .fixture = connection { return }
+        guard session != nil else { return }
+        if let now = talk.want(command) { sendTalk(now) }
+    }
+
+    private func sendTalk(_ command: ShellCommand) {
+        guard let session else {
+            talk = TalkQueue()
+            return
+        }
+        Task {
+            do {
+                let r = try await session.send(command)
+                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+            } catch {
+                lastProblem = "\(command.name): \(error)"
+            }
+            if let next = talk.answered() { sendTalk(next) }
+        }
+    }
+
     private var tbarSwitch: TransitionChoice = .cut
 
     /// The T-bar moved to `position` (v0.4.46 row 9), with the switch in

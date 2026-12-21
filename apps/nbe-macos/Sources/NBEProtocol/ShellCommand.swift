@@ -52,6 +52,9 @@ public enum ShellCommand: Equatable, Sendable {
     case guestDisconnect(guestId: String)
     case guestMute(guestId: String, muted: Bool)
     case guestLink(guestId: String)
+    /// v0.4.46 row 11: the mic talks to `guestId`, or to every guest when
+    /// nil, off the air; `on: false` ends the talk.
+    case audioTalkback(on: Bool, guestId: String?)
 
     /// The uses a board-minted guest link carries (`LINK_USES_MAX`).
     public static let browserLinkUses = 20
@@ -152,6 +155,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .guestConnect: "guest.connect"
         case .guestDisconnect: "guest.disconnect"
         case .guestMute: "guest.mute"
+        case .audioTalkback: "audio.talkback"
         case .guestLink: "guest.link"
         case .viewFtb: "view.ftb"
         case .soundboardPlay: "soundboard.play"
@@ -199,6 +203,7 @@ public enum ShellCommand: Equatable, Sendable {
         // allows, still for this guest's path only and for an hour.
         case .guestLink(let id): ["guestId": .string(id), "maxUses": .number(Double(ShellCommand.browserLinkUses))]
         case .guestMute(let id, let muted): ["guestId": .string(id), "muted": .bool(muted)]
+        case .audioTalkback(let on, let id): id.map { ["on": .bool(on), "guestId": .string($0)] } ?? ["on": .bool(on)]
         case .viewFtb(let on): ["on": .bool(on)]
         case .showStop(let force): ["force": .bool(force)]
         case .previewSet(let ref): ["itemRef": .string(ref)]
@@ -257,6 +262,7 @@ public enum ShellCommand: Equatable, Sendable {
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
         .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .viewFtb(on: true), .viewFtb(on: false),
+        .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),
         .analyzerSet(active: true),

@@ -1178,6 +1178,9 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["audio.analyzer.set", { active: true }],
     ["guest.connect", { guestId: "g1", whipUrl: "https://guest.invalid/whip" }],
     ["guest.mute", { guestId: "g1", muted: true }],
+    // v0.4.46 row 11: talk to a guest, then stop.
+    ["audio.talkback", { on: true, guestId: "g1" }],
+    ["audio.talkback", { on: false }],
     ["guest.setLayout", { guestId: "g1", layout: "pip" }],
     ["guest.placeholder", { guestId: "g1" }],
     ["guest.configureReturn", { guestId: "g1" }],

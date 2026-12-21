@@ -233,6 +233,7 @@ const OPERATOR_COMMANDS = new Set([
   "audio.dynamics.set",
   "audio.compressor.set",
   "audio.analyzer.set",
+  "audio.talkback",
   "guest.mute",
   "guest.setLayout",
   "guest.placeholder",
@@ -313,6 +314,11 @@ export interface HandlerCtx {
   stateVersion: number;
   /** Per-connection hooks (telemetry subscribe/unsubscribe side effects). */
   systemHooks?: import("./commands/system.js").SystemHooks | undefined;
+  /**
+   * The connection the command came on. Talkback (v0.4.46 row 11) records
+   * it: the talk a surface began ends when that surface's connection does.
+   */
+  connectionId?: string | undefined;
 }
 
 export interface HandlerOutput {
@@ -506,6 +512,7 @@ export async function dispatch(
       persistence: deps.persistence,
       stateVersion: state.stateVersion + 1,
       systemHooks: opts.systemHooks,
+      connectionId: opts.connectionId,
     },
     parsed.data as Payload,
   );

@@ -243,6 +243,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "audio.dynamics.set",
     "audio.compressor.set",
     "audio.analyzer.set",
+    "audio.talkback",
     "guest.mute",
     "guest.connect",
     "guest.disconnect",
@@ -294,6 +295,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "audio.bus.set" | "audio.duck" => &["bus"],
         "audio.dynamics.set" => &["processor", "active"],
         "audio.analyzer.set" => &["active"],
+        "audio.talkback" => &["on"],
         "guest.mute"
         | "guest.connect"
         | "guest.disconnect"

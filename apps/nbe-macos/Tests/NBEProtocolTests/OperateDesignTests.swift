@@ -268,6 +268,85 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(ShellCommand.level("guest:g:2", gainDb: 0).payload["guestId"], .string("g:2"), "the id is all after the first colon")
     }
 
+    // MARK: Talkback (v0.4.46 row 11)
+
+    func testATalkKeyHeldTalksWhileHeldAndTappedKeepsTalking() {
+        // A press on a key not lit talks to its guest; every guest for nil.
+        XCTAssertEqual(TalkKey.press(guestId: "g1", lit: false), .audioTalkback(on: true, guestId: "g1"))
+        XCTAssertEqual(TalkKey.press(guestId: nil, lit: false), .audioTalkback(on: true, guestId: nil))
+        XCTAssertNil(TalkKey.press(guestId: "g1", lit: true), "a lit key's press sends nothing: its release decides")
+        // Held: the release ends the talk. Tapped: it keeps talking (the latch).
+        XCTAssertEqual(TalkKey.release(wasLit: false, held: 0.8), .audioTalkback(on: false, guestId: nil), "hold to talk")
+        XCTAssertEqual(TalkKey.release(wasLit: false, held: TalkKey.holdSeconds), .audioTalkback(on: false, guestId: nil))
+        XCTAssertNil(TalkKey.release(wasLit: false, held: 0.1), "a tap latches")
+        // A tap on a lit key ends it; so does a hold.
+        XCTAssertEqual(TalkKey.release(wasLit: true, held: 0.1), .audioTalkback(on: false, guestId: nil), "a second tap stops")
+        XCTAssertEqual(TalkKey.release(wasLit: true, held: 0.8), .audioTalkback(on: false, guestId: nil))
+    }
+
+    func testATalkKeyIsLitForJustTheOneItTalksTo() throws {
+        let toG1 = StatusSnapshot.Talkback(guestId: "g1")
+        XCTAssertTrue(TalkKey.lit(toG1, guestId: "g1"))
+        XCTAssertFalse(TalkKey.lit(toG1, guestId: "g2"))
+        XCTAssertFalse(TalkKey.lit(toG1, guestId: nil), "TALK ALL is not lit for talk to one guest")
+        let toAll = StatusSnapshot.Talkback(guestId: nil)
+        XCTAssertTrue(TalkKey.lit(toAll, guestId: nil))
+        XCTAssertFalse(TalkKey.lit(toAll, guestId: "g1"), "a guest's key is not lit for talk to all")
+        XCTAssertFalse(TalkKey.lit(nil, guestId: nil))
+        XCTAssertFalse(TalkKey.lit(nil, guestId: "g1"))
+    }
+
+    func testTalkbackSendsGoOneAtATimeAndAReleaseIsNeverDropped() {
+        var q = TalkQueue()
+        let on = ShellCommand.audioTalkback(on: true, guestId: "g1")
+        let off = ShellCommand.audioTalkback(on: false, guestId: nil)
+        XCTAssertEqual(q.want(on), on, "nothing in flight: it goes")
+        XCTAssertNil(q.want(off), "the release waits for the press's answer")
+        XCTAssertEqual(q.answered(), off, "then goes")
+        XCTAssertNil(q.answered(), "and the queue is free")
+        XCTAssertEqual(q.want(on), on)
+        XCTAssertNil(q.want(off))
+        XCTAssertNil(q.want(.audioTalkback(on: true, guestId: "g2")), "the latest wins")
+        XCTAssertEqual(q.answered(), .audioTalkback(on: true, guestId: "g2"))
+        XCTAssertNil(q.answered())
+    }
+
+    func testTalkingTheMicSaysToWhomAndThatItIsOffTheAir() throws {
+        var status: StatusSnapshot = try decode("""
+            {"audioBuses": {"mic": {"muted": false, "gainDb": 0}}, "guests": [{"guestId": "g1", "displayName": "Ana", "muted": false}],
+             "talkback": {"guestId": "g1"}}
+            """)
+        var show = ShowStateView()
+        show.guestIds = ["g1"]
+        var mic = Inputs.rows(status: status, telemetry: Telemetry(), show: show).first
+        XCTAssertEqual(mic?.detail, "talking to Ana, off the air")
+        XCTAssertEqual(mic?.role, .warning, "not red: the mic is off the air")
+        mic = Inputs.rows(status: status, telemetry: Telemetry(), show: show, names: ["guest:g1": "Ana B"]).first
+        XCTAssertEqual(mic?.detail, "talking to Ana B, off the air", "the guest's name as the IN column calls them")
+
+        // Talk to every guest arrives as {} (no guestId); a state change about
+        // something else keeps it; null ends it.
+        let all = try JSONDecoder().decode(StateChange.self, from: Data(#"{"v":"0.3","kind":"stateChange","stateVersion":5,"changed":[],"state":{"talkback":{"guestId":null}}}"#.utf8))
+        status.apply(all)
+        XCTAssertEqual(status.talkback, StatusSnapshot.Talkback(guestId: nil))
+        let other = try JSONDecoder().decode(StateChange.self, from: Data(#"{"v":"0.3","kind":"stateChange","stateVersion":6,"changed":[],"state":{"previewItem":"C1"}}"#.utf8))
+        status.apply(other)
+        XCTAssertEqual(status.talkback, StatusSnapshot.Talkback(guestId: nil), "kept across a change about something else")
+        XCTAssertEqual(Inputs.rows(status: status, telemetry: Telemetry(), show: show).first?.detail, "talking to every guest, off the air")
+        let done = try JSONDecoder().decode(StateChange.self, from: Data(#"{"v":"0.3","kind":"stateChange","stateVersion":7,"changed":[],"state":{"talkback":null}}"#.utf8))
+        status.apply(done)
+        XCTAssertNil(status.talkback)
+        mic = Inputs.rows(status: status, telemetry: Telemetry(), show: show).first
+        XCTAssertEqual(mic?.detail, "live")
+        XCTAssertEqual(mic?.role, .onAir)
+    }
+
+    func testTheTalkbackCommandNamesAGuestOnlyWhenItHasOne() {
+        XCTAssertEqual(ShellCommand.audioTalkback(on: true, guestId: "g1").payload, ["on": .bool(true), "guestId": .string("g1")])
+        XCTAssertEqual(ShellCommand.audioTalkback(on: true, guestId: nil).payload, ["on": .bool(true)])
+        XCTAssertEqual(ShellCommand.audioTalkback(on: false, guestId: nil).name, "audio.talkback")
+    }
+
     // MARK: The T-bar (v0.4.46 row 9)
 
     func testTheBarFollowsTheHandDownAndNeverBack() {

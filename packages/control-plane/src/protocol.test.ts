@@ -100,6 +100,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "audio.compressor.set": { preset: "voice", ratio: 4 },
   "audio.analyzer.set": { active: true },
   "guest.mute": { guestId: "remote_1", muted: true },
+  "audio.talkback": { on: true, guestId: "remote_1" },
   "guest.connect": { guestId: "remote_1", whipUrl: "https://example.test/whip" },
   "guest.disconnect": { guestId: "remote_1" },
   "guest.setLayout": { guestId: "remote_1", layout: "pip" },
