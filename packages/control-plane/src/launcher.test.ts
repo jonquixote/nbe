@@ -62,6 +62,7 @@ async function sandbox() {
     NBE_RTMP_PORT: String(await freePort()),
     NBE_RTSP_PORT: String(await freePort()),
     NBE_WEBRTC_PORT: String(await freePort()),
+    NBE_GUEST_PORT: String(await freePort()),
     NBE_PREVIEW_PORT: String(await freePort()),
     NBE_VIEW_PORT: String(await freePort()),
   };
@@ -94,9 +95,9 @@ test("a port already in use FAILs the check, and up refuses without --force", as
   }
 });
 
-test("MediaMTX's guest ports are checked only when MediaMTX is to start", async () => {
+test("MediaMTX's guest ports, and the guest portal's, are checked only when MediaMTX is to start", async () => {
   const { env } = await sandbox();
-  for (const key of ["NBE_RTSP_PORT", "NBE_WEBRTC_PORT"] as const) {
+  for (const key of ["NBE_RTSP_PORT", "NBE_WEBRTC_PORT", "NBE_GUEST_PORT"] as const) {
     const port = env[key];
     const busy = createServer().listen(Number(port), "127.0.0.1");
     await new Promise((r) => busy.once("listening", r));
@@ -668,6 +669,7 @@ test("up opens the operating board on this session's control plane with the admi
       'echo "token_sha=$(printf %s "$NBE_SHELL_TOKEN" | shasum -a 256 | cut -c1-64)"\n' +
       'echo "NBE_MONITOR_URL=$NBE_MONITOR_URL"\n' +
       'echo "NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}"\n' +
+      'echo "NBE_GUEST_PORT=${NBE_GUEST_PORT:-}"\n' +
       'echo "NBE_VIEW_THUMBS=${NBE_VIEW_THUMBS:-}"\n' +
       'echo "NBE_DOWN_ON_QUIT=${NBE_DOWN_ON_QUIT:-}"\n' +
       'echo "NBE_DOWN_ON_QUIT_LOG=${NBE_DOWN_ON_QUIT_LOG:-}"\n' +
@@ -691,6 +693,12 @@ test("up opens the operating board on this session's control plane with the admi
     assert.match(out, new RegExp(`^NBE_MONITOR_URL=http://127\\.0\\.0\\.1:${env.NBE_WEBRTC_PORT}/live/first-show/$`, "m"), "this session's media server");
     assert.match(out, new RegExp(`^NBE_PREVIEW_THUMBS=${env.NBE_PREVIEW_PORT}$`, "m"));
     assert.match(out, new RegExp(`^NBE_VIEW_THUMBS=${env.NBE_VIEW_PORT}$`, "m"), "the board reads the View from the engine");
+    // Row 19: the guest portal is up on this session's port, and the board
+    // is told it (its invite is that address).
+    assert.match(out, new RegExp(`^NBE_GUEST_PORT=${env.NBE_GUEST_PORT}$`, "m"));
+    const portal = await fetch(`http://127.0.0.1:${env.NBE_GUEST_PORT}/guest`);
+    assert.equal(portal.status, 200, "the guest portal answers on its port");
+    assert.equal((await fetch(`http://127.0.0.1:${env.NBE_GUEST_PORT}/status`)).status, 404, "and serves nothing else");
     // The operator's word of 2026-12-21: quitting the board turns the session off.
     assert.ok(out.split("\n").includes(`NBE_DOWN_ON_QUIT=${path.resolve(path.dirname(NBE), "..", "scripts", "nbe")}`), "this session's own script");
     assert.ok(out.split("\n").includes(`NBE_DOWN_ON_QUIT_LOG=${path.join(env.NBE_HOME, "run", "down-on-quit.log")}`));

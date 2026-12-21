@@ -177,23 +177,34 @@ is in `~/.nbe/run/down-on-quit.log`.
 
 ## A guest
 
-A guest publishes from a web browser to MediaMTX. For now the guest is on
-**this Mac**: a browser only grants the camera to an `http` page on the same
-machine. A guest on another device needs TLS on the media server, and that
-isn't built yet.
+A guest joins from a web browser with one link: no app, no password. They
+see themselves, choose their camera and microphone, press **JOIN**, and hear
+the show without their own voice (headphones, so the show does not hear
+itself through them).
 
 1. In **IN**, press **CONNECT** on the guest's row. The engine starts
    listening for the guest's picture.
-2. Press the link button on that row. The row shows a line with
-   **Copy page** and **Copy link**.
-3. In Safari or Chrome on this Mac, open `http://127.0.0.1:8889/g1/publish`.
-   When it asks for a sign-in, enter the user name `guest` and paste the link
-   as the password (**Copy link** copies it). Allow the camera and press
-   publish.
+2. Click the link key on that row. The row shows **Invite: 20 joins, address
+   hidden** and **Copy invite**. Copy it and send it to the guest.
+   - The key's arrow offers **Invite a trusted guest**: direct and a little
+     faster, but the guest's browser learns this Mac's address. A plain click
+     never does that.
+3. The guest opens the invite, allows the camera, checks their picture and
+   level, and presses **JOIN**.
 4. The guest's row turns from amber (waiting) to live. Put **Guest** (B1,
    full frame) or **Host and guest** (A3, the two-shot) on air.
-5. A link lasts an hour and admits 20 sign-ins. Every page load counts as
-   one, so reloading spends them. Press the link button again for another.
+5. An invite lasts an hour. Each join and each reconnect uses one of its 20;
+   opening or reloading the page does not. Once the guest has joined, the
+   invite works only from where they joined, so a forwarded copy is useless.
+   Click the link key again for a new invite; the old one keeps working until
+   it runs out.
+
+For now the guest is on **this Mac**: the invite's address is
+`http://127.0.0.1:8464/guest#…`, and a browser grants the camera to plain
+`http` only on the same machine. A guest anywhere else needs an https tunnel
+pointed at `127.0.0.1:8464` (set `NBE_GUEST_ORIGIN` to its address and
+`NBE_GUEST_TRUST_PROXY=1`) and a TURN relay (`NBE_TURN_SECRET`,
+`NBE_TURN_URIS`). Neither is set up yet.
 
 ## Did the show drop frames?
 

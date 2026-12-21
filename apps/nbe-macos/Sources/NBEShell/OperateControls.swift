@@ -6,8 +6,9 @@ import NBEProtocol
 
 /// A guest's way in (SPEC §9.6.1): the media server's WHIP endpoint for the
 /// guest's path, which `guest.connect` names so the engine pulls that path;
-/// and the media server's own publish page, which a guest opens in a web
-/// browser and signs in to with the guest link as the password.
+/// and the invite (v0.4.46 row 19), the guest portal's page with the link in
+/// its fragment, which the guest opens in a web browser: one click, no
+/// password to type.
 public enum GuestJoin {
     /// The media server's WebRTC port (`scripts/nbe`: `NBE_WEBRTC_PORT`, 8889).
     public static func port(_ env: [String: String] = ProcessInfo.processInfo.environment) -> Int {
@@ -19,11 +20,31 @@ public enum GuestJoin {
         "http://127.0.0.1:\(port)/\(guestId)/whip"
     }
 
-    /// The page the guest opens. A browser grants the camera only to a secure
-    /// page, and plain http is secure only on this Mac (`127.0.0.1`), so the
-    /// default is a guest on this machine; `NBE_GUEST_HOST` names another.
-    public static func pageURL(guestId: String, port: Int, host: String? = nil) -> String {
-        "http://\(host ?? "127.0.0.1"):\(port)/\(guestId)/publish"
+    /// Where the guest portal is reached. A browser grants the camera only to
+    /// a secure page, and plain http is secure only on this Mac, so the
+    /// default is the portal's own listener on loopback (`scripts/nbe`:
+    /// `NBE_GUEST_PORT`, 8464); `NBE_GUEST_ORIGIN` names the https address a
+    /// tunnel gives it, for a guest anywhere.
+    public static func origin(_ env: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        if let o = env["NBE_GUEST_ORIGIN"]?.trimmingCharacters(in: .whitespaces), !o.isEmpty {
+            return o.hasSuffix("/") ? String(o.dropLast()) : o
+        }
+        return "http://127.0.0.1:\(env["NBE_GUEST_PORT"].flatMap(Int.init) ?? 8464)"
+    }
+
+    /// The invite: the portal's page, the guest and the link in the
+    /// fragment (which no server sees, and the page strips once read).
+    public static func inviteURL(guestId: String, token: String, origin: String) -> String {
+        "\(origin)/guest#g=\(guestId)&t=\(token)"
+    }
+}
+
+/// The invite line's words (principle 1): how many joins it has left in it,
+/// and whether it keeps this Mac's address from the guest.
+public enum GuestInvite {
+    public static func words(_ link: GuestLinkInfo) -> String {
+        let posture = link.posture == "direct" ? "trusted, direct" : "address hidden"
+        return "Invite: \(link.maxUses) joins, \(posture)"
     }
 }
 
@@ -34,6 +55,8 @@ public struct GuestLinkInfo: Decodable, Equatable, Sendable {
     public let token: String
     public let expiresAt: String
     public let maxUses: Int
+    /// v0.4.46 row 19: `direct` or `relay`; absent from an older control plane.
+    public let posture: String?
 }
 
 /// A graphic template's inputs and the command each button sends.

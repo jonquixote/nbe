@@ -1,0 +1,20 @@
+/* The `hidden` attribute wins over every display rule below. */
+[hidden] { display: none !important; }
+:root { color-scheme: dark; font-family: -apple-system, system-ui, sans-serif; }
+body { margin: 0; background: #16181c; color: #e8e8ea; }
+main { max-width: 640px; margin: 0 auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 14px; }
+h1 { margin: 0; font-size: 22px; }
+.status { margin: 0; font-size: 17px; font-weight: 600; }
+.status.bad { color: #ff6b5e; }
+.status.good { color: #5fd47a; }
+section { display: flex; flex-direction: column; gap: 12px; }
+.self { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; transform: scaleX(-1); }
+.meter { height: 8px; background: #2a2d33; border-radius: 4px; overflow: hidden; }
+.level { height: 100%; width: 0; background: #5fd47a; }
+label { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 15px; }
+select { flex: 1; max-width: 70%; font-size: 15px; padding: 4px; }
+.hint { margin: 0; font-size: 14px; color: #a8abb2; }
+button { font: 700 17px -apple-system, system-ui, sans-serif; letter-spacing: 0.06em; padding: 14px; border-radius: 6px; border: 2px solid #e8e8ea; background: transparent; color: #e8e8ea; cursor: pointer; }
+button.go { background: #2f8f4e; border-color: #2f8f4e; }
+button.stop { border-color: #ff6b5e; color: #ff6b5e; }
+button:disabled { opacity: 0.4; cursor: default; }

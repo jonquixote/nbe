@@ -426,6 +426,9 @@ export const CommandPayloadSchemas = {
       guestId: id,
       ttlSec: z.number().int().min(60).max(LINK_TTL_MAX_SEC).default(LINK_TTL_DEFAULT_SEC),
       maxUses: z.number().int().min(1).max(LINK_USES_MAX).default(LINK_USES_DEFAULT),
+      // v0.4.46 row 19: how the guest's media reaches this Mac; `relay`
+      // (the default) keeps its address from the guest.
+      posture: z.enum(["direct", "relay"]).default("relay"),
     })
     .strict(),
   "guest.revokeLink": z.object({ jti: z.string().uuid() }).strict(),

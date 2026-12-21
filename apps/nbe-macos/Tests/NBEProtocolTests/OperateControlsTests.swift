@@ -41,27 +41,39 @@ final class OperateControlsTests: XCTestCase {
         XCTAssertEqual(TickerItems.of("\n \n"), [])
     }
 
-    func testAGuestConnectsByItsMediaPathAndSignsInOnThePublishPage() {
+    func testAGuestConnectsByItsMediaPathAndIsInvitedToThePortalWithTheLinkInTheFragment() {
         XCTAssertEqual(GuestJoin.whipURL(guestId: "g1", port: 8889), "http://127.0.0.1:8889/g1/whip")
-        XCTAssertEqual(GuestJoin.pageURL(guestId: "g1", port: 8889), "http://127.0.0.1:8889/g1/publish",
+        XCTAssertEqual(GuestJoin.origin([:]), "http://127.0.0.1:8464",
                        "this Mac by default: a browser grants the camera to plain http only on loopback")
-        XCTAssertEqual(GuestJoin.pageURL(guestId: "g1", port: 9000, host: "studio.local"), "http://studio.local:9000/g1/publish")
+        XCTAssertEqual(GuestJoin.origin(["NBE_GUEST_PORT": "18464"]), "http://127.0.0.1:18464")
+        XCTAssertEqual(GuestJoin.origin(["NBE_GUEST_ORIGIN": "https://show.example.org/", "NBE_GUEST_PORT": "1"]),
+                       "https://show.example.org", "a tunnel's https address wins, its trailing slash dropped")
+        XCTAssertEqual(GuestJoin.inviteURL(guestId: "g1", token: "a.b-_c", origin: "https://show.example.org"),
+                       "https://show.example.org/guest#g=g1&t=a.b-_c", "the link rides the fragment, which no server is sent")
         XCTAssertEqual(GuestJoin.port(["NBE_WEBRTC_PORT": "18889"]), 18889)
         XCTAssertEqual(GuestJoin.port([:]), 8889)
     }
 
-    func testAGuestLinkAnswerDecodes() throws {
-        let data = JSONValue.object(["guestId": "g1", "path": "g1", "jti": "8f0c", "token": "a.b.c",
-                                     "expiresAt": "2026-12-19T07:00:00.000Z", "maxUses": 3])
-        XCTAssertEqual(try data.decode(GuestLinkInfo.self).token, "a.b.c")
+    func testAGuestLinkAnswerDecodesWithOrWithoutItsPosture() throws {
+        let old = JSONValue.object(["guestId": "g1", "path": "g1", "jti": "8f0c", "token": "a.b.c",
+                                    "expiresAt": "2026-12-19T07:00:00.000Z", "maxUses": 3])
+        let info = try old.decode(GuestLinkInfo.self)
+        XCTAssertEqual(info.token, "a.b.c")
+        XCTAssertEqual(GuestInvite.words(info), "Invite: 3 joins, address hidden", "no posture: relay, the control plane's default")
+        let direct = JSONValue.object(["guestId": "g1", "path": "g1", "jti": "8f0c", "token": "a.b.c",
+                                       "expiresAt": "2026-12-19T07:00:00.000Z", "maxUses": 20, "posture": "direct"])
+        XCTAssertEqual(GuestInvite.words(try direct.decode(GuestLinkInfo.self)), "Invite: 20 joins, trusted, direct")
     }
 
-    /// A browser spends a use on every publish-page load and on its offer
-    /// (guest-whip.e2e.ts), so the board's link asks for the most §9.6.1
-    /// allows (`LINK_USES_MAX` = 20), not the default three.
-    func testABoardLinkCarriesEnoughUsesForABrowser() {
+    /// Each join and each reconnect spends a use (row 19), so the board's
+    /// link asks for the most §9.6.1 allows (`LINK_USES_MAX` = 20); a click
+    /// keeps this Mac's address hidden, and only the menu's trusted invite
+    /// asks for a direct link.
+    func testABoardLinkCarriesEnoughUsesAndHidesTheAddressUnlessTrusted() {
         XCTAssertEqual(ShellCommand.guestLink(guestId: "g1").payload["maxUses"], .number(20))
         XCTAssertEqual(ShellCommand.guestLink(guestId: "g1").payload["guestId"], .string("g1"))
+        XCTAssertEqual(ShellCommand.guestLink(guestId: "g1").payload["posture"], .string("relay"))
+        XCTAssertEqual(ShellCommand.guestLink(guestId: "g1", trusted: true).payload["posture"], .string("direct"))
     }
 
     func testOverlayButtonsReadAsWords() {

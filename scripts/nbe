@@ -44,8 +44,12 @@
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
 #   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
-#   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST,
+#   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST, NBE_GUEST_PORT,
 #   NBE_DRY_RUN=1 (print what `up` would start; start nothing).
+# A guest anywhere (SPEC v0.4.46 row 19): point an https tunnel at the guest
+# portal (127.0.0.1:NBE_GUEST_PORT) and set NBE_GUEST_ORIGIN to its address,
+# NBE_GUEST_TRUST_PROXY=1, and NBE_TURN_SECRET with NBE_TURN_URIS (a relay
+# the guest and MediaMTX both reach); NBE_STUN_URIS for trusted guests.
 # Runs under macOS's bash 3.2.
 
 set -u
@@ -63,6 +67,7 @@ RTMP_PORT=${NBE_RTMP_PORT:-19350}
 RTSP_PORT=${NBE_RTSP_PORT:-8554}       # MediaMTX: the engine reads guests here
 WEBRTC_PORT=${NBE_WEBRTC_PORT:-8889}   # MediaMTX: guests publish here (WHIP)
 WHEP_PORT=${NBE_WHEP_PORT:-8463}       # control plane, --lan only: the program over WHEP
+GUEST_PORT=${NBE_GUEST_PORT:-8464}     # control plane: the guest portal (its page, WHIP, WHEP), loopback
 WHEP_HOST=${NBE_WHEP_HOST:-0.0.0.0}    # (tests keep it on loopback)
 # The stream's path on the local MediaMTX: what the board plays and what
 # /nbe/v0.3/whep/program serves.
@@ -222,7 +227,7 @@ check() {
   fi
 
   local p
-  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports) $([ "$LAN" = 1 ] && echo "$WHEP_PORT") $([ -n "$PREVIEW" ] && echo "$PREVIEW") $([ -n "$VIEWTHUMBS" ] && echo "$VIEWTHUMBS"); do
+  for p in "$CP_PORT" $([ "$DECKON" = 1 ] && echo "$BRIDGE_PORT") $(mediamtx_ports) $([ "$MEDIAMTX" = 1 ] && echo "$GUEST_PORT") $([ "$LAN" = 1 ] && echo "$WHEP_PORT") $([ -n "$PREVIEW" ] && echo "$PREVIEW") $([ -n "$VIEWTHUMBS" ] && echo "$VIEWTHUMBS"); do
     port_busy "$p" && fail "port $p is already in use (scripts/nbe status; scripts/nbe down)" || ok "port $p free"
   done
   # --lan's WHEP listener is plain HTTP (TLS for --lan is not built), so a
@@ -354,6 +359,9 @@ up() {
       export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
         NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1 NBE_SHOW_RECORD_DIR="$RUN/shows"
       [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
+      # The guest portal (row 19), on loopback: a guest on this Mac opens it
+      # as is; a guest anywhere reaches it through the operator's tunnel.
+      [ "$MEDIAMTX" = 1 ] && export NBE_GUEST_LISTEN="127.0.0.1:$GUEST_PORT" NBE_GUEST_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
       [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
       [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
       # START STREAM's target from the operator's key file (v0.4.45 row 6),
@@ -415,7 +423,7 @@ up() {
             bin="$(swift build --show-bin-path)/nbe-operator-shell"
           fi
           export NBE_SHELL_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_SHELL_ROLE="$BOARD_ROLE" \
-            NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" \
+            NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" NBE_GUEST_PORT="$GUEST_PORT" \
             NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}" \
             NBE_DOWN_ON_QUIT="$REPO/scripts/nbe" NBE_DOWN_ON_QUIT_LOG="$RUN/down-on-quit.log"
           [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"
@@ -494,7 +502,7 @@ down() {
   fi
   sleep 1
   local p busy=0
-  for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT" "$RTSP_PORT" "$WEBRTC_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
+  for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT" "$RTSP_PORT" "$WEBRTC_PORT" "$GUEST_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
   [ "$busy" = 0 ] && [ "$failed" = 0 ] && echo "down: tokens deleted; logs kept in $RUN"
   [ "$busy" = 0 ] && [ "$failed" = 0 ]
 }

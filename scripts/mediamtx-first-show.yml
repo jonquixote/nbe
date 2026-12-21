@@ -52,6 +52,11 @@ webrtc: true
 webrtcAddress: 127.0.0.1:8889
 webrtcEncryption: false
 webrtcAllowOrigins: ["http://127.0.0.1:8889"]
+# The guest portal (SPEC v0.4.46 row 19) is the control plane on this
+# machine, passing each guest's offer on with the guest's own address in
+# X-Forwarded-For: the auth hook binds a link to the guest, not to us.
+# Only this machine is believed; anyone else's header is ignored.
+webrtcTrustedProxies: [127.0.0.1/32]
 webrtcLocalUDPAddress: 127.0.0.1:8189
 webrtcLocalTCPAddress: ""
 webrtcIPsFromInterfaces: false

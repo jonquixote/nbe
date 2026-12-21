@@ -51,7 +51,9 @@ public enum ShellCommand: Equatable, Sendable {
     case guestConnect(guestId: String, whipUrl: String)
     case guestDisconnect(guestId: String)
     case guestMute(guestId: String, muted: Bool)
-    case guestLink(guestId: String)
+    /// v0.4.46 row 19: `trusted` mints a `direct` link (the guest may learn
+    /// this Mac's address); otherwise `relay`, the address hidden.
+    case guestLink(guestId: String, trusted: Bool = false)
     /// v0.4.46 row 11: the mic talks to `guestId`, or to every guest when
     /// nil, off the air; `on: false` ends the talk.
     case audioTalkback(on: Bool, guestId: String?)
@@ -205,12 +207,13 @@ public enum ShellCommand: Equatable, Sendable {
             ["items": .array(items.map { .object(["text": .string($0)]) }), "mode": .string("replace")]
         case .guestConnect(let id, let url): ["guestId": .string(id), "whipUrl": .string(url)]
         case .guestDisconnect(let id): ["guestId": .string(id)]
-        // A browser on the media server's publish page spends a use on every
-        // page load as well as on its WHIP offer (measured 2026-12-18: five
-        // uses admit five page loads, the sixth is refused), so the default
-        // three would not see one guest through a reload. The most §9.6.1
-        // allows, still for this guest's path only and for an hour.
-        case .guestLink(let id): ["guestId": .string(id), "maxUses": .number(Double(ShellCommand.browserLinkUses))]
+        // The guest portal (row 19) spends a use on each join and each
+        // reconnect, never on a page load; the most §9.6.1 allows sees a
+        // guest through a flaky evening, still for this guest's path only
+        // and for an hour.
+        case .guestLink(let id, let trusted):
+            ["guestId": .string(id), "maxUses": .number(Double(ShellCommand.browserLinkUses)),
+             "posture": .string(trusted ? "direct" : "relay")]
         case .guestMute(let id, let muted): ["guestId": .string(id), "muted": .bool(muted)]
         case .audioTalkback(let on, let id): id.map { ["on": .bool(on), "guestId": .string($0)] } ?? ["on": .bool(on)]
         case .audioSceneLevel(let item, let db): ["itemId": .string(item), "bus": .string("sfx"), "gainDb": db.map { .number($0) } ?? .null]
@@ -275,7 +278,7 @@ public enum ShellCommand: Equatable, Sendable {
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
-        .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .viewFtb(on: true), .viewFtb(on: false),
+        .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true), .viewFtb(on: true), .viewFtb(on: false),
         .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),

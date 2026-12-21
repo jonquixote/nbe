@@ -3,6 +3,7 @@
 //! Companion speaks the §5.4/§16 WS bus; the HTTP listener is §10.4's health
 //! endpoint, full stop. No second transport.
 
+import { guestPortalConfig, handleGuestPortal, isGuestPortalPath, type GuestPortalConfig } from "./guest-portal.js";
 import { linkTokenId, mediaAuthDecision, RefusalAudit, REFUSAL_WINDOW_MS, type MediaAuthRequest } from "./guest-links.js";
 import { handleWhep, isWhepPath, type WhepConfig, type WhepDeps } from "./whep.js";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
@@ -227,6 +228,8 @@ export interface ControlPlaneServer {
   automation: AutomationEvaluator;
   /** The WHEP-only listener's port, when `whepListen` started one. */
   whepPort?: number;
+  /** The guest portal's listener's port, when `guestListen` started one (v0.4.46 row 19). */
+  guestPort?: number;
   close(): Promise<void>;
 }
 
@@ -327,6 +330,14 @@ export interface ServerOptions {
    * none; the WHEP routes are on the main listener only.
    */
   whepListen?: { host: string; port: number };
+  /**
+   * v0.4.46 row 19: the guest portal's listener, which serves the portal's
+   * page and routes and nothing else (`guest-portal.ts`), so a tunnel in
+   * front of it reaches no other route. Absent: no portal.
+   */
+  guestListen?: { host: string; port: number };
+  /** The portal's media server, proxy trust and ICE servers; `guestPortalConfig({})` when absent. */
+  guestPortal?: GuestPortalConfig;
 }
 
 export async function createControlPlaneServer(opts: ServerOptions): Promise<ControlPlaneServer> {
@@ -2154,6 +2165,32 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     });
     whepHttp = lan;
   }
+  // v0.4.46 row 19: the guest portal's own listener: its page and its routes
+  // only, never the control socket, `/status` or the media server's hook.
+  let guestHttp: Server | null = null;
+  if (opts.guestListen !== undefined) {
+    const portalDeps = { links: state.guestLinks, config: opts.guestPortal ?? guestPortalConfig({}), audit, refusals: new RefusalAudit() };
+    const portal = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const pathname = new URL(req.url ?? "", "http://localhost").pathname;
+      if (!isGuestPortalPath(pathname)) {
+        req.resume();
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      void handleGuestPortal(req, res, pathname, portalDeps).catch(() => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
+    });
+    portal.on("upgrade", (_req: IncomingMessage, socket: Duplex) => socket.destroy());
+    const { host: guestHost, port: guestPort } = opts.guestListen;
+    await new Promise<void>((resolve, reject) => {
+      portal.once("error", reject);
+      portal.listen(guestPort, guestHost, () => resolve());
+    });
+    guestHttp = portal;
+  }
 
   return {
     http,
@@ -2167,6 +2204,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     },
     automation,
     ...(whepHttp === null ? {} : { whepPort: (whepHttp.address() as { port: number }).port }),
+    ...(guestHttp === null ? {} : { guestPort: (guestHttp.address() as { port: number }).port }),
     async close() {
       syncShowRecord({ ended: "cp-shutdown" });
       for (const s of clients.values()) {
@@ -2188,6 +2226,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       if (whepHttp !== null) {
         whepHttp.closeAllConnections();
         await new Promise<void>((resolve) => whepHttp!.close(() => resolve()));
+      }
+      if (guestHttp !== null) {
+        guestHttp.closeAllConnections();
+        await new Promise<void>((resolve) => guestHttp!.close(() => resolve()));
       }
       await new Promise<void>((resolve) => http.close(() => resolve()));
     },

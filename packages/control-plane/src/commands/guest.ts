@@ -4,6 +4,7 @@ import { CpError } from "../protocol.js";
 import { createHmac } from "node:crypto";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 import { notBuilt } from "./element.js";
+import type { LinkPosture } from "../guest-links.js";
 
 export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   reg.set("guest.connect", {
@@ -108,7 +109,11 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     forward: false,
     handler: (ctx, payload): HandlerOutput => {
       const guestId = String(payload.guestId);
-      const link = ctx.state.guestLinks.issue(guestId, { ttlSec: payload.ttlSec as number, maxUses: payload.maxUses as number });
+      const link = ctx.state.guestLinks.issue(guestId, {
+        ttlSec: payload.ttlSec as number,
+        maxUses: payload.maxUses as number,
+        posture: payload.posture as LinkPosture,
+      });
       return { data: { guestId, path: guestId, ...link } };
     },
   });
