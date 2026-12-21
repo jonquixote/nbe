@@ -56,8 +56,17 @@ public enum ShellCommand: Equatable, Sendable {
     case soundboardStop(assetId: String)
     /// 16.8: a bus muted or unmuted (board v3: the microphone's MUTE).
     case audioBusMute(bus: String, muted: Bool)
-    /// 16.8: a bus's level, dB (board v3: a fader, sheet 2 A1).
-    case audioBusGain(bus: String, gainDb: Double)
+    /// 16.8: a bus's level, dB (board v3: a fader, sheet 2 A1). With a
+    /// guest, `guest` is that guest's own level and `guestReturn` what they
+    /// hear (v0.4.46 row 8).
+    case audioBusGain(bus: String, gainDb: Double, guestId: String? = nil)
+
+    /// A fader's key as its level command: `mic` is the mic bus, `guest:g1`
+    /// guest g1's own level, the key the control plane keeps it under.
+    public static func level(_ key: String, gainDb: Double) -> ShellCommand {
+        guard let colon = key.firstIndex(of: ":") else { return .audioBusGain(bus: key, gainDb: gainDb) }
+        return .audioBusGain(bus: String(key[..<colon]), gainDb: gainDb, guestId: String(key[key.index(after: colon)...]))
+    }
     /// v0.4.32: the operator's one-click switch for a master dynamics
     /// processor, `compressor` (off is a bypass) or `autoLevel`.
     case dynamicsSet(processor: DynamicsProcessor, active: Bool)
@@ -192,7 +201,8 @@ public enum ShellCommand: Equatable, Sendable {
         case .itemReset(let id): ["itemId": .string(id)]
         case .soundboardStop(let asset): ["assetId": .string(asset)]
         case .audioBusMute(let bus, let muted): ["bus": .string(bus), "muted": .bool(muted)]
-        case .audioBusGain(let bus, let gainDb): ["bus": .string(bus), "gainDb": .number(gainDb)]
+        case .audioBusGain(let bus, let gainDb, let guestId):
+            ["bus": .string(bus), "gainDb": .number(gainDb)].merging(guestId.map { ["guestId": .string($0)] } ?? [:]) { a, _ in a }
         case .elementToggle(let id, let visible):
             visible.map { ["elementId": .string(id), "visible": .bool($0)] } ?? ["elementId": .string(id)]
         case .graphicShow(let template, let fields):
@@ -226,6 +236,7 @@ public enum ShellCommand: Equatable, Sendable {
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll, .soundboardStop(assetId: "stab"),
         .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false),
         .audioBusGain(bus: "mic", gainDb: -6.5), .audioBusGain(bus: "master", gainDb: 12), .audioBusGain(bus: "sfx", gainDb: -60),
+        .audioBusGain(bus: "guest", gainDb: -6, guestId: "g1"),
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),

@@ -393,6 +393,11 @@ pub struct AudioGraph {
     /// since the meters were last reset (PR D; the guest return's meter, the
     /// user's ruling of 2026-11-15 17:30, item 7a).
     returns: BTreeMap<String, (crate::audio_ring::RingProducer, Vec<f32>, f32)>,
+    /// Each guest's return level (`audio.bus.set {bus: "guestReturn",
+    /// guestId}`, §16.8): a gain and a mute on what that guest hears, applied
+    /// last, after the mix-minus. Its own, so it never touches the guest's
+    /// bus into the program. 0 dB, open, from each connect.
+    return_levels: BTreeMap<String, Bus>,
     /// The soundboard voices' sum for the block `render_at` last mixed, before
     /// the sfx bus's gain, so each guest's return adds the same samples to its
     /// sfx share without advancing the voices a second time (item 7b).
@@ -459,6 +464,7 @@ impl AudioGraph {
             ended_overflow: 0,
             guest_scratch: BTreeMap::new(),
             returns: BTreeMap::new(),
+            return_levels: BTreeMap::new(),
             record_tap: None,
             stream_tap: None,
             auto_level: crate::autolevel::AutoLevel::new(),
@@ -667,13 +673,23 @@ impl AudioGraph {
     pub fn upsert_guest(&mut self, guest_id: &str, sources: Vec<Source>) {
         let bus = Bus::new(BusId::Guest);
         self.guests.insert(guest_id.to_string(), (bus, sources));
+        self.return_levels
+            .insert(guest_id.to_string(), Bus::new(BusId::GuestReturn));
         let width = self.scratch.len();
         self.guest_scratch
             .insert(guest_id.to_string(), vec![0.0; width]);
     }
 
+    /// Guest G's own bus: their voice in the program and in every other
+    /// guest's return (`guest.mute`; `audio.bus.set {bus: "guest", guestId}`).
     pub fn guest_bus_mut(&mut self, guest_id: &str) -> Option<&mut Bus> {
         self.guests.get_mut(guest_id).map(|(b, _)| b)
+    }
+
+    /// Guest G's return level: what G hears, and nothing else
+    /// (`audio.bus.set {bus: "guestReturn", guestId}`).
+    pub fn guest_return_level_mut(&mut self, guest_id: &str) -> Option<&mut Bus> {
+        self.return_levels.get_mut(guest_id)
     }
 
     pub fn guest_ids(&self) -> Vec<String> {
@@ -1177,6 +1193,7 @@ impl AudioGraph {
             voice_base,
             guest_scratch,
             house_frame_rate,
+            return_levels,
             ..
         } = self;
         let scratch = &mut scratch[..out.len()];
@@ -1233,6 +1250,17 @@ impl AudioGraph {
                 }
             }
         }
+
+        // Last, the return's own level: what this guest hears, ramped per
+        // frame like every bus. It reads nothing, so the isolation above holds.
+        if let Some(level) = return_levels.get_mut(guest_id) {
+            for f in 0..frames {
+                let g = level.next_gain();
+                for c in 0..CHANNELS {
+                    out[f * CHANNELS + c] *= g;
+                }
+            }
+        }
     }
 
     /// A guest's return feed (PR D): after each program block, that guest's
@@ -1249,6 +1277,7 @@ impl AudioGraph {
         self.guests.remove(guest_id);
         self.guest_scratch.remove(guest_id);
         self.returns.remove(guest_id);
+        self.return_levels.remove(guest_id);
     }
 
     /// Render every guest's return for the block just rendered at `base`

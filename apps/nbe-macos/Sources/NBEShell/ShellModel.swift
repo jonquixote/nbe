@@ -278,9 +278,10 @@ public final class ShellModel: ObservableObject {
 
     /// A fader's level (sheet 2 A1), by `LevelQueue`: the latest value per
     /// bus wins, one send in flight per bus, and no show refresh after each
-    /// (the state change that follows carries the level back).
+    /// (the state change that follows carries the level back). `bus` is the
+    /// fader's key: `mic`, or `guest:g1` for a guest's own level.
     public func setLevel(bus: String, gainDb: Double) {
-        let command = ShellCommand.audioBusGain(bus: bus, gainDb: gainDb)
+        let command = ShellCommand.level(bus, gainDb: gainDb)
         if readOnly {
             note("read-only board: \(command.name) not sent")
             return
@@ -296,7 +297,7 @@ public final class ShellModel: ObservableObject {
             levels = LevelQueue()
             return
         }
-        let command = ShellCommand.audioBusGain(bus: bus, gainDb: gainDb)
+        let command = ShellCommand.level(bus, gainDb: gainDb)
         Task {
             do {
                 let r = try await session.send(command)

@@ -171,16 +171,27 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertNil(q.answered("master"))
     }
 
-    func testTheMicrophoneHasAFaderAndAGuestWaitsForItsOwn() throws {
+    func testTheMicrophoneAndEachConnectedGuestHaveAFaderOfTheirOwn() throws {
+        // v0.4.46 row 8: a guest's fader is their own level, `guest:g1`, the
+        // key the control plane keeps it under; a guest the show names but
+        // who is not connected has none (the engine has no level for them).
         let status: StatusSnapshot = try decode("""
             {"audioBuses": {"mic": {"muted": false, "gainDb": -4}}, "guests": [{"guestId": "g1", "displayName": "Ana", "muted": false}]}
             """)
         var show = ShowStateView()
-        show.guestIds = ["g1"]
+        show.guestIds = ["g1", "g2"]
         let rows = Inputs.rows(status: status, telemetry: Telemetry(), show: show)
-        XCTAssertEqual(rows.map(\.fader), ["mic", nil], "the shared guest bus would move every guest")
-        XCTAssertEqual(ShellCommand.audioBusGain(bus: "mic", gainDb: -4).name, "audio.bus.set")
-        XCTAssertEqual(ShellCommand.audioBusGain(bus: "mic", gainDb: -4).payload, ["bus": .string("mic"), "gainDb": .number(-4)])
+        XCTAssertEqual(rows.map(\.id), ["mic", "guest:g1", "guest:g2"])
+        XCTAssertEqual(rows.map(\.fader), ["mic", "guest:g1", nil])
+    }
+
+    func testAFadersKeyIsItsLevelCommandAGuestsCarriesTheirId() {
+        XCTAssertEqual(ShellCommand.level("mic", gainDb: -4).name, "audio.bus.set")
+        XCTAssertEqual(ShellCommand.level("mic", gainDb: -4).payload, ["bus": .string("mic"), "gainDb": .number(-4)])
+        XCTAssertEqual(ShellCommand.level("guest:g1", gainDb: -6).payload,
+                       ["bus": .string("guest"), "gainDb": .number(-6), "guestId": .string("g1")],
+                       "a guest's own level, not the shared guest bus")
+        XCTAssertEqual(ShellCommand.level("guest:g:2", gainDb: 0).payload["guestId"], .string("g:2"), "the id is all after the first colon")
     }
 
     // MARK: Armed stops

@@ -346,17 +346,26 @@ pub fn apply(
                 gain_db,
                 muted,
             } => {
-                // SPEC §16.8: guestId is required for guestReturn and ignored
-                // otherwise. The graph honours that rather than reinterpreting.
-                if bus == "guestReturn" {
-                    if let Some(gid) = guest_id.as_deref() {
-                        if let Some(b) = graph.guest_bus_mut(gid) {
-                            if let Some(db) = gain_db {
-                                b.set_gain_db(db, DEFAULT_RAMP_MS);
-                            }
-                            if let Some(m) = muted {
-                                b.set_muted(m, DEFAULT_RAMP_MS);
-                            }
+                // SPEC §16.8 (v0.4.46 row 8): with a guestId, `guestReturn` is
+                // what that guest hears (their return's own level, after the
+                // mix-minus) and `guest` is that guest's own voice in the
+                // program and the other returns. Before row 8 a guestReturn
+                // level landed on the guest's own bus, so it changed what the
+                // audience heard of them, and their return not at all.
+                // `guestReturn` needs a guestId; other buses ignore one.
+                let per_guest = match (bus.as_str(), guest_id.as_deref()) {
+                    ("guestReturn", Some(gid)) => Some(graph.guest_return_level_mut(gid)),
+                    ("guestReturn", None) => Some(None),
+                    ("guest", Some(gid)) => Some(graph.guest_bus_mut(gid)),
+                    _ => None,
+                };
+                if let Some(target) = per_guest {
+                    if let Some(b) = target {
+                        if let Some(db) = gain_db {
+                            b.set_gain_db(db, DEFAULT_RAMP_MS);
+                        }
+                        if let Some(m) = muted {
+                            b.set_muted(m, DEFAULT_RAMP_MS);
                         }
                     }
                     continue;

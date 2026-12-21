@@ -20,6 +20,9 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
         muted: false,
         returnConfig: { mode: "programMinusSelf", includeOtherGuests: true },
       });
+      // v0.4.46 row 8: the engine starts the guest's level and return level
+      // at 0 dB, open, at each connect; so does the belief.
+      forgetGuestLevels(ctx.state.audioBuses, guestId);
       return {};
     },
   });
@@ -31,6 +34,7 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (!ctx.state.guests.delete(guestId)) {
         throw new CpError("E_NOT_FOUND", `no such guest: ${guestId}`);
       }
+      forgetGuestLevels(ctx.state.audioBuses, guestId);
       return {};
     },
   });
@@ -78,9 +82,15 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (payload.gainDb !== undefined && payload.gainDb !== 0) unbuilt.push(`gainDb ${String(payload.gainDb)}`);
       if (payload.muted === true) unbuilt.push("muted true");
       if (unbuilt.length > 0) {
+        // v0.4.46 row 8: the return has a level and a mute of its own now,
+        // set by audio.bus.set; this command stays the configuration it
+        // can keep, and says where the level is.
+        const level = payload.gainDb !== undefined || payload.muted !== undefined
+          ? `; its level and mute are audio.bus.set {bus: "guestReturn", guestId: "${guestId}"}`
+          : "";
         throw notBuilt(
           "guest.configureReturn",
-          `guest ${guestId}'s return is always the program without the guest, other guests in, at unity; ${unbuilt.join(", ")} cannot be set`,
+          `guest ${guestId}'s return is always the program without the guest, other guests in; ${unbuilt.join(", ")} cannot be set here${level}`,
         );
       }
       g.returnConfig = { mode: "programMinusSelf", includeOtherGuests: true };
@@ -148,4 +158,10 @@ function mustGuest(state: ControlPlaneState, guestId: string): GuestState {
   const g = state.guests.get(guestId);
   if (!g) throw new CpError("E_NOT_FOUND", `no such guest: ${guestId}`);
   return g;
+}
+
+/** A guest's own level and return level (`guest:<id>`, `guestReturn:<id>`), forgotten. */
+function forgetGuestLevels(audioBuses: Map<string, unknown>, guestId: string): void {
+  audioBuses.delete(`guest:${guestId}`);
+  audioBuses.delete(`guestReturn:${guestId}`);
 }
