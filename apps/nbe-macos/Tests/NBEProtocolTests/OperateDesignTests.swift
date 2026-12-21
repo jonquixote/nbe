@@ -736,3 +736,54 @@ final class QuitTests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("stopped engine"), "its output in the log")
     }
 }
+
+/// The library's level in each scene (v0.4.46 row 17; sheet 1 A9).
+final class LibraryLevelTests: XCTestCase {
+    func testTheFaderMovesTheSceneOnTheAirWhenItHasItsOwnLevelElseEveryScenes() {
+        XCTAssertNil(LibraryLevel.ownItem(viewItem: "B2", levels: nil))
+        XCTAssertNil(LibraryLevel.ownItem(viewItem: "B2", levels: ["B3": -6]), "another scene's level is not this one's")
+        XCTAssertNil(LibraryLevel.ownItem(viewItem: nil, levels: ["B2": -6]), "nothing on the air: every scene's")
+        XCTAssertEqual(LibraryLevel.ownItem(viewItem: "B2", levels: ["B2": -6]), "B2")
+    }
+
+    func testTheFaderShowsTheLevelHeard() {
+        XCTAssertEqual(LibraryLevel.heard(everyScene: -3, viewItem: "B2", levels: nil), -3)
+        XCTAssertEqual(LibraryLevel.heard(everyScene: -3, viewItem: "B2", levels: ["B2": -12]), -12)
+        XCTAssertEqual(LibraryLevel.heard(everyScene: -3, viewItem: "B2", levels: ["B3": -12]), -3)
+    }
+
+    /// Pressed unlit, the scene keeps the level heard (nothing jumps);
+    /// pressed lit, it goes back to every scene's.
+    func testThisSceneOnlyKeepsTheLevelHeardOrGivesItBack() {
+        XCTAssertEqual(LibraryLevel.toggle(everyScene: -3, viewItem: "B2", levels: [:]), .audioSceneLevel(itemId: "B2", gainDb: -3))
+        XCTAssertEqual(LibraryLevel.toggle(everyScene: -3, viewItem: "B2", levels: ["B2": -12]), .audioSceneLevel(itemId: "B2", gainDb: nil))
+        XCTAssertNil(LibraryLevel.toggle(everyScene: -3, viewItem: nil, levels: [:]), "nothing on the air: nothing to press")
+    }
+
+    func testTheCommandSaysTheLibrarysBusAndANullToClear() {
+        let set = ShellCommand.audioSceneLevel(itemId: "B2", gainDb: -6)
+        XCTAssertEqual(set.name, "audio.sceneLevel.set")
+        XCTAssertEqual(set.payload, ["itemId": .string("B2"), "bus": .string("sfx"), "gainDb": .number(-6)])
+        XCTAssertEqual(ShellCommand.audioSceneLevel(itemId: "B2", gainDb: nil).payload["gainDb"], .null, "null, not absent: the control plane requires it")
+    }
+
+    /// A clear pressed while a drag's level is on its way waits behind it,
+    /// and lands last.
+    func testAClearAfterADragLandsLast() {
+        var q = LatestQueue<Double?>()
+        XCTAssertEqual(q.want("B2", -6), .some(-6))
+        XCTAssertNil(q.want("B2", -9), "one on its way: kept")
+        XCTAssertNil(q.want("B2", Double?.none), "the clear replaces the kept level")
+        XCTAssertEqual(q.answered("B2"), .some(Double?.none), "the clear goes next")
+        XCTAssertNil(q.answered("B2"), "then the item is free")
+    }
+
+    func testTheStatusCarriesEachScenesLevelAndAChangeReplacesThem() throws {
+        var s = try JSONDecoder().decode(StatusSnapshot.self, from: Data(#"{"viewItem":"B2","libraryLevels":{"B2":-12,"B3":-3}}"#.utf8))
+        XCTAssertEqual(s.libraryLevels, ["B2": -12, "B3": -3])
+        let change = try JSONDecoder().decode(StateChange.self, from: Data(#"{"v":"0.4","type":"stateChange","stateVersion":9,"changed":["libraryLevels"],"state":{"libraryLevels":{"B3":-3}}}"#.utf8))
+        s.apply(change)
+        XCTAssertEqual(s.libraryLevels, ["B3": -3], "B2 back on every scene's level")
+        XCTAssertEqual(s.viewItem, "B2", "the rest kept")
+    }
+}

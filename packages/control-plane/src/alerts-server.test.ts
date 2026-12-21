@@ -402,6 +402,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       "guests",
       "health",
       "lastError",
+      // v0.4.46 row 17: the library's own level in each item that sets one.
+      "libraryLevels",
       "masterClockState",
       "package",
       "preflightPassed",

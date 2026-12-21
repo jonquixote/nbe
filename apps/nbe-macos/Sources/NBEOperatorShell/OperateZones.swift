@@ -250,14 +250,25 @@ struct FaderView: View {
     let bus: String
     let title: String
     var readoutWidth: Double = 52
+    /// The library's fader (v0.4.46 row 17): the item on the air, whose own
+    /// level the fader moves when it has one (`LibraryLevel`).
+    var sceneItem: String?
     /// The level under the hand, until the control plane's state carries it back.
     @State private var held: Double?
     @State private var startDb: Double?
 
+    private var ownItem: String? { LibraryLevel.ownItem(viewItem: sceneItem, levels: model.status.libraryLevels) }
+
+    private func send(_ dB: Double) {
+        if let item = ownItem { model.setSceneLevel(itemId: item, gainDb: dB) } else { model.setLevel(bus: bus, gainDb: dB) }
+    }
+
     var body: some View {
-        let reported = model.status.audioBuses?[bus]?.gainDb ?? 0
+        let reported = LibraryLevel.heard(everyScene: model.status.audioBuses?[bus]?.gainDb ?? 0,
+                                          viewItem: sceneItem, levels: model.status.libraryLevels)
         let db = held ?? reported
         let enabled = !model.readOnly && model.may(.level(bus, gainDb: 0))
+            && (ownItem == nil || model.may(.audioSceneLevel(itemId: ownItem ?? "", gainDb: nil)))
         HStack(spacing: 8) {
             GeometryReader { g in
                 let w = g.size.width
@@ -278,7 +289,7 @@ struct FaderView: View {
                             let next = Fader.dragged(from: start, by: v.translation.width, width: w)
                             if next != held {
                                 held = next
-                                model.setLevel(bus: bus, gainDb: next)
+                                send(next)
                             }
                         }
                         .onEnded { _ in
@@ -288,7 +299,7 @@ struct FaderView: View {
                 )
                 .simultaneousGesture(TapGesture(count: 2).onEnded {
                     held = 0
-                    model.setLevel(bus: bus, gainDb: 0)
+                    send(0)
                     letGo()
                 })
             }
@@ -298,7 +309,9 @@ struct FaderView: View {
         }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
-        .help("\(title): \(Fader.readout(db)). Drag to change it; double-click for 0 dB")
+        .help(ownItem == nil
+            ? "\(title): \(Fader.readout(db)). Drag to change it; double-click for 0 dB"
+            : "\(title) in this scene only: \(Fader.readout(db)). Drag to change it; double-click for 0 dB")
     }
 
     /// Show the value let go of for a moment, then the control plane's.
@@ -386,9 +399,8 @@ struct SoundsPane: View {
                 }
             }
             HStack(spacing: 8) {
-                Text("Level").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(BoardPalette.label))
-                    .frame(width: 40, alignment: .leading)
-                FaderView(model: model, bus: "sfx", title: "All sounds")
+                SceneScopeKey(model: model)
+                FaderView(model: model, bus: "sfx", title: "All sounds", sceneItem: model.status.viewItem)
             }
             HStack(spacing: 6) {
                 RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
@@ -396,6 +408,51 @@ struct SoundsPane: View {
                 OpenSoundboardButton()
             }
         }
+    }
+}
+
+/// The library fader's key (v0.4.46 row 17), in the label's place: it says
+/// what the fader moves. EVERY SCENE: every scene's level. THIS SCENE, lit:
+/// the scene on the air has its own level, and the fader moves it alone.
+/// Pressed on EVERY SCENE, the scene keeps the level heard as its own
+/// (nothing jumps); pressed on THIS SCENE, it goes back to every scene's.
+struct SceneScopeKey: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let every = model.status.audioBuses?["sfx"]?.gainDb ?? 0
+        let levels = model.status.libraryLevels
+        let view = model.status.viewItem
+        let own = LibraryLevel.ownItem(viewItem: view, levels: levels) != nil
+        let command = LibraryLevel.toggle(everyScene: every, viewItem: view, levels: levels)
+        Button {
+            if case .audioSceneLevel(let item, let db)? = command { model.setSceneLevel(itemId: item, gainDb: db) }
+        } label: {
+            Text(own ? "THIS SCENE" : "EVERY SCENE").font(.system(size: 10, weight: .heavy)).tracking(0.3).lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 6).frame(minWidth: 96, minHeight: 22).contentShape(Rectangle())
+        }
+        // Latched (THIS SCENE): dark on white, the brightest thing in the
+        // row; EVERY SCENE: the board's plain outlined key.
+        .buttonStyle(LatchKeyStyle(latched: own))
+        .disabled(command.map { model.readOnly || !model.may($0) } ?? true)
+        .help(view == nil ? "Nothing is on the air"
+              : own ? "This scene has its own sound level. Press to put it back on every scene's level"
+              : "The sound level is every scene's. Press to give this scene its own")
+    }
+}
+
+/// A key that stays down: dark on white while latched, the board's plain
+/// outlined key otherwise.
+struct LatchKeyStyle: ButtonStyle {
+    let latched: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(latched ? Color.black : Color.white)
+            .background(latched ? Color.white.opacity(configuration.isPressed ? 0.7 : 0.92) : Color.black.opacity(configuration.isPressed ? 0.6 : 0.3),
+                        in: .rect(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(latched ? 0 : 0.75), lineWidth: 1.5))
     }
 }
 

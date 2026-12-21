@@ -243,6 +243,7 @@ impl DirectiveHandler {
             | "audio.compressor.set"
             | "audio.analyzer.set"
             | "guest.mute" => self.on_audio(d)?,
+            "audio.sceneLevel.set" => self.on_scene_level(d)?,
             "record.start" => {
                 // SPEC v0.4.40 row 5: a take that ended on its own is cleared
                 // first, so START on FAILED is a fresh start.
@@ -647,6 +648,13 @@ impl DirectiveHandler {
         self.state
             .set_items_with_own_audio(index.items_with_own_audio(&item_audio));
         *self.state.item_audio.locked() = item_audio;
+        // v0.4.46 row 17: a load starts the library at the operator's level
+        // in every item.
+        self.state.library_levels.locked().clear();
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::LibraryLevelNow {
+                gain_db: None,
+            });
 
         // The package's cameras run from the load on (PR C), so a take of a
         // camera item finds frames already arriving.
@@ -1253,6 +1261,7 @@ impl DirectiveHandler {
                     mode: mode.to_string(),
                     ramp_ms,
                     crossfade_frames,
+                    library_db: self.state.library_level(r),
                 },
             );
             // A take starts the item anew: a clip that failed on an earlier
@@ -2606,6 +2615,7 @@ impl DirectiveHandler {
                 mode: "follow".to_string(),
                 ramp_ms,
                 crossfade_frames: 0,
+                library_db: self.state.library_level_on_view(),
             });
     }
 
@@ -3025,6 +3035,7 @@ impl DirectiveHandler {
                 mode: "follow".to_string(),
                 ramp_ms: 10.0,
                 crossfade_frames: 0,
+                library_db: self.state.library_level_on_view(),
             });
     }
 
@@ -3116,6 +3127,7 @@ impl DirectiveHandler {
                 mode: "follow".to_string(),
                 ramp_ms: 10.0,
                 crossfade_frames: 0,
+                library_db: self.state.library_level_on_view(),
             });
     }
 
@@ -3227,6 +3239,58 @@ impl DirectiveHandler {
             }
             _ => tracing::info!(position, "view.tbar: no take in the hand; nothing moves"),
         }
+        Ok(())
+    }
+
+    /// `audio.sceneLevel.set` (v0.4.46 row 17): the library's own level in
+    /// one item (`gainDb`), or back to the operator's (`null`). Heard at that
+    /// item's next take, over the transition's length; heard now, over a
+    /// fader's ramp, when the item is the one on the View.
+    fn on_scene_level(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let p = &d.payload;
+        let item = p
+            .get("itemId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| DirectiveError::Invalid(format!("{}: itemId is required", d.command)))?;
+        if p.get("bus").and_then(|v| v.as_str()) != Some("sfx") {
+            return Err(DirectiveError::Invalid(format!(
+                "{}: bus must be \"sfx\" (the library)",
+                d.command
+            )));
+        }
+        let gain_db = match p.get("gainDb") {
+            Some(serde_json::Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .filter(|g| g.is_finite() && (-60.0..=12.0).contains(g))
+                    .ok_or_else(|| {
+                        DirectiveError::Invalid(format!(
+                            "{}: gainDb must be -60 to 12, or null",
+                            d.command
+                        ))
+                    })? as f32,
+            ),
+            None => {
+                return Err(DirectiveError::Invalid(format!(
+                    "{}: gainDb is required (null returns the item to the operator's level)",
+                    d.command
+                )))
+            }
+        };
+        {
+            let mut levels = self.state.library_levels.locked();
+            match gain_db {
+                Some(g) => levels.insert(item.to_string(), g),
+                None => levels.remove(item),
+            };
+        }
+        if self.state.view_item.locked().as_deref() == Some(item) {
+            self.state
+                .push_audio_command(crate::audio_control::AudioCommand::LibraryLevelNow {
+                    gain_db,
+                });
+        }
+        info!(item, gain_db, "library level in an item set");
         Ok(())
     }
 

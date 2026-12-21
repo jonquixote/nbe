@@ -281,6 +281,7 @@ pub mod command {
         "soundboard.stop",
         "soundboard.stopAll",
         "audio.bus.set",
+        "audio.sceneLevel.set",
         "audio.duck",
         "audio.dynamics.set",
         "audio.compressor.set",

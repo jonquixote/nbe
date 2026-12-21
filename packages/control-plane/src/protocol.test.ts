@@ -95,6 +95,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "soundboard.stop": { playbackId: "abc" },
   "soundboard.stopAll": {},
   "audio.bus.set": { bus: "music", gainDb: -12 },
+  "audio.sceneLevel.set": { itemId: "A1", bus: "sfx", gainDb: -6 },
   "audio.duck": { bus: "music", enabled: true },
   "audio.dynamics.set": { processor: "compressor", active: false },
   "audio.compressor.set": { preset: "voice", ratio: 4 },

@@ -68,7 +68,14 @@ loudness. Each icon is underlined in its state's colour.
   0 dB. The Sounds tab has one level for every sound, and SOUND OUT has the
   whole program's.
 - Below it is the library, with a switcher on top:
-  - **Sounds**: click one to play it. While it plays it shows in IN.
+  - **Sounds**: click one to play it. While it plays it shows in IN. The
+    key left of the sounds' fader says what the fader moves: **EVERY SCENE**,
+    or **THIS SCENE** when the scene on the air has a sound level of its
+    own. Press **EVERY SCENE** to give the scene on the air its own level
+    (it keeps the level you hear), then move the fader; press **THIS SCENE**
+    to put it back on every scene's. When you take a scene, the sounds move
+    to its level over the transition. Loading a show starts every scene on
+    the one level.
   - **Graphics**: pick a template, fill in its fields, then **SHOW** or
     **HIDE**.
   - **Overlays**: turn the logo, ticker and clock on or off, and type the

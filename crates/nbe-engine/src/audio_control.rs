@@ -71,6 +71,13 @@ pub enum AudioCommand {
         guest_id: String,
         muted: bool,
     },
+    /// The library's level in the item on the View changed (v0.4.46 row
+    /// 16): its own `gain_db`, or `None` for the operator's, heard now over
+    /// a fader's ramp. A change for an item not on air waits for its take
+    /// ([`AudioCommand::TakeItem`]'s `library_db`).
+    LibraryLevelNow {
+        gain_db: Option<f32>,
+    },
     /// Talkback (v0.4.46 row 11): the mic talks to `guest_id`, or to every
     /// guest when none is named (`on`), or goes back to the program.
     Talkback {
@@ -152,6 +159,10 @@ pub enum AudioCommand {
         ramp_ms: f32,
         /// Frames to crossfade over; 0 for a cut (SPEC §8.7.5/§8.7.6).
         crossfade_frames: u64,
+        /// The library's level in this item (v0.4.46 row 17): the sfx bus,
+        /// where the soundboard plays, moves to it over the take's ramp;
+        /// `None` returns it to the operator's level.
+        library_db: Option<f32>,
     },
 }
 
@@ -386,12 +397,14 @@ pub fn apply(
                     tracing::warn!(bus = %bus, "unknown audio bus");
                     continue;
                 };
-                let b = graph.bus_mut(id);
                 if let Some(db) = gain_db {
-                    b.set_operator_gain_db(db, DEFAULT_RAMP_MS);
+                    // v0.4.46 row 17: through the graph, so a swap in flight
+                    // on this bus is not stranded, and an item on air with a
+                    // level of its own keeps it.
+                    graph.set_bus_operator_db(id, db, DEFAULT_RAMP_MS);
                 }
                 if let Some(m) = muted {
-                    b.set_muted(m, DEFAULT_RAMP_MS);
+                    graph.bus_mut(id).set_muted(m, DEFAULT_RAMP_MS);
                 }
             }
             AudioCommand::Duck {
@@ -400,6 +413,9 @@ pub fn apply(
                 attack_ms,
                 release_ms,
             } => graph.set_duck(enabled, depth_db, attack_ms, release_ms),
+            AudioCommand::LibraryLevelNow { gain_db } => {
+                graph.set_bus_scene_db(BusId::Sfx, gain_db, DEFAULT_RAMP_MS);
+            }
             AudioCommand::Talkback { on, guest_id } => {
                 graph.set_talkback(on.then_some(match guest_id {
                     Some(g) => crate::audio::TalkTarget::Guest(g),
@@ -413,9 +429,15 @@ pub fn apply(
                 mode,
                 ramp_ms,
                 crossfade_frames,
+                library_db,
             } => {
                 let house = graph.house_frame_rate();
                 let (gain_db, ramp) = take_gain_and_ramp(&mode, ramp_ms, crossfade_frames, house);
+                // v0.4.46 row 17: the library's level is the incoming item's.
+                // Recorded first, so a swap of the sfx bus below comes back up
+                // to it; with no swap, the bus fades to it after the loop.
+                graph.bus_mut(BusId::Sfx).set_scene_db_only(library_db);
+                let mut sfx_swapped = false;
                 // Every element bus is swapped through silence (§8.7.1): the
                 // content changes, not just the level, so ramping the gain
                 // alone would still step the waveform. Each source is resolved
@@ -463,10 +485,22 @@ pub fn apply(
                         let level = if mode == "mute" {
                             -60.0
                         } else {
-                            graph.bus(bus).operator_gain_db()
+                            graph.bus(bus).effective_gain_db()
                         };
                         graph.swap_source_through_silence(bus, feed, level, ramp);
+                        sfx_swapped |= bus == BusId::Sfx;
                     }
+                }
+                if !sfx_swapped {
+                    // The soundboard's voices keep playing; the level moves
+                    // over the transition's own length (a mix's or a wipe's
+                    // frames, a cut's ramp), so it moves with the picture.
+                    let fade_ms = if crossfade_frames > 0 {
+                        crossfade_frames as f32 * 1000.0 / house.max(1) as f32
+                    } else {
+                        ramp_ms
+                    };
+                    graph.set_bus_scene_db(BusId::Sfx, library_db, fade_ms);
                 }
             }
             AudioCommand::SetLimiterCeiling { dbtp, source } => {

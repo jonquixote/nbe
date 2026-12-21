@@ -221,6 +221,26 @@ test("v0.4.46 row 14: DUMP needs a live stream started behind; the status says h
   assert.equal(after.status, "error", "a stopped stream holds nothing");
 });
 
+test("v0.4.46 row 17: the library's level in an item is kept by item, refused for an unknown one, and cleared by a load", { skip: NO_PREFLIGHT }, async (t) => {
+  const admin = await loadAndStart();
+  t.after(() => admin.close());
+  assert.deepEqual(state.statusSnapshot()["libraryLevels"], {}, "no item sets its own");
+  assert.equal((await send(admin, "audio.sceneLevel.set", { itemId: "A1", bus: "sfx", gainDb: -9 })).status, "ok");
+  assert.deepEqual(state.statusSnapshot()["libraryLevels"], { A1: -9 });
+  const unknown = await send(admin, "audio.sceneLevel.set", { itemId: "NOPE", bus: "sfx", gainDb: -9 });
+  assert.deepEqual(unknown.error, { code: "E_NOT_FOUND", message: "audio.sceneLevel.set: no item NOPE in the loaded show" });
+  const music = await send(admin, "audio.sceneLevel.set", { itemId: "A1", bus: "music", gainDb: -9 });
+  assert.equal((music.error as { code?: string } | undefined)?.code, "E_BAD_PAYLOAD", "the library's bus only");
+  const loud = await send(admin, "audio.sceneLevel.set", { itemId: "A1", bus: "sfx", gainDb: 13 });
+  assert.equal((loud.error as { code?: string } | undefined)?.code, "E_BAD_PAYLOAD", "+12 dB at most");
+  assert.deepEqual(state.statusSnapshot()["libraryLevels"], { A1: -9 }, "a refusal changes nothing");
+  assert.equal((await send(admin, "audio.sceneLevel.set", { itemId: "A1", bus: "sfx", gainDb: null })).status, "ok");
+  assert.deepEqual(state.statusSnapshot()["libraryLevels"], {}, "null: back to the shared level");
+  assert.equal((await send(admin, "audio.sceneLevel.set", { itemId: "A1", bus: "sfx", gainDb: -3 })).status, "ok");
+  state.loadPackage(state.pkg!);
+  assert.deepEqual(state.statusSnapshot()["libraryLevels"], {}, "a load starts every item at the shared level");
+});
+
 test("D3: stream.start refuses held by name; stream.stop accepts held and refuses idle by name", { skip: NO_PREFLIGHT }, async (t) => {
   const admin = await loadAndStart();
   t.after(() => admin.close());

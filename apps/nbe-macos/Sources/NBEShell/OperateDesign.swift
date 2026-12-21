@@ -302,15 +302,20 @@ public enum Fader {
 /// send in flight per bus, and the latest value the fader reached waits for
 /// its answer, then goes. A drag never floods the control plane, and the
 /// value a drag ends on always lands.
-public struct LevelQueue: Equatable, Sendable {
-    private var waiting: [String: Double] = [:]
+public typealias LevelQueue = LatestQueue<Double>
+
+/// One send in flight per key, the latest value waiting (`LevelQueue`; the
+/// library's level in a scene, where nil puts the scene back on every
+/// scene's level, v0.4.46 row 17).
+public struct LatestQueue<Value: Equatable & Sendable>: Equatable, Sendable {
+    private var waiting: [String: Value] = [:]
     private var sending: Set<String> = []
 
     public init() {}
 
     /// The fader on `bus` moved to `dB`: the value to send now, or nil while
     /// one is on its way (this one is kept, replacing any kept before).
-    public mutating func want(_ bus: String, _ dB: Double) -> Double? {
+    public mutating func want(_ bus: String, _ dB: Value) -> Value? {
         if sending.contains(bus) {
             waiting[bus] = dB
             return nil
@@ -321,10 +326,38 @@ public struct LevelQueue: Equatable, Sendable {
 
     /// The send on `bus` was answered: the value to send next, if the fader
     /// moved meanwhile, else nil and the bus is free.
-    public mutating func answered(_ bus: String) -> Double? {
+    public mutating func answered(_ bus: String) -> Value? {
         if let next = waiting.removeValue(forKey: bus) { return next }
         sending.remove(bus)
         return nil
+    }
+}
+
+// MARK: - The library's level in each scene
+
+/// The library's level in each scene (v0.4.46 row 17; sheet 1 A9). The
+/// library's fader always moves what is heard: the level of the scene on
+/// the air when it has its own, every scene's level otherwise. THIS SCENE
+/// ONLY, lit when the scene on the air has its own level, gives it one (the
+/// level heard, so nothing jumps) or takes it away (back to every scene's).
+public enum LibraryLevel {
+    /// The item whose own level the fader moves, or nil: every scene's.
+    public static func ownItem(viewItem: String?, levels: [String: Double]?) -> String? {
+        guard let item = viewItem, levels?[item] != nil else { return nil }
+        return item
+    }
+
+    /// The level heard: the scene's own, else every scene's.
+    public static func heard(everyScene: Double, viewItem: String?, levels: [String: Double]?) -> Double {
+        viewItem.flatMap { levels?[$0] } ?? everyScene
+    }
+
+    /// THIS SCENE ONLY pressed: give the scene on the air its own level (the
+    /// one heard), or take it away. Nil with nothing on the air.
+    public static func toggle(everyScene: Double, viewItem: String?, levels: [String: Double]?) -> ShellCommand? {
+        guard let item = viewItem else { return nil }
+        if levels?[item] != nil { return .audioSceneLevel(itemId: item, gainDb: nil) }
+        return .audioSceneLevel(itemId: item, gainDb: everyScene)
     }
 }
 

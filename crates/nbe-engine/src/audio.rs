@@ -25,6 +25,11 @@ pub const CHANNELS: usize = 2;
 pub const MIN_RAMP_MS: f32 = 5.0;
 pub const DEFAULT_RAMP_MS: f32 = 10.0;
 pub const MAX_RAMP_MS: f32 = 50.0;
+/// The longest a level fade runs (v0.4.46 row 17): a level that moves with a
+/// transition takes the transition's length, which a click-free ramp's
+/// window ([`MAX_RAMP_MS`]) is far too short for. Content never changes
+/// during a fade, so its length is a matter of taste, not of clicks.
+pub const MAX_FADE_MS: f32 = 10_000.0;
 
 /// SPEC §8.1's bus table. The names are the wire names the control plane
 /// validates in `audio.bus.set`; a second spelling of `guestReturn` would be a
@@ -108,6 +113,16 @@ impl Ramp {
         self.step = (target - self.current) / frames;
     }
 
+    /// Move toward `target` over `ms`, up to [`MAX_FADE_MS`]: a level fade,
+    /// not a click-free ramp (v0.4.46 row 17). Never shorter than the ramp
+    /// floor.
+    pub fn fade(&mut self, target: f32, ms: f32) {
+        let ms = ms.clamp(MIN_RAMP_MS, MAX_FADE_MS);
+        let frames = (ms / 1000.0 * SAMPLE_RATE as f32).max(1.0);
+        self.target = target;
+        self.step = (target - self.current) / frames;
+    }
+
     /// Advance one sample frame and return the gain to apply.
     #[inline]
     pub fn advance(&mut self) -> f32 {
@@ -171,6 +186,10 @@ pub struct Bus {
     /// bus's gain from its audio mode, and must not reset an operator's music
     /// or sfx level.
     operator_db: f32,
+    /// The level the item on the View sets for this bus (v0.4.46 row 17:
+    /// the library's level in that scene), over the operator's while that
+    /// item is on air. `None`: the operator's level holds.
+    scene_db: Option<f32>,
     /// The per-frame gain of the last program render, so a guest's
     /// mix-minus return (rendered after it, for the same samples) applies
     /// the gains the program applied without advancing the ramps a second
@@ -189,6 +208,7 @@ impl Bus {
             rms_accum: 0.0,
             rms_count: 0,
             operator_db: 0.0,
+            scene_db: None,
             trace: Vec::new(),
             trace_len: 0,
         }
@@ -205,15 +225,37 @@ impl Bus {
         }
     }
 
-    /// The operator's level (`audio.bus.set`): the gain, and the level a take
-    /// returns this bus to.
-    pub fn set_operator_gain_db(&mut self, db: f32, ramp_ms: f32) {
+    /// The operator's level (`audio.bus.set`): the level a take returns this
+    /// bus to, and its gain now unless the item on the View sets its own
+    /// (v0.4.46 row 17). Applied through [`AudioGraph::set_bus_operator_db`],
+    /// which keeps a swap in flight whole.
+    fn set_operator_db(&mut self, db: f32) {
         self.operator_db = db.clamp(-60.0, 12.0);
-        self.set_gain_db(db, ramp_ms);
     }
 
     pub fn operator_gain_db(&self) -> f32 {
         self.operator_db
+    }
+
+    /// The View item's own level for this bus (v0.4.46 row 17), or `None`.
+    pub fn scene_gain_db(&self) -> Option<f32> {
+        self.scene_db
+    }
+
+    /// Record the View item's own level without moving the gain: a take
+    /// whose swap brings the bus up to [`Self::effective_gain_db`].
+    pub fn set_scene_db_only(&mut self, db: Option<f32>) {
+        self.scene_db = db.map(|d| d.clamp(-60.0, 12.0));
+    }
+
+    /// The level this bus plays at: the View item's own, else the operator's.
+    pub fn effective_gain_db(&self) -> f32 {
+        self.scene_db.unwrap_or(self.operator_db)
+    }
+
+    /// The gain applied now (after the mute), in dB: what a ramp has reached.
+    pub fn gain_now_db(&self) -> f32 {
+        linear_to_db(self.gain.value() * self.mute.value())
     }
 
     /// SPEC §8.2: −60 dB to +12 dB.
@@ -671,6 +713,43 @@ impl AudioGraph {
             target_db,
             ramp_ms: half,
         });
+    }
+
+    /// Move bus `id` to `db` over `ramp_ms`, keeping a swap in flight whole:
+    /// while the bus fades to silence for a new source, a ramp back up would
+    /// keep it from ever reaching silence, so the swap would wait forever and
+    /// the new source never play. A pending swap takes `db` as the level it
+    /// comes back up to instead.
+    pub fn set_bus_level(&mut self, id: BusId, db: f32, ramp_ms: f32) {
+        if let Some(p) = self.pending_swaps.iter_mut().rev().find(|p| p.bus == id) {
+            p.target_db = db.clamp(-60.0, 12.0);
+            return;
+        }
+        self.bus_mut(id)
+            .gain
+            .fade(db_to_linear(db.clamp(-60.0, 12.0)), ramp_ms);
+    }
+
+    /// The operator's level for bus `id` (`audio.bus.set`): kept as the level
+    /// a take returns the bus to, and heard now unless the item on the View
+    /// sets its own (v0.4.46 row 17).
+    pub fn set_bus_operator_db(&mut self, id: BusId, db: f32, ramp_ms: f32) {
+        let bus = self.bus_mut(id);
+        bus.set_operator_db(db);
+        if bus.scene_gain_db().is_none() {
+            let to = bus.effective_gain_db();
+            self.set_bus_level(id, to, ramp_ms);
+        }
+    }
+
+    /// The View item's own level for bus `id` (v0.4.46 row 17), or `None` for
+    /// the operator's, heard over `ramp_ms`: at a take, the transition's
+    /// length; on a change to the item on air, a fader's ramp.
+    pub fn set_bus_scene_db(&mut self, id: BusId, db: Option<f32>, ramp_ms: f32) {
+        let bus = self.bus_mut(id);
+        bus.scene_db = db.map(|d| d.clamp(-60.0, 12.0));
+        let to = bus.effective_gain_db();
+        self.set_bus_level(id, to, ramp_ms);
     }
 
     /// Complete any swap whose fade-out has reached silence. Called once per

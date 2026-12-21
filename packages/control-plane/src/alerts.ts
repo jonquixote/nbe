@@ -177,6 +177,8 @@ export const QUIET_SILENCE_LUFS = -70;
  * show's resync carries no audio state, and nothing re-sends them. */
 export const OPERATOR_AUDIO_COMMANDS: ReadonlySet<string> = new Set([
   "audio.bus.set",
+  // v0.4.46 row 17: the library's level in an item.
+  "audio.sceneLevel.set",
   "audio.duck",
   "guest.mute",
   "audio.dynamics.set",

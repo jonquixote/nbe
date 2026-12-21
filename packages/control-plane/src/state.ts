@@ -264,6 +264,11 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
     get: (s) => [...s.audioBuses],
     set: (s, v: Array<[string, { gainDb?: number; muted: boolean }]>) => void (s.audioBuses = new Map(v)),
   },
+  libraryLevels: {
+    keyed: true,
+    get: (s) => [...s.libraryLevels],
+    set: (s, v: Array<[string, number]>) => void (s.libraryLevels = new Map(v)),
+  },
   ducking: { get: (s) => s.ducking, set: (s, v: ControlPlaneState["ducking"]) => void (s.ducking = v) },
   soundboardPings: { get: (s) => s.soundboardPings, set: (s, v: ControlPlaneState["soundboardPings"]) => void (s.soundboardPings = v) },
   guests: { keyed: true, get: (s) => [...s.guests], set: (s, v: Array<[string, GuestState]>) => void (s.guests = new Map(v)) },
@@ -594,6 +599,9 @@ export class ControlPlaneState {
   tickerItems: Array<{ text: string; language?: string; priority: number; ttlSec?: number; expiresAtMs?: number }> = [];
 
   audioBuses = new Map<string, { gainDb?: number; muted: boolean }>();
+  /** v0.4.46 row 17: the library's own level in each item that sets one
+   *  (`audio.sceneLevel.set`), item id to dB. A load clears them. */
+  libraryLevels = new Map<string, number>();
   ducking = { enabled: false, depthDb: -6, attackMs: 10, releaseMs: 250 };
   soundboardPings: Array<{ playbackId: string; assetId: string; gainDb?: number | undefined }> = [];
   guests = new Map<string, GuestState>();
@@ -1158,6 +1166,7 @@ export class ControlPlaneState {
     this.itemStates.clear();
     this.sceneStates.clear();
     this.elementPatches.clear();
+    this.libraryLevels.clear();
     this.fallbackActive = false;
     this.ftbActive = false;
     this.liveCaptions = [];
@@ -1242,6 +1251,11 @@ export class ControlPlaneState {
     if (j.tickerSource === "manual" || j.tickerSource === "rss" || j.tickerSource === "mixed") this.tickerSource = j.tickerSource;
     if (Array.isArray(j.tickerItems)) this.tickerItems = j.tickerItems as typeof this.tickerItems;
     this.audioBuses = map(j.audioBuses);
+    // v0.4.46 row 17: kept by the adopted engine; one naming no item of this
+    // package, or no level, is dropped.
+    for (const [id, db] of Object.entries((j.libraryLevels ?? {}) as Record<string, unknown>)) {
+      if (pkg.items.has(id) && typeof db === "number" && Number.isFinite(db) && db >= -60 && db <= 12) this.libraryLevels.set(id, db);
+    }
     this.guests = map(j.guests);
     this.automationHold = j.automationHold === true;
     for (const [id, on] of Object.entries((j.automationRules ?? {}) as Record<string, boolean>)) {
@@ -1273,6 +1287,7 @@ export class ControlPlaneState {
     this.sceneStates.clear();
     this.elementOverrides.clear();
     this.elementPatches.clear();
+    this.libraryLevels.clear();
     this.graphics.clear();
     this.visibleOverlays.clear();
     this.overlayAnimation.clear();
@@ -1351,6 +1366,8 @@ export class ControlPlaneState {
       viewSources: this.sourcesOf(this.viewItem),
       previewSources: this.sourcesOf(this.previewItem),
       audioBuses: Object.fromEntries([...this.audioBuses].map(([bus, b]) => [bus, { muted: b.muted, gainDb: b.gainDb ?? null }])),
+      // v0.4.46 row 17: the library's own level in each item that sets one.
+      libraryLevels: Object.fromEntries(this.libraryLevels),
       guests: [...this.guests.values()].map((g) => ({ guestId: g.guestId, displayName: g.displayName ?? null, muted: g.muted })),
       visibleOverlays: Array.from(this.visibleOverlays),
       fallbackActive: this.fallbackActive,
