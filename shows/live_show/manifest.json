@@ -483,6 +483,16 @@
       "id": "move",
       "kind": "move",
       "durationFrames": 20
+    },
+    {
+      "id": "slide",
+      "kind": "slide",
+      "durationFrames": 20
+    },
+    {
+      "id": "dip",
+      "kind": "dip",
+      "durationFrames": 30
     }
   ],
   "rundown": {

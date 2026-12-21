@@ -90,17 +90,23 @@ loudness. Each icon is underlined in its state's colour.
   on the Preview runs it to check it, and **STOP** puts it back on its first
   frame.
 - **The bar** on the Preview's right:
-  - **CUT**, **MIX**, **WIPE** and **MOVE** put the Preview on air. This is
-    the only way anything gets to the View while the Preview is on. **MOVE**
-    flies what is in both scenes from where it is to where it goes (the
-    host's camera into its box in Host and guest) and fades the rest.
+  - **CUT**, **MIX**, **WIPE**, **MOVE**, **SLIDE** and **DIP** put the
+    Preview on air. This is the only way anything gets to the View while
+    the Preview is on. **MOVE** flies what is in both scenes from where it
+    is to where it goes (the host's camera into its box in Host and guest)
+    and fades the rest. **SLIDE** pushes the scene on air out of the frame
+    to the right as the new one comes in from the left. **DIP** goes
+    through black: the scene on air fades out, then the new one fades in.
+    A show with a swipe preset has a **SWIPE** switch too: the new scene
+    comes in over the old one, which stays still.
   - **TO BLACK** fades the View to black; it takes two presses. **FROM
     BLACK** brings it back.
   - **SLATE** puts the fallback slate on air at once. The next transition
     clears it.
   - **The T-bar**, the tall bar beside the switches (Preview on): drag it
-    down to bring the Preview on air by hand. It mixes (or wipes or moves,
-    if WIPE or MOVE is the switch you picked). Let go part way and the picture holds there;
+    down to bring the Preview on air by hand. It mixes (or wipes, moves,
+    slides, swipes or dips, if that is the switch you picked). Let go part
+    way and the picture holds there;
     take hold again and it carries on. It only goes down: once the new
     scene shows, it is on air. At the bottom the scene is fully on air and
     the bar springs back to the top. The sound comes in over the switch's
@@ -160,8 +166,11 @@ send the same commands.
 7. Play a sound from **Sounds**.
 8. Turn the Preview off (the eye). Click **Host camera**: it goes straight
    to air with a mix. Turn the Preview back on.
-9. Click **Close** (C2), then **CUT**. Then **STOP REC**, **END STREAM** and
-   **STOP SHOW**, each pressed twice.
+9. Click **Field report** (B2), then press **SLIDE**: the report comes in
+   from the left and pushes Host camera out to the right.
+10. Click **Close** (C2), then press **DIP**: the show goes through black
+    to the close. Then **STOP REC**, **END STREAM** and **STOP SHOW**, each
+    pressed twice.
 
 ## When you are done
 

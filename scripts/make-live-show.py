@@ -179,6 +179,10 @@ def manifest(loudness):
             # v0.4.46 row 18: the host's camera moves from the whole frame
             # into the two-shot's box, and the guest fades in beside it.
             {"id": "move", "kind": "move", "durationFrames": 20},
+            # v0.4.46 row 20: the next scene pushes the one on air out of
+            # the frame; or the show goes through black between two.
+            {"id": "slide", "kind": "slide", "durationFrames": 20},
+            {"id": "dip", "kind": "dip", "durationFrames": 30},
         ],
         "rundown": rundown,
         "control": {"bindings": []},

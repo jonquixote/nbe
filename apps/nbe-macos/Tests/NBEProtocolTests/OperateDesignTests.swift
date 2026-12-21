@@ -20,11 +20,13 @@ final class OperateDesignTests: XCTestCase {
         show.transitions = [
             .init(id: "mix", kind: "mix", durationFrames: 15), .init(id: "slow_mix", kind: "mix", durationFrames: 45),
             .init(id: "wipe", kind: "wipe", durationFrames: 20), .init(id: "dve1", kind: "dve", durationFrames: 10),
-            .init(id: "move", kind: "move", durationFrames: 24),
+            .init(id: "move", kind: "move", durationFrames: 24), .init(id: "swipe", kind: "swipe", durationFrames: 18),
+            .init(id: "dip_white", kind: "dip", durationFrames: 30), .init(id: "slide", kind: "slide", durationFrames: 20),
         ]
-        XCTAssertEqual(TransitionSwitches.of(show).map(\.id), ["cut", "mix-15", "wipe-20", "move-24"],
+        XCTAssertEqual(TransitionSwitches.of(show).map(\.id), ["cut", "mix-15", "wipe-20", "move-24", "swipe-18", "dip-30", "slide-20"],
                        "one switch per kind (the first preset of it); a kind drawn as a cut offers none")
-        XCTAssertEqual(TransitionSwitches.of(nil).map(\.id), ["cut", "mix-15", "wipe-20", "move-20"], "an older control plane: the live show's own")
+        XCTAssertEqual(TransitionSwitches.of(nil).map(\.id), ["cut", "mix-15", "wipe-20", "move-20", "slide-20", "dip-30"],
+                       "an older control plane: the live show's own")
         show.transitions = []
         XCTAssertEqual(TransitionSwitches.of(show).map(\.id), ["cut"], "a package with no presets: a cut only")
         XCTAssertEqual(mix.length(rate: 30), "0.5 s")
@@ -428,6 +430,11 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(TBar.command(position: 0.3, inForce: wipe).payload["transition"], .string("wipe"))
         XCTAssertEqual(TBar.command(position: 0.3, inForce: TransitionChoice(kind: .move, durationFrames: 20)).payload["transition"],
                        .string("move"), "the hand holds a move too (v0.4.46 row 18)")
+        for kind in [ShellCommand.Transition.slide, .swipe, .dip] {
+            XCTAssertEqual(TBar.command(position: 0.3, inForce: TransitionChoice(kind: kind, durationFrames: 24)).payload,
+                           ["position": .number(0.3), "transition": .string(kind.rawValue), "durationFrames": .number(24)],
+                           "the hand holds a \(kind.rawValue) too (v0.4.46 row 20)")
+        }
         XCTAssertEqual(TBar.command(position: 0.3, inForce: .cut).payload,
                        ["position": .number(0.3), "transition": .string("mix")], "a cut cannot be held")
     }

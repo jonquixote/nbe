@@ -32,6 +32,9 @@ function writePackage(): string {
       transitions: [
         { id: "MIX", kind: "mix", durationFrames: 15 },
         { id: "WIPE", kind: "wipe", durationFrames: 20 },
+        // v0.4.46 row 20: a slide's travel and easing, a dip's colour.
+        { id: "SLIDE_UP", kind: "slide", durationFrames: 20, direction: "up", easing: "linear" },
+        { id: "DIP_WHITE", kind: "dip", durationFrames: 30, color: "#ffffff" },
       ],
       rundown: {
         id: "R",
@@ -65,4 +68,15 @@ test("a scene's own transition and its pairs are indexed from the manifest and h
     ],
     "a scene without its own says null, as an older control plane says nothing",
   );
+});
+
+test("a slide's travel and easing and a dip's colour are indexed from the manifest with the preset (v0.4.46 row 20)", () => {
+  const pkg = indexPackage(writePackage());
+  assert.deepEqual(pkg.transitionPresets.get("SLIDE_UP"), { kind: "slide", durationFrames: 20, easing: "linear", direction: "up" });
+  assert.deepEqual(
+    pkg.transitionPresets.get("DIP_WHITE"),
+    { kind: "dip", durationFrames: 30, color: "#ffffff" },
+    "a dip through white names white: a take by this preset goes through it, not black",
+  );
+  assert.deepEqual(pkg.transitionPresets.get("MIX"), { kind: "mix", durationFrames: 15 }, "a field the manifest leaves out is not invented");
 });

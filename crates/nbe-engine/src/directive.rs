@@ -967,6 +967,10 @@ impl DirectiveHandler {
                 Some("sting") => crate::scene::TransitionKind::Sting,
                 // v0.4.46 row 18 (sheet 1 A9, the visual half).
                 Some("move") => crate::scene::TransitionKind::Move,
+                // v0.4.46 row 20 (sheet 1 C3).
+                Some("slide") => crate::scene::TransitionKind::Slide,
+                Some("swipe") => crate::scene::TransitionKind::Swipe,
+                Some("dip") => crate::scene::TransitionKind::Dip,
                 _ => crate::scene::TransitionKind::Cut,
             };
             // A wipe's edge direction; `right` when the payload names none
@@ -980,8 +984,20 @@ impl DirectiveHandler {
                     ))
                 })?,
             };
-            // A move's easing (v0.4.46 row 18); `easeInOut` when the payload
-            // names none (the control plane resolves the preset's).
+            // A dip's colour (v0.4.46 row 20); black when the payload names
+            // none (the control plane resolves the preset's).
+            let color = match p.color.as_deref() {
+                None => crate::scene::DIP_BLACK,
+                Some(c) => crate::scene::parse_dip_color(c).ok_or_else(|| {
+                    DirectiveError::Invalid(format!(
+                        "{}: dip colour {c:?} is not #rrggbb",
+                        d.command
+                    ))
+                })?,
+            };
+            // A move's easing (v0.4.46 row 18), a slide's and a swipe's (row
+            // 20); `easeInOut` when the payload names none (the control plane
+            // resolves the preset's).
             let easing = match p.easing.as_deref() {
                 None => crate::scene::MoveEasing::default(),
                 Some(e) => crate::scene::MoveEasing::parse(e).ok_or_else(|| {
@@ -1034,8 +1050,9 @@ impl DirectiveHandler {
                 None
             };
             // v0.4.46 row 9: a take the operator's hand holds (the T-bar) is
-            // a mix or a wipe at the hand's position; the control plane sends
-            // no other.
+            // a timed take at the hand's position (a mix, a wipe; a move since
+            // row 18; a slide, a swipe or a dip since row 20); the control
+            // plane sends no other.
             let hand = match p.hand_position {
                 None => None,
                 Some(h) if !h.is_finite() || !(0.0..=1.0).contains(&h) => {
@@ -1044,17 +1061,13 @@ impl DirectiveHandler {
                         d.command
                     )));
                 }
-                Some(h) => match kind {
-                    crate::scene::TransitionKind::Mix
-                    | crate::scene::TransitionKind::Wipe
-                    | crate::scene::TransitionKind::Move => Some(h as f32),
-                    _ => {
-                        return Err(DirectiveError::Invalid(format!(
-                            "{}: a take the hand holds is a mix, a wipe or a move",
-                            d.command
-                        )));
-                    }
-                },
+                Some(h) if kind.is_timed() => Some(h as f32),
+                Some(_) => {
+                    return Err(DirectiveError::Invalid(format!(
+                        "{}: a take the hand holds is a mix, a wipe, a move, a slide, a swipe or a dip",
+                        d.command
+                    )));
+                }
             };
             // The frame the incoming item goes on air: the take's boundary,
             // or a sting's cut point.
@@ -1100,10 +1113,11 @@ impl DirectiveHandler {
                         // v0.4.46 row 18: an interrupted move is not frozen
                         // (its picture is per element, not one item at one
                         // alpha): it snaps done, and the new take starts
-                        // from its incoming item, whole.
+                        // from its incoming item, whole. A slide, a swipe
+                        // and a dip too (row 20: two items moved, or a
+                        // colour between them).
                         Some(old)
-                            if old.kind.is_timed()
-                                && old.kind != crate::scene::TransitionKind::Move
+                            if old.kind.freezes_when_interrupted()
                                 && !old.is_complete(frozen_frame) =>
                         {
                             // Collapse: reuse the already-frozen layers verbatim
@@ -1168,10 +1182,14 @@ impl DirectiveHandler {
                 // A cut landing mid-mix snaps: overwrite, no underlay (GAP-8).
                 // A sting is a cut at its cut point, under its clip.
                 // A move landing mid-mix snaps the mix done and moves from
-                // its incoming item (v0.4.46 row 18).
+                // its incoming item (v0.4.46 row 18); a slide, a swipe or a
+                // dip the same (row 20).
                 crate::scene::TransitionKind::Cut
                 | crate::scene::TransitionKind::Sting
-                | crate::scene::TransitionKind::Move => None,
+                | crate::scene::TransitionKind::Move
+                | crate::scene::TransitionKind::Slide
+                | crate::scene::TransitionKind::Swipe
+                | crate::scene::TransitionKind::Dip => None,
             };
             // SPEC §12.1: the incoming item's timeline starts at the frame it
             // goes on air, and the outgoing item keeps reading from its own
@@ -1213,6 +1231,7 @@ impl DirectiveHandler {
                 underlay,
                 hand,
                 easing,
+                color,
             });
             if let Some((asset_id, _)) = &sting {
                 *self.state.sting.locked() = Some(crate::scene::StingPlay {

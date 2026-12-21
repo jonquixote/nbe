@@ -539,6 +539,10 @@ pub struct TakePayload {
     /// `transition: "move"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub easing: Option<String>,
+    /// A dip's colour (v0.4.46 row 20): `#rrggbb`; absent means black.
+    /// Carried only with `transition: "dip"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// A take's audio object (§16.2): the mode, its ramp, and a crossfade length

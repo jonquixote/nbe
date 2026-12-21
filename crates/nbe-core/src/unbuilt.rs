@@ -110,11 +110,13 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
             ));
         }
         // v0.4.46 row 18: the move draws four easings; the schema's other
-        // two name no parameters to draw them by.
+        // two name no parameters to draw them by. The slide and the swipe
+        // travel on the same four (row 20).
         let easing = preset.get("easing").and_then(|e| e.as_str()).unwrap_or("");
-        if kind == "move" && matches!(easing, "cubicBezier" | "spring") {
+        if matches!(kind, "move" | "slide" | "swipe") && matches!(easing, "cubicBezier" | "spring")
+        {
             warnings.push(format!(
-                "moveEasing: transition preset \"{}\" declares easing \"{easing}\", which names no parameters to draw it by; the move is drawn easeInOut (SPEC v0.4.46 row 18)",
+                "moveEasing: transition preset \"{}\" declares easing \"{easing}\", which names no parameters to draw it by; the {kind} is drawn easeInOut (SPEC v0.4.46 rows 18 and 20)",
                 id_of(&preset)
             ));
         }

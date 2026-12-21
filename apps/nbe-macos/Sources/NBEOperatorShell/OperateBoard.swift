@@ -341,7 +341,13 @@ struct TransitionBar: View {
                 .font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
                 .lineLimit(1).minimumScaleFactor(0.7)
             HStack(alignment: .top, spacing: 6) {
-                VStack(spacing: 6) { switchButtons }
+                // Principle 6: the switches always fit. Word over length
+                // while there is room; a show with more switches than the
+                // bar's height holds puts each on one line.
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 6) { switchButtons(compact: false) }
+                    VStack(spacing: 4) { switchButtons(compact: true) }
+                }
                 if previewOn {
                     // v0.4.46 row 9: the T-bar, beside the switches.
                     TBarView(model: model, previewOn: previewOn, inForce: inForce)
@@ -360,23 +366,39 @@ struct TransitionBar: View {
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(BoardPalette.rule)))
     }
 
-    @ViewBuilder private var switchButtons: some View {
+    @ViewBuilder private func switchButtons(compact: Bool) -> some View {
         ForEach(switches) { s in
+            // What the space bar uses (`BoardKey.next`).
+            let space = s == inForce && spaceGoes == nil && !model.readOnly
             Button {
                 picked = s.id
                 if previewOn { model.run(s.take) }
             } label: {
-                VStack(spacing: 1) {
-                    Text(s.word).font(.system(size: 15, weight: .heavy)).tracking(0.8)
-                    if let length = s.length(rate: boardRate) {
-                        Text(length).font(.system(size: 10, weight: .semibold)).opacity(0.8)
-                    }
-                    if s == inForce && spaceGoes == nil && !model.readOnly {
-                        // What the space bar uses (`BoardKey.next`).
-                        Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
+                Group {
+                    if compact {
+                        // The length and the space bar's mark share a line.
+                        let tail = [s.length(rate: boardRate), space ? "SPACE" : nil].compactMap { $0 }.joined(separator: " · ")
+                        VStack(spacing: 0) {
+                            Text(s.word).font(.system(size: 12, weight: .heavy)).tracking(0.6)
+                            if !tail.isEmpty {
+                                Text(tail).font(.system(size: 8, weight: .semibold)).opacity(0.8)
+                            }
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                    } else {
+                        VStack(spacing: 1) {
+                            Text(s.word).font(.system(size: 15, weight: .heavy)).tracking(0.8)
+                            if let length = s.length(rate: boardRate) {
+                                Text(length).font(.system(size: 10, weight: .semibold)).opacity(0.8)
+                            }
+                            if space {
+                                Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 36)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 36)
                 .contentShape(Rectangle())
             }
             .buttonStyle(BoardButtonStyle(role: .next, lit: !previewOn && s == inForce))
@@ -387,10 +409,16 @@ struct TransitionBar: View {
         }
         if let own = spaceGoes, !model.readOnly {
             // v0.4.46 row 10: the next scene comes in its own way.
-            VStack(spacing: 1) {
-                Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
-                Text(own.label(rate: boardRate)).font(.system(size: 11, weight: .heavy))
-                Text("its own").font(.system(size: 9, weight: .semibold)).opacity(0.7)
+            Group {
+                if compact {
+                    Text("SPACE: \(own.label(rate: boardRate))").font(.system(size: 9, weight: .heavy))
+                } else {
+                    VStack(spacing: 1) {
+                        Text("SPACE").font(.system(size: 8, weight: .heavy)).tracking(0.8).opacity(0.6)
+                        Text(own.label(rate: boardRate)).font(.system(size: 11, weight: .heavy))
+                        Text("its own").font(.system(size: 9, weight: .semibold)).opacity(0.7)
+                    }
+                }
             }
             .lineLimit(1).minimumScaleFactor(0.6)
             .foregroundStyle(Color.ink(.next))

@@ -99,6 +99,23 @@ test("the switch in force rides the first move: a wipe keeps its edge, a length 
   assert.equal(p["handPosition"], 0.1);
 });
 
+test("the hand holds a slide, a swipe or a dip too: a slide keeps its travel, a dip its colour (v0.4.46 row 20)", async () => {
+  for (const [kind, extra, want] of [
+    ["slide", { direction: "down" }, { direction: "down" }],
+    ["swipe", {}, { direction: "right" }],
+    ["dip", { color: "#ffffff" }, { color: "#ffffff" }],
+    ["dip", {}, { color: "#000000" }],
+  ] as const) {
+    const { deps, bridge } = await staged();
+    await run(deps, "view.tbar", { position: 0.2, transition: kind, durationFrames: 24, ...extra });
+    const p = bridge.drain()[0]!.payload;
+    assert.equal(p["transition"], kind);
+    assert.equal(p["handPosition"], 0.2);
+    assert.equal(p["durationFrames"], 24);
+    for (const [k, v] of Object.entries(want)) assert.equal(p[k], v, `${kind}: ${k}`);
+  }
+});
+
 test("later moves carry the take on, one way, and the end completes it", async () => {
   const { deps, state, bridge } = await staged();
   await run(deps, "view.tbar", { position: 0.2 });

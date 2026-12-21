@@ -55,13 +55,18 @@ public struct TransitionChoice: Equatable, Sendable, Identifiable {
 public enum TransitionSwitches {
     /// The kinds a switch offers: the engine draws these from a kind and a
     /// length alone (a sting needs its clip, and dve is drawn as a cut,
-    /// v0.4.40 row 2; the move is drawn since v0.4.46 row 18).
-    static let offered: [ShellCommand.Transition] = [.cut, .mix, .wipe, .move]
+    /// v0.4.40 row 2; the move is drawn since v0.4.46 row 18, the slide, the
+    /// swipe and the dip since row 20).
+    static let offered: [ShellCommand.Transition] = [.cut, .mix, .wipe, .move, .slide, .swipe, .dip]
+
+    /// The kinds the hand can hold on the T-bar: every timed kind.
+    static let held: Set<ShellCommand.Transition> = [.mix, .wipe, .move, .slide, .swipe, .dip]
 
     /// From a control plane that names no presets: the live show's own.
     static let fallback = [
         TransitionChoice.cut, TransitionChoice(kind: .mix, durationFrames: 15),
         TransitionChoice(kind: .wipe, durationFrames: 20), TransitionChoice(kind: .move, durationFrames: 20),
+        TransitionChoice(kind: .slide, durationFrames: 20), TransitionChoice(kind: .dip, durationFrames: 30),
     ]
 
     /// CUT, then one switch per kind the package's presets offer (the first
@@ -462,15 +467,15 @@ public enum TBar {
         dragging ?? status.tbar?.position ?? 0
     }
 
-    /// The command for `position`, carrying the switch in force: a mix, a
-    /// wipe or a move brings the Preview in as itself, with its length (its
-    /// sound's); any other switch (a cut cannot be held) brings it in as a
-    /// mix.
+    /// The command for `position`, carrying the switch in force: a timed
+    /// switch (a mix, a wipe, a move, a slide, a swipe or a dip) brings the
+    /// Preview in as itself, with its length (its sound's); any other switch
+    /// (a cut cannot be held) brings it in as a mix.
     public static func command(position: Double, inForce: TransitionChoice) -> ShellCommand {
-        switch inForce.kind {
-        case .mix, .wipe, .move: .viewTbar(position: position, transition: inForce.kind, durationFrames: inForce.durationFrames)
-        default: .viewTbar(position: position, transition: .mix, durationFrames: nil)
+        if TransitionSwitches.held.contains(inForce.kind) {
+            return .viewTbar(position: position, transition: inForce.kind, durationFrames: inForce.durationFrames)
         }
+        return .viewTbar(position: position, transition: .mix, durationFrames: nil)
     }
 
     /// The bar can be taken hold of: the Preview is on, and either a take

@@ -182,6 +182,9 @@ fn an_unbuilt_transition_preset_warns_and_the_built_kinds_do_not() {
             { "id": "T_WIPE", "kind": "wipe" },
             { "id": "T_STING", "kind": "sting" },
             { "id": "T_MOVE", "kind": "move" },
+            { "id": "T_SLIDE", "kind": "slide", "direction": "up" },
+            { "id": "T_SWIPE", "kind": "swipe" },
+            { "id": "T_DIP", "kind": "dip", "color": "#ffffff" },
             { "id": "T_DVE", "kind": "dve" }
         ]);
     });
@@ -196,8 +199,11 @@ fn an_unbuilt_transition_preset_warns_and_the_built_kinds_do_not() {
         !has(&warnings, "unbuiltTransition", "\"T_STING\""),
         "{warnings:?}"
     );
-    // The move is drawn since v0.4.46 row 18.
-    for id in ["T_CUT", "T_MIX", "T_WIPE", "T_MOVE"] {
+    // The move is drawn since v0.4.46 row 18; the slide, the swipe and the
+    // dip since row 20.
+    for id in [
+        "T_CUT", "T_MIX", "T_WIPE", "T_MOVE", "T_SLIDE", "T_SWIPE", "T_DIP",
+    ] {
         assert!(
             !warnings.iter().any(|w| w.contains(&format!("\"{id}\""))),
             "{id}: {warnings:?}"
@@ -217,17 +223,21 @@ fn a_move_easing_with_nothing_to_draw_it_by_warns() {
             { "id": "T_OUT", "kind": "move", "easing": "easeOut" },
             { "id": "T_SPRING", "kind": "move", "easing": "spring" },
             { "id": "T_BEZIER", "kind": "move", "easing": "cubicBezier" },
-            { "id": "T_MIX_SPRING", "kind": "mix", "easing": "spring" }
+            { "id": "T_MIX_SPRING", "kind": "mix", "easing": "spring" },
+            { "id": "T_SLIDE_SPRING", "kind": "slide", "easing": "spring" },
+            { "id": "T_SWIPE_BEZIER", "kind": "swipe", "easing": "cubicBezier" },
+            { "id": "T_DIP_SPRING", "kind": "dip", "easing": "spring" }
         ]);
     });
     let (code, errors, warnings) = run(pkg.path());
-    for id in ["T_SPRING", "T_BEZIER"] {
+    for id in ["T_SPRING", "T_BEZIER", "T_SLIDE_SPRING", "T_SWIPE_BEZIER"] {
         assert!(
             has(&warnings, "moveEasing", &format!("\"{id}\"")),
             "{id}: {warnings:?}"
         );
     }
-    for id in ["T_OUT", "T_MIX_SPRING"] {
+    // A dip does not travel: its easing is not read.
+    for id in ["T_OUT", "T_MIX_SPRING", "T_DIP_SPRING"] {
         assert!(
             !warnings.iter().any(|w| w.contains(&format!("\"{id}\""))),
             "{id}: {warnings:?}"

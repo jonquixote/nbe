@@ -525,6 +525,7 @@ fn install_transition_directly(state: &Arc<EngineState>, start: u64, duration: u
         underlay: None,
         hand: None,
         easing: Default::default(),
+        color: nbe_engine::scene::DIP_BLACK,
     });
     *state.view_item.lock().unwrap() = Some("A2".into());
 }
