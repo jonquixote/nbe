@@ -399,6 +399,10 @@ up() {
     if [ "$DRY" = 1 ]; then echo "  would open the board window ($BOARD_ROLE role, $BOARD_FLAG)"
     else
       # The board is a window, not the show: if it does not open, the show runs on.
+      # Quitting it turns this session off (the operator's word of 2026-12-21):
+      # it runs `scripts/nbe down`, detached, logging to $RUN/down-on-quit.log.
+      # On the air its first Command-Q arms and the second stops the show
+      # first; a window closed on the air, or a crash, leaves the show running.
       # The board is told this session's control plane and media server:
       # with NBE_CP_PORT or NBE_WEBRTC_PORT set, its built-in defaults
       # (8462, 8889) would be another session's. NBE_BOARD_BIN names a
@@ -412,7 +416,8 @@ up() {
           fi
           export NBE_SHELL_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_SHELL_ROLE="$BOARD_ROLE" \
             NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" \
-            NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}"
+            NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}" \
+            NBE_DOWN_ON_QUIT="$REPO/scripts/nbe" NBE_DOWN_ON_QUIT_LOG="$RUN/down-on-quit.log"
           [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"
           [ -z "$VIEWTHUMBS" ] || export NBE_VIEW_THUMBS="$VIEWTHUMBS"
           start board - "$bin" "$BOARD_FLAG" )

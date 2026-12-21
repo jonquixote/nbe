@@ -679,3 +679,60 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(OperateLayout.compute(width: 800, height: 500), OperateLayout.compute(width: 1024, height: 680))
     }
 }
+
+/// Quitting the board turns the session off (the operator's word of
+/// 2026-12-21): `QuitGuard` decides, `DownOnQuit` runs the script.
+final class QuitTests: XCTestCase {
+    func testOnlyTheStreamOrTheRecordingRunningIsOnTheAir() {
+        XCTAssertFalse(QuitGuard.isLive(streamState: "idle", recordState: "idle"))
+        XCTAssertFalse(QuitGuard.isLive(streamState: nil, recordState: nil), "never heard: nothing to protect")
+        XCTAssertFalse(QuitGuard.isLive(streamState: "failed", recordState: "failed"))
+        for s in ["live", "starting", "reconnecting", "held"] {
+            XCTAssertTrue(QuitGuard.isLive(streamState: s, recordState: "idle"), s)
+        }
+        for r in ["recording", "starting"] {
+            XCTAssertTrue(QuitGuard.isLive(streamState: "idle", recordState: r), r)
+        }
+    }
+
+    func testOffTheAirTheFirstQuitQuitsOnTheAirItArmsThenStops() {
+        let now = Date(timeIntervalSince1970: 1000)
+        XCTAssertEqual(QuitGuard.decide(live: false, armedUntil: nil, now: now), .quit)
+        XCTAssertEqual(QuitGuard.decide(live: false, armedUntil: now.addingTimeInterval(2), now: now), .quit)
+        XCTAssertEqual(QuitGuard.decide(live: true, armedUntil: nil, now: now), .arm, "the first Command-Q on the air arms")
+        XCTAssertEqual(QuitGuard.decide(live: true, armedUntil: now.addingTimeInterval(2), now: now), .stopThenQuit, "the second, in time, stops the show and quits")
+        XCTAssertEqual(QuitGuard.decide(live: true, armedUntil: now.addingTimeInterval(-0.1), now: now), .arm, "too late: it arms again")
+        XCTAssertTrue(QuitGuard.warning.contains("⌘Q again"))
+    }
+
+    func testABoardNotOpenedByNbeUpTurnsNothingOff() {
+        XCTAssertEqual(DownOnQuit.run(environment: [:]), .notAsked)
+        XCTAssertEqual(DownOnQuit.run(environment: ["NBE_DOWN_ON_QUIT": ""]), .notAsked)
+        if case .failed = DownOnQuit.run(environment: ["NBE_DOWN_ON_QUIT": "/nonexistent/nbe"]) {} else {
+            XCTFail("a script that is not there is a failure, said")
+        }
+    }
+
+    /// The script is run with `down`, detached (it is still running after
+    /// `run` returns), its output to the log; a path with a space and a
+    /// quote stays one argument.
+    func testItRunsTheSessionsDownDetachedWithItsOutputLogged() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nbe quit \"\(UUID().uuidString)\"")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("nbe")
+        let marker = dir.appendingPathComponent("ran")
+        let log = dir.appendingPathComponent("down-on-quit.log")
+        try "#!/bin/sh\nsleep 0.3\necho \"stopped engine\"\nprintf '%s' \"$*\" > \"$(dirname \"$0\")/ran\"\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let started = Date()
+        XCTAssertEqual(DownOnQuit.run(environment: ["NBE_DOWN_ON_QUIT": script.path, "NBE_DOWN_ON_QUIT_LOG": log.path]), .started)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.25, "detached: the board does not wait for the session to go down")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "still running after the board moved on")
+        let deadline = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: marker.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "down")
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("stopped engine"), "its output in the log")
+    }
+}
