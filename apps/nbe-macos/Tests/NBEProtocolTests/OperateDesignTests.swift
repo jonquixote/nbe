@@ -341,6 +341,15 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(mic?.role, .onAir)
     }
 
+    func testTheTopStripsHostMicSaysTalkWhileTheMicTalks() throws {
+        let talking: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}, "talkback": {"guestId": "g1"}}"#)
+        let tile = BannerTiles.compute([.hostMic], status: talking, telemetry: Telemetry()).first
+        XCTAssertEqual(tile?.role, .warning, "not red: the mic is off the air")
+        XCTAssertEqual(tile?.caption, "TALK")
+        let open: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}}"#)
+        XCTAssertEqual(BannerTiles.compute([.hostMic], status: open, telemetry: Telemetry()).first?.role, .onAir)
+    }
+
     func testTheTalkbackCommandNamesAGuestOnlyWhenItHasOne() {
         XCTAssertEqual(ShellCommand.audioTalkback(on: true, guestId: "g1").payload, ["on": .bool(true), "guestId": .string("g1")])
         XCTAssertEqual(ShellCommand.audioTalkback(on: true, guestId: nil).payload, ["on": .bool(true)])

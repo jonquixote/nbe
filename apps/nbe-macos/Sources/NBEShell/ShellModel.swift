@@ -243,6 +243,9 @@ public final class ShellModel: ObservableObject {
             status.recordState = "idle"; telemetry.recordState = "idle"
             telemetry.streamLiveSince = nil; telemetry.recordLiveSince = nil
             telemetry.soundboardVoices = []
+        case .talking:
+            loadFixture()
+            status.talkback = StatusSnapshot.Talkback(guestId: "g1")
         }
     }
 
@@ -465,6 +468,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case armed
     /// Loaded and not started; the outputs off (board v3: the View's START SHOW).
     case stopped
+    /// The mic talking to Ana, off the air (v0.4.46 row 11).
+    case talking
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
