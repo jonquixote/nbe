@@ -341,6 +341,57 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(mic?.role, .onAir)
     }
 
+    // MARK: The soundboard window (v0.4.46 row 12)
+
+    func testTheSoundboardHasAPadPerSoundInTheShowsOrderAndPlayingOnesSayTheirTimeLeft() throws {
+        let voices: [SoundboardVoice] = try decode("""
+            [{"playbackId": 4, "assetId": "bed_news", "elapsedMs": 12133, "durationMs": 60000},
+             {"playbackId": 9, "assetId": "elsewhere", "elapsedMs": 0, "durationMs": 1000}]
+            """)
+        let pads = SoundPad.pads(sounds: ["hit_soft", "bed_news", "sting_breaking"], voices: voices)
+        XCTAssertEqual(pads.map(\.assetId), ["hit_soft", "bed_news", "sting_breaking"], "the show's sounds, in its order; a voice of no pad makes none")
+        XCTAssertEqual(pads.map(\.name), ["Hit soft", "Bed news", "Sting breaking"])
+        XCTAssertEqual(pads.map(\.playing), [0, 1, 0])
+        XCTAssertNil(pads[0].line, "a pad not playing says nothing")
+        XCTAssertNil(pads[0].progress)
+        XCTAssertEqual(pads[1].line, "0:47 left")
+        XCTAssertEqual(pads[1].progress ?? -1, 12133.0 / 60000.0, accuracy: 1e-9)
+    }
+
+    func testAPadCountsItsTimeLeftAsTheInRowDoes() throws {
+        // One sound reads one time wherever it shows: 47.9 s left is 0:47
+        // on the pad and on the IN row alike.
+        let voices: [SoundboardVoice] = try decode(#"[{"playbackId": 1, "assetId": "bed_news", "elapsedMs": 12100, "durationMs": 60000}]"#)
+        var t = Telemetry()
+        t.soundboardVoices = voices
+        let row = Inputs.rows(status: StatusSnapshot(), telemetry: t, show: ShowStateView()).first { $0.kind == .sound }
+        let pad = SoundPad.pads(sounds: ["bed_news"], voices: voices)[0]
+        XCTAssertEqual(pad.line, "0:47 left")
+        XCTAssertEqual(row?.detail, "playing, \(pad.line ?? "")")
+    }
+
+    func testAPadPlayingTwiceFollowsItsNewestStartAndSaysHowMany() throws {
+        let voices: [SoundboardVoice] = try decode("""
+            [{"playbackId": 7, "assetId": "hit_soft", "elapsedMs": 500, "durationMs": 3000},
+             {"playbackId": 3, "assetId": "hit_soft", "elapsedMs": 2500, "durationMs": 3000}]
+            """)
+        let pad = SoundPad.pads(sounds: ["hit_soft"], voices: voices)[0]
+        XCTAssertEqual(pad.playing, 2)
+        XCTAssertEqual(pad.leftSeconds, 2, "the newest start (id 7), not the first listed or the oldest")
+        XCTAssertEqual(pad.line, "0:02 left · 2 playing")
+        XCTAssertEqual(pad.progress ?? -1, 500.0 / 3000.0, accuracy: 1e-9)
+    }
+
+    func testAPadWithNoLengthIsAllTheWayThroughAndPastItsEndIsAtNothingLeft() throws {
+        let voices: [SoundboardVoice] = try decode("""
+            [{"playbackId": 1, "assetId": "a", "elapsedMs": 0, "durationMs": 0},
+             {"playbackId": 2, "assetId": "b", "elapsedMs": 4000, "durationMs": 3000}]
+            """)
+        let pads = SoundPad.pads(sounds: ["a", "b"], voices: voices)
+        XCTAssertEqual(pads.map(\.progress), [1, 1])
+        XCTAssertEqual(pads.map(\.leftSeconds), [0, 0])
+    }
+
     func testTheTopStripsHostMicSaysTalkWhileTheMicTalks() throws {
         let talking: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}, "talkback": {"guestId": "g1"}}"#)
         let tile = BannerTiles.compute([.hostMic], status: talking, telemetry: Telemetry()).first
