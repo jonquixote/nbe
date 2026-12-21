@@ -1111,6 +1111,18 @@
               "min": 1,
               "max": 20
             }
+          },
+          "posture": {
+            "required": false,
+            "hasDefault": true,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "relay"
+              ]
+            }
           }
         },
         "strict": true

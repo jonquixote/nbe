@@ -6,6 +6,7 @@ import { ControlPlaneState } from "./state.js";
 import { isUnderTemp, StatePersistence } from "./persistence.js";
 import { DEFAULT_PORT, RoleSchema, type Role } from "./protocol.js";
 import { parseListen, whepConfig } from "./whep.js";
+import { guestPortalConfig } from "./guest-portal.js";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { streamUrlFrom } from "./stream-url.js";
@@ -91,12 +92,21 @@ async function main(): Promise<void> {
       const listen = parseListen(process.env.NBE_WHEP_LISTEN);
       return listen === null ? {} : { whepListen: listen };
     })(),
+    // v0.4.46 row 19: the guest portal, on its own listener.
+    guestPortal: guestPortalConfig(process.env),
+    ...(() => {
+      const listen = parseListen(process.env.NBE_GUEST_LISTEN);
+      return listen === null ? {} : { guestListen: listen };
+    })(),
   });
 
   closeOnSignals(server);
   console.log(`nbe control plane listening on ws://${process.env.NBE_HOST ?? "127.0.0.1"}:${server.port}/nbe/v0.3`);
   if (server.whepPort !== undefined) {
     console.log(`nbe control plane: WHEP only, on ${process.env.NBE_WHEP_LISTEN} (port ${server.whepPort})`);
+  }
+  if (server.guestPort !== undefined) {
+    console.log(`nbe control plane: the guest portal, on ${process.env.NBE_GUEST_LISTEN} (port ${server.guestPort})`);
   }
 }
 

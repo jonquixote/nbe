@@ -28,9 +28,9 @@ struct InColumn: View {
                     Text("No inputs yet").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
                 }
                 ForEach(rows) { row in
-                    InputRowView(model: model, row: row, link: links[String(row.id.dropFirst("guest:".count))], newLink: { g in
+                    InputRowView(model: model, row: row, link: links[String(row.id.dropFirst("guest:".count))], newLink: { g, trusted in
                         Task {
-                            if let r = await model.request(.guestLink(guestId: g)), r.ok,
+                            if let r = await model.request(.guestLink(guestId: g, trusted: trusted)), r.ok,
                                let info = try? r.data?.decode(GuestLinkInfo.self) {
                                 links[g] = info
                             }
@@ -51,7 +51,7 @@ struct InputRowView: View {
     @ObservedObject var model: ShellModel
     let row: InputRow
     let link: GuestLinkInfo?
-    let newLink: (String) -> Void
+    let newLink: (String, Bool) -> Void
     let rename: (String) -> Void
     @State private var editing = false
     @State private var draft = ""
@@ -146,12 +146,21 @@ struct InputRowView: View {
                     RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .guestMute(guestId: g, muted: !row.muted),
                               role: .warning, lit: row.muted)
                 }
-                Button { newLink(g) } label: {
-                    Image(systemName: "link").font(.system(size: 11, weight: .bold)).frame(width: 26, height: 24).contentShape(Rectangle())
+                // Row 19: a click invites with this Mac's address hidden; a
+                // trusted guest (direct, faster) is the menu's, never the click's.
+                Menu {
+                    Button("Invite, address hidden") { newLink(g, false) }
+                    Button("Invite a trusted guest (shares this Mac's address)") { newLink(g, true) }
+                } label: {
+                    Image(systemName: "link").font(.system(size: 11, weight: .bold))
+                } primaryAction: {
+                    newLink(g, false)
                 }
-                .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+                .fixedSize()
                 .disabled(!model.may(.guestLink(guestId: g)))
-                .help("A new sign-in link for this guest")
+                .help("A new invite for this guest (click). A trusted guest: the arrow")
             }
         case .sound:
             if let asset = row.asset {
@@ -203,19 +212,18 @@ struct TalkKeyView: View {
     }
 }
 
-/// A guest's sign-in, shown once where it was asked for, copied on request,
+/// A guest's invite, shown once where it was asked for, copied on request,
 /// never logged.
 struct GuestLinkLine: View {
     let guestId: String
     let link: GuestLinkInfo
 
     var body: some View {
-        let page = GuestJoin.pageURL(guestId: guestId, port: GuestJoin.port(), host: ProcessInfo.processInfo.environment["NBE_GUEST_HOST"])
+        let invite = GuestJoin.inviteURL(guestId: guestId, token: link.token, origin: GuestJoin.origin())
         HStack(spacing: 6) {
-            Text("Guest page, password = link (\(link.maxUses) uses)").lineLimit(1)
+            Text(GuestInvite.words(link)).lineLimit(1)
             Spacer(minLength: 2)
-            Button("Copy page") { copy(page) }
-            Button("Copy link") { copy(link.token) }
+            Button("Copy invite") { copy(invite) }
         }
         .font(.system(size: 10))
         .foregroundStyle(Color(BoardPalette.label))

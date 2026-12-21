@@ -33,6 +33,17 @@
 //!
 //! Only HS256 is accepted: a token whose header names another algorithm,
 //! `none` included, is refused before any signature check.
+//!
+//! **Posture** (v0.4.46 row 19; the operator's word of 2026-12-21: "trusted
+//! direct-first with relay fallback, everyone else relay-only so this Mac's
+//! address stays hidden"): each link is `relay` (the default) or `direct`,
+//! signed into its claims. The guest portal (`guest-portal.ts`) reads it:
+//! a relay link's answers carry no address of this Mac's but a relay's.
+//!
+//! **The return** (row 19): the link that admitted a guest's publish also
+//! lets that guest hear the show without themselves (`<guestId>-return`, a
+//! WebRTC read), from the address it was first used from, spending no use;
+//! before the guest has published, the read is refused.
 
 import { createHmac, randomBytes, randomUUID, timingSafeEqual, createHash } from "node:crypto";
 
@@ -40,6 +51,13 @@ export const LINK_TTL_DEFAULT_SEC = 3600;
 export const LINK_TTL_MAX_SEC = 86_400;
 export const LINK_USES_DEFAULT = 3;
 export const LINK_USES_MAX = 20;
+
+/** How a guest's media reaches this Mac (row 19): `relay` hides its address. */
+export type LinkPosture = "direct" | "relay";
+export const LINK_POSTURE_DEFAULT: LinkPosture = "relay";
+
+/** The media server path a guest hears the show on: the program without them. */
+export const returnPath = (guestId: string): string => `${guestId}-return`;
 
 export interface LinkClaims {
   /** The guest id. */
@@ -50,6 +68,8 @@ export interface LinkClaims {
   exp: number;
   jti: string;
   maxUses: number;
+  /** Row 19; a link from before row 19 reads as `relay`. */
+  posture?: LinkPosture;
 }
 
 interface LedgerEntry {
@@ -69,6 +89,7 @@ export interface IssuedLink {
   /** RFC 3339. */
   expiresAt: string;
   maxUses: number;
+  posture: LinkPosture;
 }
 
 const b64url = (b: Buffer): string => b.toString("base64url");
@@ -90,17 +111,18 @@ export class GuestLinks {
     private readonly nowSec: () => number = () => Math.floor(Date.now() / 1000),
   ) {}
 
-  issue(guestId: string, opts: { ttlSec?: number; maxUses?: number } = {}): IssuedLink {
+  issue(guestId: string, opts: { ttlSec?: number; maxUses?: number; posture?: LinkPosture } = {}): IssuedLink {
     const ttl = opts.ttlSec ?? LINK_TTL_DEFAULT_SEC;
     const maxUses = opts.maxUses ?? LINK_USES_DEFAULT;
+    const posture = opts.posture ?? LINK_POSTURE_DEFAULT;
     const iat = this.nowSec();
-    const claims: LinkClaims = { sub: guestId, path: guestId, iat, exp: iat + ttl, jti: randomUUID(), maxUses };
+    const claims: LinkClaims = { sub: guestId, path: guestId, iat, exp: iat + ttl, jti: randomUUID(), maxUses, posture };
     const head = json64({ alg: "HS256", typ: "JWT" });
     const body = json64(claims);
     const sig = b64url(createHmac("sha256", this.secret).update(`${head}.${body}`).digest());
     this.ledger.set(claims.jti, { guestId, exp: claims.exp, maxUses, used: 0, revoked: false, boundIp: null });
     this.guestPaths.add(claims.path);
-    return { jti: claims.jti, token: `${head}.${body}.${sig}`, expiresAt: new Date(claims.exp * 1000).toISOString(), maxUses };
+    return { jti: claims.jti, token: `${head}.${body}.${sig}`, expiresAt: new Date(claims.exp * 1000).toISOString(), maxUses, posture };
   }
 
   /** A path a link was issued for in this run: a guest's own camera. */
@@ -149,6 +171,51 @@ export class GuestLinks {
   }
 
   /**
+   * What the guest portal may tell the page holding `token` for `guestId`
+   * (row 19), spending nothing: the link is good for one more publish from
+   * `ip` (verified, issued here, not revoked, not expired, for this guest,
+   * not in use from another address, uses left), and its posture.
+   */
+  inspect(token: string, guestId: string, ip?: string): { ok: true; posture: LinkPosture; expSec: number } | { ok: false; reason: string } {
+    const v = this.verify(token);
+    if (!v.ok) return v;
+    const e = this.ledger.get(v.claims.jti);
+    if (!e) return { ok: false, reason: "not issued by this control plane" };
+    if (e.revoked) return { ok: false, reason: "revoked" };
+    if (this.nowSec() >= v.claims.exp) return { ok: false, reason: "expired" };
+    if (v.claims.path !== guestId) return { ok: false, reason: `the link is for ${v.claims.path}, not ${guestId}` };
+    if (ip !== undefined && e.boundIp !== null && e.boundIp !== ip) return { ok: false, reason: "the link is in use from another address" };
+    if (e.used >= e.maxUses) return { ok: false, reason: "no uses left" };
+    return { ok: true, posture: v.claims.posture ?? LINK_POSTURE_DEFAULT, expSec: v.claims.exp };
+  }
+
+  /** A verified link's posture; `relay` for any token that does not verify. */
+  postureOf(token: string): LinkPosture {
+    const v = this.verify(token);
+    return v.ok ? (v.claims.posture ?? LINK_POSTURE_DEFAULT) : LINK_POSTURE_DEFAULT;
+  }
+
+  /**
+   * Admit the guest's read of their return (`<guestId>-return`, row 19):
+   * verified, issued here, not revoked, not expired, its guest's return,
+   * and from the address the link's publish was admitted from. Spends no
+   * use; refused before the guest has published.
+   */
+  admitReturn(token: string, path: string, ip?: string): { ok: true; jti: string; guestId: string } | { ok: false; reason: string; jti?: string } {
+    const v = this.verify(token);
+    if (!v.ok) return v;
+    const { jti, path: linkPath, exp } = v.claims;
+    const e = this.ledger.get(jti);
+    if (!e) return { ok: false, reason: "not issued by this control plane", jti };
+    if (e.revoked) return { ok: false, reason: "revoked", jti };
+    if (this.nowSec() >= exp) return { ok: false, reason: "expired", jti };
+    if (returnPath(linkPath) !== path) return { ok: false, reason: `the link hears ${returnPath(linkPath)}, not ${path}`, jti };
+    if (e.boundIp === null) return { ok: false, reason: "the guest has not published yet", jti };
+    if (ip === undefined || e.boundIp !== ip) return { ok: false, reason: "the return is heard only from the address the guest publishes from", jti };
+    return { ok: true, jti, guestId: e.guestId };
+  }
+
+  /**
    * Admit one publish to `path` with `token` from `ip`: verified, issued
    * here, not revoked, not expired, naming this path, from the address it
    * first admitted (if it has), and uses left. Spends a use, and binds the
@@ -194,7 +261,8 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
  * - RTSP and RTMP from this machine (the engine's guest pull and return, the
  *   program's publish) are admitted: every listener is loopback;
  * - a read over WebRTC from this machine (the board's program picture) is
- *   admitted; a remote read is B3's, behind its own token;
+ *   admitted; a remote read is B3's, behind its own token, or a guest's
+ *   of their return with their link (row 19);
  * - everything else is refused.
  */
 export function mediaAuthDecision(links: GuestLinks, req: MediaAuthRequest): MediaAuthDecision {
@@ -212,6 +280,18 @@ export function mediaAuthDecision(links: GuestLinks, req: MediaAuthRequest): Med
     if (token === "") return { allow: false, why: "a guest publish needs a guest link (Authorization: Bearer)" };
     const a = links.admit(token, req.path ?? "", req.ip);
     return a.ok ? { allow: true, why: `guest link for ${a.guestId}`, jti: a.jti } : { allow: false, why: `guest link refused: ${a.reason}`, ...(a.jti ? { jti: a.jti } : {}) };
+  }
+  // Row 19: a guest hears their return with their link, from the address
+  // they publish from (the guest portal's WHEP read). A read that carries a
+  // link is decided by the link alone, from any address: no read of this
+  // machine's own carries one (the board's and the WHEP proxy's carry none),
+  // so a failed link from loopback is a stranger behind a proxy, never the
+  // board, and must not fall through to the loopback read below.
+  const readToken = req.token || req.password || "";
+  if (action === "read" && protocol === "webrtc" && readToken !== "") {
+    const a = links.admitReturn(readToken, req.path ?? "", req.ip);
+    if (a.ok) return { allow: true, why: `guest link for ${a.guestId}'s return`, jti: a.jti };
+    return { allow: false, why: `guest return refused: ${a.reason}`, ...(a.jti ? { jti: a.jti } : {}) };
   }
   if (local && (protocol === "rtsp" || protocol === "rtmp") && (action === "publish" || action === "read")) {
     return { allow: true, why: `${protocol} ${action} from this machine` };
