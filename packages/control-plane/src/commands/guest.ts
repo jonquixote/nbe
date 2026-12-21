@@ -35,6 +35,9 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
         throw new CpError("E_NOT_FOUND", `no such guest: ${guestId}`);
       }
       forgetGuestLevels(ctx.state.audioBuses, guestId);
+      // v0.4.46 row 11: talk to a guest who left ends (the engine's
+      // remove_guest ends it too).
+      if (ctx.state.talkback?.guestId === guestId) ctx.state.talkback = null;
       return {};
     },
   });

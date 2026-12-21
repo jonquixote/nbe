@@ -356,6 +356,12 @@ public enum BannerTiles {
             // on air (an open mic is live whatever it hears). With a control
             // plane too old to report mutes, audible on the program is on air.
             let db = peak("mic")
+            // v0.4.46 row 11: talking to the guests, the mic is off the air.
+            if let talk = s.talkback {
+                return [BannerTile(id: "hostMic", kind: kind, symbol: "mic", label: "HOST",
+                                   value: talk.guestId == nil ? "talking to every guest, off the air" : "talking to a guest, off the air",
+                                   role: .warning, caption: "TALK")]
+            }
             if let bus = s.audioBuses?["mic"] {
                 return [BannerTile(
                     id: "hostMic", kind: kind, symbol: "mic", label: "HOST",

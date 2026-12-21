@@ -258,6 +258,35 @@
       }
     },
     {
+      "name": "audio.talkback",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "on": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "guestId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "automation.disable",
       "roles": [
         "operator",

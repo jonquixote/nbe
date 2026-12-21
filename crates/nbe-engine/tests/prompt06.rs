@@ -2290,3 +2290,176 @@ fn a_guests_own_level_is_theirs_alone_in_the_program_and_the_other_returns() {
         "and H's voice is untouched: {n0:.2} then {n1:.2}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Talkback (v0.4.46 row 11; sheet 2 B6): the operator's microphone talks to a
+// guest, or to every guest, privately: off the air and out of every other
+// return, and heard by the talked-to even with the mic muted on air.
+// ---------------------------------------------------------------------------
+
+fn talk(guest: Option<&str>, on: bool) -> AudioCommand {
+    AudioCommand::Talkback {
+        on,
+        guest_id: guest.map(str::to_string),
+    }
+}
+
+#[test]
+fn talking_to_a_guest_takes_the_mic_off_the_air_and_to_them_alone() {
+    let (p0, r0) = three_voices(vec![]);
+    let (p1, r1) = three_voices(vec![talk(Some("G"), true)]);
+
+    let aired0 = tone_dbfs(tail(&p0), 440.0);
+    assert!(aired0 > -30.0, "the mic is on the air: {aired0:.2} dBFS");
+    assert!(
+        tone_dbfs(tail(&p1), 440.0) < -80.0,
+        "talking, the audience does not hear the mic"
+    );
+    let (heard0, heard1) = (
+        tone_dbfs(tail(&r0["G"]), 440.0),
+        tone_dbfs(tail(&r1["G"]), 440.0),
+    );
+    assert!(
+        (heard1 - heard0).abs() < 0.5,
+        "G hears the mic as before: {heard0:.2} then {heard1:.2} dBFS"
+    );
+    assert!(
+        tone_dbfs(tail(&r1["H"]), 440.0) < -80.0,
+        "H does not overhear what is said to G"
+    );
+    for hz in [1000.0, 700.0] {
+        assert!(
+            (tone_dbfs(tail(&p1), hz) - tone_dbfs(tail(&p0), hz)).abs() < 0.5,
+            "the guests stay on the air at {hz} Hz"
+        );
+    }
+    assert!(
+        (tone_dbfs(tail(&r1["H"]), 1000.0) - tone_dbfs(tail(&r0["H"]), 1000.0)).abs() < 0.5,
+        "and H still hears G"
+    );
+    assert!(
+        tone_dbfs(tail(&r1["G"]), 1000.0) < -80.0,
+        "G's own voice stays out of G's return (AC-18)"
+    );
+}
+
+#[test]
+fn talking_to_every_guest_reaches_each_and_a_mic_muted_on_air_still_talks() {
+    let (_, r0) = three_voices(vec![]);
+    let (p1, r1) = three_voices(vec![
+        bus_set("mic", None, None, Some(true)),
+        talk(None, true),
+    ]);
+    assert!(tone_dbfs(tail(&p1), 440.0) < -80.0, "nothing on the air");
+    for gid in ["G", "H"] {
+        let (heard0, heard1) = (
+            tone_dbfs(tail(&r0[gid]), 440.0),
+            tone_dbfs(tail(&r1[gid]), 440.0),
+        );
+        assert!(
+            (heard1 - heard0).abs() < 0.5,
+            "{gid} hears the mic at full level though it is muted on the air: {heard0:.2} then {heard1:.2} dBFS"
+        );
+    }
+}
+
+#[test]
+fn talkback_off_puts_the_mic_back_and_a_guest_leaving_ends_talk_to_them() {
+    let (p0, r0) = three_voices(vec![]);
+    let (p1, r1) = three_voices(vec![talk(Some("G"), true), talk(None, false)]);
+    assert!(
+        (tone_dbfs(tail(&p1), 440.0) - tone_dbfs(tail(&p0), 440.0)).abs() < 0.5,
+        "off: the mic is back on the air"
+    );
+    assert!(
+        (tone_dbfs(tail(&r1["H"]), 440.0) - tone_dbfs(tail(&r0["H"]), 440.0)).abs() < 0.5,
+        "and in every return"
+    );
+
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    let tone = |hz: f32| {
+        vec![Source::Tone {
+            hz,
+            amplitude: 0.25,
+        }]
+    };
+    g.set_source(BusId::Mic, tone(440.0));
+    g.upsert_guest("G", tone(1000.0));
+    g.upsert_guest("H", tone(700.0));
+    apply(&mut g, vec![talk(Some("G"), true)], &BTreeMap::new());
+    let (talking, _) = program_and_returns(&mut g, &["G", "H"], 24);
+    assert!(tone_dbfs(tail(&talking), 440.0) < -80.0, "talking to G");
+    assert_eq!(
+        g.talkback(),
+        Some(&nbe_engine::audio::TalkTarget::Guest("G".into()))
+    );
+    g.remove_guest("G");
+    let (after, _) = program_and_returns(&mut g, &["H"], 24);
+    assert!(
+        (tone_dbfs(tail(&after), 440.0) - tone_dbfs(tail(&p0), 440.0)).abs() < 0.5,
+        "G left: the mic is back on the air"
+    );
+    assert_eq!(g.talkback(), None);
+}
+
+#[test]
+fn the_talkback_directive_names_on_and_maybe_a_guest() {
+    use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
+    let frame = |payload: serde_json::Value| DirectiveFrame {
+        v: PROTOCOL_VERSION.into(),
+        kind: DirectiveKind::Directive,
+        seq: 0,
+        state_version: 1,
+        command: "audio.talkback".into(),
+        target: serde_json::json!({}),
+        payload,
+    };
+    assert_eq!(
+        AudioCommand::from_directive(&frame(serde_json::json!({ "on": true, "guestId": "G" })))
+            .unwrap(),
+        talk(Some("G"), true)
+    );
+    assert_eq!(
+        AudioCommand::from_directive(&frame(serde_json::json!({ "on": false }))).unwrap(),
+        talk(None, false)
+    );
+    assert!(
+        AudioCommand::from_directive(&frame(serde_json::json!({ "guestId": "G" }))).is_err(),
+        "on is required: a talkback that does not say on or off changes nothing"
+    );
+}
+
+/// A resync ends talkback: the control plane that sends one believes no one is
+/// talking, so a restarted control plane cannot leave the mic off the air.
+#[tokio::test]
+async fn a_resync_ends_talkback() {
+    use nbe_engine::directive::DirectiveHandler;
+    use nbe_engine::state::OutgoingQueue;
+    use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
+    let state = Arc::new(EngineState::new(30));
+    let handler = DirectiveHandler::new(state.clone(), Arc::new(OutgoingQueue::default()));
+    let resync = DirectiveFrame {
+        v: PROTOCOL_VERSION.into(),
+        kind: DirectiveKind::Directive,
+        seq: 0,
+        state_version: 1,
+        command: "show.resync".into(),
+        target: serde_json::json!({}),
+        payload: serde_json::json!({
+            "showState": "IDLE",
+            "viewItem": null,
+            "previewItem": null,
+            "itemStates": {},
+            "sceneStates": {},
+            "visibleOverlays": [],
+            "automationHold": false,
+            "stateVersion": 1
+        }),
+    };
+    handler.apply(&resync).await.unwrap();
+    let queued = state.audio_commands.lock().unwrap().clone();
+    assert!(
+        queued.contains(&talk(None, false)),
+        "the resync queues talkback off: {queued:?}"
+    );
+}

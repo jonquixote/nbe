@@ -125,6 +125,22 @@ impl Ramp {
     }
 }
 
+/// Who talkback talks to (v0.4.46 row 11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TalkTarget {
+    All,
+    Guest(String),
+}
+
+impl TalkTarget {
+    fn hears(&self, guest_id: &str) -> bool {
+        match self {
+            TalkTarget::All => true,
+            TalkTarget::Guest(g) => g == guest_id,
+        }
+    }
+}
+
 pub fn db_to_linear(db: f32) -> f32 {
     if db <= -60.0 {
         0.0
@@ -398,6 +414,17 @@ pub struct AudioGraph {
     /// last, after the mix-minus. Its own, so it never touches the guest's
     /// bus into the program. 0 dB, open, from each connect.
     return_levels: BTreeMap<String, Bus>,
+    /// Talkback (v0.4.46 row 11): who the operator's microphone is talking
+    /// to, kept while the ramp falls so the voice fades out of their return.
+    talk_to: Option<TalkTarget>,
+    /// Talkback's share, 0 (off) to 1 (talking), ramped per frame: the mic
+    /// leaves the program and every other return by it and enters the
+    /// talked-to returns by it.
+    talk: Ramp,
+    /// `talk` per frame of the block `render_at` last mixed, so each return
+    /// reads the values the program used (as the buses' `trace`).
+    talk_trace: Vec<f32>,
+    talk_trace_len: usize,
     /// The soundboard voices' sum for the block `render_at` last mixed, before
     /// the sfx bus's gain, so each guest's return adds the same samples to its
     /// sfx share without advancing the voices a second time (item 7b).
@@ -465,6 +492,10 @@ impl AudioGraph {
             guest_scratch: BTreeMap::new(),
             returns: BTreeMap::new(),
             return_levels: BTreeMap::new(),
+            talk_to: None,
+            talk: Ramp::new(0.0),
+            talk_trace: Vec::new(),
+            talk_trace_len: 0,
             record_tap: None,
             stream_tap: None,
             auto_level: crate::autolevel::AutoLevel::new(),
@@ -875,6 +906,9 @@ impl AudioGraph {
             }
         }
         let frames = samples / CHANNELS;
+        if self.talk_trace.len() < frames {
+            self.talk_trace.resize(frames, 0.0);
+        }
         for bus in self
             .buses
             .values_mut()
@@ -938,11 +972,20 @@ impl AudioGraph {
             limiter,
             program_meter,
             next_out_pos,
+            talk,
+            talk_trace,
+            talk_trace_len,
             ..
         } = self;
         let scratch = &mut scratch[..out.len()];
         *voice_block = 0;
         *voice_base = base;
+        // Talkback's share per frame, advanced once here; the mic's program
+        // share below and each return read these values.
+        for t in talk_trace[..frames].iter_mut() {
+            *t = talk.advance();
+        }
+        *talk_trace_len = frames;
         // The block leaves the limiter `latency_frames` behind where its
         // sources were read: its first output sample is master frame
         // `base - latency`. The taps place it there.
@@ -1016,11 +1059,18 @@ impl AudioGraph {
             }
 
             let ducking = *id == BusId::Music;
+            let talking = *id == BusId::Mic;
             let bus = buses.get_mut(id).expect("every BusId has a Bus");
             let traced = bus.trace.len() >= frames;
             for f in 0..frames {
                 let g = bus.next_gain();
                 let duck = if ducking { ducker.gain.advance() } else { 1.0 };
+                // Talkback takes the mic off the air (v0.4.46 row 11).
+                let duck = if talking {
+                    duck * (1.0 - talk_trace[f])
+                } else {
+                    duck
+                };
                 if traced {
                     bus.trace[f] = g * duck;
                 }
@@ -1194,9 +1244,20 @@ impl AudioGraph {
             guest_scratch,
             house_frame_rate,
             return_levels,
+            talk,
+            talk_to,
+            talk_trace,
+            talk_trace_len,
             ..
         } = self;
         let scratch = &mut scratch[..out.len()];
+        // Talkback (v0.4.46 row 11): this guest hears the mic by talkback's
+        // share if it is talked to, and loses it by that share if not. The
+        // program block at this position traced the share; a return rendered
+        // anywhere else reads the share as it stands.
+        let talked_to = talk_to.as_ref().is_some_and(|t| t.hears(guest_id));
+        let talk_traced = *talk_trace_len >= frames;
+        let talk_now = talk.value();
         // The soundboard voices sounded in the program block rendered at this
         // same position: their sum joins the sfx share (item 7b). A return
         // rendered anywhere else has none.
@@ -1222,8 +1283,23 @@ impl AudioGraph {
                 }
             }
             let bus = buses.get_mut(&id).expect("every BusId has a Bus");
+            let mic = id == BusId::Mic;
+            // The program's trace of the mic already took it off the air by
+            // talkback's share (`render_at`); a gain read without one has not.
+            let mic_traced = bus.trace_len >= frames;
             for f in 0..frames {
-                let g = bus.return_gain(f, frames);
+                let mut g = bus.return_gain(f, frames);
+                if mic {
+                    let t = if talk_traced { talk_trace[f] } else { talk_now };
+                    if !mic_traced {
+                        g *= 1.0 - t;
+                    }
+                    // To a talked-to guest at full level, even with the mic
+                    // muted on air.
+                    if talked_to {
+                        g += t;
+                    }
+                }
                 for c in 0..CHANNELS {
                     out[f * CHANNELS + c] += scratch[f * CHANNELS + c] * g;
                 }
@@ -1278,6 +1354,34 @@ impl AudioGraph {
         self.guest_scratch.remove(guest_id);
         self.returns.remove(guest_id);
         self.return_levels.remove(guest_id);
+        // Talking to a guest who left: the mic returns to the program.
+        if matches!(&self.talk_to, Some(TalkTarget::Guest(g)) if g == guest_id) {
+            self.talk.to(0.0, DEFAULT_RAMP_MS);
+        }
+    }
+
+    /// Talkback (v0.4.46 row 11): the operator's microphone talks to one
+    /// guest (`Some(Guest)`), to every guest (`Some(All)`), or goes back to
+    /// the program (`None`). While it talks, the mic leaves the program and
+    /// every return but the talked-to ones, which hear it even with the mic
+    /// muted on air; each change ramps over `DEFAULT_RAMP_MS`.
+    pub fn set_talkback(&mut self, to: Option<TalkTarget>) {
+        match to {
+            Some(t) => {
+                self.talk_to = Some(t);
+                self.talk.to(1.0, DEFAULT_RAMP_MS);
+            }
+            None => self.talk.to(0.0, DEFAULT_RAMP_MS),
+        }
+    }
+
+    /// Who the mic is talking to, while it is (the ramp above 0).
+    pub fn talkback(&self) -> Option<&TalkTarget> {
+        if self.talk.value() > 0.0 || self.talk.target > 0.0 {
+            self.talk_to.as_ref()
+        } else {
+            None
+        }
     }
 
     /// Render every guest's return for the block just rendered at `base`

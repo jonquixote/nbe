@@ -1718,6 +1718,25 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       stopTelemetry();
       session.render?.registration.unregister();
       clients.delete(connId);
+      // v0.4.46 row 11: talk this connection began ends with it, whether held
+      // or latched: a board that goes away cannot leave the mic off the air.
+      // After this connection's queued commands, so a talk still in the queue
+      // is ended too; through the one command path, so it is audited and
+      // reaches the engine. A second call (a failed handshake's, then the
+      // close) finds no talk of this connection's and does nothing.
+      session.tail = session.tail.then(async () => {
+        if (state.talkback === null || state.talkback.by !== connId) return;
+        const r = await runCommand({
+          envelope: { v: PROTOCOL_VERSION, id: randomUUID(), command: "audio.talkback", payload: { on: false } },
+          role: session.role,
+          tokenId: session.tokenId,
+          connectionId: connId,
+          intentSource: null,
+        });
+        // Refused only with no render node connected, when nothing is mixing
+        // at all; the next render node's resync ends the talk (state.ts).
+        if (!r.ok) (opts.warn ?? ((m: string) => console.warn(m)))(`talkback: the release of a closed connection's talk was refused: ${r.error.message}`);
+      });
     };
 
     // Listeners FIRST: this connection's frames are processed from its first

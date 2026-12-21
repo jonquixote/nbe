@@ -396,6 +396,9 @@ export const CommandPayloadSchemas = {
     })
     .strict(),
   "guest.mute": z.object({ guestId: id, muted: z.boolean() }).strict(),
+  // v0.4.46 row 11: the operator's microphone talks to one guest, or to
+  // every guest when none is named, off the air; `on: false` ends it.
+  "audio.talkback": z.object({ on: z.boolean(), guestId: id.optional() }).strict(),
 
   // 16.9 guest
   "guest.connect": z.object({ guestId: id, whipUrl: z.string().url(), displayName: z.string().optional() }).strict(),

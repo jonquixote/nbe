@@ -132,6 +132,9 @@ export interface AuditRecord {
 export const ON_AIR_COMMANDS: ReadonlySet<string> = new Set([
   "view.take",
   "view.cut",
+  // v0.4.46 row 9: the T-bar's first move is a take, held at the bar; a
+  // T-bar take must not be refused where the TAKE switch's is not.
+  "view.tbar",
   "show.stop",
   "item.stop",
   "record.start",
@@ -139,6 +142,9 @@ export const ON_AIR_COMMANDS: ReadonlySet<string> = new Set([
   "stream.start",
   "stream.stop",
   "guest.mute",
+  // v0.4.46 row 11: talkback takes the mic off the air; ending it must not
+  // wait on the audit disk.
+  "audio.talkback",
   "guest.connect",
   "guest.disconnect",
   "guest.setLayout",

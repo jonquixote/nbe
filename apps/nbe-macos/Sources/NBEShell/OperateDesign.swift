@@ -328,6 +328,80 @@ public struct LevelQueue: Equatable, Sendable {
     }
 }
 
+// MARK: - Talkback
+
+/// A TALK key (v0.4.46 row 11; sheet 2 B6: both hold-to-talk and toggle):
+/// one key per guest, and TALK ALL on the microphone. Held, it talks while
+/// the hand is on it; tapped, it stays talking (the latch), and a tap on a
+/// lit key ends it. Pressing a guest's key while talking to another moves
+/// the talk to them. The talk ends too when the board's connection does
+/// (the control plane ends it), so a board that goes away cannot leave the
+/// mic off the air.
+public enum TalkKey {
+    /// A press longer than this is a hold: its release ends the talk.
+    public static let holdSeconds = 0.35
+
+    /// Whether the key for `guestId` (every guest for nil) is lit: the mic
+    /// is talking to just that.
+    public static func lit(_ talkback: StatusSnapshot.Talkback?, guestId: String?) -> Bool {
+        guard let talkback else { return false }
+        return talkback.guestId == guestId
+    }
+
+    /// A press: talk to the key's guest, unless the key is lit already
+    /// (its release then decides).
+    public static func press(guestId: String?, lit: Bool) -> ShellCommand? {
+        lit ? nil : .audioTalkback(on: true, guestId: guestId)
+    }
+
+    /// The release, `held` seconds after the press: a hold ends the talk; a
+    /// tap leaves a key that was not lit talking, and ends a lit one.
+    public static func release(wasLit: Bool, held: Double) -> ShellCommand? {
+        wasLit || held >= holdSeconds ? .audioTalkback(on: false, guestId: nil) : nil
+    }
+
+    /// The microphone's line while it talks: to whom, and that it is off
+    /// the air. `rows` names the guests as the IN column does.
+    public static func micLine(_ talkback: StatusSnapshot.Talkback, rows: [InputRow]) -> String {
+        guard let g = talkback.guestId else { return "talking to every guest, off the air" }
+        let name = rows.first { $0.id == "guest:\(g)" }?.name ?? "a guest"
+        return "talking to \(name), off the air"
+    }
+}
+
+/// Talkback's sends, one at a time: the latest press or release waits for
+/// the one in flight and then goes, so a release never overtakes its press
+/// and is never dropped (the board's other commands are not sent twice
+/// while one is pending, which would lose a quick hold's release).
+public struct TalkQueue: Equatable, Sendable {
+    private var waiting: ShellCommand?
+    private var sending = false
+
+    public init() {}
+
+    /// `command` wanted: it, to send now, or nil while one is on its way (it
+    /// is kept, replacing any kept before).
+    public mutating func want(_ command: ShellCommand) -> ShellCommand? {
+        if sending {
+            waiting = command
+            return nil
+        }
+        sending = true
+        return command
+    }
+
+    /// The send was answered: the one to send next, else nil and the queue
+    /// is free.
+    public mutating func answered() -> ShellCommand? {
+        if let next = waiting {
+            waiting = nil
+            return next
+        }
+        sending = false
+        return nil
+    }
+}
+
 // MARK: - The T-bar
 
 /// The T-bar (v0.4.46 row 9; principle 5): a vertical bar beside the
@@ -539,6 +613,12 @@ public enum Inputs {
             rows.append(InputRow(id: source, kind: .guest, name: names[source] ?? plain, detail: word, role: role,
                                  level: peak[source] ?? nil, muted: muted, defaultName: plain,
                                  fader: state == nil ? nil : source))
+        }
+        // v0.4.46 row 11: talking, the mic is off the air and says to whom.
+        if let talk = status.talkback, let i = rows.firstIndex(where: { $0.id == "mic" }) {
+            let m = rows[i]
+            rows[i] = InputRow(id: m.id, kind: m.kind, name: m.name, detail: TalkKey.micLine(talk, rows: rows), role: .warning,
+                               level: m.level, muted: m.muted, defaultName: m.defaultName, fader: m.fader)
         }
         for v in t.soundboardVoices ?? [] {
             let left = max(0, v.durationMs - v.elapsedMs) / 1000

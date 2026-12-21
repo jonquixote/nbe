@@ -238,6 +238,7 @@ impl DirectiveHandler {
             | "soundboard.stopAll"
             | "audio.bus.set"
             | "audio.duck"
+            | "audio.talkback"
             | "audio.dynamics.set"
             | "audio.compressor.set"
             | "audio.analyzer.set"
@@ -2249,6 +2250,14 @@ impl DirectiveHandler {
                 });
             }
         }
+        // v0.4.46 row 11: a resync ends talkback. The control plane that sent
+        // it believes no one is talking (state.ts `resyncSnapshot`), so a
+        // control plane that restarted cannot leave the mic off the air.
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::Talkback {
+                on: false,
+                guest_id: None,
+            });
         self.state.set_last_applied(d.state_version);
         info!(sv = d.state_version, "show.resync applied");
         Ok(())

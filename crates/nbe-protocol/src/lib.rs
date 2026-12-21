@@ -285,6 +285,7 @@ pub mod command {
         "audio.dynamics.set",
         "audio.compressor.set",
         "audio.analyzer.set",
+        "audio.talkback",
         "guest.mute",
         // 16.9 guest
         "guest.connect",

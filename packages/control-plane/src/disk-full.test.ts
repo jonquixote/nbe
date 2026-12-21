@@ -139,7 +139,12 @@ const alertIds = (s: ControlPlaneState): string[] => s.alerts.map((a) => a.id);
 test("the on-air set names real commands, and only the ruling's families", () => {
   const known = new Set<string>(CommandNames);
   for (const c of ON_AIR_COMMANDS) assert.ok(known.has(c), `${c} is a registered command`);
-  const families = new Set([...ON_AIR_COMMANDS].map((c) => (c.startsWith("guest.") ? "guest" : c)));
+  // v0.4.46 row 11: talkback is the operator talking to the guests, of the
+  // ruling's "guest" family.
+  // v0.4.46 row 9: the T-bar's first move is a take.
+  const family = (c: string): string =>
+    c.startsWith("guest.") || c === "audio.talkback" ? "guest" : c === "view.tbar" ? "view.take" : c;
+  const families = new Set([...ON_AIR_COMMANDS].map(family));
   assert.deepEqual(
     [...families].sort(),
     ["guest", "item.stop", "record.start", "record.stop", "show.stop", "stream.start", "stream.stop", "view.cut", "view.take"],
@@ -160,6 +165,23 @@ test("with the audit file unwritable, view.take is accepted under its own id and
   assert.equal(r.audit.sinkOk, false, "its row failed, as arranged");
   assert.ok(await until(() => alertIds(r.state).includes("audit.sinkFailed")), "the alert raises");
   assert.deepEqual((await r.status()).health, { auditSinkOk: false });
+});
+
+test("with the audit file unwritable, a T-bar take and talkback are accepted as the TAKE switch is (v0.4.46 rows 9, 11)", async (t) => {
+  const r = await rig(t, { bridge: new MockRenderBridge() });
+  const admin = r.conn("admin", ADMIN);
+  await open(admin);
+  assert.equal((await send(admin, "preview.set", { itemRef: "A1" }))?.status, "ok", "armed while the sink works");
+  assert.equal((await send(admin, "guest.connect", { guestId: "G", whipUrl: "http://127.0.0.1:8889/G/whip" }))?.status, "ok");
+  chmodSync(r.auditPath, 0o444);
+  const bar = await send(admin, "view.tbar", { position: 0.3 });
+  assert.equal(bar?.status, "ok", `the T-bar's take is accepted: ${JSON.stringify(bar)}`);
+  assert.equal(r.state.viewItem, "A1", "and it happened");
+  const talk = await send(admin, "audio.talkback", { on: true, guestId: "G" });
+  assert.equal(talk?.status, "ok", `talkback is accepted: ${JSON.stringify(talk)}`);
+  const stop = await send(admin, "audio.talkback", { on: false });
+  assert.equal(stop?.status, "ok", `and so is its end: ${JSON.stringify(stop)}`);
+  assert.equal(r.state.talkback, null);
 });
 
 test("with the audit file unwritable, a refused on-air command replies its own error under its own id", async (t) => {

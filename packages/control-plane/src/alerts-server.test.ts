@@ -417,6 +417,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       "stateVersion",
       "streamFailure",
       "streamState",
+      // v0.4.46 row 11: who the mic is talking to, off the air.
+      "talkback",
       // v0.4.46 row 9: the take the operator's hand holds on the T-bar.
       "tbar",
       "viewItem",

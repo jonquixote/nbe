@@ -71,6 +71,12 @@ pub enum AudioCommand {
         guest_id: String,
         muted: bool,
     },
+    /// Talkback (v0.4.46 row 11): the mic talks to `guest_id`, or to every
+    /// guest when none is named (`on`), or goes back to the program.
+    Talkback {
+        on: bool,
+        guest_id: Option<String>,
+    },
     /// The master limiter's ceiling for the loaded show (SPEC §8.2's note):
     /// its `truePeakDbtp`, or the spec default when it declares none.
     SetLimiterCeiling {
@@ -172,6 +178,12 @@ impl AudioCommand {
                 guest_id: str_of("guestId"),
                 gain_db: f32_of("gainDb"),
                 muted: p.get("muted").and_then(|v| v.as_bool()),
+            },
+            "audio.talkback" => AudioCommand::Talkback {
+                on: p.get("on").and_then(|v| v.as_bool()).ok_or_else(|| {
+                    DirectiveError::Invalid("audio.talkback needs on: true or false".into())
+                })?,
+                guest_id: str_of("guestId"),
             },
             "audio.duck" => AudioCommand::Duck {
                 enabled: p.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -388,6 +400,12 @@ pub fn apply(
                 attack_ms,
                 release_ms,
             } => graph.set_duck(enabled, depth_db, attack_ms, release_ms),
+            AudioCommand::Talkback { on, guest_id } => {
+                graph.set_talkback(on.then_some(match guest_id {
+                    Some(g) => crate::audio::TalkTarget::Guest(g),
+                    None => crate::audio::TalkTarget::All,
+                }))
+            }
             AudioCommand::TakeItem {
                 item_ref,
                 sources,

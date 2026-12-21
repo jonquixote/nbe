@@ -237,6 +237,12 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
             self.position = position
         }
     }
+    /// v0.4.46 row 11: who the mic is talking to, off the air: a guest, or
+    /// every guest when `guestId` is nil.
+    public struct Talkback: Codable, Equatable, Sendable {
+        public let guestId: String?
+        public init(guestId: String?) { self.guestId = guestId }
+    }
     /// A guest's mute.
     public struct Guest: Codable, Equatable, Sendable {
         public let guestId: String
@@ -256,6 +262,8 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public var previewItem: String?
     /// v0.4.46 row 9: the take in the hand on the T-bar; nil when none.
     public var tbar: HandTake?
+    /// v0.4.46 row 11: the talk in progress; nil when no one is talking.
+    public var talkback: Talkback?
     /// The live sources each bus's item puts on air (`camera:<id>`, `guest:<id>`).
     public var viewSources: [String]?
     public var previewSources: [String]?
@@ -299,7 +307,7 @@ private struct EncodableSnapshot: Encodable {
     let s: StatusSnapshot
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
-        case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, viewItemStartFrame, previewItem, tbar,
+        case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, viewItemStartFrame, previewItem, tbar, talkback,
              viewSources, previewSources, audioBuses, guests,
              visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, engineRefusal, automationHold, qualityProfile, lastError, alerts
     }
@@ -314,6 +322,7 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.viewItemStartFrame, forKey: .viewItemStartFrame)
         try c.encodeIfPresent(s.previewItem, forKey: .previewItem)
         try c.encodeIfPresent(s.tbar, forKey: .tbar)
+        try c.encodeIfPresent(s.talkback, forKey: .talkback)
         try c.encodeIfPresent(s.viewSources, forKey: .viewSources)
         try c.encodeIfPresent(s.previewSources, forKey: .previewSources)
         try c.encodeIfPresent(s.audioBuses, forKey: .audioBuses)

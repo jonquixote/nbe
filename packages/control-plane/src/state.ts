@@ -548,6 +548,14 @@ export class ControlPlaneState {
    * a resync (the engine then shows the View's item whole).
    */
   tbar: { item: string; position: number } | null = null;
+  /**
+   * v0.4.46 row 11: talkback. The operator's microphone talks to `guestId`,
+   * or to every guest when null, off the air. `by` is the connection that
+   * began it: when that connection closes, the talk ends (a board that goes
+   * away cannot leave the mic off the air). Null when no one is talking. A
+   * resync ends it: the engine turns talkback off on a resync.
+   */
+  talkback: { guestId: string | null; by: string | null } | null = null;
   fallbackActive = false;
   /** SPEC §7.16 (v0.4.20 row 1): the View faded to black (`view.ftb`). */
   ftbActive = false;
@@ -964,6 +972,8 @@ export class ControlPlaneState {
     // v0.4.46 row 9: a resync shows the View's item whole, so building one
     // lets go of a take in the hand on the T-bar.
     this.tbar = null;
+    // v0.4.46 row 11: and the engine ends talkback on a resync.
+    this.talkback = null;
     const viewItemEnd = this.viewItemEnd(nowMs);
     // The package identity (SPEC v0.4.8 row 5): the path and the load
     // generation travel as a pair, parsed before they are sent.
@@ -1326,6 +1336,8 @@ export class ControlPlaneState {
       previewPlaying: this.previewPlaying(),
       // v0.4.46 row 9: the take in the hand on the T-bar, if any.
       tbar: this.tbar,
+      // v0.4.46 row 11: who the mic is talking to, off the air, if anyone.
+      talkback: this.talkback === null ? null : { guestId: this.talkback.guestId },
       // Board v2: the live sources on the View and in the Preview, and the
       // buses' and guests' mutes (an open mic in the View's scene is on air).
       viewSources: this.sourcesOf(this.viewItem),

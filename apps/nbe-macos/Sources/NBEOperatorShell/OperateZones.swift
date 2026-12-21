@@ -123,8 +123,14 @@ struct InputRowView: View {
     @ViewBuilder private var controls: some View {
         switch row.kind {
         case .microphone:
-            RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .audioBusMute(bus: "mic", muted: !row.muted),
-                      role: .warning, lit: row.muted)
+            HStack(spacing: 4) {
+                // v0.4.46 row 11: talk to every guest, off the air.
+                if model.status.guests?.isEmpty == false {
+                    TalkKeyView(model: model, title: "TALK ALL", guestId: nil, to: "every guest")
+                }
+                RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .audioBusMute(bus: "mic", muted: !row.muted),
+                          role: .warning, lit: row.muted)
+            }
         case .camera:
             EmptyView()
         case .guest:
@@ -136,6 +142,7 @@ struct InputRowView: View {
                               : .guestConnect(guestId: g, whipUrl: GuestJoin.whipURL(guestId: g, port: GuestJoin.port())),
                           role: connected ? .neutral : .next)
                 if connected {
+                    TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name)
                     RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .guestMute(guestId: g, muted: !row.muted),
                               role: .warning, lit: row.muted)
                 }
@@ -151,6 +158,48 @@ struct InputRowView: View {
                 RowButton(model: model, title: "STOP", command: .soundboardStop(assetId: asset), role: .onAir)
             }
         }
+    }
+}
+
+/// A TALK key (v0.4.46 row 11; `TalkKey`): hold to talk while held, tap to
+/// keep talking, tap again to stop. Lit while the mic talks to its guest
+/// (every guest, for TALK ALL). Amber: the mic is off the air while it talks.
+struct TalkKeyView: View {
+    @ObservedObject var model: ShellModel
+    let title: String
+    /// The guest it talks to; nil for every guest.
+    let guestId: String?
+    /// Who that is, in the IN column's words.
+    let to: String
+    @State private var pressedAt: Date?
+    @State private var wasLit = false
+
+    var body: some View {
+        let lit = TalkKey.lit(model.status.talkback, guestId: guestId)
+        let enabled = model.may(.audioTalkback(on: true, guestId: guestId))
+        Text(title).font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1)
+            .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24)
+            .foregroundStyle(lit ? Color.white : Color.ink(.warning))
+            .background(lit ? Color.fill(.warning) : Color.black.opacity(pressedAt == nil ? 0.3 : 0.6), in: .rect(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.ink(.warning).opacity(lit ? 0 : 0.75), lineWidth: 1.5))
+            .opacity(enabled ? 1 : 0.35)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard enabled, pressedAt == nil else { return }
+                        pressedAt = Date()
+                        wasLit = lit
+                        if let c = TalkKey.press(guestId: guestId, lit: lit) { model.setTalk(c) }
+                    }
+                    .onEnded { _ in
+                        guard let at = pressedAt else { return }
+                        pressedAt = nil
+                        if let c = TalkKey.release(wasLit: wasLit, held: Date().timeIntervalSince(at)) { model.setTalk(c) }
+                    }
+            )
+            .help(lit ? "Talking to \(to), off the air. Tap to stop" : "Talk to \(to), off the air: hold to talk, tap to keep talking")
+            .accessibilityAddTraits(.isButton)
     }
 }
 
