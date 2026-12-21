@@ -128,6 +128,36 @@ final class ShellModelTests: XCTestCase {
         XCTAssertTrue(model.may(.showStart), "answered, it may be sent again: \(model.why(.showStart))")
     }
 
+    /// v0.4.46 row 13: the words of a graphic the control plane accepted are
+    /// recorded, whichever control sent it; a refused one's are not.
+    func testAnAcceptedGraphicIsRecordedAndARefusedOneIsNot() async throws {
+        let server = try DelayingServer(slow: "none", delay: 0, refuse: ["breaking.show"])
+        let port = try await server.start()
+        defer { server.stop() }
+        let model = ShellModel()
+        let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/nbe/v0.3"))
+        model.connect(url: url, token: "t", role: .admin)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if case .connected = model.connection { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard case .connected = model.connection else { return XCTFail("never connected: \(model.connection)") }
+        func answered() async throws {
+            let until = Date().addingTimeInterval(3)
+            while Date() < until, !model.inFlight.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(model.inFlight.isEmpty, "answered: \(model.inFlight)")
+        }
+        model.run(.graphicShow(templateId: "tpl_name", fields: ["name": "Ana"]))
+        try await answered()
+        XCTAssertEqual(model.shownPages["tpl_name"], GraphicPage(templateId: "tpl_name", values: ["name": "Ana"]).id)
+        model.show = try JSONDecoder().decode(ShowStateView.self, from: Data(#"{"templates": [{"id": "tpl_banner", "kind": "breakingBanner"}]}"#.utf8))
+        model.run(.breakingShow(headline: "Storm", subhead: nil))
+        try await answered()
+        XCTAssertEqual(server.count("breaking.show"), 1, "sent, and refused")
+        XCTAssertNil(model.shownPages["tpl_banner"], "a refused graphic did not go up")
+    }
+
     /// Answers every command ok with a tick beside it (so contact stays
     /// fresh), the `slow` one after `delay`; records each command it
     /// receives, per connection. A `system.status` answer names its
@@ -155,10 +185,13 @@ final class ShellModelTests: XCTestCase {
         private let t0 = Date()
         private let slow: String
         private let delay: TimeInterval
+        /// Commands answered with an error instead of ok.
+        private let refuse: Set<String>
 
-        init(slow: String, delay: TimeInterval) throws {
+        init(slow: String, delay: TimeInterval, refuse: Set<String> = []) throws {
             self.slow = slow
             self.delay = delay
+            self.refuse = refuse
             let params = NWParameters.tcp
             params.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
             params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
@@ -251,8 +284,13 @@ final class ShellModelTests: XCTestCase {
                 self.seen[i].commands.append(command)
                 self.note(i, command)
                 let body = command == "system.status" ? #"{"viewItem":"session-\#(i + 1)"}"# : "{}"
+                let refused = self.refuse.contains(command)
                 let answer = {
-                    self.send(conn, #"{"v":"0.3","requestId":"\#(id)","status":"ok","stateVersion":1,"data":\#(body)}"#)
+                    if refused {
+                        self.send(conn, #"{"v":"0.3","requestId":"\#(id)","status":"error","stateVersion":1,"error":{"code":"E_REFUSED","message":"refused by the test"}}"#)
+                    } else {
+                        self.send(conn, #"{"v":"0.3","requestId":"\#(id)","status":"ok","stateVersion":1,"data":\#(body)}"#)
+                    }
                     self.send(conn, #"{"v":"0.3","kind":"telemetry","data":{"masterClockFrame":\#(i + 1)}}"#)
                 }
                 if command == self.slow {
