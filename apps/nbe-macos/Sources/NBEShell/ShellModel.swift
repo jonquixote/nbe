@@ -21,7 +21,13 @@ public final class ShellModel: ObservableObject {
     }
 
     @Published public var connection: Connection = .disconnected
-    @Published public var status = StatusSnapshot()
+    @Published public var status = StatusSnapshot() {
+        didSet {
+            // v0.4.46 row 13: a show's kept graphics come with its package.
+            let path = status.package?.path
+            if path != oldValue.package?.path { graphicPages = GraphicPages.load(packagePath: path, from: pageDefaults) }
+        }
+    }
     @Published public var telemetry = Telemetry()
     /// When the newest telemetry tick arrived (the board's clock ticks on
     /// from it between ticks).
@@ -246,6 +252,52 @@ public final class ShellModel: ObservableObject {
         case .talking:
             loadFixture()
             status.talkback = StatusSnapshot.Talkback(guestId: "g1")
+        case .kept:
+            loadFixture()
+            let ana = GraphicPage(templateId: "tpl_name", values: ["name": "Ana Ruiz", "role": "Reporter, Lisbon"])
+            graphicPages = [ana, GraphicPage(templateId: "tpl_name", values: ["name": "Ben Ode", "role": "Economist"]),
+                            GraphicPage(templateId: "tpl_name", values: ["name": "Cy Laurent", "role": "Live from the harbour"])]
+            shownPages = ["tpl_name": ana.id]
+        }
+    }
+
+    /// The graphics kept for this show (v0.4.46 row 13), in the order kept;
+    /// saved per show package on this Mac.
+    @Published public var graphicPages: [GraphicPage] = []
+    /// Where they are saved (a test's own suite).
+    public var pageDefaults: UserDefaults = .standard
+
+    public func keepPage(_ page: GraphicPage) {
+        graphicPages = GraphicPages.adding(page, to: graphicPages)
+        GraphicPages.save(graphicPages, packagePath: status.package?.path, to: pageDefaults)
+    }
+
+    public func removePage(_ id: String) {
+        graphicPages = GraphicPages.removing(id, from: graphicPages)
+        GraphicPages.save(graphicPages, packagePath: status.package?.path, to: pageDefaults)
+    }
+
+    /// Which page this board last put up on each template (v0.4.46 row 13):
+    /// template id to `GraphicPage.id`, from each accepted `graphic.show` and
+    /// `breaking.show`, whichever control sent it. The control plane reports
+    /// the template on air, not its words.
+    @Published public var shownPages: [String: String] = [:]
+
+    /// Notes the words of a graphic put up (an accepted command).
+    public func recordShown(_ command: ShellCommand) {
+        switch command {
+        case .graphicShow(let templateId, let fields):
+            shownPages[templateId] = GraphicPage(templateId: templateId, values: fields).id
+        case .breakingShow(let headline, let subhead):
+            guard let t = show?.templates?.first(where: { $0.kind == "breakingBanner" }) else { return }
+            // Keyed as the template's fields are (GraphicControl.show reads
+            // the headline from `headline`, else the first field).
+            let names = GraphicControl.fields(t).map(\.name)
+            var values = [names.contains("headline") ? "headline" : (names.first ?? "headline"): headline]
+            if let subhead { values["subhead"] = subhead }
+            shownPages[t.id] = GraphicPage(templateId: t.id, values: values).id
+        default:
+            break
         }
     }
 
@@ -268,6 +320,7 @@ public final class ShellModel: ObservableObject {
                 let r = try await session.send(command)
                 if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
                 note("← \(command.name) \(r.status) sv \(r.stateVersion)")
+                if r.ok { recordShown(command) }
                 // What the panels draw from show.getState (the rundown's
                 // states, the graphics on air) follows every accepted command.
                 if r.ok, command != .getState { await refreshShow() }
@@ -470,6 +523,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case stopped
     /// The mic talking to Ana, off the air (v0.4.46 row 11).
     case talking
+    /// Three kept graphics, Ana's name up (v0.4.46 row 13).
+    case kept
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own

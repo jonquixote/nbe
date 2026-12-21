@@ -415,6 +415,7 @@ struct GraphicsPane: View {
             let t = templates.first { $0.id == chosen } ?? templates[0]
             let onAir = GraphicControl.onAir(t, show: model.show)
             VStack(alignment: .leading, spacing: 6) {
+                KeptGraphics(model: model, templates: templates)
                 HStack(spacing: 4) {
                     ForEach(templates) { x in
                         let live = GraphicControl.onAir(x, show: model.show)
@@ -437,8 +438,54 @@ struct GraphicsPane: View {
                         RowButton(model: model, title: "SHOW", command: GraphicControl.hide(t), role: .onAir, enabled: false)
                     }
                     RowButton(model: model, title: "HIDE", command: GraphicControl.hide(t), enabled: onAir)
+                    Spacer(minLength: 0)
+                    // v0.4.46 row 13: keep these words to put up again with one press.
+                    let page = GraphicPage.keep(t, values: values)
+                    let kept = page.map { p in model.graphicPages.contains { $0.id == p.id } } ?? false
+                    Button { if let page { model.keepPage(page) } } label: {
+                        Text(kept ? "KEPT" : "KEEP").font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1)
+                            .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
+                    .disabled(page == nil || kept)
+                    .help(kept ? "These words are kept above" : "Keep these words above, to put up again with one press")
                 }
             }
+        }
+    }
+}
+
+/// The kept graphics (v0.4.46 row 13; sheet 3 B9, quick recall): each one
+/// a button with the words it puts up. One press puts it up; a press on the
+/// one up takes it down. Remove one from its right-click menu.
+struct KeptGraphics: View {
+    @ObservedObject var model: ShellModel
+    let templates: [ShowStateView.Template]
+
+    var body: some View {
+        let pages = model.graphicPages.compactMap { p in templates.first { $0.id == p.templateId }.map { (p, $0) } }
+        if !pages.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(pages, id: \.0.id) { page, t in
+                    let lit = page.isOnAir(show: model.show, shown: model.shownPages)
+                    let press = page.press(show: model.show, shown: model.shownPages)
+                    let title = page.title(t)
+                    Button { if let press { model.run(press) } } label: {
+                        HStack(spacing: 6) {
+                            Text(title).font(.system(size: 12, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                            Spacer(minLength: 4)
+                            Text(GraphicControl.title(t)).font(.system(size: 9, weight: .heavy)).tracking(0.5)
+                                .foregroundStyle(Color(BoardPalette.label))
+                        }
+                        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: lit ? .onAir : .neutral, lit: lit))
+                    .disabled(press.map { !model.may($0) } ?? true)
+                    .help(lit ? "Take \(title) down" : "Put \(title) up")
+                    .contextMenu { Button("Remove \(title)") { model.removePage(page.id) } }
+                }
+            }
+            .padding(.bottom, 2)
         }
     }
 }
