@@ -1260,6 +1260,9 @@
             "wipe",
             "sting",
             "move",
+            "slide",
+            "swipe",
+            "dip",
             "dve"
           ]
         },
@@ -1269,6 +1272,7 @@
           "maximum": 600
         },
         "easing": {
+          "description": "How a move, a slide or a swipe travels over its length (SPEC v0.4.46 rows 18 and 20). The engine draws linear, easeIn, easeOut and easeInOut; absent means easeInOut, and cubicBezier and spring are drawn easeInOut (preflight warns).",
           "enum": [
             "linear",
             "easeIn",
@@ -1289,13 +1293,18 @@
           "maximum": 600
         },
         "direction": {
-          "description": "A wipe's edge direction (SPEC v0.4.43 row 1): which way the edge travels. right reveals the incoming item from the left edge. Read only for kind wipe; absent means right.",
+          "description": "A wipe's edge direction (SPEC v0.4.43 row 1): which way the edge travels. right reveals the incoming item from the left edge. A slide's and a swipe's travel the same way (SPEC v0.4.46 row 20): right brings the incoming scene in from the left. Read only for kinds wipe, slide and swipe; absent means right.",
           "enum": [
             "right",
             "left",
             "down",
             "up"
           ]
+        },
+        "color": {
+          "description": "A dip's colour (SPEC v0.4.46 row 20): the colour the outgoing scene fades to and the incoming scene comes up from, #rrggbb. Read only for kind dip; absent means black.",
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
         },
         "elementOverrides": {
           "type": "object",

@@ -1384,13 +1384,37 @@ pub enum TransitionKind {
     /// both scenes moves from where it was to where it goes, and the rest
     /// fades ([`move_between`]).
     Move,
+    /// The slide (v0.4.46 row 20; sheet 1 C3, "slide/swipe"): the incoming
+    /// scene travels in from the edge behind the transition's
+    /// [`WipeDirection`] and pushes the outgoing scene out ahead of it, on
+    /// the transition's easing ([`slide_offsets`]).
+    Slide,
+    /// The swipe (v0.4.46 row 20): the incoming scene travels in as a
+    /// slide's does, over the outgoing scene, which stays where it is.
+    Swipe,
+    /// The dip (v0.4.46 row 20; sheet 1 C3, "fade-to-colour"): the outgoing
+    /// scene fades to the transition's colour over the first half, and the
+    /// incoming scene fades up from it over the second ([`dip_alphas`]).
+    Dip,
 }
 
 impl TransitionKind {
     /// A timed transition: it runs over `duration_frames`, both items on the
-    /// View while it does (a mix, a wipe or a move; a cut snaps).
+    /// View while it does (a mix, a wipe, a move, a slide, a swipe or a dip;
+    /// a cut snaps).
     pub fn is_timed(self) -> bool {
-        matches!(self, Self::Mix | Self::Wipe | Self::Move)
+        matches!(
+            self,
+            Self::Mix | Self::Wipe | Self::Move | Self::Slide | Self::Swipe | Self::Dip
+        )
+    }
+
+    /// A take landing mid-transition starts from the displayed state, frozen
+    /// beneath it ([`Underlay`]), only when this kind's picture is one item
+    /// at one alpha over a part of the frame: a mix's or a wipe's. Every
+    /// other timed kind (a move, a slide, a swipe, a dip) snaps done instead.
+    pub fn freezes_when_interrupted(self) -> bool {
+        matches!(self, Self::Mix | Self::Wipe)
     }
 }
 
@@ -1604,6 +1628,17 @@ impl WipeDirection {
         }
     }
 
+    /// The way the edge travels, as a unit step in the frame's normalised
+    /// coordinates (y grows downward).
+    pub fn travel(self) -> [f32; 2] {
+        match self {
+            Self::Right => [1.0, 0.0],
+            Self::Left => [-1.0, 0.0],
+            Self::Down => [0.0, 1.0],
+            Self::Up => [0.0, -1.0],
+        }
+    }
+
     /// The part of the frame the incoming item covers at `progress` (0..=1),
     /// as `[x0, y0, x1, y1]` in the frame's normalised coordinates.
     pub fn revealed(self, progress: f32) -> [f32; 4] {
@@ -1651,8 +1686,77 @@ pub struct Transition {
     /// `view.tbar` moves it on; 1 completes it. `None` for a timed take,
     /// whose progress is the clock's over `duration_frames`.
     pub hand: Option<f32>,
-    /// A move's easing (v0.4.46 row 18); read only for [`TransitionKind::Move`].
+    /// A move's easing (v0.4.46 row 18), and a slide's or a swipe's (row
+    /// 20); read only for those kinds.
     pub easing: MoveEasing,
+    /// A dip's colour (v0.4.46 row 20), RGBA 0..1; read only for
+    /// [`TransitionKind::Dip`]. Black when the take names none.
+    pub color: [f32; 4],
+}
+
+/// A dip's colour when the take names none.
+pub const DIP_BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// Where a slide or a swipe draws each scene at `progress` (v0.4.46 row 20):
+/// the offset of the outgoing scene (`None` when it is not drawn moved: a
+/// swipe leaves it where it is) and of the incoming scene, in the frame's
+/// normalised coordinates. The incoming scene starts one frame's width (or
+/// height) behind the edge and ends in place; a slide's outgoing scene goes
+/// the same distance ahead of it, so the two stay joined at the edge.
+pub fn slide_offsets(
+    kind: TransitionKind,
+    direction: WipeDirection,
+    easing: MoveEasing,
+    progress: f32,
+) -> (Option<[f32; 2]>, [f32; 2]) {
+    let e = easing.apply(progress);
+    let [tx, ty] = direction.travel();
+    let incoming = [-(1.0 - e) * tx, -(1.0 - e) * ty];
+    let outgoing = match kind {
+        TransitionKind::Slide => Some([e * tx, e * ty]),
+        _ => None,
+    };
+    (outgoing, incoming)
+}
+
+/// A scene drawn `offset` away from where it stands.
+pub fn shifted(mut scene: ResolvedScene, offset: [f32; 2]) -> ResolvedScene {
+    for layer in &mut scene.layers {
+        layer.rect[0] += offset[0];
+        layer.rect[1] += offset[1];
+    }
+    scene
+}
+
+/// A dip's two levels at `progress` (v0.4.46 row 20): the colour's over the
+/// outgoing scene, and the incoming scene's over the colour. The colour comes
+/// up over the first half (the outgoing scene gone at the middle) and the
+/// incoming scene comes up over the second, so the middle frame is the colour
+/// alone.
+pub fn dip_alphas(progress: f32) -> (f32, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    if p < 0.5 {
+        (p * 2.0, 0.0)
+    } else {
+        (1.0, p * 2.0 - 1.0)
+    }
+}
+
+/// The whole frame in one colour: a dip's middle.
+pub fn solid_scene(color: [f32; 4]) -> ResolvedScene {
+    ResolvedScene {
+        layers: vec![Layer {
+            source: LayerSource::Solid(color),
+            rect: FULL_RECT,
+            opacity: 1.0,
+            z: 0,
+        }],
+    }
+}
+
+/// A take's colour word (`#rrggbb`), as a dip draws it.
+pub fn parse_dip_color(word: &str) -> Option<[f32; 4]> {
+    parse_hex_rgb(word)
 }
 
 /// The frozen remains of interrupted mixes: the displayed composite as it
@@ -2074,9 +2178,92 @@ mod move_tests {
             underlay: None,
             hand: None,
             easing: MoveEasing::default(),
+            color: DIP_BLACK,
         };
         assert_eq!(t.move_t0(MoveSide::From), 100);
         assert_eq!(t.move_t0(MoveSide::To), 400);
+    }
+
+    #[test]
+    fn a_slide_joins_the_two_scenes_at_the_edge_and_a_swipe_leaves_the_outgoing_still() {
+        use TransitionKind::{Slide, Swipe};
+        use WipeDirection::{Down, Left, Right, Up};
+        let lin = MoveEasing::Linear;
+        assert_eq!(
+            slide_offsets(Slide, Right, lin, 0.0),
+            (Some([0.0, 0.0]), [-1.0, 0.0])
+        );
+        assert_eq!(
+            slide_offsets(Slide, Right, lin, 0.25),
+            (Some([0.25, 0.0]), [-0.75, 0.0])
+        );
+        assert_eq!(
+            slide_offsets(Slide, Right, lin, 1.0),
+            (Some([1.0, 0.0]), [0.0, 0.0])
+        );
+        assert_eq!(
+            slide_offsets(Slide, Left, lin, 0.25),
+            (Some([-0.25, 0.0]), [0.75, 0.0])
+        );
+        assert_eq!(
+            slide_offsets(Slide, Down, lin, 0.25),
+            (Some([0.0, 0.25]), [0.0, -0.75])
+        );
+        assert_eq!(
+            slide_offsets(Slide, Up, lin, 0.25),
+            (Some([0.0, -0.25]), [0.0, 0.75])
+        );
+        assert_eq!(slide_offsets(Swipe, Right, lin, 0.25), (None, [-0.75, 0.0]));
+        // On its easing: easeInOut is half way at the middle, behind before.
+        let (_, early) = slide_offsets(Slide, Right, MoveEasing::EaseInOut, 0.25);
+        assert!(
+            early[0] < -0.75,
+            "eased: slower out of the start ({early:?})"
+        );
+        assert_eq!(
+            slide_offsets(Slide, Right, MoveEasing::EaseInOut, 0.5).1,
+            [-0.5, 0.0]
+        );
+        // Wherever it is, the two scenes meet at the edge: nothing between.
+        for p in [0.1, 0.3, 0.5, 0.9] {
+            let (out, inc) = slide_offsets(Slide, Right, MoveEasing::EaseInOut, p);
+            assert!(
+                (out.unwrap()[0] - (inc[0] + 1.0)).abs() < 1e-6,
+                "joined at {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dip_brings_its_colour_up_then_the_incoming_scene_up_from_it() {
+        assert_eq!(dip_alphas(0.0), (0.0, 0.0));
+        assert_eq!(dip_alphas(0.25), (0.5, 0.0));
+        assert_eq!(
+            dip_alphas(0.5),
+            (1.0, 0.0),
+            "the middle is the colour alone"
+        );
+        assert_eq!(dip_alphas(0.75), (1.0, 0.5));
+        assert_eq!(dip_alphas(1.0), (1.0, 1.0));
+        assert_eq!(parse_dip_color("#ffffff"), Some([1.0, 1.0, 1.0, 1.0]));
+        assert_eq!(parse_dip_color("white"), None);
+        let s = solid_scene(DIP_BLACK);
+        assert_eq!(s.layers.len(), 1);
+        assert_eq!(s.layers[0].rect, FULL_RECT);
+    }
+
+    #[test]
+    fn only_a_mix_or_a_wipe_freezes_under_a_take_that_lands_on_it() {
+        use TransitionKind::*;
+        for k in [Mix, Wipe] {
+            assert!(k.freezes_when_interrupted(), "{k:?}");
+        }
+        for k in [Cut, Sting, Move, Slide, Swipe, Dip] {
+            assert!(!k.freezes_when_interrupted(), "{k:?}");
+        }
+        for k in [Slide, Swipe, Dip] {
+            assert!(k.is_timed(), "{k:?}");
+        }
     }
 
     #[test]

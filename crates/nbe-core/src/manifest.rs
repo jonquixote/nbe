@@ -797,9 +797,13 @@ pub struct TransitionPreset {
     pub duration_frames: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub easing: Option<Easing>,
-    /// A wipe's edge direction (SPEC v0.4.43 row 1); read only for `wipe`.
+    /// A wipe's edge direction (SPEC v0.4.43 row 1), a slide's and a
+    /// swipe's travel (v0.4.46 row 20); read only for those kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<WipeDirection>,
+    /// A dip's colour, `#rrggbb` (SPEC v0.4.46 row 20); read only for `dip`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// A sting's clip (SPEC v0.4.43 row 2); read only for `sting`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sting_asset_id: Option<String>,
@@ -830,6 +834,12 @@ pub enum TransitionKind {
     Wipe,
     Sting,
     Move,
+    /// SPEC v0.4.46 row 20.
+    Slide,
+    /// SPEC v0.4.46 row 20.
+    Swipe,
+    /// SPEC v0.4.46 row 20.
+    Dip,
     Dve,
 }
 

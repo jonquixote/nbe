@@ -2249,6 +2249,9 @@
                 "wipe",
                 "sting",
                 "move",
+                "slide",
+                "swipe",
+                "dip",
                 "dve"
               ]
             }
@@ -2284,6 +2287,14 @@
                 "down",
                 "up"
               ]
+            }
+          },
+          "color": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
             }
           },
           "stingAssetId": {
@@ -2385,7 +2396,10 @@
               "enum": [
                 "mix",
                 "wipe",
-                "move"
+                "move",
+                "slide",
+                "swipe",
+                "dip"
               ]
             }
           },
@@ -2412,6 +2426,14 @@
                 "down",
                 "up"
               ]
+            }
+          },
+          "color": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
             }
           }
         },

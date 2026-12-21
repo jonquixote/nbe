@@ -126,6 +126,8 @@ const gainDb = z.number().min(-60).max(12);
 const rampMs = z.number().min(5).max(50);
 /** A wipe's edge direction (v0.4.43 row 1): which way the edge travels. */
 export const WipeDirectionSchema = z.enum(["right", "left", "down", "up"]);
+/** A dip's colour (v0.4.46 row 20): `#rrggbb`. */
+export const DipColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const id = z.string().min(1);
 
 /**
@@ -248,12 +250,16 @@ export const CommandPayloadSchemas = {
       // No default here: an omitted transition takes the preset's kind, and
       // only then "cut" (resolveTransition). A zod default made every
       // preset-only take a cut.
-      transition: z.enum(["cut", "mix", "wipe", "sting", "move", "dve"]).optional(),
+      transition: z.enum(["cut", "mix", "wipe", "sting", "move", "slide", "swipe", "dip", "dve"]).optional(),
       preset: z.string().optional(),
       durationFrames: z.number().int().min(0).max(600).optional(),
       // v0.4.43 row 1: a wipe's edge direction; the payload's wins over the
-      // preset's, and `right` when neither names one.
+      // preset's, and `right` when neither names one. A slide's and a
+      // swipe's too (v0.4.46 row 20).
       direction: WipeDirectionSchema.optional(),
+      // v0.4.46 row 20: a dip's colour, the payload's over the preset's,
+      // black when neither names one.
+      color: DipColorSchema.optional(),
       // v0.4.43 row 2: a sting's clip and its cut point (the sting's frame
       // the View cuts on), the payload's over the preset's.
       stingAssetId: id.optional(),
@@ -270,16 +276,18 @@ export const CommandPayloadSchemas = {
     .strict(),
   "view.cut": z.object({ itemRef: id }).strict(),
   // v0.4.46 row 9: the T-bar. `position` 0 (the top) to 1 (the end); the
-  // first move off the top brings the Preview in as a mix, a wipe or a move
-  // (v0.4.46 row 18) the hand holds (`transition`, `durationFrames` and
-  // `direction` are read then, the switch in force on the board), later
-  // moves carry it on, never back.
+  // first move off the top brings the Preview in as a timed take the hand
+  // holds (a mix, a wipe; a move since row 18; a slide, a swipe or a dip
+  // since row 20: `transition`, `durationFrames`, `direction` and `color`
+  // are read then, the switch in force on the board), later moves carry it
+  // on, never back.
   "view.tbar": z
     .object({
       position: z.number().min(0).max(1),
-      transition: z.enum(["mix", "wipe", "move"]).optional(),
+      transition: z.enum(["mix", "wipe", "move", "slide", "swipe", "dip"]).optional(),
       durationFrames: z.number().int().min(1).max(600).optional(),
       direction: WipeDirectionSchema.optional(),
+      color: DipColorSchema.optional(),
     })
     .strict(),
   "view.fallback": z.object({ reason: z.string().optional() }).strict(),
@@ -882,7 +890,7 @@ export type ResyncRequestFrame = z.infer<typeof ResyncRequestFrameSchema>;
  */
 export const TakeDirectivePayloadSchema = z
   .object({
-    transition: z.enum(["cut", "mix", "wipe", "sting", "move", "dve"]).optional(),
+    transition: z.enum(["cut", "mix", "wipe", "sting", "move", "slide", "swipe", "dip", "dve"]).optional(),
     durationFrames: z.number().int().min(0).max(600).optional(),
     direction: WipeDirectionSchema.optional(),
     stingAssetId: id.optional(),
@@ -897,12 +905,15 @@ export const TakeDirectivePayloadSchema = z
       .strict()
       .optional(),
     visibleOverlays: z.array(z.string()).optional(),
-    // v0.4.46 row 9: a take the operator's hand holds (the T-bar): a mix, a
-    // wipe or a move whose progress is this position, not the clock's.
+    // v0.4.46 row 9: a take the operator's hand holds (the T-bar): a timed
+    // take whose progress is this position, not the clock's.
     handPosition: z.number().min(0).max(1).optional(),
-    // v0.4.46 row 18: a move's easing, its preset's; the engine draws
-    // `easeInOut` when none is named.
+    // v0.4.46 row 18: a move's easing, its preset's (a slide's and a
+    // swipe's too, row 20); the engine draws `easeInOut` when none is named.
     easing: z.enum(["linear", "easeIn", "easeOut", "easeInOut"]).optional(),
+    // v0.4.46 row 20: a dip's colour; the engine dips to black when none is
+    // named.
+    color: DipColorSchema.optional(),
   })
   .strict();
 export type TakeDirectivePayload = z.infer<typeof TakeDirectivePayloadSchema>;

@@ -346,6 +346,8 @@ test("show.getState names what the operating board offers: the guest, the sounds
     { id: "mix", kind: "mix", durationFrames: 15 },
     { id: "wipe", kind: "wipe", durationFrames: 20 },
     { id: "move", kind: "move", durationFrames: 20 },
+    { id: "slide", kind: "slide", durationFrames: 20 },
+    { id: "dip", kind: "dip", durationFrames: 30 },
   ]);
 });
 

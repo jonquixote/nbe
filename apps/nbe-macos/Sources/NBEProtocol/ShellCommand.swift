@@ -107,7 +107,7 @@ public enum ShellCommand: Equatable, Sendable {
     case status
     case telemetrySubscribe(intervalMs: Int)
 
-    public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, dve }
+    public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, slide, swipe, dip, dve }
     public enum DynamicsProcessor: String, CaseIterable, Sendable { case compressor, autoLevel }
     /// The compressor's presets (v0.4.29, v0.4.33): starting points, not tuned.
     public static let compressorPresets = ["gentle", "medium", "strong", "voiceSoft", "voice", "voiceLoud", "instruments", "off"]

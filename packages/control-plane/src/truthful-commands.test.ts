@@ -61,6 +61,9 @@ function makeDeps(): { deps: DispatchDeps; bridge: MockRenderBridge } {
       ["P_DVE", { kind: "dve", durationFrames: 20 }],
       ["P_MOVE_OUT", { kind: "move", durationFrames: 30, easing: "easeOut" }],
       ["P_MOVE_SPRING", { kind: "move", durationFrames: 30, easing: "spring" }],
+      ["P_SLIDE_UP", { kind: "slide", durationFrames: 24, direction: "up", easing: "linear" }],
+      ["P_SWIPE", { kind: "swipe", durationFrames: 18 }],
+      ["P_DIP_WHITE", { kind: "dip", durationFrames: 30, color: "#ffffff" }],
       ["P_PLAIN", { durationFrames: 9 }],
     ]),
     fallbackAssetId: undefined,
@@ -154,6 +157,52 @@ test("a move is drawn: it resolves as itself with its length, its audio follows,
     assert.equal(directive.transition, "cut");
     assert.equal(directive.durationFrames, undefined);
   }
+});
+
+// v0.4.46 row 20 (sheet 1 C3): the slide, the swipe and the dip are drawn.
+test("a slide, a swipe and a dip are drawn: each resolves as itself with its length, its audio follows, and a 0-frame one is a cut", async () => {
+  {
+    const { data, directive } = await take({ preset: "P_SLIDE_UP" });
+    assert.deepEqual(
+      [directive.transition, directive.durationFrames, directive.direction, directive.easing],
+      ["slide", 24, "up", "linear"],
+      "the preset's kind, length, direction and easing",
+    );
+    assert.equal((directive.audio as Record<string, unknown>).durationFrames, 24, "the audio follows over the slide");
+    assert.equal(data.transition, undefined, "nothing to say: it airs as asked");
+    assert.equal(directive.color, undefined, "only a dip carries a colour");
+  }
+  {
+    const { directive } = await take({ preset: "P_SLIDE_UP", direction: "left" });
+    assert.equal(directive.direction, "left", "the payload's direction wins");
+  }
+  {
+    const { directive } = await take({ preset: "P_SWIPE" });
+    assert.deepEqual(
+      [directive.transition, directive.durationFrames, directive.direction, directive.easing],
+      ["swipe", 18, "right", undefined],
+      "no direction named: rightward; no easing named: the engine's easeInOut",
+    );
+  }
+  {
+    const { directive } = await take({ preset: "P_DIP_WHITE" });
+    assert.deepEqual([directive.transition, directive.durationFrames, directive.color], ["dip", 30, "#ffffff"], "the preset's colour");
+    assert.equal(directive.direction, undefined, "a dip travels nowhere");
+    assert.equal(directive.easing, undefined, "nor eases");
+  }
+  {
+    const { directive } = await take({ transition: "dip", durationFrames: 12 });
+    assert.equal(directive.color, "#000000", "no colour named: black");
+  }
+  {
+    const { directive } = await take({ preset: "P_DIP_WHITE", color: "#102030" });
+    assert.equal(directive.color, "#102030", "the payload's colour wins");
+  }
+  for (const kind of ["slide", "swipe", "dip"]) {
+    const { directive } = await take({ transition: kind, durationFrames: 0 });
+    assert.equal(directive.transition, "cut", `a 0-frame ${kind} is a cut`);
+  }
+  await assert.rejects(() => take({ transition: "dip", color: "white" }), "a colour that is not #rrggbb is refused");
 });
 
 // v0.4.43 row 2 (build order C2): the sting is drawn.

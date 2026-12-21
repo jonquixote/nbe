@@ -352,8 +352,11 @@ export interface Overlay {
 }
 export interface TransitionPreset {
   id: Id;
-  kind?: "cut" | "mix" | "wipe" | "sting" | "move" | "dve";
+  kind?: "cut" | "mix" | "wipe" | "sting" | "move" | "slide" | "swipe" | "dip" | "dve";
   durationFrames?: number;
+  /**
+   * How a move, a slide or a swipe travels over its length (SPEC v0.4.46 rows 18 and 20). The engine draws linear, easeIn, easeOut and easeInOut; absent means easeInOut, and cubicBezier and spring are drawn easeInOut (preflight warns).
+   */
   easing?: "linear" | "easeIn" | "easeOut" | "easeInOut" | "cubicBezier" | "spring";
   /**
    * A sting's clip (SPEC v0.4.43 row 2): a video or alphaVideo asset with no loop, played full frame over the take. Read only for kind sting, which needs one (here or in the take).
@@ -364,9 +367,13 @@ export interface TransitionPreset {
    */
   cutPointFrame?: number;
   /**
-   * A wipe's edge direction (SPEC v0.4.43 row 1): which way the edge travels. right reveals the incoming item from the left edge. Read only for kind wipe; absent means right.
+   * A wipe's edge direction (SPEC v0.4.43 row 1): which way the edge travels. right reveals the incoming item from the left edge. A slide's and a swipe's travel the same way (SPEC v0.4.46 row 20): right brings the incoming scene in from the left. Read only for kinds wipe, slide and swipe; absent means right.
    */
   direction?: "right" | "left" | "down" | "up";
+  /**
+   * A dip's colour (SPEC v0.4.46 row 20): the colour the outgoing scene fades to and the incoming scene comes up from, #rrggbb. Read only for kind dip; absent means black.
+   */
+  color?: string;
   elementOverrides?: {
     [k: string]: unknown;
   };

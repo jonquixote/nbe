@@ -628,6 +628,7 @@ export function indexPackage(packagePath: string): PackageInfo {
             ["durationFrames", t.durationFrames],
             ["easing", t.easing],
             ["direction", t.direction],
+            ["color", t.color],
             ["stingAssetId", t.stingAssetId],
             ["cutPointFrame", t.cutPointFrame],
           ] as const).filter(([, v]) => v !== undefined),

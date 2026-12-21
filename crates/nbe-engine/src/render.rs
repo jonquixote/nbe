@@ -1915,6 +1915,77 @@ impl RenderLoop {
                     })
                     .collect()
             }
+            // A slide or a swipe (v0.4.46 row 20): each scene whole, drawn
+            // where it is on its way (`scene::slide_offsets`), each on its own
+            // item's clock. A swipe's outgoing scene stays where it is.
+            Some(t)
+                if matches!(
+                    t.kind,
+                    crate::scene::TransitionKind::Slide | crate::scene::TransitionKind::Swipe
+                ) && !t.is_complete(frame) =>
+            {
+                let (outgoing, incoming) =
+                    crate::scene::slide_offsets(t.kind, t.direction, t.easing, t.progress(frame));
+                let mut out = Vec::new();
+                if let Some(from) = t.from_item.as_deref() {
+                    out.push(BusScene {
+                        scene: crate::scene::shifted(
+                            index.resolve(Some(from)),
+                            outgoing.unwrap_or([0.0, 0.0]),
+                        ),
+                        alpha: 1.0,
+                        t0: t.from_start_frame,
+                        clip_t0: t.from_start_frame,
+                        clip: None,
+                    });
+                }
+                out.push(BusScene {
+                    scene: crate::scene::shifted(index.resolve(Some(&t.to_item)), incoming),
+                    alpha: 1.0,
+                    t0: t.start_frame,
+                    clip_t0: t.start_frame,
+                    clip: None,
+                });
+                out
+            }
+            // A dip (v0.4.46 row 20): the colour over the outgoing scene, up
+            // to whole at the middle; then the incoming scene over the
+            // colour (`scene::dip_alphas`). What the colour covers whole is
+            // not drawn.
+            Some(t) if t.kind == crate::scene::TransitionKind::Dip && !t.is_complete(frame) => {
+                let (colour, incoming) = crate::scene::dip_alphas(t.progress(frame));
+                let mut out = Vec::new();
+                if colour < 1.0 {
+                    if let Some(from) = t.from_item.as_deref() {
+                        out.push(BusScene {
+                            scene: index.resolve(Some(from)),
+                            alpha: 1.0,
+                            t0: t.from_start_frame,
+                            clip_t0: t.from_start_frame,
+                            clip: None,
+                        });
+                    }
+                }
+                if colour > 0.0 {
+                    out.push(BusScene {
+                        scene: crate::scene::solid_scene(t.color),
+                        alpha: colour,
+                        t0: t.start_frame,
+                        clip_t0: t.start_frame,
+                        clip: None,
+                    });
+                }
+                if incoming > 0.0 {
+                    out.push(BusScene {
+                        scene: index.resolve(Some(&t.to_item)),
+                        alpha: incoming,
+                        t0: t.start_frame,
+                        clip_t0: t.start_frame,
+                        clip: None,
+                    });
+                }
+                out
+            }
             // A mix, or a wipe (v0.4.43 row 1): the same layering; only how
             // the incoming item draws differs (`Transition::incoming_at`: a
             // mix's alpha over the whole frame, a wipe's whole item over the
