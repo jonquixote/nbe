@@ -1238,6 +1238,7 @@ fn rust_and_typescript_agree_on_the_show_state_item_fields() {
         id: "A1".into(),
         kind: "clip".into(),
         duration_frames: None,
+        planned_frames: None,
         auto_follow: false,
         state: "READY".into(),
         held_failure: None,

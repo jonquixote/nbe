@@ -64,6 +64,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "show.stop": {},
   "show.unload": {},
   "show.adopt": { force: true },
+  "show.length.set": { lengthFrames: 54000 },
   "show.getState": {},
   "preview.set": { itemRef: "A1" },
   "preview.play": { playing: true },

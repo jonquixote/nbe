@@ -237,6 +237,8 @@ pub mod command {
         "show.start",
         "show.stop",
         "show.unload",
+        // v0.4.46 row 21: the show's planned length, for the timing lane.
+        "show.length.set",
         // v0.4.10 row 6: review4 case C's third choice, admin-only.
         "show.adopt",
         // Approved 2026-11-12 (sprint E; the operator-shell draft's finding 1):
@@ -1263,6 +1265,11 @@ pub struct ShowStateItem {
     pub id: String,
     pub kind: String,
     pub duration_frames: Option<u64>,
+    /// A live item's planned length in house frames, for the board's timing
+    /// lane (v0.4.46 row 21); `null` without one. It never ends the item.
+    /// Defaulted on read: an older control plane's item has none.
+    #[serde(default)]
+    pub planned_frames: Option<u64>,
     pub auto_follow: bool,
     /// §17.1: READY, ARMED, LIVE, PLAYING, DONE, MISSING, ERROR.
     pub state: String,

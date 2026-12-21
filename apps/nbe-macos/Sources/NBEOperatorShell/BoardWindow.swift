@@ -172,7 +172,7 @@ struct BoardWindow: View {
     private func viewPane(width: Double, fallback: Bool) -> some View {
         let clock = BoardTime.onAir(
             masterFrame: model.telemetry.masterClockFrame, startFrame: model.status.viewItemStartFrame,
-            durationFrames: item(viewItem)?.durationFrames, rate: boardRate)
+            durationFrames: item(viewItem)?.durationFrames, plannedFrames: item(viewItem)?.plannedFrames, rate: boardRate)
         let program = ProgramMonitor.decide(
             streamState: OperatorView.pick(telemetry: model.telemetry.streamState, status: model.status.streamState),
             url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"])

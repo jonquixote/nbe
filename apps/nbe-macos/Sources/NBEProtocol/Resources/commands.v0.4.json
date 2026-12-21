@@ -1659,6 +1659,31 @@
       }
     },
     {
+      "name": "show.length.set",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "lengthFrames": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": true,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 1,
+              "max": 10368000
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "show.load",
       "roles": [
         "producer",

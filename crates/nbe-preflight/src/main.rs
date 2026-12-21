@@ -204,6 +204,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "show.start",
     "show.stop",
     "show.unload",
+    "show.length.set",
     // v0.4.10 row 6: review4 case C's third choice, admin-only.
     "show.adopt",
     // Approved 2026-11-12 (the operator-shell draft, finding 1): read-only.
@@ -296,6 +297,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "soundboard.play" => &["assetId"],
         "audio.bus.set" | "audio.duck" => &["bus"],
         "audio.sceneLevel.set" => &["itemId", "bus", "gainDb"],
+        "show.length.set" => &["lengthFrames"],
         "audio.dynamics.set" => &["processor", "active"],
         "audio.analyzer.set" => &["active"],
         "audio.talkback" => &["on"],

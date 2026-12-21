@@ -136,6 +136,21 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.46 row 21: the show's planned length, which the board's timing lane
+  // counts back to: the operator's over the manifest's, kept for the loaded
+  // show (a load starts from the manifest's). Nothing ends at it, and the
+  // engine never reads it.
+  reg.set("show.length.set", {
+    forward: false,
+    handler: (ctx, payload): HandlerOutput => {
+      const pkg = ctx.state.pkg;
+      if (!pkg) throw new CpError("E_FORBIDDEN_STATE", "show.length.set: no show is loaded");
+      ctx.state.showLength = payload.lengthFrames as number | null;
+      deps.persistence.flushNow();
+      return { data: { lengthFrames: ctx.state.showLength ?? pkg.lengthFrames ?? null } };
+    },
+  });
+
   reg.set("show.stop", {
     forward: true,
     handler: async (ctx, payload): Promise<HandlerOutput> => {

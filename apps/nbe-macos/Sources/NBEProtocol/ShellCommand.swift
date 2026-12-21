@@ -9,6 +9,9 @@ public enum ShellCommand: Equatable, Sendable {
     case showPreflight
     case showStart
     case showStop(force: Bool)
+    /// v0.4.46 row 21: the show's planned length in house frames, which the
+    /// timing lane counts back to; nil returns to the manifest's.
+    case showLength(frames: Int?)
     /// PROPOSAL (finding 1): not in SPEC v0.4 §16; the draft's control plane has it.
     case getState
     // 16.2 view/preview
@@ -145,6 +148,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .showPreflight: "show.preflight"
         case .showStart: "show.start"
         case .showStop: "show.stop"
+        case .showLength: "show.length.set"
         case .getState: "show.getState"
         case .previewSet: "preview.set"
         case .previewPlay: "preview.play"
@@ -219,6 +223,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .audioSceneLevel(let item, let db): ["itemId": .string(item), "bus": .string("sfx"), "gainDb": db.map { .number($0) } ?? .null]
         case .viewFtb(let on): ["on": .bool(on)]
         case .showStop(let force): ["force": .bool(force)]
+        case .showLength(let frames): ["lengthFrames": frames.map { .number(Double($0)) } ?? .null]
         case .previewSet(let ref): ["itemRef": .string(ref)]
         case .previewPlay(let playing): ["playing": .bool(playing)]
         case .viewTbar(let position, let transition, let frames):
@@ -262,6 +267,7 @@ public enum ShellCommand: Equatable, Sendable {
     /// One instance of every case, for the parity tests.
     public static let samples: [ShellCommand] = [
         .showLoad(packagePath: "/shows/dress"), .showPreflight, .showStart, .showStop(force: false), .getState,
+        .showLength(frames: 54000), .showLength(frames: nil),
         .previewSet(itemRef: "B2"), .previewPlay(playing: true), .previewPlay(playing: false),
         .viewTbar(position: 0.25, transition: .wipe, durationFrames: 20), .viewTbar(position: 1, transition: nil, durationFrames: nil),
         .take(transition: .cut, durationFrames: nil),

@@ -6,6 +6,7 @@
     "show.start": { "valid": [{ "name": "defaults", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "show.stop": { "valid": [{ "name": "defaults", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "show.unload": { "valid": [{ "name": "empty", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
+    "show.length.set": { "valid": [{ "name": "a half-hour show at 30 fps (v0.4.46 row 21)", "payload": { "lengthFrames": 54000 } }, { "name": "back to the manifest's", "payload": { "lengthFrames": null } }], "invalid": [{ "name": "lengthFrames is required (null clears)", "payload": {} }, { "name": "no show is 0 frames long", "payload": { "lengthFrames": 0 } }, { "name": "frames are whole", "payload": { "lengthFrames": 1.5 } }] },
     "show.adopt": { "valid": [{ "name": "forced", "payload": { "force": true } }], "invalid": [{ "name": "an unknown field", "payload": { "force": true, "bogusField": 1 } }] },
     "show.getState": { "valid": [{ "name": "empty", "payload": {} }], "invalid": [{ "name": "an unknown field", "payload": { "bogusField": 1 } }] },
     "preview.set": { "valid": [{ "name": "an item ref", "payload": { "itemRef": "A" } }], "invalid": [{ "name": "an unknown field", "payload": { "itemRef": "A", "bogusField": 1 } }] },

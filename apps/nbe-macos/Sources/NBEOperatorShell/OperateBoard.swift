@@ -147,9 +147,10 @@ struct OperateBoard: View {
             }
         }()
         let running = showState == "RUNNING"
+        let onAirItem = model.show?.rundown?.items.first { $0.id == viewItem }
         let clock = BoardTime.onAir(
             masterFrame: model.telemetry.masterClockFrame, startFrame: model.status.viewItemStartFrame,
-            durationFrames: model.show?.rundown?.items.first { $0.id == viewItem }?.durationFrames, rate: boardRate)
+            durationFrames: onAirItem?.durationFrames, plannedFrames: onAirItem?.plannedFrames, rate: boardRate)
         let start = ShellCommand.showStart
         return Monitor(
             role: fallback ? .fallback : running ? .onAir : .done,
@@ -616,6 +617,88 @@ struct SceneTileView: View {
     }
 }
 
+// MARK: - The timing lane
+
+/// The timing lane's cells (v0.4.46 row 21), a word over a time each. The
+/// end cell is a menu: the show's length, set as the show runs. On a narrow
+/// board the lane keeps what it can: its time on air and its end first.
+struct TimingLaneView: View {
+    @ObservedObject var model: ShellModel
+    let lane: TimingLane
+    @State private var choosing = false
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                cell(lane.onAir)
+                cell(lane.toGo)
+                    .help(lane.untimed > 0
+                          ? "Still to come: \(lane.untimed) scene\(lane.untimed == 1 ? " has" : "s have") no planned length, so this counts only the rest"
+                          : "Still to come: what the scene on air has left of its plan, and every scene after it")
+                if let runs = lane.runs {
+                    cell(runs).help("If everything to come keeps to its plan, the show ends this far from its length")
+                }
+                endCell
+            }
+            HStack(spacing: 16) { cell(lane.onAir); endCell }
+            cell(lane.onAir)
+        }
+    }
+
+    private func cell(_ c: TimingLane.Cell) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(c.label).font(.system(size: 9, weight: .heavy)).tracking(0.8).foregroundStyle(Color(BoardPalette.label))
+            Text(c.value).font(.system(size: 15, weight: .semibold, design: .monospaced)).monospacedDigit()
+                .foregroundStyle(Color.ink(c.role))
+        }
+        .lineLimit(1).fixedSize()
+    }
+
+    /// The show's end, and the way to set its length: a click opens the
+    /// lengths beside it (a popover, never a dialog).
+    private var endCell: some View {
+        Button { choosing = true } label: {
+            cell(lane.end ?? TimingLane.Cell(label: "LENGTH", value: "SET", role: .neutral))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.readOnly || !model.may(.showLength(frames: nil)))
+        .help("The show's length: the lane counts back to it. Click to set it")
+        .popover(isPresented: $choosing, arrowEdge: .bottom) { lengths }
+    }
+
+    private var lengths: some View {
+        let minute = 60 * boardRate
+        let length = model.show?.rundown?.lengthFrames
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("SHOW LENGTH").font(.system(size: 10, weight: .heavy)).tracking(1).foregroundStyle(Color(BoardPalette.label))
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(64), spacing: 4), count: 3), spacing: 4) {
+                ForEach(TimingLane.lengthChoices, id: \.self) { m in
+                    lengthButton("\(m) min", frames: m * minute, lit: length == m * minute)
+                }
+            }
+            if let length {
+                HStack(spacing: 4) {
+                    lengthButton("+1 min", frames: length + minute, lit: false)
+                    if length > minute { lengthButton("−1 min", frames: length - minute, lit: false) }
+                }
+            }
+            lengthButton("The show's own", frames: nil, lit: false)
+        }
+        .padding(10)
+    }
+
+    private func lengthButton(_ title: String, frames: Int?, lit: Bool) -> some View {
+        Button {
+            model.run(.showLength(frames: frames))
+            choosing = false
+        } label: {
+            Text(title).font(.system(size: 12, weight: .bold)).frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: .neutral, lit: lit))
+    }
+}
+
 // MARK: - The top strip
 
 /// The NBE wordmark, the show's state and clock, then a quiet row of icons,
@@ -637,14 +720,20 @@ struct TopStrip: View {
             HStack(spacing: 8) {
                 StateMark(role: status.role, size: 11)
                 Text(status.word).font(.system(size: 15, weight: .heavy)).tracking(0.8).foregroundStyle(Color.ink(status.role))
-                TimelineView(.periodic(from: .now, by: 1.0 / Double(boardRate))) { context in
-                    let running = (model.telemetry.masterClockState ?? model.status.masterClockState) == "RUNNING"
-                    let frame = BoardTime.liveFrame(frame: model.telemetry.masterClockFrame, receivedAt: model.telemetryAt,
-                                                    now: context.date, rate: boardRate, running: running)
-                    Text(BoardTime.timecode(frame: frame, rate: boardRate))
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced)).monospacedDigit()
-                        .foregroundStyle(Color.ink(.neutral))
-                }
+            }
+            // v0.4.46 row 21: the timing lane, in the clock's place.
+            TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                let running = (model.telemetry.masterClockState ?? model.status.masterClockState) == "RUNNING"
+                let frame = BoardTime.liveFrame(frame: model.telemetry.masterClockFrame, receivedAt: model.telemetryAt,
+                                                now: context.date, rate: boardRate, running: running)
+                let lane = TimingLane.of(
+                    items: model.show?.rundown?.items ?? [],
+                    viewItem: OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem),
+                    viewStartFrame: model.status.viewItemStartFrame, masterFrame: frame,
+                    lengthFrames: model.show?.rundown?.lengthFrames,
+                    running: OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState) == "RUNNING",
+                    rate: boardRate)
+                TimingLaneView(model: model, lane: lane)
             }
             Spacer(minLength: 8)
             ForEach(tiles) { t in

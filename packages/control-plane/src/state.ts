@@ -94,6 +94,8 @@ export interface PackageItem {
   assetId?: string | undefined;
   sourceId?: string | undefined;
   durationFrames?: number | undefined;
+  /** SPEC v0.4.46 row 21: a live item's planned length, for the timing lane; it never ends the item. */
+  plannedFrames?: number | undefined;
   autoFollow?: boolean | undefined;
   audioPolicy?: string | undefined;
   /** SPEC v0.4.42 row 4: the item's captions, in frames from its start. */
@@ -132,6 +134,8 @@ export interface PackageInfo {
   qualityProfile: string | undefined;
   items: Map<string, PackageItem>;
   sequences: Set<string>;
+  /** SPEC v0.4.46 row 21: the show's planned length from the manifest, in house frames. */
+  lengthFrames?: number | undefined;
   /** Each scene's elements, and its `name` when the manifest gives one. */
   scenes: Map<string, { elements: PackageElement[]; name?: string }>;
   elements: Map<string, PackageElement>;
@@ -602,6 +606,10 @@ export class ControlPlaneState {
   /** v0.4.46 row 17: the library's own level in each item that sets one
    *  (`audio.sceneLevel.set`), item id to dB. A load clears them. */
   libraryLevels = new Map<string, number>();
+  /** v0.4.46 row 21: the show's planned length the operator set
+   *  (`show.length.set`), over the manifest's; null: the manifest's. A load
+   *  clears it. */
+  showLength: number | null = null;
   ducking = { enabled: false, depthDb: -6, attackMs: 10, releaseMs: 250 };
   soundboardPings: Array<{ playbackId: string; assetId: string; gainDb?: number | undefined }> = [];
   guests = new Map<string, GuestState>();
@@ -760,10 +768,15 @@ export class ControlPlaneState {
       rundown: pkg
         ? {
             id: [...pkg.sequences][0] ?? null,
+            // v0.4.46 row 21: the show's planned length, the operator's
+            // (show.length.set) over the manifest's; null without either.
+            lengthFrames: this.showLength ?? pkg.lengthFrames ?? null,
             items: [...pkg.items.values()].map((i) => ({
               id: i.id,
               kind: i.kind,
               durationFrames: i.durationFrames ?? null,
+              // v0.4.46 row 21: a live item's planned length, for the lane.
+              plannedFrames: i.plannedFrames ?? null,
               autoFollow: i.autoFollow ?? false,
               // Board v2: the scene the item plays, by its id.
               sceneRef: i.sceneRef ?? null,
@@ -1167,6 +1180,7 @@ export class ControlPlaneState {
     this.sceneStates.clear();
     this.elementPatches.clear();
     this.libraryLevels.clear();
+    this.showLength = null;
     this.fallbackActive = false;
     this.ftbActive = false;
     this.liveCaptions = [];
@@ -1256,6 +1270,8 @@ export class ControlPlaneState {
     for (const [id, db] of Object.entries((j.libraryLevels ?? {}) as Record<string, unknown>)) {
       if (pkg.items.has(id) && typeof db === "number" && Number.isFinite(db) && db >= -60 && db <= 12) this.libraryLevels.set(id, db);
     }
+    // v0.4.46 row 21: the operator's planned length, if it reads as one.
+    if (typeof j.showLength === "number" && Number.isInteger(j.showLength) && j.showLength >= 1) this.showLength = j.showLength;
     this.guests = map(j.guests);
     this.automationHold = j.automationHold === true;
     for (const [id, on] of Object.entries((j.automationRules ?? {}) as Record<string, boolean>)) {
@@ -1288,6 +1304,7 @@ export class ControlPlaneState {
     this.elementOverrides.clear();
     this.elementPatches.clear();
     this.libraryLevels.clear();
+    this.showLength = null;
     this.graphics.clear();
     this.visibleOverlays.clear();
     this.overlayAnimation.clear();

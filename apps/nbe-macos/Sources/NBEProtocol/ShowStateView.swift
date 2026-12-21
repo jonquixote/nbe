@@ -28,6 +28,10 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// v0.4.46 row 10: pair presets, the on-air item's id to a preset's
         /// id; a pair wins over `transitionIn`.
         public var transitionFrom: [String: String]?
+        /// v0.4.46 row 21: a live item's planned length in house frames, for
+        /// the timing lane; it never ends the item. Nil without one or from
+        /// an older control plane.
+        public var plannedFrames: Int?
 
         /// The state as the rundown draws it: a held failure carries its
         /// words, which begin "held:" (the engine's HELD_DETAIL_PREFIX).
@@ -36,7 +40,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         }
 
         public init(id: String, kind: String = "sceneRef", durationFrames: Int? = nil, autoFollow: Bool? = nil, state: String,
-                    heldFailure: String? = nil, sceneRef: String? = nil, clip: Bool? = nil) {
+                    heldFailure: String? = nil, sceneRef: String? = nil, clip: Bool? = nil, plannedFrames: Int? = nil) {
             self.id = id
             self.kind = kind
             self.durationFrames = durationFrames
@@ -45,11 +49,21 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.heldFailure = heldFailure
             self.sceneRef = sceneRef
             self.clip = clip
+            self.plannedFrames = plannedFrames
         }
     }
     public struct Rundown: Decodable, Equatable, Sendable {
         public let id: String?
+        /// v0.4.46 row 21: the show's planned length in house frames, the
+        /// operator's over the manifest's; nil without either.
+        public var lengthFrames: Int?
         public let items: [Item]
+
+        public init(id: String?, lengthFrames: Int? = nil, items: [Item]) {
+            self.id = id
+            self.lengthFrames = lengthFrames
+            self.items = items
+        }
     }
     public struct Element: Decodable, Equatable, Sendable, Identifiable {
         public let id: String

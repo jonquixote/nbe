@@ -103,15 +103,110 @@ public enum BoardTime {
     }
 
     /// The View's clock: how long the item has been on air, or, for a timed
-    /// item, how long it has left ("0:04 left"). Nil without both frames.
-    public static func onAir(masterFrame: Int?, startFrame: Int?, durationFrames: Int?, rate: Int) -> String? {
+    /// item, how long it has left ("0:04 left"). A live item with a planned
+    /// length counts down to it, then up past it ("+0:12 over"; v0.4.46 row
+    /// 21). Nil without both frames.
+    public static func onAir(masterFrame: Int?, startFrame: Int?, durationFrames: Int?, plannedFrames: Int? = nil, rate: Int) -> String? {
         guard let m = masterFrame, let start = startFrame, rate > 0, m >= start else { return nil }
         let elapsed = m - start
         if let d = durationFrames, d > 0 {
             let left = max(0, d - elapsed)
             return "\(clock((left + rate - 1) / rate)) left"
         }
+        if let p = plannedFrames, p > 0 {
+            return elapsed < p ? "\(clock((p - elapsed + rate - 1) / rate)) left" : "+\(clock((elapsed - p) / rate)) over"
+        }
         return clock(elapsed / rate)
+    }
+}
+
+/// The timing lane (v0.4.46 row 21; sheet 4 C3, sheet 3 A6): the show's
+/// times, always on the board and never scrolled to. Each cell is a word
+/// over a time.
+public struct TimingLane: Equatable, Sendable {
+    public struct Cell: Equatable, Sendable {
+        public let label: String
+        public let value: String
+        public let role: BoardRole
+
+        public init(label: String, value: String, role: BoardRole) {
+            self.label = label
+            self.value = value
+            self.role = role
+        }
+    }
+
+    /// The show's time on air: the master clock since START SHOW.
+    public let onAir: Cell
+    /// What is still to come: what the scene on air has left of its plan,
+    /// and every planned scene after it in the rundown that can still play.
+    public let toGo: Cell
+    /// The show against its length: how long or short it runs if what is to
+    /// come keeps to its plan. Nil without a length.
+    public let runs: Cell?
+    /// The time to the show's planned end, or how far past it; the length
+    /// itself while the show is not running. Nil without a length.
+    public let end: Cell?
+    /// Scenes to come (the one on air included) with no planned length: the
+    /// lane cannot count them, so it says how many.
+    public let untimed: Int
+
+    /// The lengths the lane offers, in minutes.
+    public static let lengthChoices = [15, 30, 45, 60, 90, 120]
+
+    /// Under this many seconds to the end, the end is a warning.
+    public static let endWarningSeconds = 60
+
+    /// An item's plan: a clip's length, else a live item's planned length.
+    public static func plan(_ item: ShowStateView.Item) -> Int? {
+        if let d = item.durationFrames, d > 0 { return d }
+        if let p = item.plannedFrames, p > 0 { return p }
+        return nil
+    }
+
+    public static func of(items: [ShowStateView.Item], viewItem: String?, viewStartFrame: Int?, masterFrame: Int?,
+                          lengthFrames: Int?, running: Bool, rate: Int) -> TimingLane {
+        let r = max(1, rate)
+        let now = max(0, masterFrame ?? 0)
+        func up(_ frames: Int) -> String { BoardTime.clock(max(0, frames) / r) }
+        func down(_ frames: Int) -> String { BoardTime.clock((max(0, frames) + r - 1) / r) }
+
+        var toGo = 0
+        var untimed = 0
+        let at = viewItem.flatMap { id in items.firstIndex { $0.id == id } }
+        if let at {
+            let item = items[at]
+            if let p = plan(item) {
+                let elapsed = viewStartFrame.map { max(0, now - $0) } ?? 0
+                toGo += max(0, p - elapsed)
+            } else {
+                untimed += 1
+            }
+        }
+        // What can still play: after the scene on air, in rundown order; a
+        // played clip and a missing one will not.
+        for item in items[(at.map { $0 + 1 } ?? 0)...] where item.state != "DONE" && item.state != "MISSING" {
+            if let p = plan(item) { toGo += p } else { untimed += 1 }
+        }
+
+        let onAir = Cell(label: "ON AIR", value: up(now), role: running ? .onAir : .neutral)
+        let toGoCell = Cell(label: untimed > 0 ? "TO GO (\(untimed) UNTIMED)" : "TO GO", value: down(toGo), role: .neutral)
+        guard let length = lengthFrames, length > 0 else {
+            return TimingLane(onAir: onAir, toGo: toGoCell, runs: nil, end: nil, untimed: untimed)
+        }
+        let delta = now + toGo - length
+        let runs: Cell = abs(delta) < r
+            ? Cell(label: "RUNS", value: "ON TIME", role: .ready)
+            : delta > 0
+                ? Cell(label: "RUNS", value: "\(down(delta)) LONG", role: .warning)
+                : Cell(label: "RUNS", value: "\(down(-delta)) SHORT", role: .neutral)
+        let left = length - now
+        let end: Cell = !running
+            ? Cell(label: "LENGTH", value: down(length), role: .neutral)
+            : left > 0
+                ? Cell(label: "OFF AIR IN", value: down(left), role: left <= endWarningSeconds * r ? .warning : .neutral)
+                : Cell(label: "PAST THE END", value: "+\(up(-left))", role: .fault)
+        return TimingLane(onAir: onAir, toGo: toGoCell, runs: runs, end: end, untimed: untimed)
     }
 }
 
