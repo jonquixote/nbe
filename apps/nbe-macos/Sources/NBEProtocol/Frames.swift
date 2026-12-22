@@ -86,6 +86,21 @@ public struct TelemetryFrame: Decodable, Equatable, Sendable {
     public let data: Telemetry
 }
 
+/// A server-push `levels` frame (v0.4.46 row 26), ten a second to a client
+/// that subscribed with `levels`: every bus's peak since the last one, dBFS,
+/// and the program's spectrum while the analyzer is on.
+public struct LevelsFrame: Decodable, Equatable, Sendable {
+    public let v: String
+    public let busPeakDbfs: [String: Double]
+    public let masterSpectrumDb: [Double]?
+
+    public init(v: String = "0.3", busPeakDbfs: [String: Double], masterSpectrumDb: [Double]? = nil) {
+        self.v = v
+        self.busPeakDbfs = busPeakDbfs
+        self.masterSpectrumDb = masterSpectrumDb
+    }
+}
+
 /// Everything the server sends a client, told apart as §5.4.1 says: a frame
 /// with a `requestId` is a response; a server-initiated frame has a `kind`.
 public enum InboundFrame: Equatable, Sendable {
@@ -93,6 +108,7 @@ public enum InboundFrame: Equatable, Sendable {
     case stateChange(StateChange)
     case telemetry(TelemetryFrame)
     case itemStatus(ItemStatusFrame)
+    case levels(LevelsFrame)
     /// A server-initiated frame of a kind this shell does not read yet.
     case unknown(kind: String)
 
@@ -105,6 +121,7 @@ public enum InboundFrame: Equatable, Sendable {
         case "stateChange"?: return .stateChange(try JSONDecoder().decode(StateChange.self, from: data))
         case "telemetry"?: return .telemetry(try JSONDecoder().decode(TelemetryFrame.self, from: data))
         case "itemStatus"?: return .itemStatus(try JSONDecoder().decode(ItemStatusFrame.self, from: data))
+        case "levels"?: return .levels(try JSONDecoder().decode(LevelsFrame.self, from: data))
         case let kind?: return .unknown(kind: kind)
         case nil:
             throw DecodingError.dataCorrupted(

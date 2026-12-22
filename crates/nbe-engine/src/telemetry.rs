@@ -150,13 +150,25 @@ pub fn program_true_peak_for_tick(state: &EngineState) -> f64 {
 /// off; else the last second's third-octave bands. The ring's lock is held
 /// only for the copy; the FFT runs after it is released.
 pub fn master_spectrum_for_tick(state: &EngineState) -> Option<Vec<f64>> {
+    // The audio sample rate (one second of it), not the house rate.
+    master_spectrum(state, crate::audio::SAMPLE_RATE as usize)
+}
+
+/// The master spectrum for one `audioLevels` frame (v0.4.46 row 26): the
+/// newest single FFT's worth, so it moves with the sound.
+pub fn master_spectrum_for_levels(state: &EngineState) -> Option<Vec<f64>> {
+    master_spectrum(state, crate::analyzer::FFT_N)
+}
+
+fn master_spectrum(state: &EngineState, newest: usize) -> Option<Vec<f64>> {
     if !state.analyzer_on.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    // The audio sample rate (one second of it), not the house rate.
-    let rate = crate::audio::SAMPLE_RATE;
-    let samples = state.analyzer_ring.locked().latest(rate as usize);
-    Some(crate::analyzer::third_octave_dbfs(&samples, rate))
+    let samples = state.analyzer_ring.locked().latest(newest);
+    Some(crate::analyzer::third_octave_dbfs(
+        &samples,
+        crate::audio::SAMPLE_RATE,
+    ))
 }
 
 pub fn compressor_reduction_for_tick(state: &EngineState) -> f64 {

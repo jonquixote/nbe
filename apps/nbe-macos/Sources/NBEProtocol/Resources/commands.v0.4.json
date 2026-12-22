@@ -2028,6 +2028,14 @@
               "min": 100,
               "max": 60000
             }
+          },
+          "levels": {
+            "required": false,
+            "hasDefault": true,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
           }
         },
         "strict": true

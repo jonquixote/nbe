@@ -112,7 +112,8 @@ public enum ShellCommand: Equatable, Sendable {
     case viewFallback(reason: String?)
     // 16.15 system
     case status
-    case telemetrySubscribe(intervalMs: Int)
+    /// `levels`: the fast levels as well (v0.4.46 row 26).
+    case telemetrySubscribe(intervalMs: Int, levels: Bool = false)
 
     public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, slide, swipe, dip, dve }
     public enum DynamicsProcessor: String, CaseIterable, Sendable { case compressor, autoLevel }
@@ -269,7 +270,8 @@ public enum ShellCommand: Equatable, Sendable {
         case .streamStart(let id, let delay):
             (id.map { ["outputId": JSONValue.string($0)] } ?? [:])
                 .merging(delay > 0 ? ["delaySeconds": .number(Double(delay))] : [:]) { a, _ in a }
-        case .telemetrySubscribe(let ms): ["intervalMs": .number(Double(ms))]
+        case .telemetrySubscribe(let ms, let levels):
+            ["intervalMs": JSONValue.number(Double(ms))].merging(levels ? ["levels": .bool(true)] : [:]) { a, _ in a }
         }
     }
 
@@ -307,7 +309,7 @@ public enum ShellCommand: Equatable, Sendable {
         .analyzerSet(active: true),
         .recordStart(outputId: "ep01"), .recordStart(outputId: nil), .recordStop,
         .streamStart(outputId: nil), .streamStart(outputId: nil, delaySeconds: 7), .streamStop, .streamDump,
-        .status, .telemetrySubscribe(intervalMs: 100),
+        .status, .telemetrySubscribe(intervalMs: 100), .telemetrySubscribe(intervalMs: 100, levels: true),
     ]
 }
 

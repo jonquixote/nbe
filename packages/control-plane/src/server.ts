@@ -170,6 +170,8 @@ interface ClientSession {
   role: Role;
   tokenId: string;
   telemetryTimer: ReturnType<typeof setInterval> | null;
+  /** Subscribed to `levels` frames too (v0.4.46 row 26). */
+  levels: boolean;
   closed: boolean;
   /** Commands are processed strictly in arrival order. */
   tail: Promise<void>;
@@ -1670,6 +1672,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       role: ar.role!,
       tokenId: ar.tokenId!,
       telemetryTimer: null,
+      levels: false,
       closed: false,
       tail: Promise.resolve(),
       push: (frame: unknown): boolean => {
@@ -1686,8 +1689,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
 
     // R34: this subscriber's bus peaks since its last tick.
     const peaks = new PeakCursor();
-    const startTelemetry = (intervalMs: number): void => {
+    const startTelemetry = (intervalMs: number, levels: boolean): void => {
       if (session.telemetryTimer) clearInterval(session.telemetryTimer);
+      session.levels = levels;
       world.peakCursors.add(peaks);
       session.telemetryTimer = setInterval(() => {
         if (session.closed) return;
@@ -1709,6 +1713,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     const stopTelemetry = (): void => {
       if (session.telemetryTimer) clearInterval(session.telemetryTimer);
       session.telemetryTimer = null;
+      session.levels = false;
       world.peakCursors.delete(peaks);
     };
 
@@ -2043,6 +2048,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // SPEC §5.9.4 rule 5: the engine lost continuity; hand it the
           // snapshot, and never fail silently (v0.4.8 row 7).
           resyncOnRequest(frame.reason);
+        } else if (frame.kind === "audioLevels") {
+          // v0.4.46 row 26: a picture of the moment, to whoever asked for it.
+          const levels = { ...frame, kind: "levels" };
+          for (const s of clients.values()) if (s.levels) s.push(levels);
         } else if (frame.kind === "audioLevelCrossing") {
           // B1: a crossing is an event for a consumer, not a state to apply.
           // Handed over synchronously — the evaluator's one-frame budget

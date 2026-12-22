@@ -455,8 +455,8 @@ struct HealthPanel: View {
     }
 }
 
-/// A bus meter from `busPeakDbfs` (−60 to 0 dBFS). At 1 Hz this strobes
-/// (finding R2); the shell asks for 100 ms ticks.
+/// A bus meter (−60 to 0 dBFS): the line moves with the sound, the number is
+/// the tick's loudest.
 struct Meter: View {
     let bus: String
     let dbfs: Double?
@@ -464,8 +464,7 @@ struct Meter: View {
     var body: some View {
         HStack {
             Text(bus).frame(width: 90, alignment: .leading)
-            LightLine(line: .level(dbfs: dbfs))
-            .frame(height: 10)
+            Live(line: .sound(bus: bus, dbfs: dbfs)) { LightLine(line: $0) }.frame(height: 10)
             Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: 50, alignment: .trailing)
         }
     }

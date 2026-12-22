@@ -36,6 +36,24 @@ impl Default for EngineConfig {
     }
 }
 
+/// How often `audioLevels` leaves (v0.4.46 row 26): fast enough that a light
+/// moves with a voice, slow enough to cost nothing.
+const LEVELS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The next `audioLevels` frame: every bus's peak since the last one, and
+/// the spectrum while the analyzer is on. `None` when no block has been
+/// rendered since.
+pub fn levels_frame(state: &EngineState) -> Option<nbe_protocol::EngineFrame> {
+    let tenth = |db: f64| (db * 10.0).round() / 10.0;
+    let peaks = std::mem::take(&mut *state.levels_unread.locked());
+    (!peaks.is_empty()).then(|| nbe_protocol::EngineFrame::AudioLevels {
+        v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+        bus_peak_dbfs: peaks.into_iter().map(|(b, db)| (b, tenth(db))).collect(),
+        master_spectrum_db: crate::telemetry::master_spectrum_for_levels(state)
+            .map(|bands| bands.into_iter().map(tenth).collect()),
+    })
+}
+
 /// Aborts the given tasks when this guard drops. Any exit from `run()` —
 /// clean close, error return, or early return — kills them (Step 1,
 /// Prompt 03c).
@@ -211,6 +229,8 @@ impl RenderChannel {
                 "dropped audioLevelCrossing frames queued during the outage (not replayed)"
             );
         }
+        // Levels heard while no one listened are not the first thing to show.
+        self.state.levels_unread.locked().clear();
         let (wss, wsr) = ws.split();
 
         // Each connection: pump engine frames out; read directives in; keep
@@ -240,6 +260,7 @@ impl RenderChannel {
         // they were late, which reads identically from outside.
         let pump = tokio::spawn(async move {
             let mut next_tick = tokio::time::Instant::now();
+            let mut next_levels = next_tick + LEVELS_INTERVAL;
             loop {
                 // Item events the render loop observed (a clip given up on,
                 // review4 step 8): onto the wire with the queued frames, at
@@ -265,9 +286,20 @@ impl RenderChannel {
                     }
                     next_tick += interval;
                 }
+                let now = tokio::time::Instant::now();
+                if now >= next_levels {
+                    if let Some(s) =
+                        levels_frame(&pump_state).and_then(|f| serde_json::to_string(&f).ok())
+                    {
+                        let _ = out_tx.send(s).await;
+                    }
+                    // From now, not from when it was due: a pump held up
+                    // sends the next in its own time, never a burst.
+                    next_levels = now + LEVELS_INTERVAL;
+                }
                 tokio::select! {
                     _ = pump_outgoing.ready() => {}
-                    _ = tokio::time::sleep_until(next_tick) => {}
+                    _ = tokio::time::sleep_until(next_tick.min(next_levels)) => {}
                 }
             }
         });
@@ -502,6 +534,20 @@ mod tests {
             nbe_protocol::EngineFrame::EngineTelemetry { fields, .. } => fields.record_space_mib,
             other => panic!("expected engineTelemetry, got {other:?}"),
         }
+    }
+
+    /// v0.4.46 row 26: each frame carries what was heard since the last, to a
+    /// tenth of a dB, and there is none where nothing was rendered.
+    #[test]
+    fn a_levels_frame_carries_what_was_heard_since_the_last() {
+        let state = EngineState::new(30);
+        assert_eq!(levels_frame(&state), None);
+        *state.levels_unread.locked() = [("mic".to_string(), -18.4567)].into();
+        assert_eq!(
+            serde_json::to_value(levels_frame(&state).expect("a frame")).unwrap(),
+            serde_json::json!({"v": nbe_protocol::PROTOCOL_VERSION, "kind": "audioLevels", "busPeakDbfs": {"mic": -18.5}})
+        );
+        assert_eq!(levels_frame(&state), None, "taken: said once");
     }
 
     #[test]

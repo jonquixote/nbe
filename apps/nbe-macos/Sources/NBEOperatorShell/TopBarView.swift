@@ -221,10 +221,11 @@ struct TopBarKey: View {
     }
 
     private func face(_ pressed: Bool) -> some View {
-        let line: LampLine = armedLeft != nil ? .on(.amber) : cell.line
-        return ZStack {
-            GlassTile(line: line, foot: .bar, pressed: pressed, hovering: hovering || held, hint: cell.lamp ?? .white)
-            marks(line.lamp).scaleEffect(scale).padding(.bottom, 8)
+        ZStack {
+            Live(line: armedLeft != nil ? .on(.amber) : cell.line) { line in
+                GlassTile(line: line, foot: .bar, pressed: pressed, hovering: hovering || held, hint: cell.lamp ?? .white)
+                marks(line.lamp).scaleEffect(scale).padding(.bottom, 8)
+            }
             if let alert = cell.alert {
                 StateMark(role: alert, size: 9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(7)
             }
@@ -246,7 +247,7 @@ struct TopBarKey: View {
             case .cameras: Mark("video.fill", size: 20, strength: strength, light: light)
             case .sound:
                 Mark("speaker.wave.2.fill", size: 19, strength: strength, light: light)
-                BusBars(bars: cell.bars).frame(width: 36, height: 25)
+                LiveBars(tick: cell.bars).frame(width: 36, height: 25)
             case .chat: Mark("text.bubble.fill", size: 20, strength: strength, light: light); dots
             case .record: RecordMark(lamp: armedLeft != nil ? .amber : cell.lamp)
             case .stream: WavesMark(lamp: armedLeft != nil ? .amber : cell.lamp, strength: strength)
@@ -335,6 +336,22 @@ struct Mark: View {
 }
 
 /// The program's six buses as columns of light.
+/// The buses' bars as the sound has them now.
+struct LiveBars: View {
+    let tick: [Double]
+    @Environment(\.liveLevels) private var levels
+
+    var body: some View {
+        if let levels { Following(levels: levels, tick: tick) } else { BusBars(bars: tick) }
+    }
+
+    private struct Following: View {
+        @ObservedObject var levels: LiveLevels
+        let tick: [Double]
+        var body: some View { BusBars(bars: levels.bars(tick)) }
+    }
+}
+
 struct BusBars: View {
     let bars: [Double]
 

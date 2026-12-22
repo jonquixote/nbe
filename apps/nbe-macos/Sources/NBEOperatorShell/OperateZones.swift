@@ -102,13 +102,7 @@ struct InputRowView: View {
         }
         .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(GlassTile(line: line, foot: .panel))
-    }
-
-    /// Its sound's level; a camera has none, and shows whether it is on air.
-    private var line: LampLine {
-        if row.muted { return .dark }
-        return row.kind == .camera ? .each([lamp]) : .level(dbfs: row.level)
+        .background(Live(line: row.line) { GlassTile(line: $0, foot: .panel) })
     }
 
     /// The mark takes the state's colour; quiet states leave it grey.
@@ -715,7 +709,7 @@ struct OutColumn: View {
             }
             // Its line is the peak, split where a level starts to matter.
             let out = t.busPeakDbfs?["master"] ?? nil
-            ZonePanel(title: "SOUND OUT", line: .level(dbfs: out)) {
+            ZonePanel(title: "SOUND OUT", line: .sound(bus: "master", dbfs: out)) {
                 Text(out.map { String(format: "peak %.1f dB", $0) } ?? "no sound")
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(out.map { $0 >= -6 ? Color.core(SoundScale.lamp($0)) : Color.faint } ?? Color.faint)

@@ -36,6 +36,8 @@ public final class ShellModel: ObservableObject {
     /// The engine's last two minutes, for the top bar (`FrameLog`). It moves
     /// with `telemetry`, so it does not redraw the board by itself.
     public private(set) var frames = FrameLog()
+    /// The sound as it moves, for the lines it lights and nothing else.
+    public let sound = LiveLevels()
     /// From `show.getState` (finding 1's proposal); nil until it answers.
     @Published public var show: ShowStateView?
     @Published public var showNote: String?
@@ -92,6 +94,7 @@ public final class ShellModel: ObservableObject {
         Task { [weak self] in
             while let self {
                 self.now = Date()
+                self.sound.expire(now: self.now)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -594,7 +597,7 @@ public final class ShellModel: ObservableObject {
         fields?.contains { ["itemStates", "package", "showState", "elementPatches"].contains($0) } ?? true
     }
 
-    private func fold(_ frame: InboundFrame) {
+    func fold(_ frame: InboundFrame) {
         switch frame {
         case .stateChange(let change):
             contact.received(at: Date())
@@ -604,6 +607,9 @@ public final class ShellModel: ObservableObject {
             }
         case .telemetry(let t):
             heard(t.data, at: Date())
+        case .levels(let l):
+            contact.received(at: Date())
+            sound.heard(l, at: Date())
         case .itemStatus:
             // v0.4.21 row 1: an item the render node ended, or found MISSING
             // or in ERROR, sends no stateChange; this frame is the only word.

@@ -1452,6 +1452,26 @@ pub enum EngineFrame {
         #[serde(rename = "masterFrame")]
         master_frame: u64,
     },
+    /// Every bus's peak since the last of these, ten times a second (v0.4.46
+    /// row 26): what a meter moves with. The tick's `busPeakDbfs` covers a
+    /// whole second, so a light driven by it steps once a second, behind the
+    /// voice it stands for. It is a picture of the moment and nothing else:
+    /// the control plane hands it on and keeps none of it.
+    #[serde(rename = "audioLevels")]
+    AudioLevels {
+        v: String,
+        /// Named as in the tick, in dBFS, to a tenth.
+        #[serde(rename = "busPeakDbfs")]
+        bus_peak_dbfs: std::collections::BTreeMap<String, f64>,
+        /// The tick's `masterSpectrumDb` over the newest 171 ms; absent
+        /// while the analyzer is off.
+        #[serde(
+            rename = "masterSpectrumDb",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        master_spectrum_db: Option<Vec<f64>>,
+    },
 }
 
 impl EngineFrame {
@@ -1464,5 +1484,6 @@ impl EngineFrame {
         "audioLevelCrossing",
         "engineHello",
         "directiveRefused",
+        "audioLevels",
     ];
 }

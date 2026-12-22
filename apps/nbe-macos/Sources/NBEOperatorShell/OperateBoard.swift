@@ -840,7 +840,7 @@ struct ZonePanel<Content: View, Trailing: View>: View {
         }
         .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 15)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(GlassTile(line: line, foot: .panel))
+        .background { if let line { Live(line: line) { GlassTile(line: $0, foot: .panel) } } else { GlassTile(line: nil, foot: .panel) } }
     }
 }
 

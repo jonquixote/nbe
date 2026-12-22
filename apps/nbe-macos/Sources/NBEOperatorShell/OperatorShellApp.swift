@@ -98,6 +98,7 @@ struct OperatorShellApp: App {
                     ShellWindow(model: model).frame(minWidth: 1100, minHeight: 720)
                 }
             }
+            .environment(\.liveLevels, model.sound)
             .overlay(alignment: .top) { QuitBanner(model: model) }
             .task { start() }
         }

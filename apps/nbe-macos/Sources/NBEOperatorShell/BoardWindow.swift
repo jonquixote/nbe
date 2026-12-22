@@ -877,7 +877,7 @@ struct HealthSection: View {
             let peaks = size.showsDetail ? (t.busPeakDbfs ?? [:]) : [:]
             VStack(spacing: 4) {
                 ForEach(BoardHealth.meters.filter { peaks[$0.bus] != nil }, id: \.bus) { m in
-                    BoardMeter(bus: m.label, dbfs: peaks[m.bus].flatMap { $0 })
+                    BoardMeter(bus: m.bus, label: m.label, dbfs: peaks[m.bus].flatMap { $0 })
                 }
             }
             .font(.system(size: size.pt(12), design: .monospaced))
@@ -916,12 +916,13 @@ struct HealthSection: View {
 struct BoardMeter: View {
     @Environment(\.boardSize) private var size
     let bus: String
+    let label: String
     let dbfs: Double?
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(bus).frame(width: size.pt(64), alignment: .leading)
-            LightLine(line: .level(dbfs: dbfs), thickness: 2).frame(height: 8)
+            Text(label).frame(width: size.pt(64), alignment: .leading)
+            Live(line: .sound(bus: bus, dbfs: dbfs)) { LightLine(line: $0, thickness: 2) }.frame(height: 8)
             Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: size.pt(54), alignment: .trailing)
         }
     }

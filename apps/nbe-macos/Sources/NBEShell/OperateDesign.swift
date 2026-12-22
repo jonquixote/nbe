@@ -567,6 +567,8 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     public let muted: Bool
     /// A playing sound's asset, for its STOP.
     public var asset: String? = nil
+    /// How much of a playing sound has played, 0 to 1.
+    public var played: Double? = nil
     /// The name it has when the operator has given it none (principle 7);
     /// nil for a row that cannot be renamed (a sound, while it plays).
     public var defaultName: String? = nil
@@ -577,6 +579,19 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// engine has no level for them until they connect, and starts it at
     /// 0 dB when they do.
     public var fader: String? = nil
+
+    /// Its line: a voice's level as it moves, a playing sound's progress (as
+    /// a scene's tile shows its own), a camera's tally.
+    public var line: LampLine {
+        if muted { return .dark }
+        switch kind {
+        case .microphone, .guest: return .sound(bus: id, dbfs: level)
+        case .camera:
+            let quiet = role == .neutral || role == .preparing
+            return .each([quiet ? nil : Lamp.of(role)])
+        case .sound: return played.map { .along(.red, $0, of: 1) } ?? .dark
+        }
+    }
 }
 
 /// Principle 7: a device is an element with a plain name the operator can
@@ -673,7 +688,8 @@ public enum Inputs {
         for v in t.soundboardVoices ?? [] {
             let left = max(0, v.durationMs - v.elapsedMs) / 1000
             rows.append(InputRow(id: "sound:\(v.playbackId)", kind: .sound, name: SoundName.of(v.assetId),
-                                 detail: "playing, \(BoardTime.clock(left)) left", role: .onAir, level: nil, muted: false, asset: v.assetId))
+                                 detail: "playing, \(BoardTime.clock(left)) left", role: .onAir, level: nil, muted: false, asset: v.assetId,
+                                 played: v.durationMs > 0 ? min(1, max(0, Double(v.elapsedMs) / Double(v.durationMs))) : nil))
         }
         return rows
     }

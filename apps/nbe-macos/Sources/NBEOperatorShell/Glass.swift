@@ -75,7 +75,7 @@ struct GlassTile: View {
 
     private func canvas(phase: Double) -> some View {
         Canvas(opaque: true) { g, size in
-            GlassPainter(g: g, size: size, px: 1 / max(1, Double(displayScale)), line: line, foot: foot, phase: phase,
+            GlassPainter(g: g, size: size, px: 1 / max(1, Double(displayScale)), line: line?.drawn, foot: foot, phase: phase,
                          pressed: pressed, hovering: hovering, hint: hint, flood: flood).paint()
         }
         .allowsHitTesting(false)
@@ -93,7 +93,7 @@ struct LightLine: View {
 
     var body: some View {
         Canvas { g, size in
-            GlassPainter(g: g, size: size, px: 1 / max(1, Double(displayScale)), line: line, foot: Foot(inset: 0, rise: size.height / 2, thickness: thickness),
+            GlassPainter(g: g, size: size, px: 1 / max(1, Double(displayScale)), line: line.drawn, foot: Foot(inset: 0, rise: size.height / 2, thickness: thickness),
                          phase: 0, pressed: false, hovering: false, hint: nil).paintLine()
             if let mark {
                 g.fill(Path(CGRect(x: size.width * max(0, min(1, mark)) - 0.75, y: size.height / 2 - thickness / 2 - 3, width: 1.5, height: thickness + 6)),
@@ -101,6 +101,34 @@ struct LightLine: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+extension EnvironmentValues {
+    private struct LiveLevelsKey: EnvironmentKey { static let defaultValue: LiveLevels? = nil }
+    /// The sound as it moves, on a board that hears it.
+    var liveLevels: LiveLevels? {
+        get { self[LiveLevelsKey.self] }
+        set { self[LiveLevelsKey.self] = newValue }
+    }
+}
+
+/// `content`, its line as the sound has it now. Only what is inside is
+/// redrawn as the sound moves, and a line that is no sound's follows nothing.
+struct Live<Content: View>: View {
+    let line: LampLine
+    @ViewBuilder let content: (LampLine) -> Content
+    @Environment(\.liveLevels) private var levels
+
+    var body: some View {
+        if line.isLive, let levels { Following(levels: levels, line: line, content: content) } else { content(line) }
+    }
+
+    private struct Following: View {
+        @ObservedObject var levels: LiveLevels
+        let line: LampLine
+        let content: (LampLine) -> Content
+        var body: some View { content(levels.now(line)) }
     }
 }
 

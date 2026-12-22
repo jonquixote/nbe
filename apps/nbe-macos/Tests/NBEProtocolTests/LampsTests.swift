@@ -149,7 +149,7 @@ final class LampsTests: XCTestCase {
         let open = try XCTUnwrap(cells(status: #"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}}"#, telemetry: #"{"busPeakDbfs": {"mic": -12}}"#)[.host])
         XCTAssertEqual(open.press, [.audioBusMute(bus: "mic", muted: true)])
         XCTAssertEqual(open.dots, [.lit(.green)])
-        XCTAssertEqual(open.line, .level(dbfs: -12), "its line is its sound")
+        XCTAssertEqual(open.line, .sound(bus: "mic", dbfs: -12), "its line is its sound")
         let muted = try XCTUnwrap(cells(status: #"{"audioBuses": {"mic": {"muted": true, "gainDb": 0}}}"#, telemetry: #"{"busPeakDbfs": {"mic": -12}}"#)[.host])
         XCTAssertTrue(muted.struck)
         XCTAssertEqual(muted.line, .dark, "muted: no light, whatever it hears")

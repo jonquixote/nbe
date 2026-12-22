@@ -98,10 +98,32 @@ public enum LampLine: Equatable, Sendable {
     /// Unlit: a groove in the glass.
     case dark
     case segments([Segment])
+    /// A bus's level, dBFS: it moves with the sound (`LiveLevels`), and is
+    /// this where nothing faster is heard.
+    case sound(bus: String, dbfs: Double?)
+    /// The program's spectrum, the analyzer's bands, as live as `sound`.
+    case spectrum([Double])
     /// Going out: dashes running from the middle.
     case running(Lamp)
     /// One quiet point.
     case bead(Lamp)
+
+    /// The line as it is drawn: a sound's in its segments, the rest as they are.
+    public var drawn: LampLine {
+        switch self {
+        case .sound(_, let dbfs): .level(dbfs: dbfs)
+        case .spectrum(let bands): SoundSpectrum.line(bands)
+        default: self
+        }
+    }
+
+    /// Whether it moves with the sound.
+    public var isLive: Bool {
+        switch self {
+        case .sound, .spectrum: true
+        default: false
+        }
+    }
 
     /// Lit end to end.
     public static func on(_ lamp: Lamp) -> LampLine { .segments([Segment(lamp)]) }
@@ -126,18 +148,17 @@ public enum LampLine: Equatable, Sendable {
     }
 
     public var isLit: Bool {
-        switch self {
-        case .dark: false
+        switch drawn {
         case .segments(let all): all.contains(where: \.isLit)
         case .running, .bead: true
+        default: false
         }
     }
 
     /// The light that fills the glass: the lamp the most of the line is lit
     /// in, and how much of it, 0 to 1.
     public var light: (lamp: Lamp, strength: Double)? {
-        switch self {
-        case .dark: return nil
+        switch drawn {
         case .running(let l): return (l, 0.8)
         case .bead(let l): return (l, 0.22)
         case .segments(let all):
@@ -151,6 +172,7 @@ public enum LampLine: Equatable, Sendable {
             guard let most = shares.max(by: { $0.1 < $1.1 }) else { return nil }
             // A little light already fills a small room.
             return (most.0, min(1, 0.3 + 0.7 * shares.reduce(0) { $0 + $1.1 }))
+        default: return nil
         }
     }
 
@@ -404,7 +426,7 @@ public enum TopBar {
             c.dots = [.dark]
         } else {
             c.dots = [.lit(.green)]
-            c.line = .level(dbfs: mic.level)
+            c.line = .sound(bus: "mic", dbfs: mic.level)
         }
         c.press = [.audioBusMute(bus: "mic", muted: !mic.muted)]
         c.pressWords = mic.muted ? "Press to open it" : "Press to mute"
@@ -488,7 +510,7 @@ public enum TopBar {
         var c = TopBarCell(.sound, "Sound", loud.lit ? "\(level), \(loud.caption)" : level)
         c.bars = buses.map { MeterRole.fraction(peaks[$0] ?? nil) }
         // The engine's analyzer costs a little, so it is asked for.
-        c.line = t.masterSpectrumDb.map(SoundSpectrum.line) ?? .level(dbfs: master)
+        c.line = t.masterSpectrumDb.map(LampLine.spectrum) ?? .sound(bus: "master", dbfs: master)
         c.press = [.analyzerSet(active: t.masterSpectrumDb == nil)]
         c.pressWords = t.masterSpectrumDb == nil ? "Press for its spectrum, low notes at the left" : "Press for its level"
         c.present = master != nil

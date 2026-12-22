@@ -499,7 +499,13 @@ export const CommandPayloadSchemas = {
 
   // 16.15 system
   "system.status": z.object({}).strict(),
-  "system.telemetry.subscribe": z.object({ intervalMs: z.number().int().min(100).max(60000).default(1000) }).strict(),
+  "system.telemetry.subscribe": z
+    .object({
+      intervalMs: z.number().int().min(100).max(60000).default(1000),
+      // v0.4.46 row 26: a `levels` frame as well, each time the engine sends one.
+      levels: z.boolean().default(false),
+    })
+    .strict(),
   "system.telemetry.unsubscribe": z.object({}).strict(),
 } as const;
 
@@ -981,6 +987,21 @@ export const AudioLevelCrossingFrameSchema = z
 export type AudioLevelCrossingFrame = z.infer<typeof AudioLevelCrossingFrameSchema>;
 
 /**
+ * Every bus's peak since the last of these, ten times a second (v0.4.46
+ * row 26): handed on to the clients that asked for it, and kept nowhere.
+ */
+export const AudioLevelsFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("audioLevels"),
+    busPeakDbfs: z.record(z.string(), z.number()),
+    // While the analyzer is on: the tick's bands, over the newest 171 ms.
+    masterSpectrumDb: z.array(z.number()).length(30).optional(),
+  })
+  .strict();
+export type AudioLevelsFrame = z.infer<typeof AudioLevelsFrameSchema>;
+
+/**
  * Review4 step 7a (the user's ruling of 2026-11-16 23:45): `engineHello`'s
  * package, the load identity §5.9.4's resync compares. Mirrored by
  * `nbe_protocol::HelloPackage` (the mirror audit reads this block).
@@ -1061,6 +1082,7 @@ export const EngineFrameSchema = z.union([
     ItemLifecycleFrameSchema,
     ResyncRequestFrameSchema,
     AudioLevelCrossingFrameSchema,
+    AudioLevelsFrameSchema,
     EngineHelloFrameSchema,
   ]),
 ]);
