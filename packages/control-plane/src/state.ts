@@ -30,6 +30,7 @@ import {
   type ResyncViewItemEnd,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
+import { BOX_FIXED_KINDS } from "./package.js";
 
 export type ItemState = "READY" | "ARMED" | "LIVE" | "PLAYING" | "DONE" | "MISSING" | "ERROR";
 export type SceneState = "IDLE" | "ARMED" | "VIEW" | "TRANSITIONING";
@@ -131,6 +132,48 @@ export interface PackageElement {
   cameraId?: string | undefined;
   /** A guest element's live source (`guest:<id>`). */
   guestId?: string | undefined;
+  /**
+   * As a scene declares it (the manifest's own element, which a scene's
+   * entry is; v0.4.46 row 23, the inspector): its z, opacity, box and source.
+   */
+  z?: number | undefined;
+  opacity?: number | undefined;
+  transform?: { x?: number; y?: number; w?: number; h?: number } | undefined;
+  assetId?: string | undefined;
+  templateId?: string | undefined;
+}
+
+/** An element's box, its absent keys at the manifest's defaults (the render node's `rect_of`). */
+export interface ElementBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export function boxOf(t: { x?: number | undefined; y?: number | undefined; w?: number | undefined; h?: number | undefined } | undefined): ElementBox {
+  return { x: t?.x ?? 0, y: t?.y ?? 0, w: t?.w ?? 1, h: t?.h ?? 1 };
+}
+
+/**
+ * SPEC v0.4.46 row 23: one element of a scene as it airs in that scene, for
+ * the board's inspector: its values with the changes laid on (the scene's
+ * own over every element's over the declaration), the declaration, and which
+ * fields each change holds.
+ */
+export interface SceneElementView {
+  id: string;
+  kind: string;
+  /** Where it comes from (principle 7): an asset, a camera, a guest, a template; null for none. */
+  source: { kind: "asset" | "camera" | "guest" | "template"; id: string } | null;
+  visible: boolean;
+  opacity: number;
+  box: ElementBox;
+  /** Its box cannot move on air in this build (a graphic, a ticker, a clock). */
+  boxFixed: boolean;
+  declared: { visible: boolean; opacity: number; box: ElementBox };
+  /** The fields this scene's own change holds, and those the change to every element with the id holds. */
+  changedHere: string[];
+  changedEverywhere: string[];
 }
 
 export interface PackageInfo {
@@ -772,6 +815,45 @@ export class ControlPlaneState {
     this.elementPatches.set(elementId, { ...this.elementPatches.get(elementId), ...patch });
   }
 
+  /**
+   * SPEC v0.4.46 row 23: scene `sceneId`'s elements as they air in it, top
+   * first (z high to low; at the same z, the later declared, which draws
+   * over). Empty for a scene the show does not have.
+   */
+  sceneElementsView(sceneId: string): SceneElementView[] {
+    const elements = this.pkg?.scenes.get(sceneId)?.elements ?? [];
+    return elements
+      .map((e, i) => ({ e, i }))
+      .sort((a, b) => (b.e.z ?? 0) - (a.e.z ?? 0) || b.i - a.i)
+      .map(({ e }) => {
+        const all = this.elementPatches.get(e.id) ?? {};
+        const own = this.elementPatches.get(scenePatchKey(sceneId, e.id)) ?? {};
+        const declared = { visible: e.visible ?? true, opacity: e.opacity ?? 1, box: boxOf(e.transform) };
+        const transform = own.transform ?? all.transform;
+        const source: SceneElementView["source"] = e.cameraId !== undefined
+          ? { kind: "camera", id: e.cameraId }
+          : e.guestId !== undefined
+            ? { kind: "guest", id: e.guestId }
+            : e.assetId !== undefined
+              ? { kind: "asset", id: e.assetId }
+              : e.templateId !== undefined
+                ? { kind: "template", id: e.templateId }
+                : null;
+        return {
+          id: e.id,
+          kind: e.kind,
+          source,
+          visible: own.visible ?? all.visible ?? declared.visible,
+          opacity: own.opacity ?? all.opacity ?? declared.opacity,
+          box: transform !== undefined ? boxOf(transform) : declared.box,
+          boxFixed: e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind),
+          declared,
+          changedHere: Object.keys(own),
+          changedEverywhere: Object.keys(all),
+        };
+      });
+  }
+
   /** SPEC v0.4.46 row 22: whether scene `sceneId` declares element `elementId`. */
   sceneDeclares(sceneId: string, elementId: string): boolean {
     return this.requirePackage().scenes.get(sceneId)?.elements.some((e) => e.id === elementId) ?? false;
@@ -861,7 +943,9 @@ export class ControlPlaneState {
       // scene by its own name, in manifest order, so a scene is offered by
       // what it shows rather than by its item's id; and the package's
       // transition presets, so the transition switches carry their lengths.
-      scenes: pkg ? [...pkg.scenes].map(([id, sc]) => ({ id, name: sc.name ?? null })) : null,
+      // v0.4.46 row 23: each scene's elements as they air in it, for the
+      // board's inspector.
+      scenes: pkg ? [...pkg.scenes].map(([id, sc]) => ({ id, name: sc.name ?? null, elements: this.sceneElementsView(id) })) : null,
       transitions: pkg
         ? [...pkg.transitionPresets].map(([id, t]) => ({
             id,

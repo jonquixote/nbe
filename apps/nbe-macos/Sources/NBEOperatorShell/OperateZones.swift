@@ -41,7 +41,7 @@ struct InColumn: View {
                     })
                 }
             }
-            LibraryPanel(model: model, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
+            LibraryPanel(model: model, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
                 .frame(maxHeight: .infinity, alignment: .top)
         }
     }
@@ -335,10 +335,11 @@ struct FaderView: View {
 // MARK: - The library
 
 enum LibraryTab: String, CaseIterable {
-    case sounds, graphics, overlays
+    case scene, sounds, graphics, overlays
 
     var title: String {
         switch self {
+        case .scene: "Scene"
         case .sounds: "Sounds"
         case .graphics: "Graphics"
         case .overlays: "Overlays"
@@ -350,6 +351,7 @@ enum LibraryTab: String, CaseIterable {
 /// played from here shows above, in IN, while it plays.
 struct LibraryPanel: View {
     @ObservedObject var model: ShellModel
+    let inputs: [InputRow]
     @Binding var tab: LibraryTab
 
     var body: some View {
@@ -368,6 +370,8 @@ struct LibraryPanel: View {
             .padding(2)
             .background(Color.black.opacity(0.3), in: .rect(cornerRadius: 7))
             switch tab {
+            // It counts the rows that fit, so it is given all the room.
+            case .scene: ScenePane(model: model, inputs: inputs).layoutPriority(1)
             case .sounds: SoundsPane(model: model)
             case .graphics: GraphicsPane(model: model)
             case .overlays: OverlaysPane(model: model)

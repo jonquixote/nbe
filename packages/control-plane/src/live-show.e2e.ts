@@ -334,9 +334,20 @@ test("show.getState names what the operating board offers: the guest, the sounds
   assert.deepEqual(fields("tpl_lower_third"), ["headline", "subhead"]);
   // Board v3: each scene tile carries the scene's own name, and each
   // transition switch its preset's length.
-  const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null }> }).scenes;
-  assert.deepEqual(scenes.find((s) => s.id === "SCN_HOST"), { id: "SCN_HOST", name: "Host camera" });
-  assert.deepEqual(scenes.find((s) => s.id === "SCN_TWO_SHOT"), { id: "SCN_TWO_SHOT", name: "Host and guest" });
+  // v0.4.46 row 23: and the elements the inspector lists, as they air: nothing
+  // has been changed yet, so each is as the show declares it.
+  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
+  const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null; elements: SceneElement[] }> }).scenes;
+  const scene = (id: string) => {
+    const s = scenes.find((s) => s.id === id);
+    for (const { visible, opacity, box, declared, ...e } of s?.elements ?? []) {
+      assert.deepEqual({ visible, opacity, box }, declared, `${id}'s ${e.id}`);
+      assert.deepEqual([e.changedHere, e.changedEverywhere], [[], []], `${id}'s ${e.id}`);
+    }
+    return s && { name: s.name, elements: s.elements.map((e) => `${e.kind} ${e.id}`) };
+  };
+  assert.deepEqual(scene("SCN_HOST"), { name: "Host camera", elements: ["camera cam"] });
+  assert.deepEqual(scene("SCN_TWO_SHOT"), { name: "Host and guest", elements: ["guest guest", "camera cam", "videoLoop bg"] }, "the topmost first");
   // v0.4.46 row 4: the items that play a clip (a `clip` element, not a
   // loop or a live input) are the ones whose Preview switch does something.
   const items = (r["data"] as { rundown: { items: Array<{ id: string; clip: boolean }> } }).rundown.items;
