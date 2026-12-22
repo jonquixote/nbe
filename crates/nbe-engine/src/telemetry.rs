@@ -480,10 +480,11 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
 fn overlay_state(state: &EngineState) -> nbe_protocol::OverlayStateLine {
     let overlays = state.overlays.locked().keys().cloned().collect();
     let g = state.graphics.locked().clone();
+    let frame = state.master_frame().unwrap_or(0);
     nbe_protocol::OverlayStateLine {
         overlays,
-        graphics: g.on_air_ids(),
-        breaking: g.graphics.contains_key(crate::graphics::BREAKING_ID),
+        graphics: g.on_air_ids(frame),
+        breaking: g.breaking_at(frame),
         ticker_override_items: g.ticker_override.len() as u32,
         ticker_source: g.ticker_source.clone(),
         clocks_configured: g.clock_overrides.keys().cloned().collect(),

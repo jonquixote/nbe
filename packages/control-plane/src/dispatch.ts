@@ -15,6 +15,7 @@
 import { z } from "zod";
 import { loadPackage, type PreflightResult } from "./package.js";
 import {
+  unreadable,
   CommandPayloadSchemas,
   CpError,
   resolveCommand,
@@ -252,6 +253,7 @@ const OPERATOR_COMMANDS = new Set([
   "rundown.skip",
   "rundown.add",
   "rundown.remove",
+  "rundown.graphic",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
@@ -282,6 +284,7 @@ const PRODUCER_COMMANDS = new Set([
   "rundown.skip",
   "rundown.add",
   "rundown.remove",
+  "rundown.graphic",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
@@ -419,6 +422,7 @@ export const NODE_OPTIONAL: ReadonlySet<string> = new Set([
   // carries the added items.
   "rundown.add",
   "rundown.remove",
+  "rundown.graphic",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
@@ -503,6 +507,8 @@ export async function dispatch(
   // 2. payload validation
   const def = registry.get(command);
   if (!def) throw new CpError("E_UNSUPPORTED", `unimplemented command: ${command}`);
+  const not = unreadable(opts.envelope.payload);
+  if (not) throw new CpError("E_BAD_PAYLOAD", `invalid payload for ${command}: ${not}`);
   const parsed = CommandPayloadSchemas[command].safeParse(opts.envelope.payload);
   if (!parsed.success) {
     throw new CpError("E_BAD_PAYLOAD", `invalid payload for ${command}: ${parsed.error.message}`);

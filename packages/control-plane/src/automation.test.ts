@@ -1188,6 +1188,9 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["rundown.skip", { itemId: "A2", skip: true }],
     ["rundown.add", { itemId: "A2", beforeItemId: null }],
     ["rundown.remove", { itemId: "A2-2" }],
+    // v0.4.46 row 34: a scene's own graphic, on and off.
+    ["rundown.graphic", { itemId: "A2", templateId: "TPL", fields: { text: "Ana" } }],
+    ["rundown.graphic", { itemId: "A2", templateId: "TPL", fields: null }],
     ["edit.undo", {}],
     ["edit.redo", {}],
     ["rundown.restore", {}],

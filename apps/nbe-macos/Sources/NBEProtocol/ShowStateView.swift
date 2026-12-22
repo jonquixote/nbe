@@ -38,6 +38,22 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// v0.4.46 row 30: the operator added it; the show was not written
         /// with it.
         public var added: Bool?
+        /// v0.4.46 row 34: the graphics that come in with it and go with it.
+        /// Nil from an older control plane.
+        public var graphics: [ItemGraphic]?
+
+        /// A graphic of this item's: its template, its words, and the time it
+        /// stays; nil for as long as the item.
+        public struct ItemGraphic: Decodable, Equatable, Sendable {
+            public let templateId: String
+            public let fields: [String: JSONValue]
+            public let seconds: Double?
+            public init(templateId: String, fields: [String: String], seconds: Double? = nil) {
+                self.templateId = templateId
+                self.fields = fields.mapValues { .string($0) }
+                self.seconds = seconds
+            }
+        }
 
         /// The state as the rundown draws it: a held failure carries its
         /// words, which begin "held:" (the engine's HELD_DETAIL_PREFIX).
@@ -68,7 +84,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// What `edit.undo` and `edit.redo` would do; nil for nothing.
         public var undo: Edit?
         public var redo: Edit?
-        public let items: [Item]
+        public internal(set) var items: [Item]
 
         /// A change by hand, and what it was about: an item of the running
         /// order, or an element (v0.4.46 row 33).
@@ -123,11 +139,20 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     public struct Graphic: Decodable, Equatable, Sendable {
         public let elementId: String
         public let templateId: String
+        /// v0.4.46 row 34: the words up now. Nil from an older control plane.
+        public let fields: [String: JSONValue]?
     }
 
     public var templates: [Template]?
+    /// The graphics up over every scene.
     public var graphics: [Graphic]?
     public var breakingVisible: Bool?
+    /// v0.4.46 row 34: the breaking banner's words, while it is up.
+    public var breakingFields: Breaking?
+    public struct Breaking: Decodable, Equatable, Sendable {
+        public let headline: String
+        public let subhead: String?
+    }
     public var stateVersion: Int?
     public var showState: String?
     /// The items on the View and in the Preview, as of this answer.
@@ -249,4 +274,20 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     }
 
     public init() {}
+
+    /// What `rundown.add` of a scene does to the running order, for a board on
+    /// a fixture: the new item, in its place.
+    public mutating func add(scene: String, before: String?) -> Item? {
+        guard var items = rundown?.items else { return nil }
+        let item = Item(id: "\(scene)-2", state: "READY", sceneRef: scene)
+        items.insert(item, at: items.firstIndex { $0.id == before } ?? items.endIndex)
+        rundown?.items = items
+        return item
+    }
+
+    /// The item with these graphics of its own (a fixture's).
+    public mutating func give(_ graphics: [Item.ItemGraphic], to item: String) {
+        guard let i = rundown?.items.firstIndex(where: { $0.id == item }) else { return }
+        rundown?.items[i].graphics = graphics
+    }
 }

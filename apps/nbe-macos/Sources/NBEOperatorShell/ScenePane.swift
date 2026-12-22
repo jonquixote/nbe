@@ -18,7 +18,8 @@ struct ScenePane: View {
         let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
         let scenes = ElementInspector.scenes(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
         if let scene = ElementInspector.held(scenes, picked: hands.place) {
-            let rows = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs)
+            let rows = GraphicRow.of(item: scene.item, show: model.show).map(StackRow.graphic)
+                + ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs).map(StackRow.element)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) { ForEach(scenes) { key($0, held: $0.id == scene.id) } }
                 if rows.isEmpty {
@@ -48,20 +49,35 @@ struct ScenePane: View {
         .help(s.live ? "\(s.name) is on the air: what you change here is seen at once" : "\(s.name) is next: set it up before it goes on")
     }
 
-    private func stack(_ rows: [ElementRow], scene: InspectedScene, height: Double) -> some View {
+    /// The graphics given to the scene, then its own elements.
+    private enum StackRow: Identifiable {
+        case graphic(GraphicRow), element(ElementRow)
+        var id: String {
+            switch self {
+            case .graphic(let g): g.id
+            case .element(let e): e.id
+            }
+        }
+    }
+
+    private func stack(_ rows: [StackRow], scene: InspectedScene, height: Double) -> some View {
         let capacity = ElementInspector.capacity(height: height, count: rows.count)
         let p = ElementInspector.page(count: rows.count, capacity: capacity, asked: page)
         let open = hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }
         return VStack(alignment: .leading, spacing: ElementInspector.gap) {
-            ForEach(rows[p.range]) { row in
-                ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id) {
-                    hands.picked = open == row.id ? nil : PickedElement(scene: scene.id, element: row.id)
+            ForEach(rows[p.range]) { item in
+                switch item {
+                case .graphic(let row): GraphicRowView(model: model, row: row)
+                case .element(let row):
+                    ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id) {
+                        hands.picked = open == row.id ? nil : PickedElement(scene: scene.id, element: row.id)
+                    }
+                    .onHover { on in
+                        let this = PickedElement(scene: scene.id, element: row.id)
+                        if on { hands.pointed = this } else if hands.pointed == this { hands.pointed = nil }
+                    }
+                    .id("\(scene.id)/\(row.id)")
                 }
-                .onHover { on in
-                    let this = PickedElement(scene: scene.id, element: row.id)
-                    if on { hands.pointed = this } else if hands.pointed == this { hands.pointed = nil }
-                }
-                .id("\(scene.id)/\(row.id)")
             }
             if p.of > 1 {
                 HStack(spacing: 8) {
@@ -88,6 +104,29 @@ struct ScenePane: View {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).padding(.bottom, 4).frame(width: 30, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(!may).help(words)
+    }
+}
+
+/// A graphic given to the scene (v0.4.46 row 34): its words, and the key that
+/// takes it off.
+private struct GraphicRowView: View {
+    @ObservedObject var model: ShellModel
+    let row: GraphicRow
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Button { model.run(row.takeOff) } label: {
+                Mark("xmark", size: 11, strength: 0.8).frame(width: 30, height: ElementInspector.rowHeight).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled(!model.may(row.takeOff))
+            .help("Take \(row.name) off this scene")
+            Mark("textformat", size: 12, strength: 0.8).frame(width: 18)
+            Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1)
+            Text(row.detail).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .frame(height: ElementInspector.rowHeight).padding(.trailing, 6)
+        .background(GlassTile(line: nil, foot: Foot(inset: 4, rise: 2.5, thickness: 1.25)))
     }
 }
 

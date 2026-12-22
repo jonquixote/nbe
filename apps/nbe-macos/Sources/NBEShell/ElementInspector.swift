@@ -17,6 +17,8 @@ public struct InspectedScene: Equatable, Sendable, Identifiable {
 
     public let place: Place
     public let id: String
+    /// The item that plays it there: its own graphics come with it.
+    public let item: String
     public let name: String
     /// The scene is on the air, whichever monitor it was picked by: a change
     /// here is seen by the viewers at once.
@@ -103,11 +105,11 @@ public enum ElementInspector {
     public static func scenes(show: ShowStateView?, viewItem: String?, previewItem: String?, previewOn: Bool) -> [InspectedScene] {
         let onAir = scene(of: viewItem, show)
         var out: [InspectedScene] = []
-        if previewOn, let next = scene(of: previewItem, show), next.id != onAir?.id {
-            out.append(InspectedScene(place: .next, id: next.id, name: next.name ?? SoundName.of(next.id), live: false))
+        if previewOn, let previewItem, let next = scene(of: previewItem, show), next.id != onAir?.id {
+            out.append(InspectedScene(place: .next, id: next.id, item: previewItem, name: next.name ?? SoundName.of(next.id), live: false))
         }
-        if let onAir {
-            out.append(InspectedScene(place: .onAir, id: onAir.id, name: onAir.name ?? SoundName.of(onAir.id), live: true))
+        if let viewItem, let onAir {
+            out.append(InspectedScene(place: .onAir, id: onAir.id, item: viewItem, name: onAir.name ?? SoundName.of(onAir.id), live: true))
         }
         return out
     }

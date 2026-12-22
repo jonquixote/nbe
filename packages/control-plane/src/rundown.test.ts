@@ -40,7 +40,7 @@ function show(items: PackageItem[] = ITEMS, scenes = ["OPEN", "HOST", "FIELD", "
     scenes: new Map(scenes.map((id) => [id, { elements: [] }])),
     elements: new Map(),
     overlays: new Set(),
-    templates: new Set(),
+    templates: new Set(["NAME"]),
     breakingTemplates: new Set(),
     tickerExists: false,
     clockElements: new Set(),
@@ -125,7 +125,7 @@ test("a scene added is another airing of it, with its length, sound and way on a
   assert.deepEqual(await run("rundown.add", { itemId: "A", beforeItemId: "D" }), { itemId: "A-2" });
   assert.equal(order(state), "A B C A-2 D");
   assert.deepEqual(state.pkg!.items.get("A-2"), { ...ITEMS[0]!, id: "A-2" });
-  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [{ id: "A-2", of: "A", sceneRef: "OPEN" }] } }]);
+  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [{ id: "A-2", of: "A", sceneRef: "OPEN" }], graphics: [] } }]);
 
   // A scene brings the length of the item that plays it; one nothing plays comes bare.
   assert.deepEqual(await run("rundown.add", { sceneId: "FIELD", beforeItemId: null }), { itemId: "C-2" });
@@ -142,6 +142,7 @@ test("a scene added is another airing of it, with its length, sound and way on a
       { id: "SPARE-2", of: null, sceneRef: "SPARE" },
       { id: "A-3", of: "A", sceneRef: "OPEN" },
     ],
+    graphics: [],
   });
   assert.deepEqual(rundown(state).items.filter((i) => i.added).map((i) => i.id), ["A-3", "A-2", "C-2", "SPARE-2"]);
 
@@ -168,7 +169,7 @@ test("only an added scene is removed, and not while it is on air or in the Previ
   assert.deepEqual(sent(), [], "a refused change tells the engine nothing");
   await run("rundown.remove", { itemId: "A-2" });
   assert.equal(order(state), "A B C D");
-  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [] } }]);
+  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [], graphics: [] } }]);
 });
 
 test("undo and redo step through the changes, each named; a new change ends the redo", async () => {
@@ -184,7 +185,7 @@ test("undo and redo step through the changes, each named; a new change ends the 
 
   sent();
   assert.deepEqual(await run("edit.undo"), { did: "add", itemId: "B-2", elementId: null, sceneId: null });
-  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [] } }], "the engine forgets it");
+  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [], graphics: [] } }], "the engine forgets it");
   assert.deepEqual(await run("edit.undo"), { did: "skip", itemId: "C", elementId: null, sceneId: null });
   assert.deepEqual(await run("edit.undo"), { did: "move", itemId: "D", elementId: null, sceneId: null });
   assert.equal(order(state), "A B C D");
@@ -194,7 +195,7 @@ test("undo and redo step through the changes, each named; a new change ends the 
   assert.deepEqual(rundown(state).redo, { did: "move", itemId: "D", elementId: null, sceneId: null });
   for (let i = 0; i < 3; i++) await run("edit.redo");
   assert.equal(order(state), "A D B (C) B-2");
-  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [{ id: "B-2", of: "B", sceneRef: "HOST" }] } }]);
+  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [{ id: "B-2", of: "B", sceneRef: "HOST" }], graphics: [] } }]);
 
   await run("rundown.restore");
   assert.equal(order(state), "A B C D");
@@ -258,24 +259,31 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
       { id: "C-2", of: "C", sceneRef: "FIELD" },
       { id: "X-2", of: "X", sceneRef: "GONE" },
     ],
+    graphics: [
+      { itemId: "B", templateId: "NAME", fields: { name: "Ana" }, seconds: null },
+      { itemId: "C-2", templateId: "NAME", fields: { name: "Ben" }, seconds: 8 },
+      { itemId: "D", templateId: "GONE", fields: { name: "Cy" }, seconds: null },
+    ],
   };
   // B is gone and its scene is not; N is new after C; Z is new and first.
+  // Of the graphics, B's went with it and D's template is gone.
   const now = show([{ id: "Z", kind: "sceneRef", sceneRef: "OPEN" }, ITEMS[0]!, ITEMS[2]!, { id: "N", kind: "sceneRef", sceneRef: "SPARE" }, ITEMS[3]!]);
-  assert.deepEqual(fitPlan(plan, now.items, now.scenes), {
+  assert.deepEqual(fitPlan(plan, now.items, now), {
     order: ["Z", "D", "A", "C", "N", "B-2", "C-2"],
     skipped: ["C"],
     added: [
       { id: "B-2", of: null, sceneRef: "HOST" },
       { id: "C-2", of: "C", sceneRef: "FIELD" },
     ],
+    graphics: [{ itemId: "C-2", templateId: "NAME", fields: { name: "Ben" }, seconds: 8 }],
   });
   // The package has taken an added id for its own: the package's stands.
   const taken = show([...ITEMS, { id: "B-2", kind: "slate" }]);
-  assert.deepEqual(fitPlan(plan, taken.items, taken.scenes).added.map((a) => a.id), ["C-2"]);
+  assert.deepEqual(fitPlan(plan, taken.items, taken).added.map((a) => a.id), ["C-2"]);
 });
 
 test("a producer puts the show in order too; a monitor does not", () => {
-  for (const command of ["rundown.move", "rundown.skip", "rundown.add", "rundown.remove", "rundown.restore", "edit.undo", "edit.redo"] as const) {
+  for (const command of ["rundown.move", "rundown.skip", "rundown.add", "rundown.remove", "rundown.graphic", "rundown.restore", "edit.undo", "edit.redo"] as const) {
     for (const [role, may] of [["admin", true], ["operator", true], ["producer", true], ["monitor", false]] as const) {
       assert.equal(roleAllowed(role, command), may, `${role} ${command}`);
     }

@@ -129,6 +129,31 @@ export const WipeDirectionSchema = z.enum(["right", "left", "down", "up"]);
 /** A dip's colour (v0.4.46 row 20): `#rrggbb`. */
 export const DipColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const id = z.string().min(1);
+/** How long a graphic stays up before it goes by itself, in seconds (v0.4.46 row 34). */
+const graphicSeconds = z.number().min(1).max(600).optional();
+/**
+ * Why the render node could not read `payload` back, or null when it can. Much
+ * of what a command brings is held and sent again with every resync, and a
+ * resync that does not read leaves a restarted engine with no show. Its JSON
+ * reader (serde_json) stops 128 levels down and refuses half a surrogate pair,
+ * both of which JavaScript lets through.
+ */
+export function unreadable(payload: unknown): string | null {
+  const left: Array<[value: unknown, depth: number]> = [[payload, 0]];
+  while (left.length > 0) {
+    const [value, depth] = left.pop()!;
+    if (typeof value === "string" && /\p{Surrogate}/u.test(value)) return "its text has half of a surrogate pair in it";
+    if (typeof value !== "object" || value === null) continue;
+    if (depth >= 64) return "it nests more than 64 levels deep";
+    for (const [key, x] of Object.entries(value)) left.push([key, depth], [x, depth + 1]);
+  }
+  return null;
+}
+
+/** Where a graphic stands over the others: a number the render node reads as an integer. */
+const graphicZ = z.number().int().min(-100_000).max(100_000).optional();
+/** The words of a graphic given to a scene: journaled with the running order, so of a bounded size. */
+const sceneGraphicFields = z.record(z.unknown()).refine((f) => JSON.stringify(f).length <= 4_000, { message: "the words of one graphic are at most 4000 characters" });
 
 /**
  * Whether `url` is a page on the web (v0.4.46 row 28): http or https, with a
@@ -341,12 +366,13 @@ export const CommandPayloadSchemas = {
       templateId: id,
       fields: z.record(z.unknown()),
       elementId: id.optional(),
-      z: z.number().int().optional(),
+      z: graphicZ,
+      seconds: graphicSeconds,
     })
     .strict(),
   "graphic.hide": z.object({ elementId: id.optional(), templateId: id.optional() }).strict(),
   "graphic.update": z.object({ elementId: id, fields: z.record(z.unknown()) }).strict(),
-  "breaking.show": z.object({ headline: z.string().min(1), subhead: z.string().optional() }).strict(),
+  "breaking.show": z.object({ headline: z.string().min(1), subhead: z.string().optional(), seconds: graphicSeconds }).strict(),
   "breaking.hide": z.object({}).strict(),
 
   // 16.6 overlay — animation is the schema's Animation object
@@ -474,10 +500,16 @@ export const CommandPayloadSchemas = {
   "rundown.skip": z.object({ itemId: id, skip: z.boolean() }).strict(),
   // Another airing of an item, or of a scene: one of the two.
   "rundown.add": z
-    .object({ itemId: id.optional(), sceneId: id.optional(), beforeItemId: id.nullable() })
+    .object({
+      itemId: id.optional(),
+      sceneId: id.optional(),
+      beforeItemId: id.nullable(),
+      graphic: z.object({ templateId: id, fields: sceneGraphicFields, seconds: graphicSeconds }).strict().optional(),
+    })
     .strict()
     .refine((p) => (p.itemId === undefined) !== (p.sceneId === undefined), { message: "name an itemId or a sceneId, one of them" }),
   "rundown.remove": z.object({ itemId: id }).strict(),
+  "rundown.graphic": z.object({ itemId: id, templateId: id, fields: sceneGraphicFields.nullable(), seconds: graphicSeconds }).strict(),
   "rundown.restore": z.object({}).strict(),
   "edit.undo": z.object({}).strict(),
   "edit.redo": z.object({}).strict(),

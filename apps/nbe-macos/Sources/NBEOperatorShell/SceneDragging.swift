@@ -8,20 +8,30 @@ import SwiftUI
 // up says where it would land, and what a monitor would do with it, before the
 // hand lets go; Escape puts it back. `NBEShell/RunningOrder.swift` decides.
 
+/// Something a hand can carry over the board: a scene, a kept graphic.
+protocol HeldInHand {
+    var at: CGPoint { get set }
+    /// Which one it is.
+    var what: String { get }
+}
+
+extension SceneDrag: HeldInHand { var what: String { item } }
+extension GraphicDrag: HeldInHand { var what: String { page.id } }
+
 /// The drag, apart from the board: only what draws it follows the pointer.
 @MainActor
-final class SceneDragFeed: ObservableObject {
-    @Published private(set) var drag: SceneDrag?
+final class DragFeed<Held: HeldInHand>: ObservableObject {
+    @Published private(set) var drag: Held?
     /// Escape was pressed: the rest of this drag means nothing.
     private var putBack = false
 
-    func move(_ item: String, to at: CGPoint) {
+    func move(_ held: Held) {
         guard !putBack else { return }
-        drag = SceneDrag(item: item, at: at)
+        drag = held
     }
 
     /// The hand let go; nil when Escape had put it back.
-    func letGo(at: CGPoint) -> SceneDrag? {
+    func letGo(at: CGPoint) -> Held? {
         var end = drag
         end?.at = at
         over()
@@ -36,10 +46,32 @@ final class SceneDragFeed: ObservableObject {
         return true
     }
 
-    /// Ended, or cut short (its tile went away).
+    /// Ended, or cut short (what was dragged went away).
     func over() {
         drag = nil
         putBack = false
+    }
+}
+
+typealias SceneDragFeed = DragFeed<SceneDrag>
+typealias GraphicDragFeed = DragFeed<GraphicDrag>
+
+/// What can be picked up. A press that does not travel is a click still.
+struct Draggable<Held: HeldInHand>: ViewModifier {
+    let feed: DragFeed<Held>
+    let held: (CGPoint) -> Held
+    let drop: (Held) -> Void
+    /// Falls back by itself when the drag ends, or is cut short.
+    @GestureState private var inHand = false
+
+    func body(content: Content) -> some View {
+        content
+            .highPriorityGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named(BoardSpace.name))
+                .updating($inHand) { _, state, _ in state = true }
+                .onChanged { feed.move(held($0.location)) }
+                .onEnded { v in if let end = feed.letGo(at: v.location) { drop(end) } })
+            .onChange(of: inHand) { now in if !now { feed.over() } }
+            .onDisappear { if feed.drag?.what == held(.zero).what { feed.over() } }
     }
 }
 
@@ -69,12 +101,8 @@ struct SceneDragView: View {
                 // Where it came from.
                 Color.black.opacity(0.62).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
                 if case .send = does { light(target, item: item, count: items.count) }
-                Text(SceneTile.of(item, show: show, viewItem: nil, previewItem: nil, fallback: false, rate: boardRate).name)
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                    .padding(.horizontal, 12).padding(.bottom, 6)
-                    .frame(width: min(tile.width, 170), height: 38, alignment: .leading)
-                    .background(GlassTile(line: .on(lamp(target, does)), hovering: true))
-                    .offset(x: drag.at.x - min(tile.width, 170) / 2, y: drag.at.y - 46)
+                InHand(name: SceneTile.of(item, show: show, viewItem: nil, previewItem: nil, fallback: false, rate: boardRate).name,
+                       width: min(tile.width, 170), lamp: lamp(target, does), at: drag.at)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -104,27 +132,113 @@ struct SceneDragView: View {
                 .shadow(color: .white.opacity(0.9), radius: 5)
                 .offset(x: (before ? tile.minX : tile.maxX) - 1.5, y: tile.minY)
         case .view, .preview:
-            let frame = target == .view ? layout.viewFrame : layout.previewFrame
-            let lamp: Lamp = target == .view ? .red : .green
-            let words = SceneDrag.words(target, item: item, show: show, viewItem: viewItem, transition: transition, rate: boardRate)
-            // The words at its foot: the picture stays in sight, and the tile in
-            // the hand is over them only when the hand is.
-            VStack {
-                Spacer()
-                Text(words ?? "").font(.system(size: 17, weight: .bold)).fontWidth(.expanded).foregroundStyle(Color.core(lamp))
-                    .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 18)
-                    .background(GlassTile(line: .on(lamp), foot: .bar, flood: 1))
-                    .padding(.bottom, 16)
-            }
-            .frame(width: frame.width, height: frame.height - OperateLayout.label)
-            .background { LampFrame(lamp: lamp, width: 5, strength: 1) }
-            .offset(x: frame.minX, y: frame.minY + OperateLayout.label)
+            MonitorLight(frame: target == .view ? layout.viewFrame : layout.previewFrame, lamp: target == .view ? .red : .green,
+                         words: SceneDrag.words(target, item: item, show: show, viewItem: viewItem, transition: transition, rate: boardRate) ?? "")
         case .nowhere: EmptyView()
         }
     }
 }
 
-/// The key at the end of the scenes' row: another airing of any of the show's
+/// What the hand carries, over the pointer.
+private struct InHand: View {
+    let name: String
+    let width: Double
+    let lamp: Lamp
+    let at: CGPoint
+
+    var body: some View {
+        Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 12).padding(.bottom, 6)
+            .frame(width: width, height: 38, alignment: .leading)
+            .background(GlassTile(line: .on(lamp), hovering: true))
+            .offset(x: at.x - width / 2, y: at.y - 46)
+    }
+}
+
+/// What is in the hand while it is over a scene's tile: it stands on the tile,
+/// clear of the scene's name, and says what letting go does.
+private struct OverTile: View {
+    static let width = 260.0
+    let name: String
+    let words: String
+    let lamp: Lamp
+    let tile: CGRect
+    let row: CGRect
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+            Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.core(lamp)).minimumScaleFactor(0.7)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12).padding(.bottom, 6)
+        .frame(width: Self.width, height: 56, alignment: .leading)
+        .background(GlassTile(line: .on(lamp), hovering: true))
+        .offset(x: min(max(tile.midX - Self.width / 2, row.minX), row.maxX - Self.width), y: tile.minY - 58)
+    }
+}
+
+/// A monitor lit, and what letting go over it does. The words are at its foot:
+/// the picture stays in sight, and what is in the hand is over them only when
+/// the hand is.
+private struct MonitorLight: View {
+    let frame: CGRect
+    let lamp: Lamp
+    let words: String
+
+    var body: some View {
+        VStack {
+            Spacer()
+            Text(words).font(.system(size: 17, weight: .bold)).fontWidth(.expanded).foregroundStyle(Color.core(lamp))
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 18)
+                .background(GlassTile(line: .on(lamp), foot: .bar, flood: 1))
+                .padding(.horizontal, 8).padding(.bottom, 16)
+        }
+        .frame(width: frame.width, height: frame.height - OperateLayout.label)
+        .background { LampFrame(lamp: lamp, width: 5, strength: 1) }
+        .offset(x: frame.minX, y: frame.minY + OperateLayout.label)
+    }
+}
+
+/// A kept graphic in the hand (v0.4.46 row 34), and the light where it would
+/// land: on the View it goes on the air, on the Preview or a scene's tile it
+/// is given to that scene.
+struct GraphicDragView: View {
+    @ObservedObject var feed: GraphicDragFeed
+    let layout: OperateLayout
+    let show: ShowStateView?
+    let viewItem: String?
+    let previewItem: String?
+    let previewOn: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let drag = feed.drag, let t = show?.templates?.first(where: { $0.id == drag.page.templateId }) {
+                let target = drag.target(in: layout, show: show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+                let lamp: Lamp = switch target {
+                case .onAir: .red
+                case .with(let home, _): home.live ? .red : .green
+                case nil: .white
+                }
+                if case .with(_, let i?) = target {
+                    let tile = SceneGrid.frame(i, count: show?.rundown?.items.count ?? 0, in: layout.tilesFrame)
+                    LampFrame(lamp: lamp, width: 4, strength: 1).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
+                    OverTile(name: drag.page.title(t), words: GraphicDrag.words(target!), lamp: lamp, tile: tile, row: layout.tilesFrame)
+                } else {
+                    if let target {
+                        MonitorLight(frame: target == .onAir ? layout.viewFrame : layout.previewFrame, lamp: lamp, words: GraphicDrag.words(target))
+                    }
+                    InHand(name: drag.page.title(t), width: 170, lamp: lamp, at: drag.at)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+}
+
+/// The key by the scenes' row: another airing of any of the show's
 /// scenes, at the end, and the show back as it was written.
 struct AddSceneKey: View {
     @ObservedObject var model: ShellModel
@@ -141,15 +255,96 @@ struct AddSceneKey: View {
             Button("Put the Show Back as Written") { model.run(.rundownRestore) }
                 .disabled(model.show?.rundown?.changed != true || !model.may(.rundownRestore))
         } label: {
-            Image(systemName: "plus").font(.system(size: 13, weight: .semibold))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
+            RowEndKey(symbol: "plus", word: "SCENE")
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, foot: .panel, inset: 0))
         .disabled(scenes.isEmpty || !model.may(.rundownAdd(.scene(""), before: nil)))
         .help("Add a scene to the show")
+    }
+}
+
+/// A key at the end of the scenes' row: its mark over its word.
+private struct RowEndKey: View {
+    let symbol: String
+    let word: String
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Mark(symbol, size: 11)
+            Text(word).font(.system(size: 7.5, weight: .bold)).fontWidth(.expanded).tracking(0.3).lineLimit(1).fixedSize()
+        }
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Breaking news (v0.4.46 row 35): the key under it, and B on the keyboard.
+struct BreakingKey: View {
+    let not: String?
+    @Binding var open: Bool
+
+    var body: some View {
+        Button { open.toggle() } label: { RowEndKey(symbol: "bolt.fill", word: "BREAKING") }
+            .buttonStyle(BoardButtonStyle(role: .onAir, lit: open, inset: 0))
+            .disabled(not != nil)
+            .help(not ?? "Breaking news: type a headline, and a scene with its banner up is next. Key B")
+    }
+}
+
+/// Where breaking news is typed: in the scenes' own place, so nothing on the
+/// air or next is covered. Return sends it, Escape puts the scenes back.
+struct BreakingDesk: View {
+    @ObservedObject var model: ShellModel
+    @Binding var breaking: Breaking
+    let viewItem: String?
+    let previewOn: Bool
+    let go: () -> Void
+    let close: () -> Void
+    private enum Line { case headline, subhead }
+    @FocusState private var typing: Line?
+
+    var body: some View {
+        let home = breaking.home(show: model.show, last: model.breakingScene, viewItem: viewItem)
+        let ready = breaking.add(show: model.show, last: model.breakingScene, viewItem: viewItem)
+        HStack(spacing: 0) {
+            VStack(spacing: 6) {
+                TextField("Headline", text: $breaking.headline)
+                    .glassField().font(.system(size: 15, weight: .semibold)).focused($typing, equals: .headline)
+                HStack(spacing: 8) {
+                    TextField("Second line", text: $breaking.subhead)
+                        .glassField().font(.system(size: 12)).focused($typing, equals: .subhead)
+                    Menu {
+                        ForEach(model.show?.scenes ?? []) { s in
+                            Button(s.name ?? SoundName.of(s.id)) { breaking.scene = s.id }
+                        }
+                    } label: {
+                        Text("Over \(home?.name ?? home.map { SoundName.of($0.id) } ?? "no scene")")
+                            .font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    }
+                    .menuStyle(.borderlessButton).frame(width: 170)
+                    .help("The scene that carries the banner")
+                }
+            }
+            .padding(.horizontal, 12).padding(.bottom, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(GlassTile(line: .on(.red), foot: .panel))
+            Button(action: go) {
+                VStack(spacing: 3) {
+                    Mark("bolt.fill", size: 14)
+                    KeyWord(previewOn ? "INTO PREVIEW" : "ON AIR")
+                }
+                .padding(.top, 6).frame(width: 116).frame(maxHeight: .infinity).contentShape(Rectangle())
+            }
+            .buttonStyle(BoardButtonStyle(role: previewOn ? .next : .onAir, lit: ready != nil, foot: .panel))
+            .disabled(ready.map { !model.may($0) } ?? true)
+            .help(previewOn ? "Put it in the Preview, next to go. Return" : "Put it on the air now. Return")
+        }
+        .onSubmit { if ready != nil { go() } }
+        .onExitCommand(perform: close)
+        .onAppear { typing = .headline }
     }
 }
 

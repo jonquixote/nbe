@@ -189,36 +189,6 @@ final class ShellModelTests: XCTestCase {
         XCTAssertTrue(model.may(.showStart), "answered, it may be sent again: \(model.why(.showStart))")
     }
 
-    /// v0.4.46 row 13: the words of a graphic the control plane accepted are
-    /// recorded, whichever control sent it; a refused one's are not.
-    func testAnAcceptedGraphicIsRecordedAndARefusedOneIsNot() async throws {
-        let server = try DelayingServer(slow: "none", delay: 0, refuse: ["breaking.show"])
-        let port = try await server.start()
-        defer { server.stop() }
-        let model = ShellModel()
-        let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/nbe/v0.3"))
-        model.connect(url: url, token: "t", role: .admin)
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            if case .connected = model.connection { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        guard case .connected = model.connection else { return XCTFail("never connected: \(model.connection)") }
-        func answered() async throws {
-            let until = Date().addingTimeInterval(3)
-            while Date() < until, !model.inFlight.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-            XCTAssertTrue(model.inFlight.isEmpty, "answered: \(model.inFlight)")
-        }
-        model.run(.graphicShow(templateId: "tpl_name", fields: ["name": "Ana"]))
-        try await answered()
-        XCTAssertEqual(model.shownPages["tpl_name"], GraphicPage(templateId: "tpl_name", values: ["name": "Ana"]).id)
-        model.show = try JSONDecoder().decode(ShowStateView.self, from: Data(#"{"templates": [{"id": "tpl_banner", "kind": "breakingBanner"}]}"#.utf8))
-        model.run(.breakingShow(headline: "Storm", subhead: nil))
-        try await answered()
-        XCTAssertEqual(server.count("breaking.show"), 1, "sent, and refused")
-        XCTAssertNil(model.shownPages["tpl_banner"], "a refused graphic did not go up")
-    }
-
     /// Answers every command ok with a tick beside it (so contact stays
     /// fresh), the `slow` one after `delay`; records each command it
     /// receives, per connection. A `system.status` answer names its

@@ -135,7 +135,7 @@ impl Engine {
         self.send(
             command::RUNDOWN_ITEMS,
             serde_json::json!({}),
-            serde_json::json!({ "added": added }),
+            serde_json::json!({ "added": added, "graphics": [] }),
         )
         .await
         .unwrap();

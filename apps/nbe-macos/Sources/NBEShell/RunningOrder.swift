@@ -49,6 +49,8 @@ public enum RunningOrder {
         case "unskip": "Put Back"
         case "add": "Add"
         case "remove": "Remove"
+        case "graphic": "Graphic on"
+        case "graphicOff": "Graphic off"
         case "place": "Move"
         case "opacity": "Fade"
         case "show": "Show"

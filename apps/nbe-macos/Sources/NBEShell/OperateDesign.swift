@@ -191,6 +191,8 @@ public enum SceneClick: Equatable, Sendable {
 ///   goes with the transition in force, as its switch would; with the View
 ///   alone, the next scene that can play goes, as a click on its tile (a
 ///   skipped or a broken one is passed over, v0.4.46 row 30);
+/// - B: breaking news (v0.4.46 row 35): its headline is typed where the
+///   scenes are;
 /// - Escape: an armed stop stands down.
 /// Stops have no key: they arm and fire by hand. A key held down does not
 /// repeat, keys with Command, Control or Option belong to the menus, and
@@ -199,12 +201,14 @@ public enum BoardKey: Equatable, Sendable {
     /// A scene tile, counted from 0.
     case scene(Int)
     case next
+    case breaking
     case escape
 
     public static func of(characters: String?, isRepeat: Bool, menuModifier: Bool) -> BoardKey? {
         guard !isRepeat, !menuModifier, let c = characters, c.count == 1 else { return nil }
         switch c {
         case " ": return .next
+        case "b", "B": return .breaking
         case "\u{1b}": return .escape
         case "0": return .scene(9)
         default:
@@ -230,6 +234,8 @@ public enum KeyAction: Equatable, Sendable {
     case click(ShowStateView.Item, note: String? = nil)
     case send(ShellCommand)
     case disarm
+    /// Open the place breaking news is typed.
+    case breaking
     /// Nothing, and why, for the board to say.
     case nothing(String)
 
@@ -239,6 +245,9 @@ public enum KeyAction: Equatable, Sendable {
         switch key {
         case .escape:
             return .disarm
+        case .breaking:
+            if let not = Breaking.not(show) { return .nothing(not) }
+            return may(.rundownAdd(.scene(""), before: nil)) ? .breaking : .nothing("A scene cannot be added now")
         case .scene(let i):
             guard items.indices.contains(i) else { return .nothing("No scene \(BoardKey.label(tile: i) ?? "") on the board") }
             return .click(items[i])
@@ -768,6 +777,8 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
     public var comesIn: String? = nil
     /// v0.4.46 row 30: left out of the show for now.
     public var skipped = false
+    /// v0.4.46 row 34: the words of the graphics that come in with it.
+    public var graphics: [String] = []
 
     public static func of(_ item: ShowStateView.Item, show: ShowStateView?, viewItem: String?, previewItem: String?,
                           fallback: Bool, rate: Int) -> SceneTile {
@@ -784,6 +795,7 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
             tile.comesIn = TransitionSwitches.pair(to: item, from: viewItem, show: show)?.label(rate: rate)
         }
         tile.skipped = skipped
+        tile.graphics = GraphicRow.of(item: item.id, show: show).map(\.name)
         return tile
     }
 }
@@ -791,12 +803,12 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
 /// The scenes' row: as many tiles across as fit at a readable width, in up
 /// to three rows; past that the tiles narrow rather than scroll.
 public enum SceneGrid {
-    public static let minTile = 104.0
+    public static let minTile = 100.0
     /// The tiles touch: the gap between them is theirs.
     public static let spacing = 0.0
     public static let maxRows = 3
-    /// The key at the row's end that adds a scene.
-    public static let add = 32.0
+    /// The keys at the row's end: a scene added, and breaking news.
+    public static let add = 62.0
 
     public static func shape(count: Int, width: Double) -> (columns: Int, rows: Int) {
         guard count > 0 else { return (0, 0) }

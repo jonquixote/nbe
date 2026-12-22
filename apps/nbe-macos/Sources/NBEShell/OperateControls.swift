@@ -85,14 +85,21 @@ public enum GraphicControl {
     /// SHOW: a breaking banner is `breaking.show` (§6.5 class 3, its own
     /// state); any other template is `graphic.show` with the fields typed.
     /// Nil until the first field has text: a graphic with no words is not sent.
-    public static func show(_ t: ShowStateView.Template, values: [String: String]) -> ShellCommand? {
-        let fields = fields(t)
-        let typed = values.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty }
-        guard let first = fields.first, typed[first.name] != nil else { return nil }
+    public static func show(_ t: ShowStateView.Template, values: [String: String], seconds: Double? = nil) -> ShellCommand? {
+        guard let typed = words(t, values), let first = fields(t).first else { return nil }
         if t.kind == "breakingBanner" {
-            return .breakingShow(headline: typed["headline"] ?? typed[first.name]!, subhead: typed["subhead"])
+            return .breakingShow(headline: typed["headline"] ?? typed[first.name]!, subhead: typed["subhead"], seconds: seconds)
         }
-        return .graphicShow(templateId: t.id, fields: typed.filter { k, _ in fields.contains { $0.name == k } })
+        return .graphicShow(templateId: t.id, fields: typed, seconds: seconds)
+    }
+
+    /// What is typed that is this template's, trimmed; nil until its first
+    /// field has text.
+    static func words(_ t: ShowStateView.Template, _ values: [String: String]) -> [String: String]? {
+        let names = fields(t).map(\.name)
+        let typed = values.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty && names.contains($0.key) }
+        guard let first = names.first, typed[first] != nil else { return nil }
+        return typed
     }
 
     public static func hide(_ t: ShowStateView.Template) -> ShellCommand {
@@ -135,26 +142,7 @@ public struct GraphicPage: Codable, Equatable, Sendable, Identifiable {
 
     /// The page to keep from what is typed; nil when SHOW would send nothing.
     public static func keep(_ t: ShowStateView.Template, values: [String: String]) -> GraphicPage? {
-        guard GraphicControl.show(t, values: values) != nil else { return nil }
-        let names = Set(GraphicControl.fields(t).map(\.name))
-        return GraphicPage(templateId: t.id, values: values.filter { names.contains($0.key) })
-    }
-
-    /// A press: the page down if it is the one on air, else the page up
-    /// (over whatever the template had up). Nil when its template has left
-    /// the show.
-    public func press(show: ShowStateView?, shown: [String: String]) -> ShellCommand? {
-        guard let t = show?.templates?.first(where: { $0.id == templateId }) else { return nil }
-        if isOnAir(show: show, shown: shown) { return GraphicControl.hide(t) }
-        return GraphicControl.show(t, values: values)
-    }
-
-    /// On air: its template is up and the last page this board put up on
-    /// it is this one (the control plane reports the template, not the
-    /// words, so a page put up from elsewhere is not claimed).
-    public func isOnAir(show: ShowStateView?, shown: [String: String]) -> Bool {
-        guard let t = show?.templates?.first(where: { $0.id == templateId }) else { return false }
-        return GraphicControl.onAir(t, show: show) && shown[templateId] == id
+        GraphicControl.words(t, values).map { GraphicPage(templateId: t.id, values: $0) }
     }
 }
 

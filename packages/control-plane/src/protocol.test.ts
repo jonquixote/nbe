@@ -83,6 +83,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "rundown.skip": { itemId: "B1", skip: true },
   "rundown.add": { itemId: "B1", beforeItemId: null },
   "rundown.remove": { itemId: "B1-2" },
+  "rundown.graphic": { itemId: "B1", templateId: "lower_third", fields: { text: "Ana" } },
   "rundown.restore": {},
   "edit.undo": {},
   "edit.redo": {},

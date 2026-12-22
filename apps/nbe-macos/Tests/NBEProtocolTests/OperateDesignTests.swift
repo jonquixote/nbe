@@ -86,6 +86,7 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(BoardKey.of(characters: "0", isRepeat: false, menuModifier: false), .scene(9), "0 is the tenth tile")
         XCTAssertEqual(BoardKey.of(characters: " ", isRepeat: false, menuModifier: false), .next)
         XCTAssertEqual(BoardKey.of(characters: "\u{1b}", isRepeat: false, menuModifier: false), .escape)
+        XCTAssertEqual(["b", "B"].map { BoardKey.of(characters: $0, isRepeat: false, menuModifier: false) }, [.breaking, .breaking])
         XCTAssertNil(BoardKey.of(characters: " ", isRepeat: true, menuModifier: false), "a held space does not fire twice")
         XCTAssertNil(BoardKey.of(characters: "1", isRepeat: false, menuModifier: true), "Command-1 is the menus'")
         for other in ["a", "!", "12", "", "\r"] {

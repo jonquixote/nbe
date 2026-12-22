@@ -41,10 +41,11 @@ public enum ShellCommand: Equatable, Sendable {
     /// scene (`scope`) or in every scene.
     case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil)
     /// A template's graphic on air (a lower third), its fields as text.
-    case graphicShow(templateId: String, fields: [String: String])
+    /// `seconds`: it goes by itself after them (v0.4.46 row 34).
+    case graphicShow(templateId: String, fields: [String: String], seconds: Double? = nil)
     /// Every graphic of a template off air.
     case graphicHide(templateId: String)
-    case breakingShow(headline: String, subhead: String?)
+    case breakingShow(headline: String, subhead: String?, seconds: Double? = nil)
     case breakingHide
     // 16.6 overlay: a package's overlay (the logo, the ticker, the clock) on
     // or off the View.
@@ -76,18 +77,48 @@ public enum ShellCommand: Equatable, Sendable {
     // in front of; nil is the end.
     case rundownMove(itemId: String, before: String?)
     case rundownSkip(itemId: String, skip: Bool)
-    /// Another airing of an item, or of a scene.
-    case rundownAdd(Added, before: String?)
+    /// Another airing of an item, or of a scene, with a graphic of its own.
+    case rundownAdd(Added, before: String?, graphic: ItemGraphic? = nil)
+    /// v0.4.46 row 34: a graphic that comes in with an item and goes with it;
+    /// nil words take the template's off it.
+    case rundownGraphic(itemId: String, templateId: String, fields: [String: String]?, seconds: Double? = nil)
     case rundownRemove(itemId: String)
     /// The show as it was written.
     case rundownRestore
     case editUndo
     case editRedo
 
+    public struct ItemGraphic: Equatable, Sendable {
+        public let templateId: String
+        public let fields: [String: String]
+        public let seconds: Double?
+        public init(templateId: String, fields: [String: String], seconds: Double? = nil) {
+            self.templateId = templateId
+            self.fields = fields
+            self.seconds = seconds
+        }
+
+        var payload: [String: JSONValue] {
+            ["templateId": .string(templateId), "fields": .object(fields.mapValues { .string($0) })].with(seconds: seconds)
+        }
+    }
+
     /// What `rundown.add` adds.
     public enum Added: Equatable, Sendable {
         case item(String)
         case scene(String)
+
+        var key: String {
+            switch self {
+            case .item: "itemId"
+            case .scene: "sceneId"
+            }
+        }
+        var id: String {
+            switch self {
+            case .item(let id), .scene(let id): id
+            }
+        }
     }
 
     /// What `browser.control` asks of a page.
@@ -212,6 +243,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .rundownMove: "rundown.move"
         case .rundownSkip: "rundown.skip"
         case .rundownAdd: "rundown.add"
+        case .rundownGraphic: "rundown.graphic"
         case .rundownRemove: "rundown.remove"
         case .rundownRestore: "rundown.restore"
         case .editUndo: "edit.undo"
@@ -263,8 +295,12 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserClose(let id): ["browserId": .string(id)]
         case .rundownMove(let id, let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
         case .rundownSkip(let id, let skip): ["itemId": .string(id), "skip": .bool(skip)]
-        case .rundownAdd(.item(let id), let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
-        case .rundownAdd(.scene(let id), let before): ["sceneId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
+        case .rundownAdd(let what, let before, let graphic):
+            [what.key: .string(what.id), "beforeItemId": before.map { .string($0) } ?? .null]
+                .merging(graphic.map { ["graphic": .object($0.payload)] } ?? [:]) { a, _ in a }
+        case .rundownGraphic(let item, let template, let fields, let seconds):
+            ["itemId": .string(item), "templateId": .string(template), "fields": fields.map { .object($0.mapValues { .string($0) }) } ?? .null]
+                .with(seconds: seconds)
         case .rundownRemove(let id): ["itemId": .string(id)]
         case .rundownRestore, .editUndo, .editRedo: [:]
         // The guest portal (row 19) spends a use on each join and each
@@ -307,11 +343,11 @@ public enum ShellCommand: Equatable, Sendable {
                     .merging(opacity.map { ["opacity": .number($0)] } ?? [:]) { a, _ in a }
                     .merging(box.map { ["transform": .object(["x": .number($0.x), "y": .number($0.y), "w": .number($0.w), "h": .number($0.h)])] } ?? [:]) { a, _ in a }
             )].merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
-        case .graphicShow(let template, let fields):
-            ["templateId": .string(template), "fields": .object(fields.mapValues { .string($0) })]
+        case .graphicShow(let template, let fields, let seconds):
+            ItemGraphic(templateId: template, fields: fields, seconds: seconds).payload
         case .graphicHide(let template): ["templateId": .string(template)]
-        case .breakingShow(let headline, let subhead):
-            subhead.map { ["headline": .string(headline), "subhead": .string($0)] } ?? ["headline": .string(headline)]
+        case .breakingShow(let headline, let subhead, let seconds):
+            (subhead.map { ["headline": .string(headline), "subhead": .string($0)] } ?? ["headline": .string(headline)]).with(seconds: seconds)
         case .soundboardPlay(let asset): ["assetId": .string(asset)]
         case .dynamicsSet(let processor, let active): ["processor": .string(processor.rawValue), "active": .bool(active)]
         case .compressorSet(let change): change.payload
@@ -343,6 +379,7 @@ public enum ShellCommand: Equatable, Sendable {
         .elementSet(elementId: "cam", scope: nil, visible: true, opacity: 1, box: .init(x: 0.65, y: 0.05, w: 0.3, h: 0.3)),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
+        .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll, .soundboardStop(assetId: "stab"),
         .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false),
@@ -356,6 +393,10 @@ public enum ShellCommand: Equatable, Sendable {
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
         .rundownMove(itemId: "B1", before: "A2"), .rundownMove(itemId: "B1", before: nil), .rundownSkip(itemId: "B1", skip: true),
         .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
+        .rundownAdd(.scene("SCN_HOST"), before: "A2", graphic: .init(templateId: "tpl_banner", fields: ["headline": "BREAKING"], seconds: 8)),
+        .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8),
+        .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"]),
+        .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: nil),
         .rundownRestore, .editUndo, .editRedo, .viewFtb(on: true), .viewFtb(on: false),
         .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
@@ -394,5 +435,12 @@ public enum AC16Action: String, CaseIterable, Sendable {
         case .startStopRecording: [.recordStart(outputId: nil), .recordStop]
         case .startStopStream: [.streamStart(outputId: nil), .streamStop]
         }
+    }
+}
+
+extension [String: JSONValue] {
+    /// The time a graphic stays, for one that has one.
+    fileprivate func with(seconds: Double?) -> Self {
+        merging(seconds.map { ["seconds": .number($0)] } ?? [:]) { a, _ in a }
     }
 }

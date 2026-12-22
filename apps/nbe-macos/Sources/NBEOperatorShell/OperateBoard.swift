@@ -25,6 +25,12 @@ struct OperateBoard: View {
     @State private var notice: String?
     @StateObject private var dragging = SceneDragFeed()
     @StateObject private var hands = ElementHands()
+    @StateObject private var holding = GraphicDragFeed()
+    /// Breaking news as it is typed (row 35); its words stay until it goes.
+    @State private var breaking = Breaking()
+    @State private var breakingOpen = boardFixture && UserDefaults.standard.bool(forKey: "fixture.breaking")
+    /// A graphic put up goes by itself after `GraphicsPane.time` (row 34).
+    @AppStorage(GraphicsPane.timedKey) private var graphicsTimed = false
 
     private var showState: String? { OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState) }
     private var viewItem: String? { OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem) }
@@ -43,7 +49,7 @@ struct OperateBoard: View {
                         .frame(height: OperateLayout.strip)
                         .zIndex(2)
                     HStack(alignment: .top, spacing: 0) {
-                        InColumn(model: model, hands: hands)
+                        InColumn(model: model, hands: hands, holding: holding) { drop($0, l) }
                             .frame(width: l.side, height: l.body, alignment: .top)
                         centre(l)
                             .frame(width: l.centre, height: l.body, alignment: .top)
@@ -57,7 +63,10 @@ struct OperateBoard: View {
                 .overlay {
                     SceneDragView(feed: dragging, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                   running: showState == "RUNNING", transition: transition)
+                    GraphicDragView(feed: holding, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
                 }
+                // A graphic in the hand may be for any scene: they are in sight.
+                .onChange(of: holding.drag != nil) { held in if held { breakingOpen = false } }
                 .saturation(model.noContact ? 0 : 1)
                 .opacity(model.noContact ? 0.5 : 1)
                 // State as light around the frame (board v2 PR 4).
@@ -77,8 +86,10 @@ struct OperateBoard: View {
 
     /// A key does what a click does (`BoardKey`, `KeyAction`).
     private func press(_ key: BoardKey) {
-        // Escape puts back the scene or the picture in the hand, and only that.
-        if key == .escape, dragging.cancel() || hands.cancel() { return }
+        // Escape puts back what is in the hand, and only that; then the scenes
+        // where breaking news is typed.
+        if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() { return }
+        if key == .escape, breakingOpen { return breakingOpen = false }
         switch KeyAction.of(key, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
         case .click(let item, let note):
@@ -88,6 +99,7 @@ struct OperateBoard: View {
             notice = nil
             model.run(command)
         case .disarm: armed.disarm()
+        case .breaking: breakingOpen.toggle()
         case .nothing(let why): say(why)
         }
     }
@@ -114,6 +126,7 @@ struct OperateBoard: View {
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
             .background(GlassTile(line: nil))
             SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, dragging: dragging,
+                       breaking: $breaking, breakingOpen: $breakingOpen, previewOn: previewOn, goBreaking: goBreaking,
                        click: click) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
@@ -130,6 +143,34 @@ struct OperateBoard: View {
         guard let does = SceneDrag.drop(item, on: target, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                         running: showState == "RUNNING", transition: transition) else { return }
         act(does)
+    }
+
+    /// A dragged graphic let go (v0.4.46 row 34).
+    private func drop(_ drag: GraphicDrag, _ l: OperateLayout) {
+        guard let target = drag.target(in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn),
+              let command = drag.drop(on: target, show: model.show, seconds: graphicsTimed ? GraphicsPane.time : nil) else { return }
+        guard model.may(command) else { return say("That cannot be done now") }
+        model.run(command)
+    }
+
+    /// Breaking news (v0.4.46 row 35): its scene added next, then what a click
+    /// on that scene's tile does. Refused, its words are back to try again.
+    private func goBreaking() {
+        let last = model.breakingScene
+        guard let add = breaking.add(show: model.show, last: last, viewItem: viewItem) else { return }
+        let typed = breaking
+        model.breakingScene = typed.home(show: model.show, last: last, viewItem: viewItem)?.id
+        breaking = Breaking()
+        breakingOpen = false
+        Task {
+            let (ok, item) = await model.addScene(add)
+            if !ok {
+                breaking = typed
+                breakingOpen = true
+            } else if let item {
+                click(item)
+            }
+        }
     }
 
     private func act(_ does: SceneClick) {
@@ -654,13 +695,21 @@ struct SceneStrip: View {
     let fallback: Bool
     let notice: String?
     let dragging: SceneDragFeed
+    @Binding var breaking: Breaking
+    @Binding var breakingOpen: Bool
+    let previewOn: Bool
+    let goBreaking: () -> Void
     let click: (ShowStateView.Item) -> Void
     let drop: (ShowStateView.Item, SceneDrag) -> Void
 
     var body: some View {
         HStack(spacing: 0) {
             tiles
-            AddSceneKey(model: model).frame(width: SceneGrid.add)
+            VStack(spacing: 0) {
+                AddSceneKey(model: model)
+                BreakingKey(not: Breaking.not(model.show), open: $breakingOpen)
+            }
+            .frame(width: SceneGrid.add)
         }
     }
 
@@ -669,17 +718,19 @@ struct SceneStrip: View {
             let items = model.show?.rundown?.items ?? []
             let shape = SceneGrid.shape(count: items.count, width: g.size.width)
             ZStack(alignment: .topTrailing) {
-                if items.isEmpty {
+                if breakingOpen {
+                    BreakingDesk(model: model, breaking: $breaking, viewItem: viewItem, previewOn: previewOn, go: goBreaking) { breakingOpen = false }
+                } else if items.isEmpty {
                     Text("No scenes: open a show").font(.system(size: 14)).foregroundStyle(Color.faint)
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(GlassTile())
                 }
-                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                ForEach(breakingOpen ? [] : Array(items.enumerated()), id: \.element.id) { i, item in
                     let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
                     let through = t.role == .onAir ? SceneTile.progress(item, startFrame: model.status.viewItemStartFrame, masterFrame: model.telemetry.masterClockFrame) : nil
                     let at = SceneGrid.frame(i, count: items.count, in: CGRect(origin: .zero, size: g.size))
                     SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through) { click(item) }
                         .contextMenu { menu(item) }
-                        .modifier(Draggable(item: item.id, feed: dragging) { drop(item, $0) })
+                        .modifier(Draggable(feed: dragging, held: { SceneDrag(item: item.id, at: $0) }) { drop(item, $0) })
                         .frame(width: at.width, height: at.height)
                         .offset(x: at.minX, y: at.minY)
                 }
@@ -707,26 +758,6 @@ extension SceneStrip {
         Button("Put the Show Back as Written") { model.run(.rundownRestore) }
             .disabled(model.show?.rundown?.changed != true || !model.may(.rundownRestore))
     }
-
-    /// A tile that can be picked up. A press that does not travel is a click
-    /// still.
-    private struct Draggable: ViewModifier {
-        let item: String
-        let feed: SceneDragFeed
-        let drop: (SceneDrag) -> Void
-        /// Falls back by itself when the drag ends, or is cut short.
-        @GestureState private var held = false
-
-        func body(content: Content) -> some View {
-            content
-                .highPriorityGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named(BoardSpace.name))
-                    .updating($held) { _, held, _ in held = true }
-                    .onChanged { feed.move(item, to: $0.location) }
-                    .onEnded { v in if let end = feed.letGo(at: v.location) { drop(end) } })
-                .onChange(of: held) { now in if !now { feed.over() } }
-                .onDisappear { if feed.drag?.item == item { feed.over() } }
-        }
-    }
 }
 
 struct SceneTileView: View {
@@ -745,7 +776,8 @@ struct SceneTileView: View {
             VStack(alignment: .leading, spacing: compact ? 1 : 3) {
                 Text(tile.name).font(.system(size: compact ? 12.5 : 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                     .foregroundStyle(strong ? AnyShapeStyle(.white) : AnyShapeStyle(.foreground))
-                    .padding(.trailing, key == nil ? 0 : 13)
+                    // In a low tile the marks in its corner are beside the name.
+                    .padding(.trailing, compact ? (key == nil ? 0 : 13) + (tile.graphics.isEmpty ? 0 : 15) : 0)
                 HStack(spacing: 6) {
                     Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).opacity(0.75)
                     if strong || tile.role == .fault || tile.role == .done {
@@ -765,6 +797,8 @@ struct SceneTileView: View {
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 4) {
                     if tile.role == .fault || tile.role == .warning { StateMark(role: tile.role, size: 9) }
+                    // v0.4.46 row 34: words come in with it.
+                    if !tile.graphics.isEmpty { Image(systemName: "textformat").font(.system(size: 8, weight: .bold)).opacity(0.8) }
                     if let key { Text(key).font(.system(size: 9.5, weight: .medium, design: .monospaced)).opacity(0.55) }
                 }
                 .padding(.top, 5).padding(.trailing, 2)
@@ -774,9 +808,15 @@ struct SceneTileView: View {
         }
         .buttonStyle(BoardButtonStyle(role: tile.role, lit: strong, line: strong ? progress.map { .along(.red, $0, of: 1) } : nil,
                                       foot: compact ? .key : .panel))
-        .help("\(tile.name) (\(tile.id)): \(tile.word.lowercased())"
-              + (tile.comesIn.map { ". Comes on air with its own \($0.lowercased())" } ?? "")
-              + (key.map { ". Key \($0)" } ?? ""))
+        .help(help)
+    }
+
+    private var help: String {
+        var out = ["\(tile.name) (\(tile.id)): \(tile.word.lowercased())"]
+        if let comesIn = tile.comesIn { out.append("Comes on air with its own \(comesIn.lowercased())") }
+        if !tile.graphics.isEmpty { out.append("With " + tile.graphics.joined(separator: ", and ")) }
+        if let key { out.append("Key \(key)") }
+        return out.joined(separator: ". ")
     }
 }
 

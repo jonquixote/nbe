@@ -2,74 +2,116 @@
 //!
 //! `rundown.ts` holds what a change means and `state.ts` the order in force;
 //! this is the way in. The render node resolves items by their ids and knows no
-//! order, so it hears of a change only when the added items change, and then of
-//! the whole set.
+//! order, so it hears of a change only when the added items or a graphic given
+//! to an item change, and then of the whole set.
 
 import { CpError, ELEMENT_PATCHES_DIRECTIVE, RUNDOWN_ITEMS_DIRECTIVE } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
-import type { ControlPlaneState } from "../state.js";
-import { adding, asWritten, moved, removing, skipping, type RundownPlan } from "../rundown.js";
+import type { ControlPlaneState, Edit } from "../state.js";
+import { adding, asWritten, moved, removing, skipping, withGraphic, withoutGraphic, type RundownPlan, type SceneGraphic } from "../rundown.js";
 
 export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
-  /** Run `change`, and tell the render node if the added items are not what they were. */
-  const changing = (state: ControlPlaneState, change: (plan: RundownPlan) => Record<string, unknown> | void): HandlerOutput => {
+  /** What the render node is sent: the added items and the items' graphics, each the whole set. */
+  const forEngine = (state: ControlPlaneState) => ({ added: state.addedItems(), graphics: state.sceneGraphics() });
+
+  /**
+   * Run `change`, which puts `next` in force, and tell the render node if what
+   * it knows of the running order is not what it was. A graphic of the item on
+   * the View, or of the one a transition is taking off it, is on air, so to
+   * change one takes the right to put one there: a producer may ready a scene
+   * and may not touch the picture (§16.0).
+   */
+  const changing = (ctx: HandlerCtx, next: RundownPlan, change: () => Record<string, unknown> | void): HandlerOutput => {
+    const { state } = ctx;
+    const onAir = state.itemsOnAir();
+    const airing = (plan: RundownPlan) => JSON.stringify(plan.graphics.filter((g) => onAir.includes(g.itemId)));
+    if (airing(next) !== airing(state.rundownPlan()!) && ctx.may?.("graphic.show") !== true) {
+      throw new CpError("E_AUTH", `${onAir.join(" and ")} on the View: this role may not change what is on the air`);
+    }
+    const before = JSON.stringify(forEngine(state));
+    const data = change() ?? {};
+    const now = forEngine(state);
+    if (JSON.stringify(now) === before) return { data };
+    return { data, extraDirectives: [{ command: RUNDOWN_ITEMS_DIRECTIVE, payload: now }] };
+  };
+  /** The plan in force, of a loaded show. */
+  const planOf = (state: ControlPlaneState): RundownPlan => {
     state.requirePackage();
-    const before = JSON.stringify(state.addedItems());
-    const data = change(state.rundownPlan()!) ?? {};
-    const added = state.addedItems();
-    if (JSON.stringify(added) === before) return { data };
-    return { data, extraDirectives: [{ command: RUNDOWN_ITEMS_DIRECTIVE, payload: { added } }] };
+    return state.rundownPlan()!;
+  };
+  /** Put `next` in force as one change by hand. */
+  const put = (ctx: HandlerCtx, did: Edit["did"], itemId: string | null, next: RundownPlan, data?: Record<string, unknown>): HandlerOutput =>
+    changing(ctx, next, () => {
+      ctx.state.changeRundown(did, itemId, next);
+      return data;
+    });
+  /** A graphic as a command carries it: from a template of the loaded show. */
+  const graphicOf = (state: ControlPlaneState, given: Record<string, unknown>): Omit<SceneGraphic, "itemId"> => {
+    const templateId = String(given.templateId);
+    if (!state.requirePackage().templates.has(templateId)) throw new CpError("E_NOT_FOUND", `no such template: ${templateId}`);
+    return { templateId, fields: given.fields as Record<string, unknown>, seconds: (given.seconds as number | undefined) ?? null };
   };
 
   reg.set("rundown.move", {
     forward: false,
-    handler: (ctx, payload) =>
-      changing(ctx.state, (plan) => {
-        const id = String(payload.itemId);
-        ctx.state.changeRundown("move", id, moved(plan, id, payload.beforeItemId as string | null));
-      }),
+    handler: (ctx, payload) => {
+      const id = String(payload.itemId);
+      return put(ctx, "move", id, moved(planOf(ctx.state), id, payload.beforeItemId as string | null));
+    },
   });
 
   reg.set("rundown.skip", {
     forward: false,
-    handler: (ctx, payload) =>
-      changing(ctx.state, (plan) => {
-        const id = String(payload.itemId);
-        const skip = payload.skip as boolean;
-        ctx.state.changeRundown(skip ? "skip" : "unskip", id, skipping(plan, id, skip));
-      }),
+    handler: (ctx, payload) => {
+      const id = String(payload.itemId);
+      const skip = payload.skip as boolean;
+      return put(ctx, skip ? "skip" : "unskip", id, skipping(planOf(ctx.state), id, skip));
+    },
   });
 
   reg.set("rundown.add", {
     forward: false,
     sends: true,
-    handler: (ctx, payload) =>
-      changing(ctx.state, (plan) => {
-        const { state } = ctx;
-        const what = payload.itemId !== undefined ? { itemId: String(payload.itemId) } : { sceneId: String(payload.sceneId) };
-        const next = adding(plan, state.itemsAsWritten(), state.pkg!.scenes, what, payload.beforeItemId as string | null, (id) =>
-          state.itemIdTaken(id),
-        );
-        state.changeRundown("add", next.id, next.plan);
-        return { itemId: next.id };
-      }),
+    handler: (ctx, payload) => {
+      const { state } = ctx;
+      const plan = planOf(state);
+      const what = payload.itemId !== undefined ? { itemId: String(payload.itemId) } : { sceneId: String(payload.sceneId) };
+      const graphic = payload.graphic === undefined ? undefined : graphicOf(state, payload.graphic as Record<string, unknown>);
+      const next = adding(plan, state.itemsAsWritten(), state.pkg!.scenes, what, payload.beforeItemId as string | null, (id) => state.itemIdTaken(id), graphic);
+      return put(ctx, "add", next.id, next.plan, { itemId: next.id });
+    },
   });
 
   reg.set("rundown.remove", {
     forward: false,
     sends: true,
-    handler: (ctx, payload) =>
-      changing(ctx.state, (plan) => {
-        const id = String(payload.itemId);
-        ctx.state.changeRundown("remove", id, removing(plan, id));
-      }),
+    handler: (ctx, payload) => {
+      const id = String(payload.itemId);
+      return put(ctx, "remove", id, removing(planOf(ctx.state), id));
+    },
+  });
+
+  // v0.4.46 row 34: a graphic that comes in with an item and goes with it.
+  reg.set("rundown.graphic", {
+    forward: false,
+    sends: true,
+    handler: (ctx, payload) => {
+      const id = String(payload.itemId);
+      const plan = planOf(ctx.state);
+      return payload.fields === null
+        ? put(ctx, "graphicOff", id, withoutGraphic(plan, id, String(payload.templateId)))
+        : put(ctx, "graphic", id, withGraphic(plan, { ...graphicOf(ctx.state, payload), itemId: id }));
+    },
   });
 
   // The show as written, in one step; `edit.undo` brings the changes back.
   reg.set("rundown.restore", {
     forward: false,
     sends: true,
-    handler: (ctx) => changing(ctx.state, () => ctx.state.changeRundown("restore", null, asWritten(ctx.state.itemsAsWritten()))),
+    handler: (ctx) => {
+      planOf(ctx.state);
+      return put(ctx, "restore", null, asWritten(ctx.state.itemsAsWritten()));
+    },
   });
 
   // The last change by hand, of the running order or of an element. For an
@@ -78,16 +120,18 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
   // Taking a change back is making one, so it asks what the change itself did:
   // a producer may order the show and may not move what is on the air (§16.0).
   const step = (which: "undo" | "redo") => (ctx: HandlerCtx) => {
-    if (ctx.state.nextEdit(which)?.elementId != null && ctx.may?.("element.set") !== true) {
+    const { state } = ctx;
+    const plan = planOf(state);
+    const edit = state.nextEdit(which);
+    if (edit?.elementId != null && ctx.may?.("element.set") !== true) {
       throw new CpError("E_AUTH", `the change to ${which} is of an element, which this role may not change`);
     }
-    let ofElement = false;
-    const out = changing(ctx.state, () => {
-      const { did, itemId, elementId, sceneId } = ctx.state.stepEdit(which);
-      ofElement = elementId !== null;
+    const side = which === "undo" ? edit?.before : edit?.after;
+    const out = changing(ctx, side && "plan" in side ? side.plan : plan, () => {
+      const { did, itemId, elementId, sceneId } = state.stepEdit(which);
       return { did, itemId, elementId, sceneId };
     });
-    return ofElement ? { ...out, extraDirectives: [{ command: ELEMENT_PATCHES_DIRECTIVE, payload: { patches: Object.fromEntries(ctx.state.elementPatches) } }] } : out;
+    return edit?.elementId != null ? { ...out, extraDirectives: [{ command: ELEMENT_PATCHES_DIRECTIVE, payload: { patches: Object.fromEntries(state.elementPatches) } }] } : out;
   };
   reg.set("edit.undo", { forward: false, sends: true, handler: step("undo") });
   reg.set("edit.redo", { forward: false, sends: true, handler: step("redo") });

@@ -117,7 +117,19 @@ View's clock counts a scene down to its planned length, then up past it
     to its level over the transition. Loading a show starts every scene on
     the one level.
   - **Graphics**: pick a template, fill in its fields, then **SHOW** or
-    **HIDE**.
+    **HIDE**. That puts it over whatever is on, and it stays until you hide
+    it. Press the clock (**8 S**) first and it goes by itself after 8
+    seconds.
+    - **WITH** and the scene's name gives it to that scene instead: it comes
+      in with the scene and goes with it, and you see it in the Preview
+      before it airs.
+    - **KEEP** keeps it in the list above for next time. Click a kept one to
+      put it up, and again to take it down. Or drag it: onto the Preview or
+      a scene's tile to give it to that scene, onto the View to put it on
+      the air over every scene. Green means it is waiting with a scene, red
+      means it is on the air.
+    - A tile with a graphic carries a small **Aa**. The **Scene** list names
+      what comes with a scene; the ✕ beside a name takes it off.
   - **Overlays**: turn the logo, ticker and clock on or off, and type the
     ticker's items.
 
@@ -177,6 +189,14 @@ View's clock counts a scene down to its planned length, then up past it
   the order or to a picture, and **⇧⌘Z** does it again; the Edit menu says
   which.
 
+  **Breaking news.** Press **BREAKING** at the end of the row, or **B**.
+  Type the headline and press **Return**: it is the next scene, with the
+  breaking banner already on it, and it goes where a click on its tile
+  would: into the Preview, or straight to air with the Preview off. The key
+  beside the headline says which. It goes over the scene you used last time;
+  pick another under the headline. **Esc** puts the scenes back and keeps
+  what you typed. **⌘Z** takes the scene back out.
+
   Your order is kept for this show, also when you start it another day.
   **+ > Put the Show Back as Written** returns to the show's own order. The
   show's files are never changed.
@@ -203,11 +223,12 @@ View's clock counts a scene down to its planned length, then up past it
     last). With the Preview off, the next scene goes. One you skipped, or
     one whose clip is missing, is passed over, and the board says so.
     Nothing in the Preview means nothing happens.
+  - **B**: breaking news (above).
   - **Esc**: an armed button (STOP SHOW, END STREAM, STOP REC, TO BLACK)
-    stands down; a scene or a picture in your hand goes back.
+    stands down; a scene, a picture or a graphic in your hand goes back.
 
   The stops have no key; they always take two presses by hand. Holding a
-  key down fires it once. While you type a name, keys go to the name.
+  key down fires it once. While you type a name or a headline, keys go to it.
 
 **Out (right).** **SHOW**, **STREAM** and **RECORDING**, each with its
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
@@ -244,7 +265,9 @@ same. While a show runs, it can't be swapped: stop it first.
    **TICKER**. Type two ticker lines and press **SET TICKER**.
 4. Click **Host camera** (A2): it goes to the Preview. Press **MIX**.
 5. In **Graphics**, fill in the name, press **SHOW**, wait, then press
-   **HIDE**.
+   **HIDE**. Then click **Host and guest** (A3), press **WITH HOST AND
+   GUEST** and look at the Preview: the name is on it, and comes in with it
+   in the next step.
 6. Click **Host and guest** (A3), then press **MOVE**. Your camera flies
    from the whole frame into its box, and the guest's box fades in beside
    it; it stays empty until a guest joins, and the show stays on air.
