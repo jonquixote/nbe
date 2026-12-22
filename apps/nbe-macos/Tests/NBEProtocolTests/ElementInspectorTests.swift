@@ -1,0 +1,161 @@
+import Foundation
+import XCTest
+@testable import NBEProtocol
+@testable import NBEShell
+
+/// The inspector beside the stack (spec v0.4.46 row 23; sheet 1 A17): which
+/// scene it holds, how each element reads, what each press sends, and that
+/// nothing in it scrolls.
+final class ElementInspectorTests: XCTestCase {
+    private let show = Fixture.show
+    private func inputs(_ names: [String: String] = [:]) -> [InputRow] {
+        Inputs.rows(status: Fixture.status, telemetry: Fixture.telemetry(alerts: "[]"), show: show, names: names)
+    }
+    private func scenes(view: String? = "B2", preview: String? = "B3", previewOn: Bool = true) -> [InspectedScene] {
+        ElementInspector.scenes(show: show, viewItem: view, previewItem: preview, previewOn: previewOn)
+    }
+    private var onAir: InspectedScene { scenes().last! }
+    private var next: InspectedScene { scenes().first! }
+    private func row(_ id: String, _ scene: String = "SCN_TWO_SHOT") -> ElementRow {
+        ElementInspector.rows(show: show, scene: scene, inputs: inputs()).first { $0.id == id }!
+    }
+
+    // MARK: Which scene
+
+    func testTheScenesOfferedAreTheMonitorsAndTheNextOneIsHeldFirst() {
+        XCTAssertEqual(scenes().map(\.name), ["Guest", "Host and guest"])
+        XCTAssertEqual(scenes().map(\.word), ["NEXT", "ON AIR"])
+        XCTAssertEqual(scenes().map(\.live), [false, true])
+        XCTAssertEqual(ElementInspector.held(scenes(), picked: .next)?.id, "SCN_GUEST")
+        XCTAssertEqual(ElementInspector.held(scenes(), picked: .onAir)?.id, "SCN_TWO_SHOT")
+    }
+
+    func testWithThePreviewOffOnlyTheSceneOnTheAirIsHeldAndItSaysSo() {
+        let off = scenes(previewOn: false)
+        XCTAssertEqual(off.map(\.id), ["SCN_TWO_SHOT"])
+        XCTAssertEqual(ElementInspector.held(off, picked: .next)?.word, "ON AIR", "held in place of a next there is not, and never called NEXT")
+    }
+
+    func testOneSceneOnBothMonitorsIsLive() {
+        let same = scenes(view: "B2", preview: "B2")
+        XCTAssertEqual(same.map(\.word), ["ON AIR"], "a change to it is seen at once, so it is never offered as NEXT")
+    }
+
+    func testNothingOnAMonitorOffersNothing() {
+        XCTAssertEqual(scenes(view: nil, preview: nil), [])
+        XCTAssertNil(ElementInspector.held([], picked: .next))
+        XCTAssertEqual(ElementInspector.scenes(show: nil, viewItem: "B2", previewItem: "B3", previewOn: true), [])
+    }
+
+    // MARK: Its rows
+
+    func testTheStackReadsInTheOperatorsWordsTopFirst() {
+        let rows = ElementInspector.rows(show: show, scene: "SCN_TWO_SHOT", inputs: inputs(["camera:main": "Desk"]))
+        XCTAssertEqual(rows.map(\.name), ["Name box", "Ana", "Desk", "Studio loop"], "a camera and a guest are called what the IN column calls them")
+        XCTAssertEqual(rows.map(\.detail), ["graphic", "guest", "camera", "video, looping"])
+        XCTAssertEqual(rows.map(\.changed), [false, false, true, true])
+        XCTAssertEqual(rows.map(\.movable), [false, true, true, true], "a graphic's box is fixed in this build")
+        XCTAssertEqual(ElementInspector.rows(show: show, scene: "NOPE", inputs: []), [])
+    }
+
+    func testAnOlderControlPlaneOffersAnEmptyStack() {
+        XCTAssertEqual(ElementInspector.rows(show: show, scene: "SCN_OPEN", inputs: []), [])
+    }
+
+    // MARK: What a press sends
+
+    func testTheEyeSendsWhatTheHandAskedForNotTheOtherOne() {
+        XCTAssertEqual(ElementInspector.eye(row("guest"), in: onAir, everyScene: false),
+                       .elementSet(elementId: "guest", scope: "SCN_TWO_SHOT", visible: false))
+        XCTAssertEqual(ElementInspector.eye(row("bg"), in: onAir, everyScene: false),
+                       .elementSet(elementId: "bg", scope: "SCN_TWO_SHOT", visible: true))
+    }
+
+    func testAChangeIsThisScenesUnlessEverySceneIsAsked() {
+        let guest = row("guest", "SCN_GUEST")
+        XCTAssertEqual(ElementInspector.place(.topRight, guest, in: next, everyScene: false),
+                       .elementSet(elementId: "guest", scope: "SCN_GUEST", box: BoxPreset.topRight.box))
+        XCTAssertEqual(ElementInspector.place(.topRight, guest, in: next, everyScene: true),
+                       .elementSet(elementId: "guest", scope: nil, box: BoxPreset.topRight.box))
+        XCTAssertEqual(ElementInspector.opacity(0.5, guest, in: next, everyScene: true), .elementSet(elementId: "guest", scope: nil, opacity: 0.5))
+        XCTAssertEqual(ElementInspector.eye(guest, in: next, everyScene: true), .elementSet(elementId: "guest", scope: nil, visible: false))
+    }
+
+    func testOpacityIsHeldInRangeAndSentInWholePercents() {
+        let g = row("guest")
+        func sent(_ v: Double) -> ShellCommand { ElementInspector.opacity(v, g, in: onAir, everyScene: false) }
+        XCTAssertEqual(sent(1.3), .elementSet(elementId: "guest", scope: "SCN_TWO_SHOT", opacity: 1))
+        XCTAssertEqual(sent(-0.2), .elementSet(elementId: "guest", scope: "SCN_TWO_SHOT", opacity: 0))
+        XCTAssertEqual(sent(0.33333), .elementSet(elementId: "guest", scope: "SCN_TWO_SHOT", opacity: 0.33))
+    }
+
+    func testAsPlannedPutsBackWhatTheShowHasInThisSceneAndIsQuietWhenItIsThere() {
+        XCTAssertEqual(ElementInspector.asPlanned(row("cam"), in: onAir),
+                       .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46)))
+        XCTAssertNil(ElementInspector.asPlanned(row("guest"), in: onAir))
+    }
+
+    func testAsPlannedNeverSendsAGraphicsBox() throws {
+        // A graphic hidden on air: its box is refused in this build (row 5),
+        // and a refused patch would keep none of it.
+        let json = """
+        {"scenes":[{"id":"S","name":"S","elements":[{"id":"gfx","kind":"graphic","source":null,"visible":false,"opacity":1,
+          "box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":true,"declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},
+          "changedHere":["visible"],"changedEverywhere":[]}]}]}
+        """
+        let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))
+        let gfx = try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)
+        XCTAssertEqual(ElementInspector.asPlanned(gfx, in: InspectedScene(place: .onAir, id: "S", name: "S", live: true)),
+                       .elementSet(elementId: "gfx", scope: "S", visible: true, opacity: 1, box: nil))
+    }
+
+    // MARK: Places
+
+    func testAPlaceNeverStretchesAPictureAndStaysInTheFrame() {
+        for p in BoxPreset.allCases {
+            XCTAssertEqual(p.box.w, p.box.h, "\(p): the same part of the frame each way, so the picture keeps its shape")
+            XCTAssertGreaterThanOrEqual(min(p.box.x, p.box.y), 0, "\(p)")
+            XCTAssertLessThanOrEqual(max(p.box.x + p.box.w, p.box.y + p.box.h), 1, "\(p)")
+            XCTAssertEqual(BoxPreset.of(p.box), p, "a box on a place lights that place and no other")
+        }
+        XCTAssertNil(BoxPreset.of(.init(x: 0.1, y: 0.1, w: 0.5, h: 0.5)))
+        XCTAssertLessThanOrEqual(BoxPreset.left.box.x + BoxPreset.left.box.w, BoxPreset.right.box.x, "side by side, never over each other")
+    }
+
+    // MARK: Nothing scrolls
+
+    func testEveryElementIsOnExactlyOnePage() {
+        for count in 0...23 {
+            for capacity in 0...6 {
+                var seen: [Int] = []
+                let pages = ElementInspector.page(count: count, capacity: capacity, asked: 0).of
+                for n in 0..<pages { seen += Array(ElementInspector.page(count: count, capacity: capacity, asked: n).range) }
+                XCTAssertEqual(seen, Array(0..<count), "\(count) elements, \(capacity) to a page")
+            }
+        }
+        XCTAssertEqual(ElementInspector.page(count: 5, capacity: 2, asked: 9).number, 2, "a page past the last is the last")
+        XCTAssertEqual(ElementInspector.page(count: 5, capacity: 2, asked: -1).number, 0)
+    }
+
+    func testAPageWithARowOpenFitsItsRoom() {
+        for height in stride(from: 180.0, through: 700, by: 7) {
+            for count in 1...14 {
+                let c = ElementInspector.capacity(height: height, count: count)
+                let shown = Double(min(c, count)), paged = count > c
+                let used = shown * ElementInspector.rowHeight + (shown - 1) * ElementInspector.gap + ElementInspector.openHeight
+                    + (paged ? ElementInspector.rowHeight + ElementInspector.gap : 0)
+                XCTAssertLessThanOrEqual(used, height, "\(count) elements in \(height) pt, \(c) to a page")
+            }
+        }
+        XCTAssertEqual(ElementInspector.capacity(height: 236, count: 4), 4, "the live show's fullest scene fits the smallest window whole")
+    }
+
+    // MARK: The board follows
+
+    func testAnElementChangedOnTheDeckIsReadAgain() {
+        XCTAssertTrue(ShellModel.showChanged(["elementPatches"]))
+        XCTAssertTrue(ShellModel.showChanged(["audioBuses", "itemStates"]))
+        XCTAssertTrue(ShellModel.showChanged(nil), "a change that does not say what it is counts")
+        XCTAssertFalse(ShellModel.showChanged(["audioBuses"]), "a fader's level is not the show's picture")
+    }
+}

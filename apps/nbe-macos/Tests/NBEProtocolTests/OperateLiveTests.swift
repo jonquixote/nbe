@@ -166,6 +166,37 @@ final class OperateLiveTests: XCTestCase {
         try await ok(c, GraphicControl.hide(banner), "BREAKING HIDE")
         try await wait("the banner gone", ticks) { $0.engineOverlayState?.breaking == false }
 
+        // The inspector (v0.4.46 row 23): the two-shot in the Preview, its
+        // guest moved, dimmed and hidden in that scene alone, then put back.
+        // Each reply waits on the render node, so an accepted press is one
+        // the engine took.
+        s = try await state(c)
+        let twoShot = try XCTUnwrap(s.rundown?.items.first { $0.sceneRef == "SCN_TWO_SHOT" }, "the two-shot")
+        try await ok(c, .previewSet(itemRef: twoShot.id), "the two-shot in the Preview")
+        func inspected() async throws -> (InspectedScene, [ElementRow], ShowStateView) {
+            let v = try await self.state(c)
+            let scenes = ElementInspector.scenes(show: v, viewItem: v.viewItem, previewItem: v.previewItem, previewOn: true)
+            let held = try XCTUnwrap(ElementInspector.held(scenes, picked: .next))
+            return (held, ElementInspector.rows(show: v, scene: held.id, inputs: []), v)
+        }
+        var (held, rows, _) = try await inspected()
+        XCTAssertEqual(held.id, "SCN_TWO_SHOT")
+        XCTAssertFalse(held.live)
+        XCTAssertEqual(rows.map(\.id), ["guest", "cam", "bg"], "top first, as the engine draws them")
+        XCTAssertFalse(rows.contains(where: \.changed), "as the show has it")
+        try await ok(c, ElementInspector.place(.bottomRight, rows[0], in: held, everyScene: false), "a corner")
+        try await ok(c, ElementInspector.opacity(0.5, rows[0], in: held, everyScene: false), "half solid")
+        try await ok(c, ElementInspector.eye(rows[0], in: held, everyScene: false), "the eye")
+        var view: ShowStateView
+        (held, rows, view) = try await inspected()
+        XCTAssertEqual([rows[0].visible, rows[0].changed, rows[1].changed], [false, true, false])
+        XCTAssertEqual(rows[0].opacity, 0.5)
+        XCTAssertEqual(BoxPreset.of(rows[0].box), .bottomRight)
+        XCTAssertEqual(ElementInspector.rows(show: view, scene: "SCN_GUEST", inputs: []).first?.changed, false, "the guest's own scene is as it was")
+        try await ok(c, try XCTUnwrap(ElementInspector.asPlanned(rows[0], in: held)), "AS PLANNED")
+        (held, rows, view) = try await inspected()
+        XCTAssertFalse(rows.contains(where: \.changed), "back as the show has it")
+
         // TO BLACK and FROM BLACK.
         try await ok(c, .viewFtb(on: true), "TO BLACK")
         s = try await state(c)

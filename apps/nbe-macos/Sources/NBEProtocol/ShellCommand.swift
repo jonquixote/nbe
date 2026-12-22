@@ -33,7 +33,11 @@ public enum ShellCommand: Equatable, Sendable {
     // scene that aired can be picked again (board v3, 2026-12-19).
     case itemReset(itemId: String)
     // 16.5 element/graphic
-    case elementToggle(elementId: String, visible: Bool?)
+    /// v0.4.46 row 22: `scope` a scene, for that scene's own change.
+    case elementToggle(elementId: String, scope: String? = nil, visible: Bool?)
+    /// v0.4.46 row 22-23: an element's visibility, opacity or box, in one
+    /// scene (`scope`) or in every scene.
+    case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil)
     /// A template's graphic on air (a lower third), its fields as text.
     case graphicShow(templateId: String, fields: [String: String])
     /// Every graphic of a template off air.
@@ -157,6 +161,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .cut: "view.cut"
         case .itemReset: "item.reset"
         case .elementToggle: "element.toggle"
+        case .elementSet: "element.set"
         case .graphicShow: "graphic.show"
         case .graphicHide: "graphic.hide"
         case .breakingShow: "breaking.show"
@@ -241,8 +246,16 @@ public enum ShellCommand: Equatable, Sendable {
         case .audioBusMute(let bus, let muted): ["bus": .string(bus), "muted": .bool(muted)]
         case .audioBusGain(let bus, let gainDb, let guestId):
             ["bus": .string(bus), "gainDb": .number(gainDb)].merging(guestId.map { ["guestId": .string($0)] } ?? [:]) { a, _ in a }
-        case .elementToggle(let id, let visible):
-            visible.map { ["elementId": .string(id), "visible": .bool($0)] } ?? ["elementId": .string(id)]
+        case .elementToggle(let id, let scope, let visible):
+            ["elementId": .string(id)]
+                .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
+                .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
+        case .elementSet(let id, let scope, let visible, let opacity, let box):
+            ["elementId": .string(id), "patch": .object(
+                (visible.map { ["visible": JSONValue.bool($0)] } ?? [:])
+                    .merging(opacity.map { ["opacity": .number($0)] } ?? [:]) { a, _ in a }
+                    .merging(box.map { ["transform": .object(["x": .number($0.x), "y": .number($0.y), "w": .number($0.w), "h": .number($0.h)])] } ?? [:]) { a, _ in a }
+            )].merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
         case .graphicShow(let template, let fields):
             ["templateId": .string(template), "fields": .object(fields.mapValues { .string($0) })]
         case .graphicHide(let template): ["templateId": .string(template)]
@@ -273,6 +286,9 @@ public enum ShellCommand: Equatable, Sendable {
         .take(transition: .cut, durationFrames: nil),
         .take(transition: .mix, durationFrames: 12), .takePreset(preset: "WIPE_IN"), .cut(itemRef: "B3"),
         .elementToggle(elementId: "lt1", visible: true), .elementToggle(elementId: "lt1", visible: nil),
+        .elementToggle(elementId: "cam", scope: "SCN_HOST", visible: false),
+        .elementSet(elementId: "cam", scope: "SCN_HOST", opacity: 0.5),
+        .elementSet(elementId: "cam", scope: nil, visible: true, opacity: 1, box: .init(x: 0.65, y: 0.05, w: 0.3, h: 0.3)),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),

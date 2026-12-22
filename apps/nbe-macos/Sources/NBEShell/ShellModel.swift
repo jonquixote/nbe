@@ -396,6 +396,41 @@ public final class ShellModel: ObservableObject {
         }
     }
 
+    private var opacities = LatestQueue<ShellCommand>()
+
+    /// An element's opacity under the hand (v0.4.46 row 23), by the same
+    /// queue as a fader, keyed by the element and its scope: one send in
+    /// flight, the latest waiting, and the value the hand ends on lands. The
+    /// state change that follows carries it back.
+    public func setElement(_ command: ShellCommand) {
+        guard case .elementSet(let id, let scope, _, _, _) = command else { return run(command) }
+        if readOnly {
+            note("read-only board: \(command.name) not sent")
+            return
+        }
+        note("→ \(command.name) \(String(describing: command.payload))")
+        if case .fixture = connection { return }
+        guard session != nil else { return }
+        let key = "\(scope ?? "")/\(id)"
+        if let now = opacities.want(key, command) { sendElement(key, now) }
+    }
+
+    private func sendElement(_ key: String, _ command: ShellCommand) {
+        guard let session else {
+            opacities = LatestQueue()
+            return
+        }
+        Task {
+            do {
+                let r = try await session.send(command)
+                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+            } catch {
+                lastProblem = "\(command.name): \(error)"
+            }
+            if let next = opacities.answered(key) { sendElement(key, next) }
+        }
+    }
+
     private var talk = TalkQueue()
 
     /// A TALK key's press or release (v0.4.46 row 11), by `TalkQueue`: one
@@ -535,12 +570,20 @@ public final class ShellModel: ObservableObject {
         }
     }
 
+    /// Whether a state change is one the show's own picture is drawn from:
+    /// the rundown's states, the package, the elements as they air (v0.4.46
+    /// row 23: the inspector follows a change made on the deck too). One that
+    /// does not say what changed counts.
+    nonisolated static func showChanged(_ fields: [String]?) -> Bool {
+        fields?.contains { ["itemStates", "package", "showState", "elementPatches"].contains($0) } ?? true
+    }
+
     private func fold(_ frame: InboundFrame) {
         switch frame {
         case .stateChange(let change):
             contact.received(at: Date())
             status.apply(change)
-            if change.changed?.contains(where: { ["itemStates", "package", "showState"].contains($0) }) ?? true {
+            if Self.showChanged(change.changed) {
                 Task { await refreshShow() }
             }
         case .telemetry(let t):
@@ -636,8 +679,18 @@ public enum Fixture {
           {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY","sceneRef":"SCN_FIELD","clip":true,"transitionFrom":{"B2":"wipe"}},
           {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING","sceneRef":"SCN_CLOSE","clip":true}]},
          "viewItem":"B2","previewItem":"B3",
-         "scenes":[{"id":"SCN_OPEN","name":"Open"},{"id":"SCN_HOST","name":"Host camera"},{"id":"SCN_TWO_SHOT","name":"Host and guest"},
-                   {"id":"SCN_GUEST","name":"Guest"},{"id":"SCN_FIELD","name":"Field report"},{"id":"SCN_CLOSE","name":"Close"}],
+         "scenes":[{"id":"SCN_OPEN","name":"Open"},{"id":"SCN_HOST","name":"Host camera"},{"id":"SCN_TWO_SHOT","name":"Host and guest","elements":[
+                     {"id":"name_box","kind":"graphic","source":{"kind":"template","id":"tpl_name"},"visible":true,"opacity":1,"box":{"x":0.06,"y":0.7,"w":0.42,"h":0.16},"boxFixed":true,
+                      "declared":{"visible":true,"opacity":1,"box":{"x":0.06,"y":0.7,"w":0.42,"h":0.16}},"changedHere":[],"changedEverywhere":[]},
+                     {"id":"guest","kind":"guest","source":{"kind":"guest","id":"g1"},"visible":true,"opacity":1,"box":{"x":0.51,"y":0.2,"w":0.46,"h":0.46},"boxFixed":false,
+                      "declared":{"visible":true,"opacity":1,"box":{"x":0.51,"y":0.2,"w":0.46,"h":0.46}},"changedHere":[],"changedEverywhere":[]},
+                     {"id":"cam","kind":"camera","source":{"kind":"camera","id":"main"},"visible":true,"opacity":0.8,"box":{"x":0.03,"y":0.04,"w":0.28,"h":0.28},"boxFixed":false,
+                      "declared":{"visible":true,"opacity":1,"box":{"x":0.03,"y":0.2,"w":0.46,"h":0.46}},"changedHere":["opacity","transform"],"changedEverywhere":[]},
+                     {"id":"bg","kind":"videoLoop","source":{"kind":"asset","id":"studio_loop"},"visible":false,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,
+                      "declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":["visible"],"changedEverywhere":[]}]},
+                   {"id":"SCN_GUEST","name":"Guest","elements":[
+                     {"id":"guest","kind":"guest","source":{"kind":"guest","id":"g1"},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,
+                      "declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]},{"id":"SCN_FIELD","name":"Field report"},{"id":"SCN_CLOSE","name":"Close"}],
          "transitions":[{"id":"mix","kind":"mix","durationFrames":15},{"id":"wipe","kind":"wipe","durationFrames":20},{"id":"move","kind":"move","durationFrames":20},
                          {"id":"slide","kind":"slide","durationFrames":20},{"id":"dip","kind":"dip","durationFrames":30}],
          "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug"],

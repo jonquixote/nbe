@@ -124,8 +124,8 @@ test("show.getState names each scene and the transition presets (board v3: scene
   s.loadPackage(p);
   const v = s.showStateView();
   assert.deepEqual(v.scenes, [
-    { id: "SCN_HOST", name: "Host camera" },
-    { id: "SCN_BARE", name: null },
+    { id: "SCN_HOST", name: "Host camera", elements: [] },
+    { id: "SCN_BARE", name: null, elements: [] },
   ]);
   assert.deepEqual(v.transitions, [
     { id: "mix", kind: "mix", durationFrames: 15 },

@@ -126,9 +126,75 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     public struct Scene: Decodable, Equatable, Sendable, Identifiable {
         public let id: String
         public let name: String?
-        public init(id: String, name: String?) {
+        /// v0.4.46 row 23: its elements as they air in it, top first (the
+        /// inspector's stack). Nil from a control plane that does not say.
+        public let elements: [SceneElement]?
+        public init(id: String, name: String?, elements: [SceneElement]? = nil) {
             self.id = id
             self.name = name
+            self.elements = elements
+        }
+    }
+
+    /// An element's box, in the frame's fractions.
+    public struct Box: Codable, Equatable, Sendable {
+        public var x: Double
+        public var y: Double
+        public var w: Double
+        public var h: Double
+        public init(x: Double, y: Double, w: Double, h: Double) {
+            self.x = x
+            self.y = y
+            self.w = w
+            self.h = h
+        }
+        public static let full = Box(x: 0, y: 0, w: 1, h: 1)
+    }
+
+    /// v0.4.46 row 23: one element of a scene as it airs in that scene.
+    public struct SceneElement: Decodable, Equatable, Sendable, Identifiable {
+        public struct Source: Decodable, Equatable, Sendable {
+            public let kind: String
+            public let id: String
+            public init(kind: String, id: String) {
+                self.kind = kind
+                self.id = id
+            }
+        }
+        public struct Declared: Decodable, Equatable, Sendable {
+            public let visible: Bool
+            public let opacity: Double
+            public let box: Box
+            public init(visible: Bool, opacity: Double, box: Box) {
+                self.visible = visible
+                self.opacity = opacity
+                self.box = box
+            }
+        }
+        public let id: String
+        public let kind: String
+        public let source: Source?
+        public let visible: Bool
+        public let opacity: Double
+        public let box: Box
+        public let boxFixed: Bool
+        public let declared: Declared
+        /// The fields this scene's own change holds, and those the change to
+        /// every element with the id holds.
+        public let changedHere: [String]
+        public let changedEverywhere: [String]
+        public init(id: String, kind: String, source: Source?, visible: Bool, opacity: Double, box: Box, boxFixed: Bool,
+                    declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
+            self.id = id
+            self.kind = kind
+            self.source = source
+            self.visible = visible
+            self.opacity = opacity
+            self.box = box
+            self.boxFixed = boxFixed
+            self.declared = declared
+            self.changedHere = changedHere
+            self.changedEverywhere = changedEverywhere
         }
     }
 
