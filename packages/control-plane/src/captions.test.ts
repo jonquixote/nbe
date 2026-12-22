@@ -214,6 +214,9 @@ test("GET /nbe/v0.3/captions.vtt serves the stream's cues once the engine report
     assert.equal((await fetch(url)).status, 404, "an engine with no stream base: still nothing to time from");
 
     base = 300;
+    // Not before the engine's own "live" is in: a report sent a moment ago
+    // still says there is no stream, and would end this one.
+    while (state.engineStatus?.()?.outputs?.streamBaseFrame !== base) await new Promise((r) => setTimeout(r, 5));
     state.streamState = "live";
     const admin = await open("admin", "admin");
     const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
