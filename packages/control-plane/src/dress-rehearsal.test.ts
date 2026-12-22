@@ -1768,6 +1768,7 @@ test("[RI-1] step 11: record the running show, mark it, stop cleanly", async () 
 
   // Real A/V content under the take: A1 carries the fixture's AAC track.
   await ok("preview.set", { itemRef: "A1" });
+  const a1TakenAtMs = Date.now();
   await ok("view.take", { transition: "cut", audio: { transition: "follow" } });
   await untilTelemetry(
     "A1 on air before recording",
@@ -1834,7 +1835,11 @@ test("[RI-1] step 11: record the running show, mark it, stop cleanly", async () 
       ((ticks.at(-1)?.["data"] as Record<string, unknown>)?.["audioUnderrunsTotal"] ?? 0) as number,
   };
 
-  await sleep((RECORD_SECS * 1000) / 2);
+  // A1's clip is 5 s long, and the waits above sit on a 1 Hz tick: on a slow
+  // runner they have used 3 s of it. The mix below blends a playing clip, so
+  // it starts while A1 still has a second left, however long they took.
+  const a1LeavesAtMs = a1TakenAtMs + 4000;
+  await sleep(Math.max(0, Math.min((RECORD_SECS * 1000) / 2, a1LeavesAtMs - Date.now())));
   await ok("marker.add", { name: "midtake", timecode: "00:00:02:00" });
   markerWallOffsetSecs = (Date.now() - recordWallStartMs) / 1000;
 
@@ -1876,6 +1881,15 @@ test("[RI-1] step 11: record the running show, mark it, stop cleanly", async () 
     ((ticks.at(-1)?.["data"] as Record<string, unknown>)?.["audioUnderrunsTotal"] ?? 0) as number;
   // Back to A1 on a cut: step 13's kill-take assumes A1 is the on-air item
   // (an exhausted clip holds its viewItem), and this step must not move it.
+  // A1 may have played out before the mix all the same (a runner stalled past
+  // the second left above): a played item is reset before it is previewed, as
+  // the board does (`SceneTile`), and the log says the blend was from its
+  // held last frame.
+  const a1Last = pushes.filter((p) => p["kind"] === "itemStatus" && p["itemRef"] === "A1").at(-1);
+  if (a1Last?.["to"] === "DONE") {
+    console.log(`A1 played out ${Date.now() - a1TakenAtMs} ms after its take: reset before it goes back on air`);
+    await ok("item.reset", { itemId: "A1" });
+  }
   await ok("preview.set", { itemRef: "A1" });
   await ok("view.take", { transition: "cut" });
   await untilTelemetry(
