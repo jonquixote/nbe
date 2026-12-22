@@ -101,7 +101,11 @@ public actor ReconnectingSession {
                 let hello = try await client.connect()
                 attempt = 0
                 continuation.yield(.connected(hello))
-                _ = try? await client.send(.telemetrySubscribe(intervalMs: subscribeIntervalMs))
+                // A control plane from before the fast levels refuses the
+                // word; the ticks are what the board cannot do without.
+                if (try? await client.send(.telemetrySubscribe(intervalMs: subscribeIntervalMs, levels: true)))?.ok != true {
+                    _ = try? await client.send(.telemetrySubscribe(intervalMs: subscribeIntervalMs))
+                }
                 for await frame in client.pushes {
                     continuation.yield(.frame(frame))
                 }

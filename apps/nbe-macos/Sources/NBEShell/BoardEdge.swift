@@ -43,8 +43,8 @@ public enum BoardEdge {
     public static func rings(status: StatusSnapshot, telemetry t: Telemetry, fallback: Bool, canStart: Bool = false) -> EdgeRings {
         let show = OperatorView.pick(telemetry: t.showState, status: status.showState)
         let outputs = [
-            BannerTiles.output(OperatorView.pick(telemetry: t.recordState, status: status.recordState), showState: show, engineConnected: t.engineConnected),
-            BannerTiles.output(OperatorView.pick(telemetry: t.streamState, status: status.streamState), showState: show, engineConnected: t.engineConnected),
+            BoardSignals.output(OperatorView.pick(telemetry: t.recordState, status: status.recordState), showState: show, engineConnected: t.engineConnected),
+            BoardSignals.output(OperatorView.pick(telemetry: t.streamState, status: status.streamState), showState: show, engineConnected: t.engineConnected),
         ]
         let roles = outputs.map(\.0)
         let faulted = roles.contains(.fault)
@@ -55,7 +55,7 @@ public enum BoardEdge {
             inner = .onAir
         } else if roles.contains(.preparing) {
             inner = .preparing
-        } else if canStart, outputs.contains(where: { $0.1 == BannerTiles.configured }) {
+        } else if canStart, outputs.contains(where: { $0.1 == BoardSignals.configured }) {
             inner = .ready
         } else {
             inner = nil

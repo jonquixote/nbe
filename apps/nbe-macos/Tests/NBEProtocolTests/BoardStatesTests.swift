@@ -5,7 +5,7 @@ import XCTest
 
 @testable import NBEShell
 
-/// Board v2's state table, its color-blind check, and the status banner.
+/// The state table, its color-blind check, and what the signals say.
 final class BoardStatesTests: XCTestCase {
     /// Every state has a second cue that is not color, and no two states
     /// share both their cue and their word: the board reads in grayscale.
@@ -69,106 +69,48 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(ShowStatus.of("LOADING").role, .preparing)
         XCTAssertEqual(ShowStatus.of("ERROR").role, .fault)
         XCTAssertEqual(ShowStatus.of(nil).word, "—")
+        XCTAssertEqual(ShowStatus.of("UNLOADED").word, "NO SHOW")
+    }
+
+    /// v0.4.46 row 27: one key, always what can be done next. A board that has
+    /// not heard how the show is does not offer to open one over it.
+    func testTheShowsNextStep() {
+        XCTAssertEqual(ShowStep.of("UNLOADED"), .open)
+        XCTAssertEqual(ShowStep.of("LOADED"), .start)
+        XCTAssertEqual(ShowStep.of("STOPPED"), .start)
+        XCTAssertEqual(ShowStep.of("RUNNING"), .stop)
+        XCTAssertEqual(ShowStep.of(nil), .start)
+        XCTAssertEqual(ShowStep.of("LOADING"), .start)
+        XCTAssertEqual(["LOADING", "LOADED", "STOPPED", "RUNNING", nil].map(ShowStep.isWaiting), [true, false, false, false, false])
+        XCTAssertEqual([ShowStep.open, .start, .stop].map(\.title), ["OPEN SHOW", "START SHOW", "STOP SHOW"])
+    }
+
+    func testTheRoomToRecordIsSaidOnlyWhenLow() throws {
+        func low(_ json: String) throws -> (role: BoardRole, words: String)? { BoardSignals.lowDisk(try telemetry(json)) }
+        XCTAssertEqual(try low(#"{"recordSpaceMib":800,"recordMinutesLeft":9}"#)?.role, .warning, "under 1 GiB")
+        XCTAssertEqual(try low(#"{"recordSpaceMib":800,"recordMinutesLeft":9}"#)?.words, "800 MiB free, about 9 min")
+        XCTAssertEqual(try low(#"{"recordSpaceMib":200}"#)?.role, .fault, "under 256 MiB")
+        XCTAssertNil(try low(#"{"recordSpaceMib":1024}"#))
+        XCTAssertNil(try low(#"{"recordSpaceMib":0}"#), "0 is unmeasured, not full")
+        XCTAssertNil(try low("{}"))
     }
 
     private func telemetry(_ json: String) throws -> Telemetry {
         try JSONDecoder().decode(Telemetry.self, from: Data(json.utf8))
     }
 
-    private func tile(_ kind: BannerTileKind, _ t: Telemetry, show: String = "RUNNING") -> [BannerTile] {
-        var s = StatusSnapshot()
-        s.showState = show
-        return BannerTiles.compute([kind], status: s, telemetry: t)
-    }
-
-    func testTheOutputTiles() throws {
-        XCTAssertEqual(BannerTiles.output("recording", showState: "RUNNING", engineConnected: true).0, .onAir)
-        XCTAssertEqual(BannerTiles.output("recording", showState: "RUNNING", engineConnected: true).1, "RECORDING")
-        XCTAssertEqual(BannerTiles.output("starting", showState: "RUNNING", engineConnected: true).0, .preparing)
-        XCTAssertEqual(BannerTiles.output("failed", showState: "RUNNING", engineConnected: true).0, .fault)
-        XCTAssertEqual(BannerTiles.output("reconnecting", showState: "RUNNING", engineConnected: true).0, .warning)
+    func testAnOutputsState() {
+        XCTAssertEqual(BoardSignals.output("recording", showState: "RUNNING", engineConnected: true).0, .onAir)
+        XCTAssertEqual(BoardSignals.output("recording", showState: "RUNNING", engineConnected: true).1, "RECORDING")
+        XCTAssertEqual(BoardSignals.output("starting", showState: "RUNNING", engineConnected: true).0, .preparing)
+        XCTAssertEqual(BoardSignals.output("failed", showState: "RUNNING", engineConnected: true).0, .fault)
+        XCTAssertEqual(BoardSignals.output("reconnecting", showState: "RUNNING", engineConnected: true).0, .warning)
         // Idle with a show loaded: "configured", gray and lit, never green
         // READY until the encoder probe proves it can start (2026-12-05).
-        XCTAssertEqual(BannerTiles.output("idle", showState: "READY", engineConnected: true).0, .neutral)
-        XCTAssertEqual(BannerTiles.output("idle", showState: "READY", engineConnected: true).1, BannerTiles.configured)
-        let idle = try telemetry(#"{"recordState":"idle","streamState":"idle","engineConnected":true,"showState":"READY"}"#)
-        XCTAssertEqual(tile(.rec, idle).first?.lit, true, "configured is lit")
-        XCTAssertEqual(tile(.rec, Telemetry(), show: "UNLOADED").first?.lit, false, "no show: off, dim")
-        XCTAssertNotEqual(tile(.rec, idle).first?.role, .ready)
-        XCTAssertEqual(BannerTiles.output("idle", showState: "UNLOADED", engineConnected: true).0, .neutral)
-        XCTAssertEqual(BannerTiles.output("idle", showState: "READY", engineConnected: false).0, .neutral, "no engine: not ready")
-        let t = try telemetry(#"{"recordState":"recording","streamState":"starting","engineConnected":true}"#)
-        XCTAssertEqual(tile(.rec, t).first?.role, .onAir)
-        XCTAssertEqual(tile(.stream, t).first?.role, .preparing)
-    }
-
-    func testTheLiveInputTiles() throws {
-        let t = try telemetry(#"""
-        {"liveInputs":[{"source":"camera:main","ageMs":20,"mic":false},{"source":"guest:g1","ageMs":40,"mic":true},
-                       {"source":"guest:g2","ageMs":3200,"mic":true}]}
-        """#)
-        let guests = tile(.guests, t)
-        XCTAssertEqual(guests.map(\.label), ["GUEST G1", "GUEST G2"])
-        XCTAssertEqual(guests.map(\.role), [.ready, .warning])
-        XCTAssertEqual(guests[1].value, "stale 3 s")
-        let cams = tile(.cameras, t)
-        XCTAssertEqual(cams.map(\.label), ["MAIN"])
-        XCTAssertEqual(cams.first?.role, .ready)
-        XCTAssertEqual(tile(.guests, Telemetry()).first?.value, "none")
-    }
-
-    func testTheAudioDiskAndNetworkTiles() throws {
-        let t = try telemetry(#"""
-        {"busPeakDbfs":{"mic":-18,"clip":-120,"sfx":-24},
-         "soundboardVoices":[{"playbackId":1,"assetId":"whoosh","elapsedMs":100,"durationMs":1000}],
-         "recordSpaceMib":800,"recordMinutesLeft":9,"streamTransportState":"reconnecting"}
-        """#)
-        XCTAssertEqual(tile(.hostMic, t).first?.role, .onAir, "audible on the program")
-        XCTAssertEqual(tile(.clip, t).first?.role, .neutral, "silent")
-        XCTAssertEqual(tile(.sfx, t).first?.value, "whoosh")
-        XCTAssertEqual(tile(.sfx, t).first?.role, .onAir)
-        XCTAssertEqual(tile(.disk, t).first?.role, .warning, "under 1 GiB")
-        // Fine disk and network are not on the banner: a quiet icon is clutter.
-        var fine = t
-        fine.recordSpaceMib = 500_000
-        fine.streamTransportState = "live"
-        XCTAssertTrue(tile(.disk, fine).isEmpty)
-        XCTAssertTrue(tile(.network, fine).isEmpty)
-        XCTAssertEqual(tile(.network, t).first?.role, .warning)
-        var low = t
-        low.recordSpaceMib = 200
-        XCTAssertEqual(tile(.disk, low).first?.role, .fault, "under 256 MiB")
-    }
-
-    /// The presets: every one starts with the outputs; rehearsal has them all.
-    func testThePresets() {
-        XCTAssertEqual(BannerPreset.rehearsal.kinds, BannerTileKind.allCases)
-        for p in BannerPreset.allCases { XCTAssertEqual(Array(p.kinds.prefix(2)), [.rec, .stream], p.rawValue) }
-        XCTAssertLessThan(BannerPreset.minimal.kinds.count, BannerPreset.show.kinds.count)
-    }
-
-    /// The whole row shows at once: items narrow to fit, within bounds.
-    func testTheTilesFitTheBanner() {
-        XCTAssertEqual(BannerTiles.tileWidth(available: 600, count: 11), BannerTiles.minWidth)
-        XCTAssertEqual(BannerTiles.tileWidth(available: 2000, count: 4), BannerTiles.maxWidth)
-        let w = BannerTiles.tileWidth(available: 900, count: 11)
-        XCTAssertLessThanOrEqual(w * 11 + BannerTiles.gap * 10, 900)
-    }
-
-    /// The icon carries the second cue: filled on air, slashed muted, the
-    /// outline otherwise; every symbol, in every form, exists.
-    func testTheGlyphs() {
-        let on = BannerTile(id: "m", kind: .hostMic, symbol: "mic", label: "HOST", value: "", role: .onAir)
-        XCTAssertEqual(BannerTiles.glyph(on), "mic.fill")
-        let muted = BannerTile(id: "m", kind: .hostMic, symbol: "mic", label: "HOST", value: "", role: .muted)
-        XCTAssertEqual(BannerTiles.glyph(muted), "mic.slash")
-        let ready = BannerTile(id: "c", kind: .cameras, symbol: "video", label: "MAIN", value: "", role: .ready)
-        XCTAssertEqual(BannerTiles.glyph(ready), "video")
-        for (outline, filled) in BannerTiles.filled {
-            for s in [outline, filled, mutedSymbol(outline)] {
-                XCTAssertNotNil(NSImage(systemSymbolName: s, accessibilityDescription: nil), s)
-            }
-        }
+        XCTAssertEqual(BoardSignals.output("idle", showState: "READY", engineConnected: true).0, .neutral)
+        XCTAssertEqual(BoardSignals.output("idle", showState: "READY", engineConnected: true).1, BoardSignals.configured)
+        XCTAssertEqual(BoardSignals.output("idle", showState: "UNLOADED", engineConnected: true).0, .neutral)
+        XCTAssertEqual(BoardSignals.output("idle", showState: "READY", engineConnected: false).0, .neutral, "no engine: not ready")
     }
 
     /// The ticker: the clock runs between ticks while RUNNING, at most 2 s on.
@@ -178,25 +120,6 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(BoardTime.liveFrame(frame: 300, receivedAt: at, now: at.addingTimeInterval(9), rate: 30, running: true), 360, "held at 2 s")
         XCTAssertEqual(BoardTime.liveFrame(frame: 300, receivedAt: at, now: at.addingTimeInterval(0.5), rate: 30, running: false), 300, "stopped: no tick")
         XCTAssertNil(BoardTime.liveFrame(frame: nil, receivedAt: at, now: at, rate: 30, running: true))
-    }
-
-    /// v0.4.34: the board draws the engine's curve (`gain_reduction_db`'s five
-    /// points at gentle, from `compressor.rs`'s `the_static_curve`), and its
-    /// preset menu is the catalog's enum for `audio.compressor.set`.
-    func testTheCompressorCurveAndPresetsMatchTheEngine() throws {
-        let gr = { (x: Double) in CompressorCurve.reductionDb(level: x, thresholdDbfs: -20, ratio: 2, kneeDb: 6) }
-        XCTAssertEqual(gr(-30), 0)
-        XCTAssertEqual(gr(-23), 0)
-        XCTAssertEqual(gr(-20), 0.375, accuracy: 1e-12)
-        XCTAssertEqual(gr(-17), 1.5, accuracy: 1e-12)
-        XCTAssertEqual(gr(-10), 5, accuracy: 1e-12)
-        XCTAssertEqual(CompressorCurve.output(level: -10, thresholdDbfs: -20, ratio: 2, kneeDb: 6), -15, accuracy: 1e-12)
-
-        let desc = try XCTUnwrap(CommandCatalog.bundled()["audio.compressor.set"])
-        guard case .object(let keys, _) = desc.payload, case .string(let names?, _) = keys["preset"]?.value else {
-            return XCTFail("audio.compressor.set has no preset enum")
-        }
-        XCTAssertEqual(Set(names), Set(ShellCommand.compressorPresets))
     }
 
     /// v0.4.37: the board's loudness meter. Near the target: ready, the
@@ -238,7 +161,6 @@ final class BoardStatesTests: XCTestCase {
         XCTAssertEqual(noTarget.role, .neutral)
         XCTAssertNil(noTarget.mark)
         XCTAssertNil(noTarget.targetLine)
-        XCTAssertTrue(BannerPreset.show.kinds.contains(.loudness))
         // v0.4.39: a profile, an override, and an older engine's line.
         func line(_ json: String) throws -> String? {
             LoudnessMeter.targetLine(try telemetry(#"{"audioAutoLevel":"# + json + "}").audioAutoLevel)
@@ -261,46 +183,5 @@ final class BoardStatesTests: XCTestCase {
         let on = try telemetry(#"{"masterSpectrumDb":[-120,-60,-12]}"#)
         XCTAssertEqual(on.masterSpectrumDb, [-120, -60, -12])
         XCTAssertNil(try telemetry("{}").masterSpectrumDb)
-    }
-
-    /// The master dynamics indicator (v0.4.32): decoded from the engine's
-    /// lines; the show's defaults (gentle on, auto-level off) read COMP and
-    /// ready; the operator's bypass reads BYPASS, amber; nothing loaded, dim.
-    func testTheDynamicsTile() throws {
-        let t = try telemetry(#"""
-        {"audioCompressor":{"preset":"gentle","source":"default","thresholdDbfs":-20,"ratio":2,"kneeDb":6,"attackMs":10,"releaseMs":200,"bypassed":false},
-         "masterCompressorGrDb":2.25,
-         "audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0,"profile":"streaming-16","targetSource":"default"}}
-        """#)
-        let d = try XCTUnwrap(tile(.dynamics, t).first)
-        XCTAssertEqual(d.value, "compressor gentle −2.2 dB · auto-level off")
-        XCTAssertEqual(d.caption, "COMP")
-        XCTAssertEqual(d.role, .ready)
-
-        var bypassed = t
-        bypassed.audioCompressor?.bypassed = true
-        let b = try XCTUnwrap(tile(.dynamics, bypassed).first)
-        XCTAssertEqual(b.caption, "BYPASS")
-        XCTAssertEqual(b.role, .warning, "a deliberate departure: amber until restored")
-        XCTAssertEqual(b.value, "compressor BYPASSED (gentle) · auto-level off")
-
-        var levelled = t
-        levelled.audioAutoLevel = AutoLevelLine(enabled: true, source: "operator", targetLufs: -16, gainDb: 3.5,
-                                                profile: "streaming-16", targetSource: "default")
-        XCTAssertEqual(tile(.dynamics, levelled).first?.caption, "COMP+LVL")
-        XCTAssertEqual(tile(.dynamics, levelled).first?.value, "compressor gentle −2.2 dB · auto-level +3.5 dB")
-
-        var dry = t
-        dry.audioCompressor = CompressorLine(preset: "off", source: "show")
-        XCTAssertEqual(tile(.dynamics, dry).first?.caption, "DRY")
-        XCTAssertEqual(tile(.dynamics, dry).first?.role, .neutral)
-
-        // An older engine omits `bypassed`: not bypassed.
-        let old = try telemetry(#"{"audioCompressor":{"preset":"medium","source":"show","thresholdDbfs":-24,"ratio":3,"kneeDb":6,"attackMs":8,"releaseMs":150}}"#)
-        XCTAssertEqual(tile(.dynamics, old).first?.caption, "COMP")
-
-        let none = try telemetry(#"{"audioCompressor":{"preset":"off","source":"none","thresholdDbfs":0,"ratio":1,"kneeDb":0,"attackMs":5,"releaseMs":100}}"#)
-        XCTAssertEqual(tile(.dynamics, none).first?.value, "—")
-        XCTAssertFalse(DynamicsIndicator(compressor: nil, autoLevel: nil, reductionDb: nil).known)
     }
 }

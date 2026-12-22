@@ -626,7 +626,7 @@ test("Ctrl-C during fetch-mediamtx removes its temp download", async () => {
 });
 
 // The goal of 2026-12-18: the operator runs the show from the board window.
-test("up loads the live show and opens the operating board as admin; --read-only-board keeps the monitor's window", async () => {
+test("up loads the live show and opens the one board window as admin; the old read-only board is gone", async () => {
   const { env } = await sandbox();
   const plan = (args: string[]) => {
     const r = nbe(["up", "--no-deck", "--no-mediamtx", ...args], { ...env, NBE_DRY_RUN: "1" });
@@ -635,8 +635,12 @@ test("up loads the live show and opens the operating board as admin; --read-only
   };
   const operating = plan([]);
   assert.match(operating, /would load the show: .*\/shows\/live_show$/m, "the operator's show by default");
-  assert.match(operating, /would open the board window \(admin role, --operate\)/);
-  assert.match(plan(["--read-only-board"]), /would open the board window \(monitor role, --board\)/);
+  assert.match(operating, /would open the board window \(admin role\)/);
+  const gone = nbe(["up", "--read-only-board"], { ...env, NBE_DRY_RUN: "1" });
+  assert.notEqual(gone.code, 0, "one window only (2026-12-21)");
+  assert.match(gone.out, /unknown option: --read-only-board/);
+  // With no command it prints every option, to the last.
+  assert.match(nbe([], env).out, /--no-board .*\n.*--no-load .*\n.*--force /);
   assert.match(plan(["--show", fileURLToPath(new URL("../../../shows/first_show", import.meta.url))]), /would load the show: .*\/shows\/first_show$/m);
 });
 
@@ -655,9 +659,9 @@ test("--no-mic leaves the camera with no mic, even with NBE_MICS in the environm
 });
 
 // The board's launch, as `up` makes it (the operator's path since 2026-12-18):
-// this session's control plane and media server, the admin token, --operate.
+// this session's control plane and media server, the admin token.
 // A stand-in board echoes what it was given; the token only as a digest.
-test("up opens the operating board on this session's control plane with the admin token; down closes it", async () => {
+test("up opens the board on this session's control plane with the admin token; down closes it", async () => {
   const { home, env } = await sandbox();
   const board = path.join(home, "fake-board.sh");
   writeFileSync(
@@ -684,7 +688,7 @@ test("up opens the operating board on this session's control plane with the admi
     const log = (): string => readFileSync(path.join(env.NBE_HOME, "run", "board.log"), "utf8");
     for (let i = 0; i < 50 && !log().includes("NBE_VIEW_THUMBS="); i++) await new Promise((r) => setTimeout(r, 100));
     const out = log();
-    assert.match(out, /^args=--operate$/m);
+    assert.match(out, /^args=$/m, "one window: no mode to name");
     assert.match(out, new RegExp(`^NBE_SHELL_URL=ws://127\\.0\\.0\\.1:${env.NBE_CP_PORT}/nbe/v0\\.3$`, "m"), "this session's control plane, not 8462");
     assert.match(out, /^NBE_SHELL_ROLE=admin$/m);
     const admin = readFileSync(path.join(env.NBE_HOME, "tokens", "admin.token"), "utf8").trim();

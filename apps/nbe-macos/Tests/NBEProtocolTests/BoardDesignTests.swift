@@ -74,9 +74,6 @@ final class BoardDesignTests: XCTestCase {
         XCTAssertEqual(BoardTime.clock(0), "0:00")
         XCTAssertEqual(BoardTime.clock(65), "1:05")
         XCTAssertEqual(BoardTime.clock(3725), "1:02:05")
-        XCTAssertEqual(BoardTime.timecode(frame: 54000, rate: 30), "00:30:00:00")
-        XCTAssertEqual(BoardTime.timecode(frame: 31, rate: 30), "00:00:01:01")
-        XCTAssertEqual(BoardTime.timecode(frame: nil, rate: 30), "--:--:--:--")
         // On air 360 frames (12 s), untimed: how long.
         XCTAssertEqual(BoardTime.onAir(masterFrame: 54000, startFrame: 53640, durationFrames: nil, rate: 30), "0:12")
         // A 10 s clip 6 s in: 4 s left; past its end: 0:00 left.
@@ -180,34 +177,6 @@ final class BoardDesignTests: XCTestCase {
         t.alerts?.append(try JSONDecoder().decode(Alert.self, from: Data(alert("audio.device", "critical").utf8)))
         XCTAssertEqual(BoardBanners.of(status: s, telemetry: t).filter { $0.id == "audio.device" }.count, 1)
         XCTAssertEqual(BoardBanners.of(status: StatusSnapshot(), telemetry: Telemetry()), [], "quiet: nothing breaks through")
-    }
-
-    /// The View leads and everything fits, at the laptop's size, the
-    /// minimum, and a 1080p external display.
-    func testTheLayoutPutsTheViewFirstAndFits() {
-        for (w, h) in [(1440.0, 900.0), (1100.0, 720.0), (1920.0, 1080.0)] {
-            let l = BoardLayout.compute(width: w, height: h)
-            let available = h - BoardLayout.header - 2 * BoardLayout.margin
-            XCTAssertLessThanOrEqual(l.picturesHeight, available + 0.5, "\(w)x\(h): the pictures fit the height")
-            XCTAssertEqual(l.previewWidth, (l.viewWidth * BoardLayout.previewShare).rounded(.down), "\(w)x\(h)")
-            XCTAssertGreaterThan(l.viewWidth, l.previewWidth, "the View leads")
-            XCTAssertLessThanOrEqual(l.viewWidth, (w - 2 * BoardLayout.margin) * BoardLayout.pictureShareMax + 0.5)
-            XCTAssertGreaterThan(l.railWidth, 300, "\(w)x\(h): room for the rundown")
-        }
-        let laptop = BoardLayout.compute(width: 1440, height: 900)
-        // Board v2's status banner takes 104 pt (was 56): the View gives up a
-        // little width for the at-a-glance row (692 at 1440x900).
-        XCTAssertGreaterThanOrEqual(laptop.viewWidth, 680, "a large program picture on the laptop")
-        XCTAssertEqual(laptop.railColumns, 2)
-        XCTAssertEqual(BoardLayout.compute(width: 1100, height: 720).railColumns, 1)
-        // Equal Preview: both pictures the same, still fitting.
-        let equal = BoardLayout.compute(width: 1440, height: 900, previewEqual: true)
-        XCTAssertEqual(equal.previewWidth, equal.viewWidth)
-        XCTAssertLessThanOrEqual(equal.picturesHeight, 900 - BoardLayout.header - 2 * BoardLayout.margin + 0.5)
-        // Alert bars take height from the pictures, never overflow.
-        let alerting = BoardLayout.compute(width: 1440, height: 900, bannerHeight: 112)
-        XCTAssertLessThan(alerting.viewWidth, laptop.viewWidth)
-        XCTAssertLessThanOrEqual(alerting.picturesHeight, 900 - BoardLayout.header - 112 - 2 * BoardLayout.margin + 0.5)
     }
 
     func testTheMetersColour() {

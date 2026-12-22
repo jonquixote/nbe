@@ -1,0 +1,755 @@
+import Foundation
+import NBEProtocol
+
+// The board's look (the operator's picture and words of 2026-12-21, evening):
+// the app is one sheet of black glass, divided only by gaps a pixel or two
+// wide. Each button's mark is etched into the middle of its piece; light comes
+// through a hole behind its foot, glows up through the glass and spills into
+// the gap round it. Straight corners, crisp light.
+// A dark lamp says nothing; a lit one says one thing, in one colour. Pure
+// values here, so tests hold what lights and why; the drawing is the shell's
+// (`Glass.swift`).
+
+/// A lamp behind the glass.
+public enum Lamp: Equatable, Sendable, CaseIterable {
+    /// Present and well: an open microphone, a guest, a level.
+    case green
+    /// On air, recording, or wrong (a fault carries its own mark as well).
+    case red
+    /// Going out to the audience; the slate.
+    case blue
+    /// Quietly in place: a destination set, the safety on.
+    case cyan
+    /// Look here soon, or press again.
+    case amber
+    /// Chosen, or simply on.
+    case white
+
+    /// Its heart, where the light is brightest. Sampled from the picture.
+    public var core: BoardRGB {
+        switch self {
+        case .green: BoardRGB(0xA7F8AB)
+        case .red: BoardRGB(0xFF8472)
+        case .blue: BoardRGB(0xCAF5FF)
+        case .cyan: BoardRGB(0xAAFEFF)
+        case .amber: BoardRGB(0xFFE0A0)
+        case .white: BoardRGB(0xFFFFFF)
+        }
+    }
+
+    /// The lamp itself: a lit segment, a lit mark, a dot.
+    public var body: BoardRGB {
+        switch self {
+        case .green: BoardRGB(0x6DF078)
+        case .red: BoardRGB(0xF84948)
+        case .blue: BoardRGB(0x74B4FF)
+        case .cyan: BoardRGB(0x55DDE8)
+        case .amber: BoardRGB(0xFFB42E)
+        case .white: BoardRGB(0xD3D8DB)
+        }
+    }
+
+    /// Its light inside the glass, deep and unfiltered.
+    public var glow: BoardRGB {
+        switch self {
+        case .green: BoardRGB(0x1FD43E)
+        case .red: BoardRGB(0xE8181C)
+        case .blue: BoardRGB(0x1668E8)
+        case .cyan: BoardRGB(0x10A9BC)
+        case .amber: BoardRGB(0xE88A00)
+        case .white: BoardRGB(0x8E989E)
+        }
+    }
+
+    /// The lamp a state lights; nil for a dark one.
+    public static func of(_ role: BoardRole) -> Lamp? {
+        switch role {
+        case .onAir, .fault: .red
+        case .next, .ready: .green
+        case .fallback: .blue
+        case .armed, .warning: .amber
+        case .neutral, .preparing: .white
+        case .muted, .done: nil
+        }
+    }
+}
+
+/// The line of light at the foot of a piece of glass: a flat spectrograph,
+/// split into segments where each stands for something.
+public enum LampLine: Equatable, Sendable {
+    /// One segment: what it lights in, how far along it is lit, how brightly,
+    /// and its share of the line.
+    public struct Segment: Equatable, Sendable {
+        public var lamp: Lamp?
+        public var fill: Double
+        public var strength: Double
+        public var weight: Double
+
+        public init(_ lamp: Lamp?, fill: Double = 1, strength: Double = 1, weight: Double = 1) {
+            self.lamp = lamp
+            self.fill = max(0, min(1, fill))
+            self.strength = max(0, min(1, strength))
+            self.weight = max(0, weight)
+        }
+
+        public var isLit: Bool { lamp != nil && fill > 0 && strength > 0 }
+    }
+
+    /// Unlit: a groove in the glass.
+    case dark
+    case segments([Segment])
+    /// A bus's level, dBFS: it moves with the sound (`LiveLevels`), and is
+    /// this where nothing faster is heard.
+    case sound(bus: String, dbfs: Double?)
+    /// The program's spectrum, the analyzer's bands, as live as `sound`.
+    case spectrum([Double])
+    /// Going out: dashes running from the middle.
+    case running(Lamp)
+    /// One quiet point.
+    case bead(Lamp)
+
+    /// The line as it is drawn: a sound's in its segments, the rest as they are.
+    public var drawn: LampLine {
+        switch self {
+        case .sound(_, let dbfs): .level(dbfs: dbfs)
+        case .spectrum(let bands): SoundSpectrum.line(bands)
+        default: self
+        }
+    }
+
+    /// Whether it moves with the sound.
+    public var isLive: Bool {
+        switch self {
+        case .sound, .spectrum: true
+        default: false
+        }
+    }
+
+    /// Lit end to end.
+    public static func on(_ lamp: Lamp) -> LampLine { .segments([Segment(lamp)]) }
+
+    /// Lit that far, 0 to 1, over `count` equal segments.
+    public static func along(_ lamp: Lamp, _ v: Double, of count: Int = 4) -> LampLine {
+        let n = max(1, count)
+        return .segments((0..<n).map { Segment(lamp, fill: v * Double(n) - Double($0)) })
+    }
+
+    /// One segment for each thing: the lamp it lights, or nil for a dark one.
+    public static func each(_ lamps: [Lamp?]) -> LampLine {
+        lamps.isEmpty ? .dark : .segments(lamps.map { Segment($0) })
+    }
+
+    /// A sound's level, split where the level starts to matter: quiet, good
+    /// (from -18 dB), loud (from -6), too loud (from -1).
+    public static func level(dbfs: Double?) -> LampLine {
+        .segments(SoundScale.zones.map { z in
+            Segment(z.lamp, fill: dbfs.map { ($0 - z.from) / (z.to - z.from) } ?? 0, weight: z.weight)
+        })
+    }
+
+    public var isLit: Bool {
+        switch drawn {
+        case .segments(let all): all.contains(where: \.isLit)
+        case .running, .bead: true
+        default: false
+        }
+    }
+
+    /// The light that fills the glass: the lamp the most of the line is lit
+    /// in, and how much of it, 0 to 1.
+    public var light: (lamp: Lamp, strength: Double)? {
+        switch drawn {
+        case .running(let l): return (l, 0.8)
+        case .bead(let l): return (l, 0.22)
+        case .segments(let all):
+            let whole = all.reduce(0) { $0 + $1.weight }
+            guard whole > 0 else { return nil }
+            var shares: [(Lamp, Double)] = []
+            for s in all where s.isLit {
+                let share = s.weight / whole * s.fill * s.strength
+                if let i = shares.firstIndex(where: { $0.0 == s.lamp! }) { shares[i].1 += share } else { shares.append((s.lamp!, share)) }
+            }
+            guard let most = shares.max(by: { $0.1 < $1.1 }) else { return nil }
+            // A little light already fills a small room.
+            return (most.0, min(1, 0.3 + 0.7 * shares.reduce(0) { $0 + $1.1 }))
+        default: return nil
+        }
+    }
+
+    public var lamp: Lamp? { light?.lamp }
+}
+
+/// Where a level starts to matter, and how much of the line each part gets:
+/// half for the quiet, the rest where a hand on a fader works.
+public enum SoundScale {
+    public struct Zone: Equatable, Sendable {
+        public let from: Double, to: Double, weight: Double
+        public let lamp: Lamp
+    }
+
+    public static let zones = [
+        Zone(from: -60, to: -18, weight: 0.52, lamp: .green), Zone(from: -18, to: -6, weight: 0.26, lamp: .green),
+        Zone(from: -6, to: -1, weight: 0.14, lamp: .amber), Zone(from: -1, to: 0, weight: 0.08, lamp: .red),
+    ]
+
+    public static func lamp(_ dbfs: Double) -> Lamp { (zones.last { dbfs >= $0.from } ?? zones[0]).lamp }
+}
+
+/// The program's sound as a flat spectrograph: ten segments, one an octave
+/// (three of the analyzer's third-octave bands each), brighter as louder.
+public enum SoundSpectrum {
+    /// Quieter than this an octave is dark, dBFS.
+    public static let floor = -72.0
+    /// At this an octave is at its brightest.
+    public static let full = -18.0
+
+    public static func line(_ bandsDb: [Double]) -> LampLine {
+        guard bandsDb.count >= 3 else { return .dark }
+        return .segments(stride(from: 0, to: bandsDb.count, by: 3).map { i in
+            let loudest = bandsDb[i..<min(i + 3, bandsDb.count)].max() ?? floor
+            let v = max(0, min(1, (loudest - floor) / (full - floor)))
+            return .init(.green, strength: v < 0.02 ? 0 : 0.15 + 0.85 * v)
+        })
+    }
+}
+
+/// The last two minutes of the engine's work, ten seconds a segment, newest
+/// at the right: dark while every frame was on time, amber where one took
+/// longer than its time, red where one was dropped. It says "something went
+/// wrong a minute ago" to a glance that was elsewhere when it did.
+public struct FrameLog: Equatable, Sendable {
+    public static let slots = 12
+    public static let slotSeconds = 10.0
+
+    enum Mark: Int, Comparable, Sendable {
+        case well, late, dropped
+        static func < (a: Mark, b: Mark) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    private(set) var marks = [Mark](repeating: .well, count: slots)
+    /// The slot the newest mark stands for, in whole slots of the clock.
+    private var slot: Int?
+    private var droppedBefore: Int?
+
+    public init() {}
+
+    /// One telemetry tick: the slowest frame's work in ms, and every frame
+    /// dropped since the engine started.
+    public mutating func heard(workMs: Double?, droppedTotal: Int?, frameMs: Double, at now: Date) {
+        advance(to: now)
+        var mark = Mark.well
+        if let workMs, workMs > frameMs { mark = .late }
+        if let total = droppedTotal {
+            // A total that went down is another engine's: nothing to compare.
+            if let before = droppedBefore, total > before { mark = .dropped }
+            droppedBefore = total
+        }
+        marks[Self.slots - 1] = max(marks[Self.slots - 1], mark)
+    }
+
+    private mutating func advance(to now: Date) {
+        let s = Int((now.timeIntervalSince1970 / Self.slotSeconds).rounded(.down))
+        if let slot, s > slot {
+            let by = min(Self.slots, s - slot)
+            marks = Array(marks.dropFirst(by)) + [Mark](repeating: .well, count: by)
+        }
+        slot = max(slot ?? s, s)
+    }
+
+    public var line: LampLine {
+        .segments(marks.map { m in
+            switch m {
+            case .well: .init(nil)
+            case .late: .init(.amber, strength: 0.8)
+            case .dropped: .init(.red)
+            }
+        })
+    }
+
+    /// In words; nil with nothing to say.
+    public var words: String? {
+        guard let i = marks.lastIndex(where: { $0 != .well }) else { return nil }
+        let ago = (Self.slots - 1 - i) * Int(Self.slotSeconds)
+        return (marks[i] == .dropped ? "a frame dropped " : "a frame ran late ") + (ago == 0 ? "just now" : "\(ago) s ago")
+    }
+}
+
+/// The room left to record in, as a gauge: four segments, an hour each.
+public enum RecordRoom {
+    public static let hours = 4
+
+    public static func line(minutesLeft: Int?, _ lamp: Lamp) -> LampLine {
+        guard let minutesLeft else { return .on(lamp) }
+        return .along(lamp, Double(max(0, minutesLeft)) / Double(hours * 60), of: hours)
+    }
+
+    public static func words(minutesLeft: Int?) -> String? {
+        guard let m = minutesLeft, m >= 0 else { return nil }
+        if m >= hours * 60 { return "over \(hours) hours of room left" }
+        return m >= 60 ? "\(m / 60) h \(m % 60) min of room left" : "\(m) min of room left"
+    }
+}
+
+/// The rundown as one line of light: a segment for each scene, as long as
+/// its plan. What has aired is dim, the scene on air is red as far as it has
+/// run, the one waiting in the Preview is green, the rest is dark.
+public enum RundownLine {
+    /// A scene with no plan still gets a segment, the average of the others.
+    public static func line(items: [ShowStateView.Item], viewItem: String?, previewItem: String?,
+                            startFrame: Int?, masterFrame: Int?, running: Bool) -> LampLine {
+        guard running, !items.isEmpty else { return .dark }
+        let plans = items.map { TimingLane.plan($0).map(Double.init) }
+        let known = plans.compactMap { $0 }
+        let usual = known.isEmpty ? 1 : known.reduce(0, +) / Double(known.count)
+        let least = usual / 4
+        let on = items.firstIndex { $0.id == viewItem }
+        return .segments(items.enumerated().map { i, item in
+            let weight = max(least, plans[i] ?? usual)
+            if i == on {
+                return .init(.red, fill: SceneTile.progress(item, startFrame: startFrame, masterFrame: masterFrame) ?? 1, weight: weight)
+            }
+            if item.id == previewItem { return .init(.green, weight: weight) }
+            if let on, i < on { return .init(.white, strength: 0.32, weight: weight) }
+            return .init(nil, weight: weight)
+        })
+    }
+}
+
+// MARK: - The top bar
+
+/// One piece of the top bar: a mark, the line of light at its foot, and the
+/// plain words a hand hovering over it reads. Every piece is a button: some
+/// act on the show, the shield switches the Preview, and the rest open what
+/// they know in the glass below, until pressed again.
+public struct TopBarCell: Equatable, Sendable, Identifiable {
+    public enum Kind: String, CaseIterable, Sendable {
+        case host, guests, cameras, sound, chat, record, stream, engine, destination, safety
+    }
+
+    public enum Here: Equatable, Sendable {
+        /// The Preview monitor on or off: the safety (principle 4).
+        case previewSwitch
+        case details
+    }
+
+    public struct Detail: Equatable, Sendable, Identifiable {
+        public let name: String, value: String
+        public var lamp: Lamp?
+        public var id: String { name }
+    }
+
+    /// A small round lamp beside a mark: one for each guest, one for the host.
+    public enum Dot: Equatable, Sendable {
+        /// No one there.
+        case dark
+        /// There, and quiet: muted.
+        case dim(Lamp)
+        case lit(Lamp)
+    }
+
+    public let kind: Kind
+    /// The thing's name, and how it is: "Microphone", "live".
+    public let name: String
+    public var words: String
+    /// The mark lit in a lamp's colour; nil in plain grey.
+    public var lamp: Lamp?
+    /// The mark at full strength; a thing that is not there is dimmed.
+    public var present = true
+    /// The mark struck through: the microphone muted.
+    public var struck = false
+    public var dots: [Dot] = []
+    /// Guests past the lamps there is room for.
+    public var more = 0
+    /// The sound cell's small meters, 0 to 1, one a bus.
+    public var bars: [Double] = []
+    /// The engine's gauge, 0 to 1.
+    public var gauge: Double?
+    public var line: LampLine = .dark
+    /// Something is wrong or wants a look: a mark that is not a colour.
+    public var alert: BoardRole?
+    /// What a press sends, in order; empty where a press sends nothing.
+    public var press: [ShellCommand] = []
+    /// What a press does on this board alone.
+    public var here: Here?
+    /// What the piece knows, a line each: read under a hovering hand, or
+    /// held open by a press (`Here.details`).
+    public var details: [Detail] = []
+    /// What a press does, in plain words ("Press to mute").
+    public var pressWords: String?
+
+    public var id: String { kind.rawValue }
+
+    init(_ kind: Kind, _ name: String, _ words: String) {
+        self.kind = kind
+        self.name = name
+        self.words = words
+    }
+}
+
+public enum TopBar {
+    /// The buses the sound cell's bars show, the program's last.
+    public static let buses = ["mic", "guest", "clip", "music", "sfx", "master"]
+    /// The most guests that get a lamp of their own.
+    public static let maxDots = 4
+
+    /// The bar, left to right.
+    /// - rows: the IN column's rows, so one thing has one name everywhere.
+    /// - previewOn: the Preview monitor, which sets the safety (principle 4).
+    /// - delaySeconds: what the next stream starts with (the STREAM panel's).
+    /// - frames: the engine's last two minutes, as this board heard them.
+    public static func cells(status s: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?, rows: [InputRow],
+                             previewOn: Bool, fallback: Bool, delaySeconds: Int = 0, frames: FrameLog = FrameLog(), rate: Int = 30,
+                             now: Date = Date()) -> [TopBarCell] {
+        [host(s, rows), guests(s, show, rows), cameras(rows), sound(t), chat(), record(s, t, now),
+         stream(s, t, delaySeconds, now), engine(t, frames, rate), destination(s, t), safety(previewOn: previewOn, fallback: fallback)]
+            .map { cell in
+                // No mark is dead under a hand: with nothing to send, a press
+                // holds open what the piece knows.
+                var cell = cell
+                if cell.press.isEmpty, cell.here == nil { cell.here = .details }
+                return cell
+            }
+    }
+
+    static func host(_ s: StatusSnapshot, _ rows: [InputRow]) -> TopBarCell {
+        guard let mic = rows.first(where: { $0.kind == .microphone }) else {
+            var c = TopBarCell(.host, "Microphone", "none")
+            c.present = false
+            return c
+        }
+        var c = TopBarCell(.host, mic.name, mic.detail)
+        if s.talkback != nil {
+            c.dots = [.lit(.amber)]
+            c.line = .along(.amber, MeterRole.fraction(mic.level))
+        } else if mic.muted {
+            c.struck = true
+            c.dots = [.dark]
+        } else {
+            c.dots = [.lit(.green)]
+            c.line = .sound(bus: "mic", dbfs: mic.level)
+        }
+        c.press = [.audioBusMute(bus: "mic", muted: !mic.muted)]
+        c.pressWords = mic.muted ? "Press to open it" : "Press to mute"
+        return c
+    }
+
+    static func guests(_ s: StatusSnapshot, _ show: ShowStateView?, _ rows: [InputRow]) -> TopBarCell {
+        let guests = rows.filter { $0.kind == .guest }
+        guard !guests.isEmpty else {
+            var c = TopBarCell(.guests, "Guests", "none in this show")
+            c.present = false
+            return c
+        }
+        let words = guests.map { "\($0.name) \($0.detail)" }.joined(separator: ", ")
+        var c = TopBarCell(.guests, guests.count == 1 ? "Guest" : "Guests", words)
+        c.dots = guests.prefix(maxDots).map { g in
+            switch g.role {
+            case .done: .dark
+            case .muted: .dim(.green)
+            case .warning: .lit(.amber)
+            default: .lit(.green)
+            }
+        }
+        c.more = max(0, guests.count - maxDots)
+        c.present = guests.contains { $0.role != .done }
+        c.line = tally(guests)
+        c.details = guests.map { .init(name: $0.name, value: $0.detail, lamp: tallyLamp($0)) }
+        // A guest called over and not arriving: the lamp says it, and so does a mark.
+        if guests.contains(where: { $0.role == .warning }) { c.alert = .warning }
+        let here = (s.guests ?? []).filter { known in guests.contains { $0.id == "guest:\(known.guestId)" } }
+        if !here.isEmpty {
+            let open = here.filter { !$0.muted }
+            c.press = (open.isEmpty ? here : open).map { .guestMute(guestId: $0.guestId, muted: !open.isEmpty) }
+            c.pressWords = open.isEmpty ? "Press to open \(here.count == 1 ? "their sound" : "every guest's sound")"
+                : "Press to mute \(here.count == 1 ? "them" : "every guest")"
+        }
+        return c
+    }
+
+    static func cameras(_ rows: [InputRow]) -> TopBarCell {
+        let cams = rows.filter { $0.kind == .camera }
+        guard !cams.isEmpty else {
+            var c = TopBarCell(.cameras, "Cameras", "none")
+            c.present = false
+            return c
+        }
+        var c = TopBarCell(.cameras, cams.count == 1 ? cams[0].name : "Cameras",
+                           cams.count == 1 ? cams[0].detail : cams.map { "\($0.name) \($0.detail)" }.joined(separator: ", "))
+        c.line = tally(cams)
+        c.details = cams.map { .init(name: $0.name, value: $0.detail, lamp: tallyLamp($0)) }
+        c.here = .details
+        if cams.contains(where: { $0.role == .warning }) { c.alert = .warning }
+        return c
+    }
+
+    /// The tally, a segment for each: red on air, green next, amber in
+    /// trouble, dark otherwise.
+    static func tally(_ rows: [InputRow]) -> LampLine { .segments(rows.map { .init(tallyLamp($0), strength: 0.75) }) }
+
+    static func tallyLamp(_ row: InputRow) -> Lamp? {
+        switch row.role {
+        case .onAir: .red
+        case .next: .green
+        case .warning: .amber
+        default: nil
+        }
+    }
+
+    static func sound(_ t: Telemetry) -> TopBarCell {
+        let peaks = t.busPeakDbfs ?? [:]
+        let master = peaks["master"] ?? nil
+        let loud = LoudnessMeter(t)
+        if t.audioDevice?.state == "lost" {
+            var c = TopBarCell(.sound, "Sound", "the speakers are lost; record and stream keep the mix")
+            c.bars = buses.map { MeterRole.fraction(peaks[$0] ?? nil) }
+            c.line = .on(.red)
+            c.alert = .fault
+            return c
+        }
+        let level = master.map { $0 > -60 ? String(format: "peak %.0f dB", $0) : "silent" } ?? "no reading"
+        var c = TopBarCell(.sound, "Sound", loud.lit ? "\(level), \(loud.caption)" : level)
+        c.bars = buses.map { MeterRole.fraction(peaks[$0] ?? nil) }
+        // The engine's analyzer costs a little, so it is asked for.
+        c.line = t.masterSpectrumDb.map(LampLine.spectrum) ?? .sound(bus: "master", dbfs: master)
+        c.press = [.analyzerSet(active: t.masterSpectrumDb == nil)]
+        c.pressWords = t.masterSpectrumDb == nil ? "Press for its spectrum, low notes at the left" : "Press for its level"
+        c.present = master != nil
+        if loud.role == .warning { c.alert = .warning }
+        return c
+    }
+
+    /// The chat's place on the bar, dark until there is a chat to connect.
+    static func chat() -> TopBarCell {
+        var c = TopBarCell(.chat, "Chat", "not connected")
+        c.present = false
+        c.here = .details
+        return c
+    }
+
+    static func record(_ s: StatusSnapshot, _ t: Telemetry, _ now: Date) -> TopBarCell {
+        let state = OperatorView.pick(telemetry: t.recordState, status: s.recordState)
+        let on = ["recording", "starting", "held"].contains(state ?? "")
+        let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
+        var c = TopBarCell(.record, "Recording", words(out, since: BoardSignals.liveFor(t.recordLiveSince, now: now),
+                                                       on: "recording", why: OperatorView.pick(telemetry: t.recordFailure, status: s.recordFailure)))
+        light(&c, out.0, on: .red, line: RecordRoom.line(minutesLeft: t.recordMinutesLeft, .red))
+        if on, let room = RecordRoom.words(minutesLeft: t.recordMinutesLeft) { c.words += ", " + room }
+        c.press = [on ? .recordStop : .recordStart(outputId: nil)]
+        c.pressWords = on ? "Press twice to stop" : "Press to record"
+        waitForShow(&c, on: on, s, t)
+        return c
+    }
+
+    static func stream(_ s: StatusSnapshot, _ t: Telemetry, _ delaySeconds: Int, _ now: Date) -> TopBarCell {
+        let state = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
+        let on = ["live", "starting", "reconnecting"].contains(state ?? "")
+        if !on, let finishing = StreamDelay.finishing(t.streamDrainLeftMs) {
+            // v0.4.46 row 15: still going out, and nothing to press until it ends.
+            var c = TopBarCell(.stream, "Stream", finishing)
+            c.lamp = .blue
+            c.line = .running(.blue)
+            return c
+        }
+        let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
+        let base = words(out, since: BoardSignals.liveFor(t.streamLiveSince, now: now), on: "live",
+                         why: OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure))
+        var c = TopBarCell(.stream, "Stream", [base, on ? StreamDelay.behind(s.streamDelaySeconds) : nil].compactMap { $0 }.joined(separator: ", "))
+        light(&c, out.0, on: .blue, line: .running(.blue))
+        c.press = [on ? .streamStop : .streamStart(outputId: nil, delaySeconds: delaySeconds)]
+        c.pressWords = on ? "Press twice to end it" : "Press to go live"
+        waitForShow(&c, on: on, s, t)
+        return c
+    }
+
+    /// Dark, with nothing to press, until the show it would carry runs.
+    private static func waitForShow(_ c: inout TopBarCell, on: Bool, _ s: StatusSnapshot, _ t: Telemetry) {
+        guard !on, !ShowStep.outputsMayStart(OperatorView.pick(telemetry: t.showState, status: s.showState)) else { return }
+        c.press = []
+        c.pressWords = ShowStep.outputsWait
+        c.present = c.alert != nil
+    }
+
+    private static func words(_ out: (BoardRole, String), since: String?, on: String, why: String?) -> String {
+        switch out.0 {
+        case .onAir: since.map { "\(on) \($0)" } ?? on
+        case .fault: why ?? "failed"
+        default: out.1 == BoardSignals.configured ? "off" : out.1.lowercased()
+        }
+    }
+
+    private static func light(_ c: inout TopBarCell, _ role: BoardRole, on lamp: Lamp, line: LampLine) {
+        switch role {
+        case .onAir:
+            c.lamp = lamp
+            c.line = line
+        case .preparing: c.line = .bead(.white)
+        case .warning:
+            c.lamp = .amber
+            c.line = .running(.amber)
+            c.alert = .warning
+        case .fault:
+            c.lamp = .red
+            c.alert = .fault
+        default: break
+        }
+    }
+
+    /// The engine: how much of each frame's time its slowest frame took, and
+    /// the room left to record in.
+    static func engine(_ t: Telemetry, _ frames: FrameLog, _ rate: Int) -> TopBarCell {
+        guard t.engineConnected != false, let work = t.frameWorkMsMax, work >= 0 else {
+            var c = TopBarCell(.engine, "Engine", t.engineConnected == false ? "not answering" : "no reading yet")
+            c.present = false
+            c.here = .details
+            if t.engineConnected == false { c.alert = .fault }
+            return c
+        }
+        let share = work * Double(max(1, rate)) / 1000
+        let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
+        let dropped = t.droppedFramesTotal ?? 0
+        var c = TopBarCell(.engine, "Engine", ["busy \(Int((share * 100).rounded()))% of each frame",
+                                               dropped > 0 ? "\(dropped) dropped" : nil, free].compactMap { $0 }.joined(separator: ", "))
+        c.gauge = max(0, min(1, share))
+        c.line = frames.line
+        c.here = .details
+        c.details = [.init(name: "Slowest frame", value: String(format: "%.1f of %.1f ms", work, 1000 / Double(max(1, rate))),
+                           lamp: share >= 1 ? .red : share > 0.8 ? .amber : .green),
+                     .init(name: "Dropped", value: dropped == 0 ? "none" : "\(dropped) since it started", lamp: dropped == 0 ? nil : .red),
+                     .init(name: "Last two minutes", value: frames.words ?? "every frame on time", lamp: frames.words == nil ? nil : .amber)]
+        if let free { c.details.append(.init(name: "Disk", value: free)) }
+        if let cpu = t.engineCpuPercent, cpu >= 0 { c.details.append(.init(name: "Processor", value: "\(Int(cpu.rounded()))% of one core")) }
+        // Which of the Mac's two graphics chips draws the show.
+        if let gpu = t.gpu, gpu.adapter != "none" { c.details.append(.init(name: "Graphics", value: gpu.adapter)) }
+        if let low = BoardSignals.lowDisk(t) {
+            c.alert = low.role
+            c.line = .on(low.role == .fault ? .red : .amber)
+            c.words = "nearly out of room to record: \(low.words)"
+        } else if share >= 1 {
+            c.alert = .warning
+        }
+        return c
+    }
+
+    /// Where the stream goes. Set is not the same as proven: the words say so.
+    static func destination(_ s: StatusSnapshot, _ t: Telemetry) -> TopBarCell {
+        let state = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
+        let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
+        var c = TopBarCell(.destination, "Destination", "none until a show is loaded")
+        c.here = .details
+        switch out.0 {
+        case .onAir:
+            c.words = "receiving the stream"
+            c.line = .bead(.cyan)
+        case .preparing: c.words = "connecting"
+        case .warning:
+            c.words = "reconnecting"
+            c.line = .bead(.amber)
+            c.alert = .warning
+        case .fault:
+            c.words = "refused or lost"
+            c.line = .bead(.red)
+            c.alert = .fault
+        default:
+            if out.1 == BoardSignals.configured {
+                c.words = "set, and tried when the stream starts"
+                c.line = .bead(.cyan)
+            } else {
+                c.present = false
+            }
+        }
+        return c
+    }
+
+    /// Principle 4: the monitors showing set the safety.
+    static func safety(previewOn: Bool, fallback: Bool) -> TopBarCell {
+        if fallback {
+            var c = TopBarCell(.safety, "Safety", "the slate is on air")
+            c.lamp = .blue
+            c.line = .on(.blue)
+            c.here = .previewSwitch
+            return c
+        }
+        var c = TopBarCell(.safety, "Safety", previewOn ? "on: scenes wait in the Preview first" : "off: a scene you click goes straight to air")
+        c.line = .bead(previewOn ? .cyan : .amber)
+        c.here = .previewSwitch
+        c.pressWords = previewOn ? "Press to turn the Preview off" : "Press to turn the Preview on"
+        return c
+    }
+
+    // MARK: The globe
+
+    /// The bar's far right: this board's line to the show.
+    public struct Link: Equatable, Sendable {
+        /// How it is, in full: read under a hovering hand.
+        public let words: String
+        /// Said beside the globe at all times, in a word or two; nil while
+        /// there is nothing to say.
+        public let said: String?
+        public let lamp: Lamp?
+        public let alert: BoardRole?
+        public var loud: Bool { said != nil }
+    }
+
+    public static func link(_ c: ShellModel.Connection) -> Link {
+        switch c {
+        case .connected: Link(words: "connected to the show", said: nil, lamp: nil, alert: nil)
+        case .fixture: Link(words: "a drawing, not a show", said: nil, lamp: nil, alert: nil)
+        case .connecting: Link(words: "connecting to the show", said: "connecting…", lamp: .white, alert: nil)
+        case .disconnected: Link(words: "not connected to the show", said: "not connected", lamp: .amber, alert: .warning)
+        case .lost: Link(words: "lost contact with the show; it may still be running", said: "LOST CONTACT", lamp: .red, alert: .fault)
+        case .failed(let why): Link(words: "failed: \(why)", said: "FAILED", lamp: .red, alert: .fault)
+        }
+    }
+
+    // MARK: Where the pieces go
+
+    /// Each piece's width at the picture's size. They touch: the gap between
+    /// two is theirs, half each.
+    public static func width(_ c: TopBarCell) -> Double {
+        switch c.kind {
+        case .host: 122
+        case .guests: 76 + 17 * Double(max(1, c.dots.count)) + (c.more > 0 ? 20 : 0)
+        case .cameras: 90
+        case .sound: 134
+        case .chat: 100
+        case .record: 97
+        case .stream: 101
+        case .engine: 97
+        case .destination, .safety: 90
+        }
+    }
+
+    /// The bar's pieces, left to right: the name's blank piece, the marks,
+    /// the globe's blank piece. The marks take their own widths where they
+    /// fit (larger on a wide screen), and are narrowed by one factor where
+    /// they do not; the blanks share what is left, the name's a little the
+    /// wider. The bar never scrolls and drops no piece.
+    public struct Plan: Equatable, Sendable {
+        public let scale: Double
+        public let name: Double
+        public let widths: [Double]
+        public let globe: Double
+        public var whole: Double { name + widths.reduce(0, +) + globe }
+        public func x(_ i: Int) -> Double { name + widths.prefix(i).reduce(0, +) }
+    }
+
+    public static func plan(_ cells: [TopBarCell], width: Double, nameLeast: Double, globeLeast: Double) -> Plan {
+        let natural = cells.map(Self.width).reduce(0, +)
+        guard natural > 0 else { return Plan(scale: 1, name: width - globeLeast, widths: [], globe: globeLeast) }
+        let scale = max(0.4, min(1.25, (width - nameLeast - globeLeast) / natural))
+        let widths = cells.map { (Self.width($0) * scale).rounded(.down) }
+        let spare = max(0, width - nameLeast - globeLeast - widths.reduce(0, +))
+        // The marks sit in the middle of the window where there is room.
+        let name = nameLeast + max(0, min(spare, spare / 2 + (globeLeast - nameLeast) / 2)).rounded(.down)
+        return Plan(scale: scale, name: name, widths: widths, globe: width - name - widths.reduce(0, +))
+    }
+}
+
+extension SceneTile {
+    /// How far through its time the scene on air is, 0 to 1: a clip's length,
+    /// a live scene's plan; nil without either (its light is simply on).
+    public static func progress(_ item: ShowStateView.Item, startFrame: Int?, masterFrame: Int?) -> Double? {
+        guard let plan = TimingLane.plan(item), let start = startFrame, let now = masterFrame, now >= start else { return nil }
+        return min(1, Double(now - start) / Double(plan))
+    }
+}

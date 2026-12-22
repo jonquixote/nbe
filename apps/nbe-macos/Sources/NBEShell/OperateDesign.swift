@@ -254,7 +254,7 @@ public enum KeyAction: Equatable, Sendable {
             let at = viewItem.flatMap { v in items.firstIndex { $0.id == v } }
             let next = at.map { $0 + 1 } ?? 0
             guard items.indices.contains(next) else {
-                return .nothing(items.isEmpty ? "No scenes: load a show" : "The last scene is on air")
+                return .nothing(items.isEmpty ? "No scenes: open a show" : "The last scene is on air")
             }
             return .click(items[next])
         }
@@ -530,6 +530,14 @@ public struct ArmedStops: Equatable, Sendable {
         return now.timeIntervalSince(at) <= Self.window
     }
 
+    /// The moments `key`'s button looks different: a quarter of a second
+    /// apart from the press that armed it until its time has run out. At
+    /// rest, none to come.
+    public func ticks(_ key: String) -> [Date] {
+        guard armed == key, let at = armedAt else { return [.distantPast] }
+        return stride(from: 0, through: Self.window + 0.25, by: 0.25).map { at.addingTimeInterval($0) }
+    }
+
     /// Whole seconds left to confirm, for the button's words.
     public func secondsLeft(_ key: String, now: Date) -> Int? {
         guard isArmed(key, now: now), let at = armedAt else { return nil }
@@ -559,6 +567,8 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     public let muted: Bool
     /// A playing sound's asset, for its STOP.
     public var asset: String? = nil
+    /// How much of a playing sound has played, 0 to 1.
+    public var played: Double? = nil
     /// The name it has when the operator has given it none (principle 7);
     /// nil for a row that cannot be renamed (a sound, while it plays).
     public var defaultName: String? = nil
@@ -569,6 +579,19 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// engine has no level for them until they connect, and starts it at
     /// 0 dB when they do.
     public var fader: String? = nil
+
+    /// Its line: a voice's level as it moves, a playing sound's progress (as
+    /// a scene's tile shows its own), a camera's tally.
+    public var line: LampLine {
+        if muted { return .dark }
+        switch kind {
+        case .microphone, .guest: return .sound(bus: id, dbfs: level)
+        case .camera:
+            let quiet = role == .neutral || role == .preparing
+            return .each([quiet ? nil : Lamp.of(role)])
+        case .sound: return played.map { .along(.red, $0, of: 1) } ?? .dark
+        }
+    }
 }
 
 /// Principle 7: a device is an element with a plain name the operator can
@@ -588,20 +611,6 @@ public enum InputNames {
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
         return (try? e.encode(names)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-    }
-
-    /// The top strip's items for cameras and guests, called what the IN
-    /// column calls them (principle 10: one thing, one name): the caption
-    /// is the name in capitals, the tooltip the name as written.
-    public static func relabel(_ tiles: [BannerTile], rows: [InputRow]) -> [BannerTile] {
-        let byId = Dictionary(rows.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        return tiles.map { t in
-            let source: String? = t.id.hasPrefix("cam.") ? String(t.id.dropFirst("cam.".count))
-                : t.id.hasPrefix("guest.") ? "guest:\(t.id.dropFirst("guest.".count))" : nil
-            guard let source, let name = byId[source] else { return t }
-            return BannerTile(id: t.id, kind: t.kind, symbol: t.symbol, label: name, value: t.value, role: t.role,
-                              caption: name.uppercased(), lit: t.lit, meter: t.meter, meterMark: t.meterMark)
-        }
     }
 
     /// `names` with `id` called `name`; an empty name (or the default's own
@@ -637,7 +646,7 @@ public enum Inputs {
         let cameras = (t.liveInputs ?? []).filter { $0.source.hasPrefix("camera:") }.sorted { $0.source < $1.source }
         for (n, input) in cameras.enumerated() {
             let fresh = (input.ageMs ?? .infinity) < 1000
-            let (role, word) = BannerTiles.sourceRole(input.source, fresh: fresh, muted: false, status: status)
+            let (role, word) = BoardSignals.sourceRole(input.source, fresh: fresh, muted: false, status: status)
             let plain = "Camera \(n + 1)"
             rows.append(InputRow(id: input.source, kind: .camera, name: names[input.source] ?? plain, detail: word, role: role,
                                  level: nil, muted: false, defaultName: plain))
@@ -651,7 +660,7 @@ public enum Inputs {
             let plain = state?.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Guest \(n + 1)"
             let (role, word): (BoardRole, String) = state == nil
                 ? (.done, "not connected")
-                : fresh ? BannerTiles.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
+                : fresh ? BoardSignals.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
             rows.append(InputRow(id: source, kind: .guest, name: names[source] ?? plain, detail: word, role: role,
                                  level: peak[source] ?? nil, muted: muted, defaultName: plain,
                                  fader: state == nil ? nil : source))
@@ -665,7 +674,8 @@ public enum Inputs {
         for v in t.soundboardVoices ?? [] {
             let left = max(0, v.durationMs - v.elapsedMs) / 1000
             rows.append(InputRow(id: "sound:\(v.playbackId)", kind: .sound, name: SoundName.of(v.assetId),
-                                 detail: "playing, \(BoardTime.clock(left)) left", role: .onAir, level: nil, muted: false, asset: v.assetId))
+                                 detail: "playing, \(BoardTime.clock(left)) left", role: .onAir, level: nil, muted: false, asset: v.assetId,
+                                 played: v.durationMs > 0 ? min(1, max(0, Double(v.elapsedMs) / Double(v.durationMs))) : nil))
         }
         return rows
     }
@@ -758,7 +768,8 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
 /// to three rows; past that the tiles narrow rather than scroll.
 public enum SceneGrid {
     public static let minTile = 110.0
-    public static let spacing = 6.0
+    /// The tiles touch: the gap between them is theirs.
+    public static let spacing = 0.0
     public static let maxRows = 3
 
     public static func shape(count: Int, width: Double) -> (columns: Int, rows: Int) {
@@ -782,16 +793,61 @@ public enum SceneGrid {
 /// outputs at the door on the right. Nothing scrolls (principle 6): the
 /// pictures take what height leaves, and the columns the width the View does
 /// not need.
+/// The transition bar's shape. One column of switches over TO BLACK and
+/// SLATE while the Preview beside it is tall enough; else a wider bar, two
+/// columns, the two stops side by side. The bar never grows past the
+/// Preview, so nothing ever lies over SLATE.
+public struct BarPlan: Equatable, Sendable {
+    public let width: Double
+    public let columns: Int
+    /// One switch's height.
+    public let key: Double
+
+    /// Its pieces, top to bottom, each touching the next: its name, the
+    /// keys, what the space bar does; then, apart, the two that end the
+    /// picture.
+    public static let title = 22.0
+    public static let note = 28.0
+    public static let split = 8.0
+    public static let stop = 30.0
+    static let fullKey = 28.0
+    /// The most a key grows to where there is room.
+    public static let mostKey = 46.0
+    /// The least a hand can hit.
+    static let leastKey = 18.0
+
+    static func rows(_ switches: Int, columns: Int) -> Int { max(1, (switches + columns - 1) / columns) }
+
+    /// The height it takes. The next scene's own way ("SPACE: WIPE 0.7 s")
+    /// always has its room, so the bar does not change shape as it comes and
+    /// goes.
+    static func height(switches: Int, columns: Int, key: Double) -> Double {
+        let r = Double(rows(switches, columns: columns))
+        return title + r * key + note + split + (columns == 1 ? 2 : 1) * stop
+    }
+
+    static let narrow = BarPlan(width: 134, columns: 1, key: fullKey)
+
+    static func wide(switches: Int, room: Double) -> BarPlan {
+        let r = Double(rows(switches, columns: 2))
+        let spare = room - height(switches: switches, columns: 2, key: 0)
+        return BarPlan(width: 184, columns: 2, key: min(fullKey, max(leastKey, (spare / r).rounded(.down))))
+    }
+}
+
 public struct OperateLayout: Equatable, Sendable {
-    public static let strip = 52.0
-    public static let margin = 12.0
-    public static let gap = 10.0
+    // One sheet, edge to edge: the pieces touch, and only the pictures stand
+    // in from the gaps round them, by `air`.
+    /// The top bar.
+    public static let strip = 58.0
+    /// The timing lane, at the head of the centre column.
+    public static let lane = 36.0
+    /// The glass round a picture.
+    public static let air = 9.0
     /// A picture's label row.
-    public static let label = 24.0
-    /// The transition bar's width.
-    public static let bar = 118.0
+    public static let label = 26.0
     /// The scenes' row.
-    public static let scenes = 84.0
+    public static let scenes = 78.0
     public static let sideMin = 250.0
     public static let sideMax = 480.0
     /// The smallest window the board is laid out for.
@@ -805,34 +861,46 @@ public struct OperateLayout: Equatable, Sendable {
     /// The centre column's width.
     public let centre: Double
     public let viewWidth: Double
+    public let bar: BarPlan
 
-    public var previewWidth: Double { max(0, viewWidth - Self.gap - Self.bar) }
+    /// The transition bar takes the View's right end and the glass beyond it.
+    public var previewWidth: Double { max(0, viewWidth - bar.width) }
+    /// The transition bar's height: from under the View to the scenes.
+    public var barHeight: Double { Self.label + previewHeight + Self.air }
     public var viewHeight: Double { viewWidth * 9 / 16 }
     public var previewHeight: Double { previewWidth * 9 / 16 }
     /// The columns' height, under the strip.
-    public var body: Double { max(0, height - Self.strip - 2 * Self.margin) }
-    /// The View, the Preview row and their labels.
-    public var picturesHeight: Double { viewHeight + previewHeight + 2 * Self.label + Self.gap }
+    public var body: Double { max(0, height - Self.strip) }
+    /// The View, the Preview, their labels and the glass under each.
+    public var picturesHeight: Double { viewHeight + previewHeight + 2 * (Self.label + Self.air) }
 
-    public static func compute(width rawWidth: Double, height rawHeight: Double) -> OperateLayout {
-        let width = max(minWidth, rawWidth), height = max(minHeight, rawHeight)
-        let body = max(0, height - strip - 2 * margin)
-        let pictures = body - scenes - gap
-        // viewW·9/16 + (viewW − gap − bar)·9/16 + 2·label + gap ≤ pictures
-        let byHeight = (pictures - 2 * label - gap + (gap + bar) * 9 / 16) / (9.0 / 8.0)
-        let byWidth = width - 2 * margin - 2 * gap - 2 * sideMin
-        let view = max(0, min(byHeight, byWidth))
-        let side = min(sideMax, (width - 2 * margin - 2 * gap - view) / 2)
-        let centre = width - 2 * margin - 2 * gap - 2 * side
-        return OperateLayout(width: width, height: height, side: side, centre: centre, viewWidth: view)
+    /// `switches`: how many transitions the show offers.
+    public static func compute(width: Double, height: Double, switches: Int) -> OperateLayout {
+        let narrow = compute(width: width, height: height, bar: .narrow)
+        if BarPlan.height(switches: switches, columns: 1, key: BarPlan.fullKey) <= narrow.barHeight { return narrow }
+        // The Preview's height hangs on the bar's width, not on its keys'.
+        let wide = compute(width: width, height: height, bar: .wide(switches: switches, room: 0))
+        return compute(width: width, height: height, bar: .wide(switches: switches, room: wide.barHeight))
     }
 
-    /// Everything inside the window: three columns across; the pictures, a
-    /// gap and the scenes down.
-    public var fits: Bool {
-        2 * Self.margin + 2 * side + 2 * Self.gap + centre <= width + 0.5
-            && picturesHeight + Self.gap + Self.scenes <= body + 0.5
-            && side >= Self.sideMin - 0.5 && viewWidth <= centre + 0.5
+    private static func compute(width rawWidth: Double, height rawHeight: Double, bar: BarPlan) -> OperateLayout {
+        let width = max(minWidth, rawWidth), height = max(minHeight, rawHeight)
+        let pictures = max(0, height - strip) - lane - scenes
+        // viewW·9/16 + (viewW − bar)·9/16 + 2·(label + air) ≤ pictures
+        let byHeight = (pictures - 2 * (label + air) + bar.width * 9 / 16) / (9.0 / 8.0)
+        let byWidth = width - 2 * sideMin - 2 * air
+        let view = max(0, min(byHeight, byWidth)).rounded(.down)
+        let side = min(sideMax, (width - 2 * air - view) / 2).rounded(.down)
+        return OperateLayout(width: width, height: height, side: side, centre: width - 2 * side, viewWidth: view, bar: bar)
+    }
+
+    /// Everything inside the window: three columns across; the timing
+    /// lane, the pictures and the scenes down; the transition bar beside the Preview.
+    public func fits(switches: Int) -> Bool {
+        BarPlan.height(switches: switches, columns: bar.columns, key: bar.key) <= barHeight + 0.5
+            && 2 * side + centre <= width + 0.5
+            && Self.lane + picturesHeight + Self.scenes <= body + 0.5
+            && side >= Self.sideMin - 0.5 && viewWidth + 2 * Self.air <= centre + 0.5
     }
 }
 

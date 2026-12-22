@@ -260,6 +260,9 @@ pub struct EngineState {
     /// could close between ticks and the first, a 0.4 s soundboard stab, was
     /// never read.
     pub bus_peaks_unread: Mutex<std::collections::BTreeMap<String, f64>>,
+    /// Every block's peaks since the last `audioLevels` frame, merged by max
+    /// (v0.4.46 row 26). The channel takes it ten times a second.
+    pub levels_unread: Mutex<std::collections::BTreeMap<String, f64>>,
     /// The tick's device line (the device-audio design record, D5 and D6),
     /// written by the audio driver: open, null, absent or lost.
     pub audio_device: Mutex<nbe_protocol::AudioDeviceLine>,
@@ -573,6 +576,7 @@ impl EngineState {
             audio_drift_ms_bits: AtomicU64::new(0),
             bus_peaks: Mutex::new(std::collections::BTreeMap::new()),
             bus_peaks_unread: Mutex::new(std::collections::BTreeMap::new()),
+            levels_unread: Mutex::new(std::collections::BTreeMap::new()),
             audio_device: Mutex::new(nbe_protocol::AudioDeviceLine::none()),
             soundboard_voices: Mutex::new(Vec::new()),
             gpu_line: Mutex::new({

@@ -29,9 +29,15 @@ public final class ShellModel: ObservableObject {
         }
     }
     @Published public var telemetry = Telemetry()
-    /// When the newest telemetry tick arrived (the board's clock ticks on
-    /// from it between ticks).
-    @Published public var telemetryAt: Date?
+    /// When the show clock's frame in `telemetry` arrived (the board's clock
+    /// runs on from it until the next). It moves with `telemetry`, so it does
+    /// not redraw the board by itself.
+    public private(set) var telemetryAt: Date?
+    /// The engine's last two minutes, for the top bar (`FrameLog`). It moves
+    /// with `telemetry`, so it does not redraw the board by itself.
+    public private(set) var frames = FrameLog()
+    /// The sound as it moves, for the lines it lights and nothing else.
+    public let sound = LiveLevels()
     /// From `show.getState` (finding 1's proposal); nil until it answers.
     @Published public var show: ShowStateView?
     @Published public var showNote: String?
@@ -39,10 +45,22 @@ public final class ShellModel: ObservableObject {
     @Published public var lastProblem: String?
     /// When the newest frame from the control plane was received (build
     /// step 2): past `ContactAge.limit` the NO CONTACT curtain is up, values
-    /// are greyed, and no command can be sent.
-    @Published public var contact = ContactAge()
+    /// are greyed, and no command can be sent. Frames come ten times a second:
+    /// as with `now`, only a change in what the board says redraws it.
+    public var contact = ContactAge() {
+        willSet { if said(newValue, at: now) != said(contact, at: now) { objectWillChange.send() } }
+    }
     /// The shell's own clock, advanced four times a second so the age counts.
-    @Published public var now = Date()
+    /// It redraws the board only when what the board says of that age
+    /// changes: a still board is not drawn four times a second.
+    public var now = Date() {
+        willSet { if said(contact, at: newValue) != said(contact, at: now) { objectWillChange.send() } }
+    }
+
+    /// What the curtain says at `t`: nothing, or the whole seconds without contact.
+    private func said(_ contact: ContactAge, at t: Date) -> Int? {
+        contact.isStale(now: t) ? contact.age(now: t).map { Int($0.rounded(.down)) } : nil
+    }
     /// The next reconnect attempt while lost (build step 3), for the curtain.
     @Published public var retryAttempt: Int?
     @Published public var log: [String] = []
@@ -52,13 +70,6 @@ public final class ShellModel: ObservableObject {
     /// not sent again until its answer comes (the operator's double press).
     @Published public private(set) var inFlight: Set<String> = []
 
-    /// The board's read-only mode (`--board`, Johnny's ruling 2026-12-04):
-    /// the deck is the only control, so this shell sends nothing that
-    /// changes the show, whatever role its token holds. Checked here, before
-    /// any send; the `monitor` role the board connects with is the server's
-    /// second lock.
-    public var readOnly = false
-
     public let catalog: CommandCatalog?
     private var session: ReconnectingSession?
     /// Which `connect` call the live consumer belongs to. A replaced
@@ -66,7 +77,7 @@ public final class ShellModel: ObservableObject {
     /// stream finishes; the generation check drops them instead of
     /// folding a predecessor's frames over the new session's state.
     private var connectGeneration = 0
-    public private(set) var role: Role = .operator
+    public internal(set) var role: Role = .operator
 
     /// The catalog is injected so a missing/corrupt bundled catalog can be
     /// told apart from a loaded one: `connect` then fails closed instead
@@ -76,6 +87,7 @@ public final class ShellModel: ObservableObject {
         Task { [weak self] in
             while let self {
                 self.now = Date()
+                self.sound.expire(now: self.now)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -91,15 +103,24 @@ public final class ShellModel: ObservableObject {
     /// Whether this session's role may issue `command` (the §16.0 matrix, as
     /// exported). A button the role may not press is shown disabled, with why.
     public func may(_ command: ShellCommand) -> Bool {
-        if readOnly, !command.isReadOnly { return false }
         if inFlight.contains(command.name) { return false }
         if case .fixture = connection { return !noContact }
         guard case .connected = connection, !noContact else { return false }
         return catalog?[command.name]?.allows(role) ?? false
     }
 
+    /// Another show package, in place of the one loaded (v0.4.46 row 27). The
+    /// control plane takes a second load only as a reload.
+    public func openShow(path: String) -> ShellCommand {
+        .showLoad(packagePath: path, reload: status.package != nil)
+    }
+
+    /// Never while a show runs: the control plane refuses it then.
+    public var mayOpenShow: Bool {
+        ShowStep.of(OperatorView.pick(telemetry: telemetry.showState, status: status.showState)) != .stop && may(openShow(path: ""))
+    }
+
     public func why(_ command: ShellCommand) -> String {
-        if readOnly, !command.isReadOnly { return "\(command.name): read-only board (the deck is the control)" }
         if inFlight.contains(command.name) { return "\(command.name): pending (sent, no response yet)" }
         guard let desc = catalog?[command.name] else { return "\(command.name): not in the catalog" }
         return "\(command.name) — \(desc.roles.joined(separator: ", ")) (this session: \(role.rawValue))"
@@ -164,34 +185,6 @@ public final class ShellModel: ObservableObject {
                     retryAttempt = attempt
                 }
             }
-        }
-    }
-
-    /// A costly command waits here for the operator's confirmation.
-    @Published public var awaitingConfirmation: ShellCommand?
-
-    /// The question a costly command asks before it is sent; nil sends at
-    /// once. Only stops that cannot be undone on air ask: TAKE, CUT and the
-    /// rest stay one press, since speed matters there and the next press
-    /// undoes them.
-    public func confirmation(for command: ShellCommand) -> String? {
-        switch command {
-        case .showStop(let force):
-            force ? "Force-stop the show? Outputs are cut without waiting."
-                : "Stop the show? The clock stops and the View goes to its stop state."
-        case .recordStop: "Stop the recording? The take ends here."
-        case .streamStop: "Stop the stream? Viewers lose the programme."
-        default: nil
-        }
-    }
-
-    /// A press: a costly command waits for its confirmation; any other is sent.
-    public func press(_ command: ShellCommand) {
-        if readOnly, !command.isReadOnly { run(command); return }
-        if confirmation(for: command) != nil {
-            awaitingConfirmation = command
-        } else {
-            run(command)
         }
     }
 
@@ -266,6 +259,14 @@ public final class ShellModel: ObservableObject {
             status.streamState = "idle"; telemetry.streamState = "idle"
             telemetry.streamLiveSince = nil
             telemetry.streamDrainLeftMs = 4200
+        case .noShow:
+            loadFixture()
+            show = nil
+            status = StatusSnapshot()
+            status.showState = "UNLOADED"
+            telemetry = Telemetry()
+            telemetry.showState = "UNLOADED"
+            telemetry.engineConnected = true
         case .sceneLevel:
             loadFixture()
             if let item = status.viewItem { status.libraryLevels = [item: -12] }
@@ -316,10 +317,6 @@ public final class ShellModel: ObservableObject {
     }
 
     public func run(_ command: ShellCommand) {
-        if readOnly, !command.isReadOnly {
-            note("read-only board: \(command.name) not sent")
-            return
-        }
         note("→ \(command.name) \(command.payload.isEmpty ? "" : String(describing: command.payload))")
         if case .fixture = connection { return }
         guard let session else { return }
@@ -352,10 +349,6 @@ public final class ShellModel: ObservableObject {
     /// fader's key: `mic`, or `guest:g1` for a guest's own level.
     public func setLevel(bus: String, gainDb: Double) {
         let command = ShellCommand.level(bus, gainDb: gainDb)
-        if readOnly {
-            note("read-only board: \(command.name) not sent")
-            return
-        }
         note("→ \(command.name) \(String(describing: command.payload))")
         if case .fixture = connection { return }
         guard session != nil else { return }
@@ -369,10 +362,6 @@ public final class ShellModel: ObservableObject {
     /// control plane, and the value it ends on, or a clear, always lands.
     public func setSceneLevel(itemId: String, gainDb: Double?) {
         let command = ShellCommand.audioSceneLevel(itemId: itemId, gainDb: gainDb)
-        if readOnly {
-            note("read-only board: \(command.name) not sent")
-            return
-        }
         note("→ \(command.name) \(String(describing: command.payload))")
         if case .fixture = connection { return }
         guard session != nil else { return }
@@ -404,10 +393,6 @@ public final class ShellModel: ObservableObject {
     /// state change that follows carries it back.
     public func setElement(_ command: ShellCommand) {
         guard case .elementSet(let id, let scope, _, _, _) = command else { return run(command) }
-        if readOnly {
-            note("read-only board: \(command.name) not sent")
-            return
-        }
         note("→ \(command.name) \(String(describing: command.payload))")
         if case .fixture = connection { return }
         guard session != nil else { return }
@@ -436,10 +421,6 @@ public final class ShellModel: ObservableObject {
     /// A TALK key's press or release (v0.4.46 row 11), by `TalkQueue`: one
     /// send at a time, the latest waiting, none dropped.
     public func setTalk(_ command: ShellCommand) {
-        if readOnly {
-            note("read-only board: \(command.name) not sent")
-            return
-        }
         note("→ \(command.name) \(String(describing: command.payload))")
         if case .fixture = connection { return }
         guard session != nil else { return }
@@ -471,10 +452,6 @@ public final class ShellModel: ObservableObject {
     public func setTbar(_ position: Double, inForce: TransitionChoice) {
         tbarSwitch = inForce
         let command = TBar.command(position: position, inForce: inForce)
-        if readOnly {
-            note("read-only board: \(command.name) not sent")
-            return
-        }
         note("→ \(command.name) \(String(describing: command.payload))")
         if case .fixture = connection { return }
         guard session != nil else { return }
@@ -518,13 +495,8 @@ public final class ShellModel: ObservableObject {
     }
 
     /// Send `command` and hand back the control plane's answer (a guest link
-    /// is in its data). The same gates as `run`: read-only, in flight, the
-    /// session. Nil when it was not sent or no answer came.
+    /// is in its data). The same gates as `run`: in flight, the session. Nil when it was not sent or no answer came.
     public func request(_ command: ShellCommand) async -> CommandResponse? {
-        if readOnly, !command.isReadOnly {
-            note("read-only board: \(command.name) not sent")
-            return nil
-        }
         guard let session, !inFlight.contains(command.name) else { return nil }
         note("→ \(command.name)")
         inFlight.insert(command.name)
@@ -578,7 +550,7 @@ public final class ShellModel: ObservableObject {
         fields?.contains { ["itemStates", "package", "showState", "elementPatches"].contains($0) } ?? true
     }
 
-    private func fold(_ frame: InboundFrame) {
+    func fold(_ frame: InboundFrame) {
         switch frame {
         case .stateChange(let change):
             contact.received(at: Date())
@@ -587,9 +559,10 @@ public final class ShellModel: ObservableObject {
                 Task { await refreshShow() }
             }
         case .telemetry(let t):
-            contact.received(tickTs: t.data.ts, at: Date())
-            telemetry = t.data
-            telemetryAt = Date()
+            heard(t.data, at: Date())
+        case .levels(let l):
+            contact.received(at: Date())
+            sound.heard(l, at: Date())
         case .itemStatus:
             // v0.4.21 row 1: an item the render node ended, or found MISSING
             // or in ERROR, sends no stateChange; this frame is the only word.
@@ -597,6 +570,19 @@ public final class ShellModel: ObservableObject {
             Task { await refreshShow() }
         case .response, .unknown: break
         }
+    }
+
+    /// A tick. Ten come each second and the engine reports once, so most
+    /// repeat the one before in all but its stamp: only a tick that says
+    /// something new redraws the board.
+    func heard(_ tick: Telemetry, at: Date) {
+        contact.received(tickTs: tick.ts, at: at)
+        frames.heard(workMs: tick.frameWorkMsMax, droppedTotal: tick.droppedFramesTotal, frameMs: 1000.0 / 30, at: at)
+        var again = tick
+        again.ts = telemetry.ts
+        guard again != telemetry else { return }
+        if tick.masterClockFrame != telemetry.masterClockFrame { telemetryAt = at }
+        telemetry = tick
     }
 
     private func note(_ line: String) {
@@ -626,6 +612,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     /// The scene on the air with its own library level, -12 dB under every
     /// scene's 0 dB (v0.4.46 row 17): THIS SCENE ONLY lit.
     case sceneLevel
+    /// The control plane up with no show loaded (v0.4.46 row 27): OPEN SHOW.
+    case noShow
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
@@ -653,6 +641,8 @@ public enum Fixture {
          "watchdogClearsTotal":0,"readAheadMissesTotal":0,"automationHold":false,"audioUnderrunsTotal":0,
          "audioDriftMs":0.4,"busPeakDbfs":{"master":-12.3,"mic":-18.0,"sfx":-24.0,"clip":-120},
          "audioDevice":{"state":"open","name":"MacBook Pro Speakers","rateHz":48000,"reason":null},
+         "audioCompressor":{"preset":"gentle","source":"default","bypassed":false},"masterCompressorGrDb":2.4,
+         "audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0,"profile":"streaming-16","targetSource":"default"},
          "recordTapPath":"zeroCopy",
          "soundboardVoices":[{"playbackId":4,"assetId":"bed_news","elapsedMs":12133,"durationMs":60000}],
          "engineConnected":true,

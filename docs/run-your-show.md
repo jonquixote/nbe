@@ -24,7 +24,7 @@ scripts/nbe up
 
 This rebuilds the engine if its sources are newer, then starts MediaMTX, the
 control plane, the engine and the Companion bridge. It loads
-`shows/live_show` and opens the board window (title: **nbe — operating**).
+`shows/live_show` and opens the board window (title: **nbe**).
 
 The first time, macOS asks your terminal app for the **camera** and the
 **microphone**. Allow both. If the View shows the fallback slate where your
@@ -38,21 +38,43 @@ Options you may want:
 | `--audio null` | No sound on this Mac (the recording and stream still carry it). |
 | `--no-mic` | The camera has no mic. |
 | `--no-deck` | No Stream Deck bridge. |
-| `--read-only-board` | Open the monitor's window instead: it sends nothing. |
 | `--show DIR` | Run another show package. |
 
 ## The board
 
 One screen, nothing to scroll. Inputs come in at the left, the program sits
 in the middle, and the outputs go out at the right. **Red** means on air and
-**green** means next, everywhere on the board. A glow around the window's
-edge shows the same.
+**green** means next, everywhere on the board. A thin line around the
+window's edge shows the same.
 
-**Top strip.** NBE, the show's state and its timing lane, then a quiet row
-of icons: the stream, the recording, the mics, the guests, the cameras, the
-sounds, the loudness. Each icon is underlined in its state's colour.
+The whole board is one sheet of black glass. The only light on it is the
+line at the foot of a button or a panel, and a line always tells you
+something: red is on air or recording, green is next or here, blue is going
+out to your audience, amber is "look" or "press again", white is chosen. A
+dark line means nothing is happening. A red mark with an exclamation point
+means something is broken.
 
-**The timing lane** reads left to right:
+**The bar along the top** has a mark for each thing you might reach for. Hold
+the pointer over one to read how it is and what a press does.
+
+| Mark | Its light | A press |
+|---|---|---|
+| Person and microphone | Your voice's level | Mutes you, or opens you |
+| Person | Red for each guest on air; a dot for each guest here | Mutes the guests, or opens them |
+| Camera | Red on air, green next, one part for each camera | Says how each camera is |
+| Loudspeaker | The program's level | Shows its spectrum, low notes at the left; again, the level |
+| Speech bubble | Dark: no chat is connected yet | Says so |
+| Ring | Red while recording; the line is the room left, an hour a part | Starts; twice stops |
+| Waves | Blue while you are live | Goes live; twice ends it |
+| Gear | The engine: the ring is how busy it is, the line its last two minutes, amber for a late frame, red for a dropped one | Opens the numbers |
+| Three points | Where the stream goes | Says how it is |
+| Shield | Bright while the Preview is on, amber when a click goes straight to air | Turns the Preview on or off |
+| Globe | This board's line to the show; it speaks only when something is wrong | Tries again at once |
+
+**The timing lane**, over the View, says how the show stands, and its line is
+the whole rundown: a part for each scene, as long as its plan. Red fills the
+scene on air as it runs, green is the one waiting in the Preview. It reads
+left to right:
 - **ON AIR**: how long the show has run.
 - **TO GO**: what is left of the scene on air and of every scene after it.
   It counts each scene's planned length, and a clip's own length. A scene
@@ -161,11 +183,27 @@ View's clock counts a scene down to its planned length, then up past it
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
 REC** take two presses: the first press arms the button (amber, counting
 down from 3) and the second press acts. There is no dialog. **SOUND OUT**
-shows the loudness against its target, the peak, and the program's level. A refusal from the
-control plane appears at the foot in red; click it to clear it.
+shows the loudness against its target, the peak, and the program's level. Under them are the
+two things that hold the sound together for you:
+- **Even out** brings loud moments down so quiet ones are heard: **Off**,
+  **Gentle**, **Medium** or **Strong**, and the show's own setting when it has
+  one. The number beside it is how much it is holding back right now. **Off**
+  keeps the setting; press it again and it is back as it was.
+- **Auto level** rides the whole program toward its loudness target.
+
+Both go back to the show's own settings when a show is loaded.
+
+A refusal from the control plane appears at the foot in red; click it to clear
+it.
 
 The Stream Deck still works beside the board. The deck's keys and the board
 send the same commands.
+
+## Another show
+
+**File > Open Show…** (**⌘O**) opens another show package: pick its folder.
+With no show loaded, the View and **SHOW** carry **OPEN SHOW**, which does the
+same. While a show runs, it can't be swapped: stop it first.
 
 ## A suggested first run
 

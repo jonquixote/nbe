@@ -57,21 +57,23 @@ public enum BoardPalette {
     /// background from a few feet away.
     public static func ink(_ role: BoardRole) -> BoardRGB {
         switch role {
-        case .onAir, .fault: BoardRGB(0xFF5C5C)
-        case .next, .ready: BoardRGB(0x4ED36A)
-        case .fallback: BoardRGB(0x7FA6F2)
+        case .onAir, .fault: BoardRGB(0xFF6B62)
+        case .next, .ready: BoardRGB(0x98EB80)
+        case .fallback: BoardRGB(0x7FA9F7)
         case .armed: BoardRGB(0xFFB000)
         case .warning: BoardRGB(0xF2C94C)
-        case .neutral, .preparing: BoardRGB(0xE6E6E6)
-        case .muted: BoardRGB(0xA0A3A8)
-        case .done: BoardRGB(0x6E7075)
+        case .neutral, .preparing: BoardRGB(0xE4E5EA)
+        case .muted: BoardRGB(0x9C9EA6)
+        case .done: BoardRGB(0x6C6E77)
         }
     }
 
-    public static let background = BoardRGB(0x111214)
-    public static let panel = BoardRGB(0x1A1B1E)
-    public static let rule = BoardRGB(0x2C2E33)
-    public static let label = BoardRGB(0x8A8F98)
+    /// The sheet of black glass the whole app is (the operator's words of
+    /// 2026-12-21: "one unified piece of glass, divided only by those gaps").
+    public static let background = BoardRGB(0x0D0F11)
+    /// A gap in it: nothing there but the light that spills in.
+    public static let gap = BoardRGB(0x000000)
+    public static let label = BoardRGB(0x8C9296)
 }
 
 /// One rundown row's meaning: its role and the word shown.
@@ -92,14 +94,6 @@ public enum BoardTime {
     public static func clock(_ seconds: Int) -> String {
         let s = max(0, seconds)
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
-    }
-
-    /// The show's timecode, HH:MM:SS:FF.
-    public static func timecode(frame: Int?, rate: Int) -> String {
-        guard let frame, rate > 0 else { return "--:--:--:--" }
-        let f = max(0, frame)
-        let s = f / rate
-        return String(format: "%02d:%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60, f % rate)
     }
 
     /// The View's clock: how long the item has been on air, or, for a timed
@@ -261,62 +255,6 @@ public func stopName(_ command: String) -> String {
     case "record.stop": "STOP REC"
     case "stream.stop": "STOP STREAM"
     default: command.uppercased()
-    }
-}
-
-/// Which panels the board shows (the rehearsal's customisation: the window
-/// size is the window's; this is the rest).
-public struct BoardPanels: Equatable, Sendable {
-    public var rundown = true
-    public var outputs = true
-    public var sounds = true
-    public var health = true
-    /// The Preview beside the View: smaller (the View leads) or the same size.
-    public var previewEqual = false
-
-    public init() {}
-}
-
-/// Where everything goes, from the window's size alone. The View leads: it
-/// is the largest picture the height allows, with the Preview stacked under
-/// it (16:9 pictures stack better than they sit side by side on a landscape
-/// screen); the rail to the right takes the rest, in two columns when wide.
-public struct BoardLayout: Equatable, Sendable {
-    /// The status banner: the show's status and clock, and the tiles.
-    public static let header = 104.0
-    public static let margin = 16.0
-    public static let gap = 14.0
-    /// A pane's label row above its picture.
-    public static let label = 40.0
-    /// The Preview's width as a share of the View's, when smaller.
-    public static let previewShare = 0.72
-    /// The pictures take at most this share of the width; the rail keeps the rest.
-    public static let pictureShareMax = 0.58
-    /// Two rail columns from this width up.
-    public static let twoColumnRail = 560.0
-
-    public let viewWidth: Double
-    public let previewWidth: Double
-    public let railWidth: Double
-    public let railColumns: Int
-
-    public var viewHeight: Double { viewWidth * 9 / 16 }
-    public var previewHeight: Double { previewWidth * 9 / 16 }
-    /// The two panes with their labels, top to bottom.
-    public var picturesHeight: Double { 2 * Self.label + viewHeight + Self.gap + previewHeight }
-
-    public static func compute(width: Double, height: Double, bannerHeight: Double = 0, previewEqual: Bool = false, header: Double = BoardLayout.header) -> BoardLayout {
-        let share = previewEqual ? 1.0 : previewShare
-        let available = height - header - bannerHeight - 2 * margin
-        let byHeight = (available - 2 * label - gap) / (9.0 / 16.0 * (1 + share))
-        let byWidth = (width - 2 * margin) * pictureShareMax
-        let view = max(320, min(byHeight, byWidth)).rounded(.down)
-        let rail = max(0, width - 2 * margin - view - gap)
-        return BoardLayout(
-            viewWidth: view,
-            previewWidth: (view * share).rounded(.down),
-            railWidth: rail,
-            railColumns: rail >= twoColumnRail ? 2 : 1)
     }
 }
 

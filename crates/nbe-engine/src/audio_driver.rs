@@ -258,6 +258,9 @@ pub struct AudioDriver {
     attached_stream_tap: Option<Arc<crate::record::AudioTap>>,
     /// Peaks accumulating inside the current meter window.
     window_peaks: BTreeMap<String, f64>,
+    /// Peaks not yet handed to the `audioLevels` frame: empty except where
+    /// the channel held its slot as a block ended.
+    unhanded_levels: BTreeMap<String, f64>,
     /// Blocks elapsed in the current window, and how many make one.
     window_blocks: u32,
     blocks_per_window: u32,
@@ -329,6 +332,7 @@ impl AudioDriver {
             attached_tap: None,
             attached_stream_tap: None,
             window_peaks: BTreeMap::new(),
+            unhanded_levels: BTreeMap::new(),
             window_blocks: 0,
             // One telemetry interval's worth of blocks, so a published meter
             // covers exactly the interval a tick reports.
@@ -924,6 +928,7 @@ impl AudioDriver {
                 *voices = self.graph.voice_lines();
             }
         }
+        self.hand_levels(&block_peaks);
         for (bus, peak) in block_peaks {
             let slot = self.window_peaks.entry(bus).or_insert(f64::NEG_INFINITY);
             if peak > *slot {
@@ -1004,6 +1009,31 @@ impl AudioDriver {
                     master_frame,
                 });
             }
+        }
+    }
+
+    /// This block's peaks, merged by max into what the next `audioLevels`
+    /// frame carries (v0.4.46 row 26). The audio thread never waits for the
+    /// slot (the operator's order of 2026-12-07): while the channel holds it
+    /// the peaks are carried to the next block, and none is lost.
+    fn hand_levels(&mut self, block: &BTreeMap<String, f64>) {
+        fn merge(into: &mut BTreeMap<String, f64>, from: &BTreeMap<String, f64>) {
+            for (bus, peak) in from {
+                match into.get_mut(bus) {
+                    Some(slot) => *slot = slot.max(*peak),
+                    None => {
+                        into.insert(bus.clone(), *peak);
+                    }
+                }
+            }
+        }
+        match self.state.levels_unread.try_lock() {
+            Ok(mut slot) => {
+                merge(&mut slot, block);
+                merge(&mut slot, &self.unhanded_levels);
+                self.unhanded_levels.clear();
+            }
+            Err(_) => merge(&mut self.unhanded_levels, block),
         }
     }
 

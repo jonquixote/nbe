@@ -27,7 +27,8 @@ pub const BAND_CENTRES_HZ: [f64; 30] = [
 /// The floor a band reads with nothing in it, dB.
 pub const FLOOR_DB: f64 = -120.0;
 
-const FFT_N: usize = 8192;
+/// One FFT: 171 ms at 48 kHz.
+pub const FFT_N: usize = 8192;
 const RING: usize = 65536;
 
 /// The last [`RING`] mono samples the master bus played, newest last.

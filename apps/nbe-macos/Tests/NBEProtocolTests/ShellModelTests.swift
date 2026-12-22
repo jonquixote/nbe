@@ -10,6 +10,79 @@ import XCTest
 /// The operator shell's model, now importable (the NBEShell library target).
 @MainActor
 final class ShellModelTests: XCTestCase {
+    /// Every view watches the model, so what it publishes redraws the board.
+    /// Its clock moves four times a second: that alone draws nothing until
+    /// there is a NO CONTACT curtain to count on.
+    func testTheClockRedrawsTheBoardOnlyWhenItSaysSomethingNew() {
+        let model = ShellModel()
+        model.loadFixture(staleSeconds: 0)
+        let t0 = Date()
+        model.now = t0
+        var redrawn = 0
+        let watch = model.objectWillChange.sink { redrawn += 1 }
+        defer { watch.cancel() }
+        for quarter in 1...4 { model.now = t0.addingTimeInterval(Double(quarter) * 0.25) }
+        XCTAssertEqual(redrawn, 0, "in contact, and nothing new to say")
+        model.now = t0.addingTimeInterval(ContactAge.limit + 0.3)
+        XCTAssertEqual(redrawn, 1, "the curtain goes up")
+        XCTAssertTrue(model.noContact)
+        for quarter in 1...4 { model.now = t0.addingTimeInterval(ContactAge.limit + 0.3 + Double(quarter) * 0.25) }
+        XCTAssertEqual(redrawn, 2, "and counts whole seconds")
+        XCTAssertEqual(model.contactAgeSeconds, Int(ContactAge.limit) + 1)
+    }
+
+    /// Ten ticks a second, one engine report: a live board is drawn for the
+    /// report, not for its nine repeats, and its show clock runs from when
+    /// the clock's frame came, not from the newest repeat of it.
+    func testATickRedrawsTheBoardOnlyWhenItSaysSomethingNew() {
+        let model = ShellModel()
+        let t0 = Date()
+        model.now = t0
+        var tick = Telemetry()
+        tick.showState = "RUNNING"
+        tick.masterClockFrame = 300
+        var redrawn = 0
+        let watch = model.objectWillChange.sink { redrawn += 1 }
+        defer { watch.cancel() }
+        for tenth in 0..<10 {
+            tick.ts = 1000 + Double(tenth) * 100
+            model.heard(tick, at: t0.addingTimeInterval(Double(tenth) / 10))
+        }
+        XCTAssertEqual(redrawn, 1, "the first said it all")
+        XCTAssertEqual(model.telemetryAt, t0, "the clock's frame came with the first")
+        XCTAssertEqual(model.contact.lastReceivedAt, t0.addingTimeInterval(0.9), "each is contact")
+        XCTAssertEqual(model.contact.lastTickTs, 1900)
+
+        // Something new, the clock's frame not among it.
+        tick.previewItem = "B3"
+        model.heard(tick, at: t0.addingTimeInterval(1))
+        XCTAssertEqual(redrawn, 2)
+        XCTAssertEqual(model.telemetry.previewItem, "B3")
+        XCTAssertEqual(model.telemetryAt, t0, "the frame is the one that came at the start")
+        tick.masterClockFrame = 330
+        model.heard(tick, at: t0.addingTimeInterval(1.1))
+        XCTAssertEqual(model.telemetryAt, t0.addingTimeInterval(1.1))
+    }
+
+    /// Contact lost, then a repeat of the last tick: the curtain comes down
+    /// at once, though the tick itself says nothing new.
+    func testARepeatedTickTakesTheCurtainDown() {
+        let model = ShellModel()
+        let t0 = Date()
+        model.now = t0
+        var tick = Telemetry()
+        tick.masterClockFrame = 300
+        model.heard(tick, at: t0)
+        model.now = t0.addingTimeInterval(5)
+        XCTAssertTrue(model.noContact)
+        var redrawn = 0
+        let watch = model.objectWillChange.sink { redrawn += 1 }
+        defer { watch.cancel() }
+        model.heard(tick, at: t0.addingTimeInterval(5.1))
+        XCTAssertFalse(model.noContact)
+        XCTAssertEqual(redrawn, 1)
+    }
+
     /// #122's surviving mutant MC (`may()` ignoring the stale state), killed:
     /// a session last heard 5 s ago is past the 2 s contact limit, so no
     /// command may be sent; heard just now, the same commands may.
@@ -40,19 +113,6 @@ final class ShellModelTests: XCTestCase {
         XCTAssertEqual(AlertFeed.current(status: model.status, telemetry: model.telemetry), [])
     }
 
-    /// Only the costly stops ask for confirmation; TAKE, CUT and the rest
-    /// are one press.
-    func testOnlyTheCostlyStopsAskForConfirmation() {
-        let model = ShellModel()
-        let costly: [ShellCommand] = [.showStop(force: false), .showStop(force: true), .recordStop, .streamStop]
-        for c in costly {
-            XCTAssertNotNil(model.confirmation(for: c), "\(c.name) must ask first")
-        }
-        for c in ShellCommand.samples where !costly.contains(c) {
-            XCTAssertNil(model.confirmation(for: c), "\(c.name) must be one press")
-        }
-    }
-
     /// Every fixture state gives its own condition, and only its own.
     func testEachFixtureStateGivesItsCondition() {
         for state in FixtureState.allCases {
@@ -63,6 +123,7 @@ final class ShellModelTests: XCTestCase {
             XCTAssertEqual(model.noContact, state == .noContact, "\(state): NO CONTACT")
             XCTAssertEqual(model.telemetry.fallbackActive == true, state == .fallback, "\(state): the fallback")
             XCTAssertEqual(alerts.count, state == .alerts ? 3 : 0, "\(state): the alerts")
+            XCTAssertEqual(ShowStep.of(model.status.showState) == .open, state == .noShow, "\(state): a show to open")
             switch (state, model.connection) {
             case (.lost, .lost), (.connecting, .connecting), (.failed, .failed): break
             case (.lost, _), (.connecting, _), (.failed, _):

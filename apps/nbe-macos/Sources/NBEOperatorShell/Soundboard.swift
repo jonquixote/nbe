@@ -17,15 +17,14 @@ struct SoundboardWindow: View {
         let anyPlaying = pads.contains { $0.playing > 0 }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("SOUNDBOARD").font(.system(size: 12, weight: .heavy)).tracking(1.5)
-                    .foregroundStyle(Color(BoardPalette.label))
+                Plate("SOUNDBOARD", size: 10.5)
                 Spacer()
                 RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .onAir, enabled: anyPlaying)
             }
             if pads.isEmpty {
-                Text("No sounds in this show").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+                Text("No sounds in this show").font(.system(size: 13)).foregroundStyle(Color.faint)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 0)], spacing: 0) {
                     ForEach(pads) { SoundPadView(model: model, pad: $0) }
                 }
             }
@@ -37,15 +36,15 @@ struct SoundboardWindow: View {
         }
         .padding(14)
         .frame(minWidth: 420, maxWidth: .infinity, minHeight: 240, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(BoardPalette.background))
+        .background(GlassBody().ignoresSafeArea())
         .background(FloatAbove())
         .environment(\.colorScheme, .dark)
     }
 }
 
 /// One pad: a click plays it (again over itself if it is playing, as the
-/// Sounds tab's pad does); while it plays it is red, says its time left and
-/// carries a STOP of its own, apart from the pad so a stop is never a play.
+/// Sounds tab's pad does); while it plays it is red, says its time left (its
+/// line is how far it has played) and carries a STOP of its own, apart from the pad so a stop is never a play.
 struct SoundPadView: View {
     @ObservedObject var model: ShellModel
     let pad: SoundPad
@@ -55,25 +54,18 @@ struct SoundPadView: View {
         ZStack(alignment: .topTrailing) {
             Button { model.run(.soundboardPlay(assetId: pad.assetId)) } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 12))
-                        Text(pad.name).font(.system(size: 15, weight: .bold)).lineLimit(2).minimumScaleFactor(0.7)
+                    HStack(spacing: 8) {
+                        Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 11))
+                        Text(pad.name).font(.system(size: 14, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.7)
                     }
                     .padding(.trailing, on ? 56 : 0)
                     Spacer(minLength: 0)
-                    Text(pad.line ?? " ").font(.system(size: 12, design: .monospaced))
-                    GeometryReader { g in
-                        Capsule().fill(Color.white.opacity(0.15))
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.8)).frame(width: g.size.width * (pad.progress ?? 0))
-                            }
-                    }
-                    .frame(height: 4)
-                    .opacity(on ? 1 : 0)
+                    Text(pad.line ?? " ").font(.system(size: 11.5, design: .monospaced))
                 }
-                .padding(10).frame(maxWidth: .infinity, minHeight: 76, alignment: .topLeading).contentShape(Rectangle())
+                .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 16)
+                .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading).contentShape(Rectangle())
             }
-            .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on))
+            .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on, line: on ? pad.progress.map { .along(.red, $0, of: 1) } : nil, foot: .panel))
             .disabled(!model.may(.soundboardPlay(assetId: pad.assetId)))
             .help(on ? "Play \(pad.name) again, over itself" : "Play \(pad.name)")
             if on {
@@ -103,8 +95,7 @@ struct OpenSoundboardButton: View {
 
     var body: some View {
         Button { openWindow(id: SoundboardWindow.id) } label: {
-            Text("SOUNDBOARD").font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1)
-                .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24).contentShape(Rectangle())
+            KeyWord("SOUNDBOARD")
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
         .help("Open the soundboard in its own window (⇧⌘S)")

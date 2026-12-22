@@ -19,9 +19,14 @@ final class ReconnectTests: XCTestCase {
         private(set) var accepted = 0
         /// Drop the first connection this long after its first tick.
         let dropFirstAfter: TimeInterval
+        /// A control plane from before the fast levels refuses the word.
+        let knowsLevels: Bool
+        /// Whether each `system.telemetry.subscribe` asked for the levels.
+        private(set) var asked: [Bool] = []
 
-        init(dropFirstAfter: TimeInterval = 0.3) throws {
+        init(dropFirstAfter: TimeInterval = 0.3, knowsLevels: Bool = true) throws {
             self.dropFirstAfter = dropFirstAfter
+            self.knowsLevels = knowsLevels
             let params = NWParameters.tcp
             params.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
             params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
@@ -64,6 +69,13 @@ final class ReconnectTests: XCTestCase {
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let id = obj["id"] as? String, let command = obj["command"] as? String
                 else { return }
+                let levels = (obj["payload"] as? [String: Any])?["levels"]
+                if command == "system.telemetry.subscribe" { self.asked.append(levels as? Bool == true) }
+                if !self.knowsLevels, levels != nil {
+                    self.send(conn, #"{"v":"0.3","requestId":"\#(id)","status":"error","stateVersion":1,"error":{"code":"E_SCHEMA","message":"Unrecognized key: levels"}}"#)
+                    self.serve(conn, index: index)
+                    return
+                }
                 let reply = #"{"v":"0.3","requestId":"\#(id)","status":"ok","stateVersion":\#(index),"data":{}}"#
                 self.send(conn, reply) {
                     if command == "system.telemetry.subscribe" {
@@ -163,6 +175,23 @@ final class ReconnectTests: XCTestCase {
         XCTAssertTrue(seen.contains(.tick(2)),
                       "after the reconnect the session subscribed again and a tick arrived: \(seen)")
         XCTAssertEqual(seen.filter { $0 == .connected }.count, 2)
+        XCTAssertEqual(server.asked, [true, true], "the fast levels too, each time, and once")
+    }
+
+    /// The fast levels are asked for (v0.4.46 row 26); a control plane that
+    /// does not know them still ticks, which the board cannot do without.
+    func testAControlPlaneWithoutTheFastLevelsStillTicks() async throws {
+        let server = try ScriptedServer(dropFirstAfter: 30, knowsLevels: false)
+        let port = try await server.start()
+        defer { server.stop() }
+        let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/nbe/v0.3"))
+        let session = ReconnectingSession(config: .init(url: url, token: "t", role: .operator, responseGuard: .seconds(5)))
+        let log = record(session)
+        await session.start()
+        let seen = await wait(log, seconds: 5) { $0.contains(.tick(1)) }
+        await session.stop()
+        XCTAssertEqual(Array(seen.prefix(2)), [.connected, .tick(1)])
+        XCTAssertEqual(server.asked, [true, false], "asked for them first, and did without")
     }
 
     func testRetryNowCutsTheWait() async throws {

@@ -820,6 +820,33 @@ fn rust_and_typescript_agree_on_the_directive_refused_fields() {
     }
 }
 
+/// `audioLevels` (v0.4.46 row 26): its wire, and every key named in the
+/// TypeScript schema (`.strict()` would drop the frame whole on one it lacks).
+#[test]
+fn rust_and_typescript_agree_on_the_audio_levels_fields() {
+    let frame = EngineFrame::AudioLevels {
+        v: PROTOCOL_VERSION.into(),
+        bus_peak_dbfs: [("mic".to_string(), -18.5), ("guest:g1".to_string(), -60.0)].into(),
+        master_spectrum_db: Some(vec![-40.5; 2]),
+    };
+    let value = serde_json::to_value(&frame).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": PROTOCOL_VERSION, "kind": "audioLevels", "busPeakDbfs": {"mic": -18.5, "guest:g1": -60.0}, "masterSpectrumDb": [-40.5, -40.5]})
+    );
+    let ts = ts_protocol();
+    let start = ts
+        .find("AudioLevelsFrameSchema = z")
+        .expect("TypeScript has an AudioLevelsFrameSchema");
+    let block = &ts[start..start + ts[start..].find(".strict()").expect("schema terminates")];
+    for field in value.as_object().unwrap().keys() {
+        assert!(
+            block.contains(&format!("{field}:")),
+            "TypeScript audioLevels has no `{field}` field"
+        );
+    }
+}
+
 #[test]
 fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
     let ts = ts_protocol();
@@ -838,6 +865,7 @@ fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
         "audioLevelCrossing",
         "engineHello",
         "directiveRefused",
+        "audioLevels",
     ]
     .into_iter()
     .filter(|k| ts.contains(&format!("z.literal(\"{k}\")")))
