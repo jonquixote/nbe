@@ -1744,6 +1744,22 @@
               "type": "string"
             }
           },
+          "file": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
           "beforeItemId": {
             "required": true,
             "hasDefault": false,

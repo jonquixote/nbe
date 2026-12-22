@@ -17,6 +17,14 @@ pub struct DecodedImage {
     pub rgba: Vec<u8>,
 }
 
+/// Why [`DecodedImage::read_within`] gave none.
+#[derive(Debug)]
+pub enum ReadImageError {
+    File(std::io::Error),
+    NotAnImage,
+    TooLarge,
+}
+
 impl DecodedImage {
     /// A generated slate: the engine can always show something, even with no
     /// usable asset on disk (SPEC §7.14 — the fallback is never a disk read at
@@ -31,6 +39,36 @@ impl DecodedImage {
             height,
             rgba: px,
         }
+    }
+
+    /// Decode an image file no side of which is longer than `largest`: its
+    /// header is read first, and nothing larger is ever decoded.
+    pub fn read_within(file: &std::path::Path, largest: u32) -> Result<Self, ReadImageError> {
+        let open = || -> Result<_, ReadImageError> {
+            image::ImageReader::open(file)
+                .and_then(image::ImageReader::with_guessed_format)
+                .map_err(ReadImageError::File)
+        };
+        let (w, h) = open()?
+            .into_dimensions()
+            .map_err(|_| ReadImageError::NotAnImage)?;
+        if w.max(h) > largest {
+            return Err(ReadImageError::TooLarge);
+        }
+        let mut reader = open()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(largest);
+        limits.max_image_height = Some(largest);
+        reader.limits(limits);
+        let rgba = reader
+            .decode()
+            .map_err(|_| ReadImageError::NotAnImage)?
+            .to_rgba8();
+        Ok(Self {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        })
     }
 
     /// Decode image bytes. Returns None when the bytes are not a usable image
@@ -182,6 +220,8 @@ pub struct PackageIndex {
     /// The items above that the operator added to the show (v0.4.46 row 30),
     /// by id: the rest are the package's own.
     added_items: std::collections::HashSet<String>,
+    /// The scenes above that are files put into the running show (row 36).
+    added_media: std::collections::HashSet<String>,
     /// item id → the graphics the operator gave it (v0.4.46 row 34), drawn
     /// over its scene, in the order given.
     pub item_graphics: HashMap<String, Vec<crate::graphics::RuntimeGraphic>>,
@@ -1045,8 +1085,57 @@ impl PackageIndex {
         }
     }
 
+    /// A file put into the running show (v0.4.46 row 36): a scene of its own,
+    /// with one element showing one asset, all three by the file's id. It
+    /// fills the frame until [`Self::place_media`] says what shape it is.
+    /// `false`, and nothing changed, when the package has a scene or an asset
+    /// of that id: what it declares never changes.
+    pub fn add_media(&mut self, id: &str, kind: crate::media::MediaKind) -> bool {
+        let taken = self.scenes.contains_key(id) || self.asset_kind.contains_key(id);
+        if taken && !self.added_media.contains(id) {
+            return false;
+        }
+        self.added_media.insert(id.to_string());
+        self.asset_kind
+            .insert(id.to_string(), kind.as_str().to_string());
+        let element = element_spec(&serde_json::json!({
+            "id": id, "kind": "clip", "z": 0, "assetId": id,
+            // Nothing to hear until it is ready.
+            "audio": { "muted": true },
+        }));
+        self.scenes
+            .insert(id.to_string(), element.into_iter().collect());
+        true
+    }
+
+    /// The file's picture is in `rect`, and whether it has any sound to play.
+    pub fn place_media(&mut self, id: &str, rect: [f32; 4], has_audio: bool) {
+        for e in self.scenes.get_mut(id).into_iter().flatten() {
+            e.rect = rect;
+            e.audio_muted = !has_audio;
+        }
+    }
+
+    /// `false`, and nothing changed, when `id` is not such a file's.
+    pub fn remove_media(&mut self, id: &str) -> bool {
+        if !self.added_media.remove(id) {
+            return false;
+        }
+        self.asset_kind.remove(id);
+        self.images.remove(id);
+        self.scenes.remove(id);
+        self.element_patches.remove(id);
+        self.element_patches.remove(&scene_patch_key(id, id));
+        true
+    }
+
+    /// Whether any item's scene is `scene_id`.
+    pub fn is_shown_by_an_item(&self, scene_id: &str) -> bool {
+        self.item_scene.values().any(|s| s == scene_id)
+    }
+
     /// The scene an item shows, if it names one.
-    fn scene_of(&self, item_ref: &str) -> Option<&str> {
+    pub fn scene_of(&self, item_ref: &str) -> Option<&str> {
         self.item_scene.get(item_ref).map(String::as_str)
     }
 

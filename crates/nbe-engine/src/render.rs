@@ -6,9 +6,10 @@
 //! master-clock frames. Nothing here touches disk, network, or the control
 //! plane channel (SPEC §7.13) — decode and upload happen at `show.load`.
 
-use crate::decode::DecodedFrame;
+use crate::decode::{DecodedFrame, Normalized};
 use crate::gpu::Gpu;
 use crate::lock::LockExt;
+use crate::media::Landing;
 use crate::read_ahead::{Delivery, ReadAhead};
 use crate::scene::{Layer, LayerSource, ResolvedScene, TextLayer};
 use crate::state::EngineState;
@@ -46,7 +47,15 @@ struct LayerUniform {
     /// [`NO_CLIP`], which discards nothing, so this cannot move a pixel of
     /// anything that existed before it.
     clip: [f32; 4],
+    /// The size of the picture in a 4:2:0 frame's texture, whose texels are
+    /// not its colours ([`crate::gpu::luma_size`]); zero for every other.
+    /// Read off the texture where the uniforms are written, so no layer has
+    /// to say it.
+    luma: [f32; 4],
 }
+
+/// No 4:2:0 frame.
+const NO_LUMA: [f32; 4] = [0.0; 4];
 
 /// The whole-texture window. Anything that is not scrolling uses this.
 const UV_FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -137,9 +146,7 @@ struct CopyJob {
     index: u64,
     slot: usize,
     staging: crate::gpu::Staging,
-    rgba: Vec<u8>,
-    width: u32,
-    height: u32,
+    frame: DecodedFrame,
 }
 
 /// A finished copy: its buffer (view dropped), to record on the render thread.
@@ -149,8 +156,6 @@ struct CopyDone {
     slot: usize,
     buffer: wgpu::Buffer,
     stride: u32,
-    width: u32,
-    height: u32,
     copy: Duration,
 }
 
@@ -179,9 +184,7 @@ impl Copier {
                         index,
                         slot,
                         staging,
-                        rgba,
-                        width,
-                        height,
+                        frame,
                     } = job;
                     let crate::gpu::Staging {
                         buffer,
@@ -190,18 +193,21 @@ impl Copier {
                         ..
                     } = staging;
                     let copied = Instant::now();
-                    crate::gpu::copy_rows(&mut view, &rgba, width, height, stride);
+                    crate::gpu::copy_rows(
+                        &mut view,
+                        &frame.pixels,
+                        crate::gpu::Block::of(&frame),
+                        stride,
+                    );
                     let copy = copied.elapsed();
                     drop(view);
-                    drop(rgba);
+                    drop(frame);
                     let done = CopyDone {
                         asset,
                         index,
                         slot,
                         buffer,
                         stride,
-                        width,
-                        height,
                         copy,
                     };
                     if done_tx.send(done).is_err() {
@@ -233,9 +239,10 @@ struct ClipRing {
     /// The lowest source index the window must hold: the frame the draw path
     /// reads now, or the head's end when the clip is not on a bus.
     base: u64,
-    width: u32,
-    height: u32,
     path: PathBuf,
+    /// How a clip dropped into the show is opened, and that it is one: its
+    /// decoder is open only while a bus has it (v0.4.46 row 36).
+    normalized: Option<Normalized>,
     worker: Option<ReadAhead>,
     /// A delivered frame past the window, held back until its slot frees
     /// (rule 3: occupancy, never the wall clock).
@@ -269,6 +276,34 @@ const CLIP_RETRY_DELAYS: [Duration; 3] = [
 ];
 
 impl ClipRing {
+    /// A clip at rest: its window holds nothing yet.
+    fn new(
+        length: u64,
+        head: u64,
+        window: Vec<wgpu::Texture>,
+        path: PathBuf,
+        normalized: Option<Normalized>,
+    ) -> Self {
+        Self {
+            length,
+            head,
+            slot_frame: vec![None; window.len()],
+            copying: vec![None; window.len()],
+            window,
+            base: head,
+            path,
+            normalized,
+            worker: None,
+            pending: None,
+            last_presented: Cell::new(None),
+            stalled_at: None,
+            retries: 0,
+            retry_at: None,
+            failed: false,
+            delivered: false,
+        }
+    }
+
     fn slot(&self, j: u64) -> usize {
         ((j - self.head) % self.window.len() as u64) as usize
     }
@@ -864,6 +899,10 @@ impl RenderLoop {
             view_thumbs: None,
         };
         me.sync_package();
+        // From here on a file put into the show is uploaded aside.
+        me.state
+            .media
+            .set_card(me.gpu.device.clone(), me.gpu.queue.clone());
         Ok(me)
     }
 
@@ -980,6 +1019,52 @@ impl RenderLoop {
             .store(generation, Ordering::SeqCst);
     }
 
+    /// Take in the files prepared aside since the last frame (v0.4.46 row 36),
+    /// already on the card: a map insert each. Before the frame draws, and
+    /// before a loop the draw lacks is uploaded here (`reacquire_for`).
+    fn take_landings(&mut self) {
+        for landing in self.state.media.take_landings() {
+            match landing {
+                Landing::Clip {
+                    id,
+                    head,
+                    window,
+                    length,
+                    file,
+                    to,
+                    landed,
+                } => {
+                    let first = head.len() as u64;
+                    let mut clip = ClipRing::new(length, first, window, file, Some(to));
+                    for (slot, held) in clip.slot_frame.iter_mut().enumerate() {
+                        *held = Some(first + slot as u64);
+                    }
+                    let ring = VideoRing {
+                        period_frames: head.len() as u32,
+                        textures: head,
+                        source_frame_rate: to.rate,
+                        clip: Some(clip),
+                    };
+                    self.video_rings.insert(id, ring);
+                    // The loader may have stopped waiting: a new load.
+                    let _ = landed.send(());
+                }
+                Landing::Still {
+                    id,
+                    picture,
+                    landed,
+                } => {
+                    self.textures.insert(id, picture);
+                    let _ = landed.send(());
+                }
+                Landing::Gone(id) => {
+                    self.video_rings.remove(&id);
+                    self.textures.remove(&id);
+                }
+            }
+        }
+    }
+
     /// Upload one video asset's decoded frames as its VRAM ring (SPEC §12.7).
     /// At load for every asset; again when ladder rung 2 shed it and a take
     /// or a preroll needs it back. `false` if the asset is not in the library.
@@ -990,13 +1075,16 @@ impl RenderLoop {
         };
         let mut textures = Vec::with_capacity(asset.frames.len());
         for f in &asset.frames {
-            let tex = self.gpu.make_texture(f.width, f.height, asset_id);
-            self.gpu.upload_rgba(&tex, f.width, f.height, &f.rgba);
+            let tex = self
+                .gpu
+                .make_frame_texture(f.layout, f.width, f.height, asset_id);
+            self.gpu.upload_frame(&tex, f);
             textures.push(tex);
         }
         // SPEC §12.8.1: a plain clip's window past its head, primed with the
         // frames decoded at load. The prime is taken, not copied: a re-acquire
         // after rung 2 finds it empty, and the read-ahead re-primes (§10.5).
+        let layout = asset.layout();
         let clip = asset.clip.as_mut().map(|c| {
             let head = textures.len() as u64;
             let slots = c
@@ -1004,27 +1092,18 @@ impl RenderLoop {
                 .saturating_sub(head)
                 .min(u64::from(c.window_frames)) as usize;
             let window: Vec<wgpu::Texture> = (0..slots)
-                .map(|_| self.gpu.make_texture(asset.width, asset.height, asset_id))
+                .map(|_| {
+                    self.gpu
+                        .make_frame_texture(layout, asset.width, asset.height, asset_id)
+                })
                 .collect();
-            let mut ring = ClipRing {
-                length: c.length_frames,
+            let mut ring = ClipRing::new(
+                c.length_frames,
                 head,
                 window,
-                slot_frame: vec![None; slots],
-                copying: vec![None; slots],
-                base: head,
-                width: asset.width,
-                height: asset.height,
-                path: asset.source_path.clone(),
-                worker: None,
-                pending: None,
-                last_presented: Cell::new(None),
-                stalled_at: None,
-                retries: 0,
-                retry_at: None,
-                failed: false,
-                delivered: false,
-            };
+                asset.source_path.clone(),
+                asset.normalized,
+            );
             // Through the staging pool, waiting for it when it is full: the
             // load boundary may wait, and `write_texture` would cost the prime
             // ten times as much. A pool that stays full after a wait (a lost
@@ -1036,7 +1115,7 @@ impl RenderLoop {
                     let tex = &ring.window[s];
                     if self
                         .uploads
-                        .stage(&self.gpu, &mut enc, tex, f.width, f.height, &f.rgba)
+                        .stage(&self.gpu.device, &mut enc, tex, &f)
                         .is_none()
                     {
                         let full = std::mem::replace(
@@ -1048,10 +1127,10 @@ impl RenderLoop {
                         self.uploads.reclaim_waiting(&self.gpu);
                         if self
                             .uploads
-                            .stage(&self.gpu, &mut enc, tex, f.width, f.height, &f.rgba)
+                            .stage(&self.gpu.device, &mut enc, tex, &f)
                             .is_none()
                         {
-                            self.gpu.upload_rgba(tex, f.width, f.height, &f.rgba);
+                            self.gpu.upload_frame(tex, &f);
                         }
                     }
                     ring.slot_frame[s] = Some(f.index);
@@ -1193,8 +1272,6 @@ impl RenderLoop {
                         &mut enc,
                         done.buffer,
                         &clip.window[done.slot],
-                        done.width,
-                        done.height,
                         done.stride,
                     );
                     detail.stage += finishing.elapsed();
@@ -1226,7 +1303,22 @@ impl RenderLoop {
             // when it is past that frame (a re-take, a reset to the head), or
             // so far behind it that decoding the gap would only be discarded.
             // Its position is the frame held back, when one is.
-            if let Some(m) = clip.first_missing() {
+            let on_air = wanted.contains_key(&id);
+            let missing = match (clip.first_missing(), clip.normalized) {
+                (None, Some(_)) if !on_air => {
+                    // A dropped clip at rest, all it needs to begin in place:
+                    // its decoder closes until a bus has it again.
+                    clip.worker = None;
+                    clip.pending = None;
+                    continue;
+                }
+                // On a bus: open again at once, not when the window moves.
+                (None, Some(_)) if clip.worker.is_none() && clip.window_end() < clip.length => {
+                    Some(clip.window_end())
+                }
+                (m, _) => m,
+            };
+            if let Some(m) = missing {
                 let restart = match clip.worker.as_ref() {
                     // A first start, or the window moved back before a stall
                     // (a re-take, a reset): a fresh start, retries anew.
@@ -1256,11 +1348,16 @@ impl RenderLoop {
                     clip.stalled_at = None;
                     clip.delivered = false;
                     let spawn_started = Instant::now();
-                    clip.worker = Some(ReadAhead::spawn(&id, clip.path.clone(), m, clip.length));
+                    clip.worker = Some(ReadAhead::spawn(
+                        &id,
+                        clip.path.clone(),
+                        clip.normalized,
+                        m,
+                        clip.length,
+                    ));
                     detail.spawn += spawn_started.elapsed();
                 }
             }
-            let on_air = wanted.contains_key(&id);
             let mut served = false;
             while budget > 0 {
                 let delivered = match clip.pending.take() {
@@ -1280,6 +1377,14 @@ impl RenderLoop {
                         let j = f.index;
                         if j < clip.base || clip.resident(j) || clip.in_flight(j) {
                             continue;
+                        }
+                        if !crate::gpu::fits(&clip.window[0], &f) {
+                            tracing::error!(asset = %id, frame = j, width = f.width, height = f.height, "clip read-ahead: the file is not the one that was loaded");
+                            clip.worker = None;
+                            clip.failed = true;
+                            clip.stalled_at = Some(j);
+                            given_up.push((id.clone(), j, true));
+                            break;
                         }
                         if j >= clip.window_end() {
                             clip.pending = Some(f);
@@ -1309,7 +1414,7 @@ impl RenderLoop {
                         let stage_started = Instant::now();
                         let staging = self
                             .uploads
-                            .begin(&self.gpu.device, clip.width, clip.height);
+                            .begin(&self.gpu.device, crate::gpu::Block::of(&f));
                         let one_stage = stage_started.elapsed();
                         detail.stage += one_stage;
                         let Some(staging) = staging else {
@@ -1326,7 +1431,7 @@ impl RenderLoop {
                         detail.stage_split.map += staging.split.map;
                         detail.stage_max = detail.stage_max.max(one_stage);
                         detail.created += usize::from(staging.split.created);
-                        detail.bytes += f.rgba.len() as u64;
+                        detail.bytes += f.pixels.len() as u64;
                         // The slot is being rewritten: its old frame (passed by
                         // the draw, rule 3) leaves residency now, and `j`
                         // arrives when its copy is done (above, a later frame).
@@ -1337,9 +1442,7 @@ impl RenderLoop {
                             index: j,
                             slot: s,
                             staging,
-                            rgba: f.rgba,
-                            width: clip.width,
-                            height: clip.height,
+                            frame: f,
                         };
                         if self.copier.jobs.send(job).is_err() {
                             tracing::error!(asset = %id, frame = j, "read-ahead: the copy thread is gone; the frame is not uploaded");
@@ -1540,6 +1643,12 @@ impl RenderLoop {
         self.video_rings.keys().cloned().collect()
     }
 
+    /// The clips a decoder is open for now (tests and the record).
+    pub fn clips_decoding(&self) -> usize {
+        let clips = self.video_rings.values().filter_map(|r| r.clip.as_ref());
+        clips.filter(|c| c.worker.is_some()).count()
+    }
+
     /// Rung 2: shed the ring of every loop NOT feeding the View at `frame`.
     /// The View's loops are excluded first, so the invariant — no eviction
     /// can freeze what is on air (§10.5) — holds by construction here, and
@@ -1612,6 +1721,7 @@ impl RenderLoop {
         self.preview_done = None;
         let sync_started = Instant::now();
         self.sync_package();
+        self.take_landings();
         phases.sync = sync_started.elapsed();
 
         let rung = self.state.rung();
@@ -2258,6 +2368,7 @@ impl RenderLoop {
                     rect: crate::scene::FULL_RECT,
                     uv: UV_FULL,
                     clip: NO_CLIP,
+                    luma: NO_LUMA,
                 },
             ));
         } else {
@@ -2308,6 +2419,7 @@ impl RenderLoop {
                         rect: crate::scene::FULL_RECT,
                         uv: UV_FULL,
                         clip: NO_CLIP,
+                        luma: NO_LUMA,
                     },
                 );
                 ftb_draw = Some(quad.clone());
@@ -2411,8 +2523,12 @@ impl RenderLoop {
             // On the stack: 16 KiB at MAX_LAYERS, no heap allocation per frame.
             let mut scratch = [0u8; UNIFORM_SCRATCH_BYTES];
             let stride = UNIFORM_STRIDE as usize;
-            for (i, (_, uniform)) in draws.iter().take(layers).enumerate() {
-                let bytes = bytemuck::bytes_of(uniform);
+            for (i, (tex, uniform)) in draws.iter().take(layers).enumerate() {
+                let mut uniform = *uniform;
+                if let Some((w, h)) = crate::gpu::luma_size(tex) {
+                    uniform.luma = [w as f32, h as f32, 0.0, 0.0];
+                }
+                let bytes = bytemuck::bytes_of(&uniform);
                 scratch[i * stride..i * stride + bytes.len()].copy_from_slice(bytes);
             }
             let used = (layers - 1) * stride + std::mem::size_of::<LayerUniform>();
@@ -2530,6 +2646,7 @@ impl RenderLoop {
                     rect: layer.rect,
                     uv: UV_FULL,
                     clip: NO_CLIP,
+                    luma: NO_LUMA,
                 },
             ));
         }
@@ -2661,6 +2778,7 @@ impl RenderLoop {
                 rect,
                 uv,
                 clip: NO_CLIP,
+                luma: NO_LUMA,
             },
         ))
     }
@@ -3308,6 +3426,7 @@ struct Params {
   rect: vec4<f32>,
   uv: vec4<f32>,
   clip: vec4<f32>,
+  luma: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -3338,10 +3457,45 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
   return out;
 }
 
+// A 4:2:0 frame's chroma, the two bytes at column i, row j of its half-size
+// picture, which lies under the luma.
+fn chroma(i: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
+  let c = clamp(i, vec2<i32>(0), size / 2 - 1);
+  let at = vec2<i32>(c.x * 2, size.y + c.y);
+  return vec2<f32>(textureLoad(tex, at, 0).r, textureLoad(tex, at + vec2<i32>(1, 0), 0).r);
+}
+
+// A 4:2:0 frame's colour: BT.709, video range (nbe-decode's Layout::Nv12).
+fn nv12(uv: vec2<f32>) -> vec4<f32> {
+  let size = p.luma.xy;
+  // In luma pixels, never past the last row's middle: under it is chroma.
+  let at = clamp(uv * size, vec2<f32>(0.5), size - 0.5);
+  let y = textureSampleLevel(tex, samp, at / vec2<f32>(size.x, size.y * 1.5), 0.0).r;
+  // A chroma sample sits on every other column, and between two rows.
+  let c = vec2<f32>((at.x - 0.5) * 0.5, at.y * 0.5 - 0.5);
+  let i = vec2<i32>(floor(c));
+  let part = c - floor(c);
+  let whole = vec2<i32>(size);
+  let above = mix(chroma(i, whole), chroma(i + vec2<i32>(1, 0), whole), part.x);
+  let below = mix(chroma(i + vec2<i32>(0, 1), whole), chroma(i + vec2<i32>(1, 1), whole), part.x);
+  let l = (y * 255.0 - 16.0) / 219.0;
+  let d = (mix(above, below, part.y) * 255.0 - 128.0) / 224.0;
+  let rgb = vec3<f32>(
+    l + 1.5748 * d.y,
+    l - 0.1873 * d.x - 0.4681 * d.y,
+    l + 1.8556 * d.x,
+  );
+  return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   // Sampled first: a texture sample needs uniform control flow.
-  let c = textureSample(tex, samp, in.uv) * p.color;
+  var c = textureSample(tex, samp, in.uv);
+  if (p.luma.x > 0.0) {
+    c = nv12(in.uv);
+  }
+  c = c * p.color;
   if (in.at.x < p.clip.x || in.at.x >= p.clip.z || in.at.y < p.clip.y || in.at.y >= p.clip.w) {
     discard;
   }

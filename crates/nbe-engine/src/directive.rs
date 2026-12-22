@@ -3,6 +3,7 @@
 //! acknowledge independently of the command path.
 
 use crate::lock::LockExt;
+use crate::media::{GivenMedia, Landing, Picture};
 use crate::render::{VIEW_H, VIEW_W};
 use crate::state::{FallbackSlate, RecordState, SharedEngineState, SharedOutgoing, StreamState};
 use nbe_protocol::{DirectiveFrame, EngineFrame, ItemEvent, ResyncViewItemEnd, TakePayload};
@@ -295,7 +296,8 @@ impl DirectiveHandler {
                 };
                 let added = read_given(d, "added")?.ok_or_else(|| missing("added"))?;
                 let graphics = read_given(d, "graphics")?.ok_or_else(|| missing("graphics"))?;
-                self.set_added_items(added)?;
+                let media = read_given(d, "media")?;
+                self.set_added(added, media)?;
                 self.set_item_graphics(graphics).await;
             }
             nbe_protocol::command::ELEMENT_PATCHES => self.on_element_patches(d)?,
@@ -333,6 +335,7 @@ impl DirectiveHandler {
         // v0.4.46 row 30: what the operator added to this show, read before
         // anything is let go of for the new one.
         let added = read_given(d, "addedItems")?;
+        let media = read_given(d, "addedMedia")?;
         let graphics = read_given(d, "sceneGraphics")?;
         let result = self.load_package(path);
         // SPEC v0.4.8 row 5: the load's identity is this directive's
@@ -342,7 +345,7 @@ impl DirectiveHandler {
         if result.is_ok() {
             self.record_load(path, d.state_version);
             if let Some(added) = added {
-                self.set_added_items(added)?;
+                self.set_added(added, media)?;
             }
             if let Some(graphics) = graphics {
                 self.put_item_graphics(graphics);
@@ -352,8 +355,14 @@ impl DirectiveHandler {
     }
 
     /// The operator's added items are now exactly these (v0.4.46 row 30): the
-    /// index a take resolves in, what each item plays, and its captions.
-    fn set_added_items(&self, added: Vec<crate::scene::AddedItem>) -> Result<(), DirectiveError> {
+    /// index a take resolves in, what each item plays, and its captions. And
+    /// so are the files put into the show (row 36), when `media` says which:
+    /// their scenes are here at once, their pictures when they are ready.
+    fn set_added(
+        &self,
+        added: Vec<crate::scene::AddedItem>,
+        media: Option<Vec<GivenMedia>>,
+    ) -> Result<(), DirectiveError> {
         let count = added.len();
         // What draws now, read before the package's lock is taken.
         let mut showing: Vec<String> = Vec::new();
@@ -373,12 +382,248 @@ impl DirectiveHandler {
                 ));
             };
             index.set_added_items(added, |id| showing.iter().any(|s| s == id));
+            if let Some(media) = &media {
+                self.set_media(index, media);
+            }
             (Self::item_audio_of(index), index.item_captions.clone())
         };
         crate::record::captions::set_items(captions);
         self.refresh_item_audio(audio);
         info!(count, "the operator's added items are in the show");
+        if media.is_some() {
+            self.report_media();
+            self.prepare_media_aside();
+        }
         Ok(())
+    }
+
+    /// The files in the show are now exactly these, and any an item still
+    /// draws: what is gone leaves the index, the libraries and the card.
+    fn set_media(&self, index: &mut crate::scene::PackageIndex, given: &[GivenMedia]) {
+        let mut shelf = self.state.media.shelf.locked();
+        let change = shelf.set(given, |id| index.is_shown_by_an_item(id));
+        let mut sounds = Vec::new();
+        for id in &change.gone {
+            if !index.remove_media(id) {
+                continue; // refused below, an earlier time
+            }
+            self.state.video.locked().assets.remove(id);
+            sounds.extend(self.state.audio_assets.locked().remove(id));
+            self.state.media.land(Landing::Gone(id.clone()));
+        }
+        for m in &change.new {
+            if !index.add_media(&m.id, m.kind) {
+                shelf.refuse(&m.id, "The show has something of this name already.");
+            }
+        }
+        drop(shelf);
+        if !change.gone.is_empty() || !change.new.is_empty() {
+            info!(gone = ?change.gone, new = change.new.len(), "the files in the show changed");
+        }
+        if !sounds.is_empty() {
+            self.state.media.sounds.fetch_add(1, Ordering::SeqCst);
+            // The audio thread lets go of them in its next cycle. The last to
+            // hold one frees it, which for a long clip is hundreds of
+            // megabytes: not there.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(1));
+                drop(sounds);
+            });
+        }
+    }
+
+    /// Every file, and how far it has come, to the control plane.
+    fn report_media(&self) {
+        self.outgoing.push(EngineFrame::Media {
+            v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+            media: self.state.media.shelf.locked().reports(),
+        });
+    }
+
+    /// Work through the files not prepared yet, on a thread of their own, one
+    /// at a time. Nothing waits for it: not this directive, not the next.
+    fn prepare_media_aside(&self) {
+        if !self.state.media.shelf.locked().begin_work() {
+            return; // it takes the new ones too
+        }
+        let handler = self.clone();
+        let started = std::thread::Builder::new()
+            .name("nbe-media".into())
+            .spawn(move || handler.prepare_media());
+        if let Err(e) = started {
+            tracing::error!(err = %e, "the thread that prepares files did not start");
+        }
+    }
+
+    fn prepare_media(&self) {
+        loop {
+            let wanted = self.scenes_on_the_buses();
+            let next = self.state.media.shelf.locked().next(&wanted);
+            let Some((given, turn)) = next else { return };
+            let started = std::time::Instant::now();
+            let card = self.state.media.card();
+            let prepare = || crate::media::prepare(&given, self.state.house_rate(), card.as_ref());
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(prepare))
+                .unwrap_or_else(|_| Err("It cannot be read.".into()));
+            let report = match made {
+                Ok(made) => match self.take_in(&given, turn, made) {
+                    Some(report) => report,
+                    None => continue, // taken out of the show meanwhile
+                },
+                Err(reason) => nbe_protocol::MediaReport {
+                    id: given.id.clone(),
+                    state: nbe_protocol::MediaState::Failed,
+                    transform: None,
+                    duration_frames: None,
+                    has_audio: false,
+                    reason: Some(reason),
+                },
+            };
+            info!(
+                media = %given.id,
+                state = ?report.state,
+                frames = report.duration_frames,
+                sound = report.has_audio,
+                reason = report.reason.as_deref(),
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "a file for the show is prepared"
+            );
+            let failed = report.state == nbe_protocol::MediaState::Failed;
+            if self.state.media.shelf.locked().settle(turn, report) {
+                self.report_media();
+                if failed {
+                    self.missing_on_air(&given.id);
+                }
+            }
+        }
+    }
+
+    /// A file that cannot be shown while an item on the View shows it: an
+    /// engine came back mid-show and the file has gone since. The slate and
+    /// `missing`, as for a package that did not load, and not a black View.
+    fn missing_on_air(&self, id: &str) {
+        let Some(item_ref) = self.state.view_item.locked().clone() else {
+            return;
+        };
+        let shows_it = {
+            let pkg = self.state.package.locked();
+            pkg.as_ref().and_then(|index| index.scene_of(&item_ref)) == Some(id)
+        };
+        if shows_it {
+            self.state
+                .engage_fallback(crate::state::FallbackSource::Held);
+            self.outgoing.push(EngineFrame::ItemEvent {
+                v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+                item_ref,
+                event: ItemEvent::Missing,
+                detail: Some("mediaFailed".to_string()),
+            });
+        }
+    }
+
+    /// The scenes on the View and in the Preview: a file one of them shows is
+    /// prepared before the others (an engine that came back mid-show).
+    fn scenes_on_the_buses(&self) -> Vec<String> {
+        let items = [
+            self.state.view_item.locked().clone(),
+            self.state.preview_item.locked().clone(),
+        ];
+        let pkg = self.state.package.locked();
+        let Some(index) = pkg.as_ref() else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .flatten()
+            .filter_map(|item| index.scene_of(item).map(str::to_string))
+            .collect()
+    }
+
+    /// A prepared file joins the show: its picture, its sound, its shape. The
+    /// render thread has it when this returns its report. `None` when it left
+    /// the show while it was being prepared.
+    fn take_in(
+        &self,
+        given: &GivenMedia,
+        turn: u64,
+        made: crate::media::Prepared,
+    ) -> Option<nbe_protocol::MediaReport> {
+        let id = &given.id;
+        let media = &self.state.media;
+        let crate::media::Prepared {
+            picture,
+            sound,
+            report,
+            mut textures,
+        } = made;
+        let (landed, has_landed) = std::sync::mpsc::channel();
+        let on_the_card = !textures.is_empty();
+        {
+            let shelf = media.shelf.locked();
+            if !shelf.holds(id, turn) {
+                return None;
+            }
+            match &picture {
+                Picture::Clip(asset) => {
+                    if let (true, Some(to)) = (on_the_card, asset.normalized) {
+                        let window = textures.split_off(asset.frames.len());
+                        media.land(Landing::Clip {
+                            id: id.clone(),
+                            head: textures,
+                            window,
+                            length: report.duration_frames.unwrap_or(0),
+                            file: given.file.clone(),
+                            to,
+                            landed,
+                        });
+                    }
+                }
+                Picture::Still(_) => {
+                    if let Some(picture) = textures.pop() {
+                        media.land(Landing::Still {
+                            id: id.clone(),
+                            picture,
+                            landed,
+                        });
+                    }
+                }
+            }
+            if let Some(sound) = sound {
+                self.state.audio_assets.locked().insert(id.clone(), sound);
+                media.sounds.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        // The next frame takes it in. No answer: a new show threw it away.
+        if on_the_card && has_landed.recv().is_err() {
+            return None;
+        }
+        let audio = {
+            let mut pkg = self.state.package.locked();
+            let index = pkg.as_mut()?;
+            let shelf = media.shelf.locked();
+            if !shelf.holds(id, turn) {
+                return None;
+            }
+            // In the library only now: a clip the draw lacks and the library
+            // has is uploaded by the render thread itself.
+            match picture {
+                Picture::Clip(asset) => {
+                    self.state.video.locked().assets.insert(id.clone(), *asset);
+                }
+                Picture::Still(img) => {
+                    index.images.insert(id.clone(), img);
+                }
+            }
+            if let Some(b) = report.transform {
+                let rect = [b.x as f32, b.y as f32, b.w as f32, b.h as f32];
+                index.place_media(id, rect, report.has_audio);
+            }
+            Self::item_audio_of(index)
+        };
+        // Its sound is new to every item that shows it: one already on the
+        // View (an engine that came back) starts to sound where it should be.
+        self.refresh_item_audio(audio);
+        Some(report)
     }
 
     /// The graphics given to items are now exactly these (v0.4.46 row 34). The
@@ -604,6 +849,9 @@ impl DirectiveHandler {
                 }
             }
         }
+        // The files put into the old show go with it (v0.4.46 row 36), before
+        // the libraries they are in: one still being prepared finds no show.
+        self.state.media.clear();
         *self.state.video.locked() = library;
 
         // SPEC §8.4: soundboard and clip audio are RAM-resident from
@@ -2277,6 +2525,7 @@ impl DirectiveHandler {
         };
         // v0.4.46 row 30: and the items the operator added.
         let added_items = read_given(d, "addedItems")?;
+        let added_media = read_given(d, "addedMedia")?;
         // v0.4.46 row 34: the graphics given to items, and the ones up over
         // every scene.
         let scene_graphics = read_given(d, "sceneGraphics")?;
@@ -2322,7 +2571,7 @@ impl DirectiveHandler {
         // v0.4.46 row 30: the added items, the whole set, before the View and
         // the Preview name one of them.
         if let Some(added) = added_items.filter(|_| self.holds_a_package()) {
-            self.set_added_items(added)?;
+            self.set_added(added, added_media)?;
         }
         if let Some(given) = scene_graphics.filter(|_| self.holds_a_package()) {
             self.set_item_graphics(given).await;
@@ -2689,6 +2938,7 @@ impl DirectiveHandler {
     /// per-show watches go; the generation moves so the render loop and the
     /// audio driver drop what they uploaded.
     fn forget_package(&self) {
+        self.state.media.clear();
         *self.state.loaded_package.locked() = None;
         *self.state.package.locked() = None;
         crate::record::captions::set_package(None);

@@ -53,18 +53,26 @@ pub mod thread_time;
 pub mod local_time;
 
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::AnyThread;
 use objc2_av_foundation::{
-    AVAsset, AVAssetReader, AVAssetReaderTrackOutput, AVAssetTrack, AVMediaTypeAudio,
-    AVMediaTypeVideo, AVURLAsset,
+    AVAsset, AVAssetReader, AVAssetReaderOutput, AVAssetReaderTrackOutput,
+    AVAssetReaderVideoCompositionOutput, AVAssetTrack, AVMediaTypeAudio, AVMediaTypeVideo,
+    AVMutableVideoComposition, AVMutableVideoCompositionInstruction,
+    AVMutableVideoCompositionLayerInstruction, AVURLAsset, AVVideoColorPrimaries_ITU_R_709_2,
+    AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrix_ITU_R_709_2,
 };
+use objc2_core_foundation::{CGAffineTransform, CGSize};
+use objc2_core_media::{kCMTimePositiveInfinity, kCMTimeZero, CMTime, CMTimeRange};
 use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVReturnSuccess, CVPixelBufferGetBaseAddress,
-    CVPixelBufferGetBytesPerRow, CVPixelBufferGetDataSize, CVPixelBufferGetHeight,
-    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRow,
+    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetDataSize, CVPixelBufferGetHeight,
+    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
+    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferUnlockBaseAddress,
 };
-use objc2_foundation::{NSDictionary, NSError, NSNumber, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL};
 use std::path::Path;
 use thiserror::Error;
 
@@ -146,6 +154,7 @@ pub fn retry_transient<T>(
 
 /// `kCVPixelFormatType_32BGRA`, the format the reader is asked for.
 const PIXEL_FORMAT_32BGRA: u32 = 0x42475241; // 'BGRA'
+const PIXEL_FORMAT_420V: u32 = 0x34323076; // '420v': two planes, video range
 
 /// The largest frame this decoder will accept, per side.
 ///
@@ -166,6 +175,14 @@ fn rgba_byte_len(width: u32, height: u32) -> Option<usize> {
     (width as usize)
         .checked_mul(height as usize)?
         .checked_mul(4)
+}
+
+/// [`rgba_byte_len`] for a 4:2:0 frame, whose chroma has no half pixels.
+fn nv12_byte_len(width: u32, height: u32) -> Option<usize> {
+    if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return None;
+    }
+    Some(rgba_byte_len(width, height)? / 8 * 3)
 }
 
 #[derive(Debug, Error)]
@@ -194,6 +211,36 @@ impl DecodeError {
     }
 }
 
+/// How a frame's bytes lie in [`DecodedFrame::pixels`], always tightly packed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Four bytes a pixel.
+    Rgba8,
+    /// 4:2:0 in BT.709, video range: a byte of luma a pixel, then the chroma
+    /// of each two by two of them, `Cb` and `Cr` side by side. One and a half
+    /// bytes a pixel, both sides even. As one single-byte image it is `width`
+    /// across and `height * 3 / 2` down.
+    Nv12,
+}
+
+impl Layout {
+    /// The bytes one row of [`Self::rows`] takes.
+    pub fn row_bytes(self, width: u32) -> u32 {
+        match self {
+            Layout::Rgba8 => width * 4,
+            Layout::Nv12 => width,
+        }
+    }
+
+    /// The rows of bytes a picture `height` tall takes.
+    pub fn rows(self, height: u32) -> u32 {
+        match self {
+            Layout::Rgba8 => height,
+            Layout::Nv12 => height + height / 2,
+        }
+    }
+}
+
 /// One decoded frame, addressed by its presentation index.
 #[derive(Debug, Clone)]
 pub struct DecodedFrame {
@@ -201,8 +248,9 @@ pub struct DecodedFrame {
     pub index: u64,
     pub width: u32,
     pub height: u32,
-    /// RGBA8, tightly packed.
-    pub rgba: Vec<u8>,
+    pub layout: Layout,
+    /// The picture, as [`Self::layout`] says.
+    pub pixels: Vec<u8>,
     /// Presentation timestamp in seconds.
     pub pts_seconds: f64,
 }
@@ -210,7 +258,7 @@ pub struct DecodedFrame {
 /// A decoded frame's metadata, without its pixels.
 ///
 /// Returned by [`DecodeSession::next_frame_meta`] for callers that need timing
-/// and geometry only. Carries no `rgba`, which is the point.
+/// and geometry only. Carries no pixels, which is the point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameMeta {
     pub index: u64,
@@ -236,6 +284,65 @@ pub struct AssetProbe {
     pub has_alpha: bool,
 }
 
+/// What [`DecodeSession::open_normalized`] turns a file into: the house rate,
+/// and the View's size, which its pictures are never larger than.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Normalized {
+    pub rate: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn seconds(t: CMTime) -> f64 {
+    if t.timescale > 0 {
+        t.value as f64 / f64::from(t.timescale)
+    } else {
+        0.0
+    }
+}
+
+/// The size a picture of `natural` size is shown at, once turned the way its
+/// file says, and the transform that takes it there: never larger than `most`,
+/// its shape kept, both sides even. `None` for a picture with no area.
+fn upright(
+    natural: (f64, f64),
+    turn: CGAffineTransform,
+    most: (u32, u32),
+) -> Option<((u32, u32), CGAffineTransform)> {
+    let (w, h) = natural;
+    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| {
+        (
+            turn.a * x + turn.c * y + turn.tx,
+            turn.b * x + turn.d * y + turn.ty,
+        )
+    });
+    let least = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::INFINITY, f64::min);
+    let greatest =
+        |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::NEG_INFINITY, f64::max);
+    let (left, top) = (least(|c| c.0), least(|c| c.1));
+    let (across, down) = (greatest(|c| c.0) - left, greatest(|c| c.1) - top);
+    if !(across.is_finite() && down.is_finite() && across >= 1.0 && down >= 1.0) {
+        return None;
+    }
+    let fit = (f64::from(most.0) / across)
+        .min(f64::from(most.1) / down)
+        .min(1.0);
+    let even = |side: f64| ((side * fit / 2.0).round().max(1.0) as u32) * 2;
+    let size = (even(across), even(down));
+    let (sx, sy) = (f64::from(size.0) / across, f64::from(size.1) / down);
+    Some((
+        size,
+        CGAffineTransform {
+            a: turn.a * sx,
+            b: turn.b * sy,
+            c: turn.c * sx,
+            d: turn.d * sy,
+            tx: (turn.tx - left) * sx,
+            ty: (turn.ty - top) * sy,
+        },
+    ))
+}
+
 /// A decode session over one asset.
 ///
 /// Sessions are a bounded resource: VideoToolbox limits how many can be
@@ -243,7 +350,7 @@ pub struct AssetProbe {
 /// `nbe-engine/src/video.rs` owns the cap; this type owns one session.
 pub struct DecodeSession {
     reader: Retained<AVAssetReader>,
-    output: Retained<AVAssetReaderTrackOutput>,
+    output: Retained<AVAssetReaderOutput>,
     path: String,
     nominal_frame_rate: f32,
     /// The track's length in frames from the container's metadata (SPEC
@@ -251,6 +358,22 @@ pub struct DecodeSession {
     length_frames: Option<u64>,
     next_index: u64,
     started: bool,
+    /// What the reader was asked for, and the only thing it may hand back.
+    layout: Layout,
+    /// Set by [`Self::open_normalized`]: the clip on the house's grid.
+    grid: Option<Grid>,
+}
+
+/// A clip on the house's grid. The composer gives a frame only where the file
+/// has a new picture by then, so between two of them the first one stands.
+struct Grid {
+    rate: u32,
+    length: u64,
+    /// The picture standing at the next frame.
+    standing: Option<DecodedFrame>,
+    /// The one after it, numbered by its time.
+    coming: Option<DecodedFrame>,
+    ended: bool,
 }
 
 impl DecodeSession {
@@ -315,12 +438,130 @@ impl DecodeSession {
 
             Ok(Self {
                 reader,
-                output,
+                output: output.into_super(),
                 path: path_str,
                 nominal_frame_rate,
                 length_frames,
                 next_index: 0,
                 started: false,
+                layout: Layout::Rgba8,
+                grid: None,
+            })
+        }
+    }
+
+    /// Open any file as the show would have it (SPEC §18's rule that show
+    /// media is normalized to the house rate before it airs, met at decode for
+    /// a file that was not): frame `n` is the picture at `n / rate` seconds,
+    /// whatever cadence it was shot at, upright, no larger than the View, in
+    /// BT.709 4:2:0 ([`Layout::Nv12`]: a clip dropped into a running show
+    /// shares the graphics card with the show's own, and RGBA is 2.7 times
+    /// the memory and the upload). `from` is the first frame that will be
+    /// read, found by time, so starting far into a clip does not decode what
+    /// comes before.
+    ///
+    /// A phone's video is a sensor's frame with a rotation beside it, at a
+    /// rate that wanders, often 4K and often HDR. [`Self::open`] reads the
+    /// frames as stored, which is right for a package's normalized media and
+    /// is a picture on its side, out of step with its sound, for this.
+    pub fn open_normalized(path: &Path, to: Normalized, from: u64) -> Result<Self, DecodeError> {
+        let path_str = path.display().to_string();
+        let refused = |reason: String| DecodeError::Open {
+            path: path_str.clone(),
+            reason,
+        };
+        let rate = to.rate.max(1);
+        // SAFETY: AVFoundation's documented calls on objects made here and
+        // used on this thread only; every time given is numeric.
+        unsafe {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path_str));
+            let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+            let asset_ref: &AVAsset = &asset;
+            #[allow(deprecated)]
+            let tracks = asset_ref.tracksWithMediaType(AVMediaTypeVideo.expect("AVMediaTypeVideo"));
+            let track: Retained<AVAssetTrack> = tracks
+                .firstObject()
+                .ok_or_else(|| DecodeError::NoVideoTrack(path_str.clone()))?;
+
+            let range = track.timeRange();
+            let end = seconds(range.start) + seconds(range.duration);
+            // Never more than there is: the last frame wholly inside the clip.
+            // A frame promised and not delivered reads as a broken decoder.
+            let length = (end * f64::from(rate) + 1e-3).floor();
+            if !length.is_finite() || length < 1.0 {
+                return Err(refused(format!("it is {end:.3} s long: nothing to show")));
+            }
+
+            let natural = track.naturalSize();
+            let (size, transform) = upright(
+                (natural.width, natural.height),
+                track.preferredTransform(),
+                (to.width, to.height),
+            )
+            .ok_or_else(|| refused(format!("a picture of {natural:?} cannot be shown")))?;
+
+            let layer = AVMutableVideoCompositionLayerInstruction::videoCompositionLayerInstructionWithAssetTrack(&track);
+            layer.setTransform_atTime(transform, kCMTimeZero);
+            let instruction = AVMutableVideoCompositionInstruction::videoCompositionInstruction();
+            instruction.setTimeRange(CMTimeRange {
+                start: kCMTimeZero,
+                duration: CMTime::with_seconds(end + 1.0, 600),
+            });
+            instruction.setLayerInstructions(&NSArray::from_retained_slice(&[layer.into_super()]));
+
+            let composition = AVMutableVideoComposition::videoComposition();
+            composition.setFrameDuration(CMTime::new(1, rate as i32));
+            composition.setRenderSize(CGSize {
+                width: f64::from(size.0),
+                height: f64::from(size.1),
+            });
+            composition.setColorPrimaries(AVVideoColorPrimaries_ITU_R_709_2);
+            composition.setColorTransferFunction(AVVideoTransferFunction_ITU_R_709_2);
+            composition.setColorYCbCrMatrix(AVVideoYCbCrMatrix_ITU_R_709_2);
+            composition.setInstructions(&NSArray::from_retained_slice(&[
+                ProtocolObject::from_retained(instruction.into_super()),
+            ]));
+
+            let reader = AVAssetReader::assetReaderWithAsset_error(asset_ref)
+                .map_err(|e| refused(describe_ns_error(&e)))?;
+            let key: &NSString =
+                &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString);
+            let value = NSNumber::new_u32(PIXEL_FORMAT_420V);
+            let settings = NSDictionary::from_slices::<NSString>(&[key], &[&*value as &_]);
+            let output = AVAssetReaderVideoCompositionOutput::initWithVideoTracks_videoSettings(
+                AVAssetReaderVideoCompositionOutput::alloc(),
+                &NSArray::from_retained_slice(&[track]),
+                Some(&settings),
+            );
+            output.setAlwaysCopiesSampleData(false);
+            output.setVideoComposition(Some(&composition));
+            if !reader.canAddOutput(&output) {
+                return Err(refused("reader rejected the composed output".into()));
+            }
+            reader.addOutput(&output);
+            if from > 0 {
+                reader.setTimeRange(CMTimeRange {
+                    start: CMTime::new(from as i64, rate as i32),
+                    duration: kCMTimePositiveInfinity,
+                });
+            }
+
+            Ok(Self {
+                reader,
+                output: output.into_super(),
+                path: path_str,
+                nominal_frame_rate: rate as f32,
+                length_frames: Some(length as u64),
+                next_index: from,
+                started: false,
+                layout: Layout::Nv12,
+                grid: Some(Grid {
+                    rate,
+                    length: length as u64,
+                    standing: None,
+                    coming: None,
+                    ended: false,
+                }),
             })
         }
     }
@@ -365,9 +606,58 @@ impl DecodeSession {
         }))
     }
 
-    /// The one decode path. `want_pixels` decides only whether the final copy
-    /// runs; every check before it is unconditional.
     fn next_inner(&mut self, want_pixels: bool) -> Result<Option<DecodedFrame>, DecodeError> {
+        let Some(mut grid) = self.grid.take() else {
+            let frame = self.read(want_pixels)?;
+            self.next_index += u64::from(frame.is_some());
+            return Ok(frame);
+        };
+        let frame = self.next_on(&mut grid);
+        self.grid = Some(grid);
+        frame
+    }
+
+    /// The picture standing at the next frame of the house's grid, `None` past
+    /// the clip's length. A picture may be asked for again after the file has
+    /// moved on, so its pixels are always read.
+    fn next_on(&mut self, grid: &mut Grid) -> Result<Option<DecodedFrame>, DecodeError> {
+        let n = self.next_index;
+        if n >= grid.length {
+            return Ok(None);
+        }
+        loop {
+            if grid.coming.is_none() && !grid.ended {
+                grid.coming = self.read(true)?.map(|mut f| {
+                    f.index = (f.pts_seconds * f64::from(grid.rate)).round().max(0.0) as u64;
+                    f
+                });
+                grid.ended = grid.coming.is_none();
+            }
+            match &grid.coming {
+                Some(f) if f.index <= n => grid.standing = grid.coming.take(),
+                _ => break,
+            }
+        }
+        // Moved out, not copied, when the next frame has a picture of its own.
+        let last_of_it = grid.coming.as_ref().is_some_and(|f| f.index == n + 1);
+        let standing = if last_of_it && grid.standing.is_some() {
+            grid.standing.take()
+        } else {
+            grid.standing.clone().or_else(|| grid.coming.clone())
+        };
+        let Some(mut frame) = standing else {
+            return Ok(None);
+        };
+        frame.index = n;
+        frame.pts_seconds = n as f64 / f64::from(grid.rate);
+        self.next_index += 1;
+        Ok(Some(frame))
+    }
+
+    /// The reader's next picture, numbered as the next frame. `want_pixels`
+    /// decides only whether the final copy runs; every check before it is
+    /// unconditional.
+    fn read(&mut self, want_pixels: bool) -> Result<Option<DecodedFrame>, DecodeError> {
         unsafe {
             if !self.started {
                 if !self.reader.startReading() {
@@ -415,20 +705,30 @@ impl DecodeSession {
             // assumption the loop depends on is checked first rather than
             // trusted from the media.
 
-            // 1. The format must be what we asked for. A different layout
-            //    (planar YUV, say) has a different meaning for "4 bytes per
-            //    pixel", and reading it as BGRA would walk off the plane.
+            // 1. The format must be what we asked for. A different layout has
+            //    a different meaning for "bytes per pixel", and reading planar
+            //    YUV as BGRA would walk off the plane.
+            let wanted = match self.layout {
+                Layout::Rgba8 => PIXEL_FORMAT_32BGRA,
+                Layout::Nv12 => PIXEL_FORMAT_420V,
+            };
             let format = CVPixelBufferGetPixelFormatType(&image);
-            if format != PIXEL_FORMAT_32BGRA {
+            if format != wanted {
                 return Err(DecodeError::Failed {
                     path: self.path.clone(),
-                    reason: format!("expected 32BGRA pixel buffers, got format {format:#010x}"),
+                    reason: format!(
+                        "expected {wanted:#010x} pixel buffers, got format {format:#010x}"
+                    ),
                 });
             }
 
             // 2. The dimensions must be plausible and the allocation must not
             //    overflow.
-            let Some(len) = rgba_byte_len(width, height) else {
+            let len = match self.layout {
+                Layout::Rgba8 => rgba_byte_len(width, height),
+                Layout::Nv12 => nv12_byte_len(width, height),
+            };
+            let Some(len) = len else {
                 return Err(DecodeError::Failed {
                     path: self.path.clone(),
                     reason: format!("implausible frame dimensions {width}x{height}"),
@@ -449,63 +749,92 @@ impl DecodeSession {
             // it on drop so an early return or a panic cannot leak the lock.
             let _unlock = PixelBufferLock { buffer: &image };
 
-            let base = CVPixelBufferGetBaseAddress(&image);
-            let stride = CVPixelBufferGetBytesPerRow(&image);
-            let data_size = CVPixelBufferGetDataSize(&image);
-            let row_bytes = width as usize * 4;
-
-            // 4. The buffer must actually contain the bytes the loop will
-            //    read: a full row per row, and the last row must fit.
-            let last_byte = stride
-                .checked_mul(height.saturating_sub(1) as usize)
-                .and_then(|off| off.checked_add(row_bytes));
-            let readable = !base.is_null()
-                && stride >= row_bytes
-                && matches!(last_byte, Some(needed) if needed <= data_size);
-            if !readable {
-                return Err(DecodeError::Failed {
-                    path: self.path.clone(),
-                    reason: format!(
-                        "pixel buffer too small for {width}x{height}: stride {stride}, data size {data_size}"
-                    ),
-                });
+            // 4. The buffer must actually contain the bytes the copy will
+            //    read: a full row per row, and the last row must fit. A plane
+            //    says its own stride and rows, and not its own size, so its
+            //    rows are checked against what it says it has.
+            let short = |what: &str| DecodeError::Failed {
+                path: self.path.clone(),
+                reason: format!("pixel buffer too small for {width}x{height}: {what}"),
+            };
+            // Each part of the picture: where it starts, its stride, the bytes
+            // of it in a row, and its rows.
+            let mut parts: [(*const u8, usize, usize, usize); 2] = [(std::ptr::null(), 0, 0, 0); 2];
+            match self.layout {
+                Layout::Rgba8 => {
+                    let base = CVPixelBufferGetBaseAddress(&image);
+                    let stride = CVPixelBufferGetBytesPerRow(&image);
+                    let data_size = CVPixelBufferGetDataSize(&image);
+                    let row_bytes = width as usize * 4;
+                    let last_byte = stride
+                        .checked_mul(height.saturating_sub(1) as usize)
+                        .and_then(|off| off.checked_add(row_bytes));
+                    let readable = !base.is_null()
+                        && stride >= row_bytes
+                        && matches!(last_byte, Some(needed) if needed <= data_size);
+                    if !readable {
+                        return Err(short(&format!("stride {stride}, data size {data_size}")));
+                    }
+                    parts[0] = (base as *const u8, stride, row_bytes, height as usize);
+                }
+                Layout::Nv12 => {
+                    if CVPixelBufferGetPlaneCount(&image) != 2 {
+                        return Err(short("it has not two planes"));
+                    }
+                    let rows = [height as usize, height as usize / 2];
+                    for (plane, part) in parts.iter_mut().enumerate() {
+                        let base = CVPixelBufferGetBaseAddressOfPlane(&image, plane);
+                        let stride = CVPixelBufferGetBytesPerRowOfPlane(&image, plane);
+                        let has = CVPixelBufferGetHeightOfPlane(&image, plane);
+                        if base.is_null() || stride < width as usize || has < rows[plane] {
+                            return Err(short(&format!(
+                                "plane {plane}: stride {stride}, {has} rows"
+                            )));
+                        }
+                        *part = (base as *const u8, stride, width as usize, rows[plane]);
+                    }
+                }
             }
 
             // The checks above are what make this copy sound, and they have all
             // run by now regardless of `want_pixels`. Only the copy itself is
             // optional: a caller that never reads the bytes should not pay for
-            // them, and an empty `rgba` is the honest representation of "not
+            // them, and empty `pixels` is the honest representation of "not
             // requested" rather than a frame of black.
-            let rgba = if want_pixels {
-                let mut rgba = vec![0u8; len];
-                let src = base as *const u8;
-                for row in 0..height as usize {
-                    for col in 0..width as usize {
-                        // In range by the checks above: row < height, col < width,
-                        // stride >= width*4, and stride*(height-1)+width*4 fits
-                        // inside the buffer's data size.
-                        let s = src.add(row * stride + col * 4);
-                        let d = (row * width as usize + col) * 4;
-                        // BGRA (what we asked the reader for) → RGBA.
-                        rgba[d] = *s.add(2);
-                        rgba[d + 1] = *s.add(1);
-                        rgba[d + 2] = *s;
-                        rgba[d + 3] = *s.add(3);
+            let mut pixels = Vec::new();
+            if want_pixels {
+                pixels = vec![0u8; len];
+                let mut rest = pixels.as_mut_slice();
+                for (base, stride, row_bytes, rows) in parts {
+                    for row in 0..rows {
+                        // In range by the checks above: row < rows, and
+                        // stride * (rows - 1) + row_bytes is in the buffer.
+                        let line = std::slice::from_raw_parts(base.add(row * stride), row_bytes);
+                        let (into, after) = rest.split_at_mut(row_bytes);
+                        rest = after;
+                        match self.layout {
+                            Layout::Nv12 => into.copy_from_slice(line),
+                            // BGRA (what we asked the reader for) → RGBA.
+                            Layout::Rgba8 => {
+                                let line = line.as_chunks::<4>().0;
+                                for (to, &[b, g, r, a]) in
+                                    into.as_chunks_mut::<4>().0.iter_mut().zip(line)
+                                {
+                                    *to = [r, g, b, a];
+                                }
+                            }
+                        }
                     }
                 }
-                rgba
-            } else {
-                Vec::new()
-            };
+            }
             drop(_unlock);
 
-            let index = self.next_index;
-            self.next_index += 1;
             Ok(Some(DecodedFrame {
-                index,
+                index: self.next_index,
                 width,
                 height,
-                rgba,
+                layout: self.layout,
+                pixels,
                 pts_seconds,
             }))
         }
@@ -578,12 +907,12 @@ pub fn probe_asset(path: &Path, limit: usize) -> Result<AssetProbe, DecodeError>
     // arithmetic overflow; this rejects the merely absurd, by name, before the
     // allocation rather than after it.
     const MAX_RETAINED_FRAME_BYTES: usize = 7680 * 4320 * 4;
-    if first.rgba.len() > MAX_RETAINED_FRAME_BYTES {
+    if first.pixels.len() > MAX_RETAINED_FRAME_BYTES {
         return Err(DecodeError::Failed {
             path: path.display().to_string(),
             reason: format!(
                 "frame is {} bytes ({}x{} RGBA), past the {} byte probe ceiling",
-                first.rgba.len(),
+                first.pixels.len(),
                 first.width,
                 first.height,
                 MAX_RETAINED_FRAME_BYTES
@@ -630,7 +959,12 @@ pub fn probe_asset(path: &Path, limit: usize) -> Result<AssetProbe, DecodeError>
     };
 
     // Alpha: any pixel not fully opaque in the first frame.
-    let has_alpha = first.rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255);
+    let has_alpha = first
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] != 255);
 
     Ok(AssetProbe {
         width,
@@ -1093,6 +1427,10 @@ mod tests {
             "beyond the accepted ceiling"
         );
         assert!(rgba_byte_len(MAX_FRAME_DIMENSION, MAX_FRAME_DIMENSION).is_some());
+        assert_eq!(nv12_byte_len(1920, 1080), Some(1920 * 1080 * 3 / 2));
+        assert_eq!(nv12_byte_len(2, 2), Some(6));
+        assert_eq!(nv12_byte_len(1919, 1080), None, "half a chroma sample");
+        assert_eq!(nv12_byte_len(MAX_FRAME_DIMENSION + 2, 8), None);
     }
 
     #[test]

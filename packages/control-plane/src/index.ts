@@ -63,6 +63,8 @@ async function main(): Promise<void> {
     ...(process.env.NBE_STREAM_URL_FILE ? { streamUrl: streamUrlFrom(process.env.NBE_STREAM_URL_FILE, (m) => console.warn(m)) } : {}),
     // AC-5: a show's dropped-frame record, written to the run folder.
     showRecordDir: process.env.NBE_SHOW_RECORD_DIR ?? join(stateDir, "shows"),
+    // v0.4.46 row 36: the files the operator puts into a show.
+    mediaDir: process.env.NBE_MEDIA_DIR ?? join(stateDir, "media"),
     port: Number(process.env.NBE_PORT ?? DEFAULT_PORT),
     host: process.env.NBE_HOST ?? "127.0.0.1",
     auth: { tokens },

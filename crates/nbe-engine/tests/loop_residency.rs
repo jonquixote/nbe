@@ -108,7 +108,7 @@ async fn held(lp: serde_json::Value) -> Held {
         bytes: asset
             .frames
             .iter()
-            .map(|f| f.rgba.len() as u64)
+            .map(|f| f.pixels.len() as u64)
             .sum::<u64>(),
         format: asset.plan.selected_texture_format,
         policy: asset.plan.cache_policy_selected,

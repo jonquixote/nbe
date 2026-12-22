@@ -30,7 +30,7 @@
 //! or `main=synthetic` for the test source). An unmapped id opens the
 //! system's default camera.
 
-use crate::gpu::{copy_rows_apart, Staging, UploadPool};
+use crate::gpu::{copy_rows_apart, Block, Staging, UploadPool};
 use crate::lock::LockExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1174,7 +1174,7 @@ impl LiveStaging {
             return false;
         };
         let copied = frame.pixels.read(width, height, |bytes, row| {
-            copy_rows_apart(&mut view, bytes, row, width, height, stride)
+            copy_rows_apart(&mut view, bytes, row, Block::rgba(width, height), stride)
         });
         drop(view);
         if copied.is_some() {
@@ -1183,8 +1183,7 @@ impl LiveStaging {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("live upload"),
                 });
-            self.pool
-                .finish(&mut enc, buffer, tex, width, height, stride);
+            self.pool.finish(&mut enc, buffer, tex, stride);
             self.queue.submit([enc.finish()]);
         } else {
             self.pool.recycle(buffer);
@@ -1198,7 +1197,7 @@ impl LiveStaging {
     fn free_buffer(&mut self, width: u32, height: u32, stop: &AtomicBool) -> Option<Staging> {
         loop {
             self.pool.take_returned();
-            if let Some(staging) = self.pool.begin(&self.device, width, height) {
+            if let Some(staging) = self.pool.begin(&self.device, Block::rgba(width, height)) {
                 return Some(staging);
             }
             if stop.load(Ordering::SeqCst) {

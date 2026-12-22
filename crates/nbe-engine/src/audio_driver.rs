@@ -247,7 +247,8 @@ pub struct AudioDriver {
     block: Vec<f32>,
     /// Soundboard samples, resident from `show.load` (SPEC §8.4).
     library: BTreeMap<String, Arc<Vec<f32>>>,
-    library_generation: u64,
+    /// The package and the count of sounds changed since that `library` holds.
+    library_generation: (u64, u64),
     /// The record tap currently attached to the graph (WU-pipe). The
     /// directive path publishes the take's shared tap into engine state;
     /// this driver owns the graph, so it attaches/detaches here, once per
@@ -328,7 +329,7 @@ impl AudioDriver {
             state,
             block: vec![0.0; block_frames * CHANNELS],
             library: BTreeMap::new(),
-            library_generation: u64::MAX,
+            library_generation: (u64::MAX, 0),
             attached_tap: None,
             attached_stream_tap: None,
             window_peaks: BTreeMap::new(),
@@ -502,9 +503,13 @@ impl AudioDriver {
         self.crossings
     }
 
-    /// Pick up soundboard assets when a new package loads (SPEC §8.4).
+    /// Pick up soundboard assets when a new package loads (SPEC §8.4), and the
+    /// sounds of the files put into the show since (v0.4.46 row 36).
     fn sync_library(&mut self) {
-        let generation = self.state.package_generation.load(Ordering::SeqCst);
+        let generation = (
+            self.state.package_generation.load(Ordering::SeqCst),
+            self.state.media.sounds.load(Ordering::SeqCst),
+        );
         if generation == self.library_generation {
             return;
         }

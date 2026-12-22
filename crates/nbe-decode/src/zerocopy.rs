@@ -55,6 +55,21 @@ fn unavailable(msg: impl Into<String>) -> ZeroCopyError {
     ZeroCopyError::Unavailable(msg.into())
 }
 
+/// What the graphics card `device` is on holds for this process, and the most
+/// Metal says it should, in bytes. `None` when wgpu exposes no Metal device.
+pub fn memory(device: &wgpu::Device) -> Option<(u64, u64)> {
+    // SAFETY: the raw device is only asked two numbers, while `device` holds it.
+    unsafe {
+        device.as_hal::<wgpu::hal::api::Metal>().map(|hal| {
+            let raw = hal.raw_device();
+            (
+                raw.currentAllocatedSize() as u64,
+                raw.recommendedMaxWorkingSetSize(),
+            )
+        })
+    }
+}
+
 /// Allocate an IOSurface in the one format both sides agree on.
 fn make_surface(width: u32, height: u32) -> Result<CFRetained<IOSurfaceRef>, ZeroCopyError> {
     if width == 0 || height == 0 {

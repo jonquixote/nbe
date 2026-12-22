@@ -12,12 +12,17 @@
 //! its length, sound and way on air from there, so it follows the package when
 //! that is edited between runs.
 //!
+//! A file can be put into the show (row 36): a clip or a picture, which is then
+//! a scene of its own that items play as they play any other, and leaves the
+//! show with the last item that plays it.
+//!
 //! A graphic can be given to an item (row 34): the operator's words in one of
 //! the package's templates, up exactly while that item is, as if its scene had
 //! been written with it.
 
 import { z } from "zod";
-import { CpError } from "./protocol.js";
+import { mediaKind } from "./media.js";
+import { CpError, MEDIA_FILE } from "./protocol.js";
 import type { PackageItem } from "./state.js";
 
 const itemId = z.string().min(1).max(128);
@@ -32,6 +37,10 @@ const SceneGraphicSchema = z
   .strict();
 export type SceneGraphic = z.infer<typeof SceneGraphicSchema>;
 
+/** A file in the show: its id, which is its scene's, its element's and its asset's too; its name in the media folder; and what the operator calls it. */
+const ShowMediaSchema = z.object({ id: itemId, file: z.string().regex(MEDIA_FILE), name: z.string().min(1).max(200), kind: z.enum(["video", "image"]) }).strict();
+export type ShowMedia = z.infer<typeof ShowMediaSchema>;
+
 /** As journaled. The lists are bounded as a manifest's are not: a plan is made by hand. */
 export const RundownPlanSchema = z
   .object({
@@ -39,21 +48,32 @@ export const RundownPlanSchema = z
     skipped: z.array(itemId).max(10_000),
     added: z.array(AddedItemSchema).max(1_000),
     graphics: z.array(SceneGraphicSchema).max(1_000).default([]),
+    media: z.array(ShowMediaSchema).max(1_000).default([]),
   })
   .strict();
-/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, and the graphics given to them. */
+/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, and the files put into the show. */
 export type RundownPlan = z.infer<typeof RundownPlanSchema>;
 
 /** The most items one show may have added to it by hand. */
 export const ADDED_MAX = 200;
+/** The most files one show may have been given: each one's first second stays on the graphics card. */
+export const MEDIA_MAX = 40;
 /** The most graphics one show's items may have been given: the render node keeps each one's picture ready. */
 export const GRAPHICS_MAX = 200;
 
 type Items = ReadonlyMap<string, PackageItem>;
+type Ids = { has(id: string): boolean };
+/** What a package names things by, which a file put into the show may not take. */
+interface Declared {
+  scenes: Ids;
+  elements: Ids;
+  assets: Ids;
+}
+const declares = (pkg: Declared, id: string) => pkg.scenes.has(id) || pkg.elements.has(id) || pkg.assets.has(id);
 
 /** The show as the package has it. */
 export function asWritten(items: Items): RundownPlan {
-  return { order: [...items.keys()], skipped: [], added: [], graphics: [] };
+  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [] };
 }
 
 export function samePlan(a: RundownPlan, b: RundownPlan): boolean {
@@ -65,12 +85,14 @@ export function samePlan(a: RundownPlan, b: RundownPlan): boolean {
  * has goes, and what it has gained since stands after the item it follows in
  * the package.
  */
-export function fitPlan(plan: RundownPlan, items: Items, pkg: { scenes: { has(id: string): boolean }; templates: { has(id: string): boolean } }): RundownPlan {
+export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templates: Ids }): RundownPlan {
+  const media = plan.media.filter((m) => !declares(pkg, m.id));
   const added = plan.added.flatMap((a): AddedItem[] => {
     if (items.has(a.id)) return []; // the package has taken the id since
     const of = a.of === null ? undefined : items.get(a.of);
     if (of) return [{ id: a.id, of: of.id, sceneRef: of.sceneRef ?? null }];
-    return a.sceneRef !== null && pkg.scenes.has(a.sceneRef) ? [{ id: a.id, of: null, sceneRef: a.sceneRef }] : [];
+    const has = (id: string) => pkg.scenes.has(id) || media.some((m) => m.id === id);
+    return a.sceneRef !== null && has(a.sceneRef) ? [{ id: a.id, of: null, sceneRef: a.sceneRef }] : [];
   });
   const has = new Set([...items.keys(), ...added.map((a) => a.id)]);
   const order = [...new Set(plan.order)].filter((id) => has.has(id));
@@ -86,18 +108,27 @@ export function fitPlan(plan: RundownPlan, items: Items, pkg: { scenes: { has(id
     skipped: order.filter((id) => plan.skipped.includes(id)),
     added,
     graphics: plan.graphics.filter((g) => has.has(g.itemId) && pkg.templates.has(g.templateId)),
+    media: played(media, added),
   };
 }
 
-/** The items a plan plays, in its order, added ones made from what they are of. */
-export function itemsOf(plan: RundownPlan, items: Items): Map<string, PackageItem> {
+/** The files an item still plays. */
+function played(media: readonly ShowMedia[], added: readonly AddedItem[]): ShowMedia[] {
+  return media.filter((m) => added.some((a) => a.sceneRef === m.id));
+}
+
+/** The items a plan plays, in its order, added ones made from what they are of. A clip put into the show is as long as `lengths` has it, by its id. */
+export function itemsOf(plan: RundownPlan, items: Items, lengths: ReadonlyMap<string, number> = new Map()): Map<string, PackageItem> {
   const added = new Map(plan.added.map((a) => [a.id, a]));
   const out = new Map<string, PackageItem>();
   for (const id of plan.order) {
     const a = added.get(id);
     const of = a ? (a.of === null ? undefined : items.get(a.of)) : items.get(id);
     if (of) out.set(id, a ? { ...of, id } : of);
-    else if (a && a.sceneRef !== null) out.set(id, { id, kind: "sceneRef", sceneRef: a.sceneRef });
+    else if (a && a.sceneRef !== null) {
+      const durationFrames = lengths.get(a.sceneRef);
+      out.set(id, { id, kind: "sceneRef", sceneRef: a.sceneRef, ...(durationFrames === undefined ? {} : { durationFrames }) });
+    }
   }
   return out;
 }
@@ -176,6 +207,23 @@ export function adding(
   return { id, plan: graphic ? withGraphic(next, { ...graphic, itemId: id }) : next };
 }
 
+/**
+ * With `file` in the show under `name`, and its scene's id. A file that is in
+ * it already keeps the scene it has.
+ */
+export function withMedia(plan: RundownPlan, pkg: Declared, file: string, name: string): { plan: RundownPlan; sceneId: string } {
+  const has = plan.media.find((m) => m.file === file);
+  if (has) return { plan, sceneId: has.id };
+  if (plan.media.length >= MEDIA_MAX) {
+    throw new CpError("E_FORBIDDEN_STATE", `the show already has ${MEDIA_MAX} files put into it: remove some first`);
+  }
+  const words = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const stem = `media-${words.slice(0, 80).replace(/-+$/, "") || mediaKind(file)}`;
+  let id = stem;
+  for (let n = 2; declares(pkg, id) || plan.media.some((m) => m.id === id); n++) id = `${stem}-${n}`;
+  return { sceneId: id, plan: { ...plan, media: [...plan.media, { id, file, name, kind: mediaKind(file) }] } };
+}
+
 function roomFor(plan: RundownPlan, more: number): void {
   if (plan.graphics.length + more > GRAPHICS_MAX) {
     throw new CpError("E_FORBIDDEN_STATE", `the show's scenes may have ${GRAPHICS_MAX} graphics between them: take some off first`);
@@ -204,10 +252,12 @@ export function removing(plan: RundownPlan, id: string): RundownPlan {
   if (!plan.added.some((a) => a.id === id)) {
     throw new CpError("E_FORBIDDEN_STATE", `${id} is part of the show as written: skip it instead`);
   }
+  const added = plan.added.filter((a) => a.id !== id);
   return {
     order: plan.order.filter((o) => o !== id),
     skipped: plan.skipped.filter((o) => o !== id),
-    added: plan.added.filter((a) => a.id !== id),
+    added,
     graphics: plan.graphics.filter((g) => g.itemId !== id),
+    media: played(plan.media, added),
   };
 }

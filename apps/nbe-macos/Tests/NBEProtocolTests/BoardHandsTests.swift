@@ -124,7 +124,7 @@ final class BoardHandsTests: XCTestCase {
         let gap = SceneGrid.frame(1, count: 6, in: layout.tilesFrame)
         let end = CGPoint(x: gap.minX + 9, y: gap.midY)
         let seam = CGRect(x: gap.minX - 2, y: gap.minY + 20, width: 4, height: 20)
-        XCTAssertLessThan(light(in: seam).g, 0.5, "no light in the gap before")
+        XCTAssertLessThan(light(in: seam).g, 0.7, "no light in the gap before")
         pickUp("C1", to: end)
         picture("gap")
         XCTAssertGreaterThan(light(in: seam).g, 0.9, "the gap it would go into is lit")
@@ -132,7 +132,7 @@ final class BoardHandsTests: XCTestCase {
         mouse(.leftMouseUp, end)
         turn()
         XCTAssertEqual(model.fixtureSent, [.rundownMove(itemId: "C1", before: "A2")], "moved, and not clicked as well")
-        XCTAssertLessThan(light(in: seam).g, 0.5, "and the light is out")
+        XCTAssertLessThan(light(in: seam).g, 0.7, "and the light is out")
     }
 
     func testATileDroppedOnThePreviewIsStagedAndOnTheViewGoesOnAir() {
@@ -416,5 +416,165 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         guard case .rundownAdd(_, _, let banner)? = model.fixtureSent.dropLast().last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertEqual(banner?.fields, ["headline": "Storm"])
+    }
+
+    // MARK: Files from the Mac (v0.4.46 row 36)
+
+    /// What the Mac hands a window while a file is dragged over it.
+    private final class Dragged: NSObject, NSDraggingInfo {
+        var draggingDestinationWindow: NSWindow?
+        var draggingSourceOperationMask: NSDragOperation = [.copy, .generic]
+        var draggingLocation: NSPoint = .zero
+        var draggedImageLocation: NSPoint = .zero
+        var draggedImage: NSImage?
+        let draggingPasteboard = NSPasteboard(name: .drag)
+        var draggingSource: Any?
+        var draggingSequenceNumber = Int.random(in: 1...1_000_000)
+        var draggingFormation: NSDraggingFormation = .none
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        var springLoadingHighlight: NSSpringLoadingHighlight = .none
+        /// What the window said last; SwiftUI asks AppKit's own drags for it.
+        @objc(_lastDragDestinationOperation) var said: NSDragOperation = []
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes: [AnyClass],
+                                    searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                                    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    }
+
+    /// The view the Mac hands a drag at `p` to: the last one there that takes
+    /// drags.
+    private func taker(at p: CGPoint) -> NSView {
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        let there = NSPoint(x: p.x, y: size.height - p.y)
+        return all(window.contentView!).last { !$0.registeredDraggedTypes.isEmpty && $0.convert($0.bounds, to: nil).contains(there) }!
+    }
+
+    /// Files over the board at `p`: the drag, and what the board would do.
+    private func carry(_ files: [URL], to p: CGPoint) -> (Dragged, NSDragOperation) {
+        let view = taker(at: p)
+        let drag = Dragged()
+        drag.draggingPasteboard.clearContents()
+        drag.draggingPasteboard.writeObjects(files as [NSURL])
+        drag.draggingDestinationWindow = window
+        drag.draggingLocation = NSPoint(x: p.x, y: size.height - p.y - 40)
+        drag.said = view.draggingEntered(drag)
+        turn()
+        drag.draggingLocation = NSPoint(x: p.x, y: size.height - p.y)
+        let does = view.draggingUpdated(drag)
+        drag.said = does
+        turn()
+        return (drag, does)
+    }
+
+    /// `goesIn`: wait until something of it is sent.
+    private func letGo(_ drag: Dragged, goesIn: Bool = true) {
+        let view = taker(at: CGPoint(x: drag.draggingLocation.x, y: size.height - drag.draggingLocation.y))
+        if view.prepareForDragOperation(drag) { _ = view.performDragOperation(drag) }
+        view.concludeDragOperation(drag)
+        for _ in 0..<60 where goesIn && model.fixtureSent.isEmpty { turn() }
+        turn(0.2)
+    }
+
+    /// A clip and a picture in a folder of their own, and the show's folder.
+    private func someFiles() throws -> (clip: URL, picture: URL) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nbe-hands-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("show")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        model.show?.mediaFolder = folder.path
+        let clip = root.appendingPathComponent("Storm surge.mp4")
+        let clips = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../tests/fixtures/media").standardizedFileURL
+        try FileManager.default.copyItem(at: clips.appendingPathComponent("vfr.mp4"), to: clip)
+        let picture = root.appendingPathComponent("Map.png")
+        try NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 30, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!.representation(using: .png, properties: [:])!.write(to: picture)
+        return (clip, picture)
+    }
+
+    /// What was sent, with a file's name in the show's folder cut to its start.
+    private var sent: [String] {
+        model.fixtureSent.map { c in
+            guard case .rundownAdd(.file(let file, let name), let before, _) = c else { return c.name }
+            return "\(name) as \(file.prefix { $0 != "-" }) before \(before ?? "nothing")"
+        }
+    }
+
+    func testFilesDroppedBetweenTwoScenesGoInThereInTheirOrder() throws {
+        let files = try someFiles()
+        let gap = SceneGrid.frame(1, count: 6, in: layout.tilesFrame)
+        let seam = CGRect(x: gap.minX - 2, y: gap.minY + 20, width: 4, height: 20)
+        // The tiles beside it are about 0.5 at their edges, a little more or
+        // less by the Mac that draws them.
+        XCTAssertLessThan(light(in: seam).g, 0.7)
+        let (drag, does) = carry([files.clip, files.picture], to: CGPoint(x: gap.minX + 9, y: gap.midY))
+        XCTAssertEqual(does, .copy)
+        picture("file-gap")
+        XCTAssertGreaterThan(light(in: seam).g, 0.9, "the gap they would go into is lit")
+        letGo(drag)
+        turn(0.5)
+        XCTAssertEqual(sent, ["Storm surge as storm before A2", "Map as map before A2"])
+        XCTAssertEqual(model.show!.rundown!.items.map { $0.media?.name ?? $0.id }.prefix(4), ["A1", "Storm surge", "Map", "A2"])
+        XCTAssertLessThan(light(in: seam).g, 0.7, "and the light is out")
+        picture("file-in")
+    }
+
+    func testAFileDroppedOnThePreviewIsNext() throws {
+        let files = try someFiles()
+        let (drag, does) = carry([files.picture], to: middle(layout.previewFrame))
+        XCTAssertEqual(does, .copy)
+        letGo(drag)
+        let id = try XCTUnwrap(model.show?.rundown?.items.first { $0.media != nil }?.id)
+        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: id), "not ready yet, it can wait there")
+        XCTAssertEqual(sent.count, 2)
+    }
+
+    func testAFileDroppedOnTheViewGoesOnTheAirOnceItIsReady() throws {
+        let files = try someFiles()
+        let view = layout.viewFrame
+        let words = CGRect(x: view.midX - 100, y: view.maxY - 60, width: 200, height: 44)
+        let (drag, does) = carry([files.clip], to: middle(view))
+        XCTAssertEqual(does, .copy)
+        picture("file-view")
+        XCTAssertGreaterThan(light(in: words).r, 0.9, "the View says, in red, that letting go goes on air")
+        letGo(drag)
+        XCTAssertEqual(sent.count, 1, "in the show, and not on the air yet: \(sent)")
+        let item = try XCTUnwrap(model.show?.rundown?.items.first { $0.media != nil })
+        model.show?.come(item.id, .init(name: "Storm surge", file: item.media!.file, state: "ready"))
+        turn(0.3)
+        XCTAssertGreaterThan(sent.count, 1, "ready: it goes")
+        XCTAssertTrue(model.fixtureSent.contains(.previewSet(itemRef: item.id)) || model.fixtureSent.contains(.cut(itemRef: item.id)), "\(sent)")
+    }
+
+    func testAFileThatWillNotGoInSaysWhyOnTheBoard() throws {
+        let files = try someFiles()
+        let broken = files.clip.deletingLastPathComponent().appendingPathComponent("Broken.mp4")
+        try Data("not a video".utf8).write(to: broken)
+        // Over the left end of the row, on the Preview's foot, is where a word
+        // about the scenes stands; at the right are SLATE and TO BLACK.
+        let words = CGRect(x: layout.tilesFrame.minX + 10, y: layout.tilesFrame.minY - 27, width: 200, height: 18)
+        let slate = CGRect(x: layout.previewFrame.maxX + 12, y: words.minY, width: 120, height: 18)
+        let (drag, does) = carry([broken], to: middle(layout.previewFrame))
+        XCTAssertEqual(does, .copy, "a video by its name")
+        let (before, button) = (light(in: words), light(in: slate))
+        letGo(drag, goesIn: false)
+        picture("file-broken")
+        let now = light(in: words)
+        XCTAssertGreaterThan(now.r, before.r + 0.4, "why, in amber: \(before) \(now)")
+        XCTAssertEqual(light(in: slate).r, button.r, accuracy: 0.02, "SLATE is not covered")
+        XCTAssertEqual(model.fixtureSent, [])
+    }
+
+    func testAFileThatCannotBeShownIsRefusedInTheHand() throws {
+        _ = try someFiles()
+        let (drag, does) = carry([URL(fileURLWithPath: "/tmp/notes.pdf")], to: middle(layout.viewFrame))
+        XCTAssertEqual(does, [], "the pointer says no")
+        picture("file-refused")
+        letGo(drag)
+        XCTAssertEqual(model.fixtureSent, [])
+        let (over, no) = carry([URL(fileURLWithPath: "/tmp/storm.mp4")], to: CGPoint(x: 40, y: 500))
+        XCTAssertEqual(no, [], "nowhere to put it there")
+        taker(at: CGPoint(x: 40, y: 500)).draggingExited(over)
     }
 }

@@ -107,16 +107,15 @@ public enum ShellCommand: Equatable, Sendable {
     public enum Added: Equatable, Sendable {
         case item(String)
         case scene(String)
+        /// v0.4.46 row 36: a file the board put in the show's media folder,
+        /// and what it is called.
+        case file(String, name: String)
 
-        var key: String {
+        var payload: [String: JSONValue] {
             switch self {
-            case .item: "itemId"
-            case .scene: "sceneId"
-            }
-        }
-        var id: String {
-            switch self {
-            case .item(let id), .scene(let id): id
+            case .item(let id): ["itemId": .string(id)]
+            case .scene(let id): ["sceneId": .string(id)]
+            case .file(let file, let name): ["file": .string(file), "name": .string(name)]
             }
         }
     }
@@ -296,7 +295,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .rundownMove(let id, let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
         case .rundownSkip(let id, let skip): ["itemId": .string(id), "skip": .bool(skip)]
         case .rundownAdd(let what, let before, let graphic):
-            [what.key: .string(what.id), "beforeItemId": before.map { .string($0) } ?? .null]
+            ["beforeItemId": before.map { .string($0) } ?? .null].merging(what.payload) { a, _ in a }
                 .merging(graphic.map { ["graphic": .object($0.payload)] } ?? [:]) { a, _ in a }
         case .rundownGraphic(let item, let template, let fields, let seconds):
             ["itemId": .string(item), "templateId": .string(template), "fields": fields.map { .object($0.mapValues { .string($0) }) } ?? .null]
@@ -393,6 +392,7 @@ public enum ShellCommand: Equatable, Sendable {
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
         .rundownMove(itemId: "B1", before: "A2"), .rundownMove(itemId: "B1", before: nil), .rundownSkip(itemId: "B1", skip: true),
         .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
+        .rundownAdd(.file("storm-1.mp4", name: "Storm"), before: "A2"),
         .rundownAdd(.scene("SCN_HOST"), before: "A2", graphic: .init(templateId: "tpl_banner", fields: ["headline": "BREAKING"], seconds: 8)),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"]),

@@ -176,6 +176,7 @@ public enum SceneClick: Equatable, Sendable {
             if item.id == previewItem { return .nothing("\(item.id) is in the Preview already") }
             return .send(again + [.previewSet(itemRef: item.id)])
         }
+        if let not = RunningOrder.notYet(item) { return .nothing(not) }
         let go = pair ?? transition
         if go.kind == .cut { return .send(again + [.cut(itemRef: item.id)]) }
         return .send(again + [.previewSet(itemRef: item.id), go.take])
@@ -254,9 +255,11 @@ public enum KeyAction: Equatable, Sendable {
         case .next:
             if previewOn {
                 guard let previewItem else { return .nothing("Nothing in the Preview: click a scene or press its number") }
+                let waiting = items.first { $0.id == previewItem }
+                if let not = waiting.flatMap(RunningOrder.notYet) { return .nothing(not) }
                 // v0.4.46 row 10: the Preview's scene's own way on air, else
                 // the switch in force.
-                let go = TransitionSwitches.pair(to: items.first { $0.id == previewItem }, from: viewItem, show: show) ?? transition
+                let go = TransitionSwitches.pair(to: waiting, from: viewItem, show: show) ?? transition
                 guard may(go.take) else { return .nothing("The Preview cannot go on air now") }
                 return .send(go.take)
             }
@@ -779,6 +782,10 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
     public var skipped = false
     /// v0.4.46 row 34: the words of the graphics that come in with it.
     public var graphics: [String] = []
+    /// v0.4.46 row 36: a file that is still getting ready.
+    public var waits = false
+    /// Why it cannot be shown.
+    public var reason: String? = nil
 
     public static func of(_ item: ShowStateView.Item, show: ShowStateView?, viewItem: String?, previewItem: String?,
                           fallback: Bool, rate: Int) -> SceneTile {
@@ -790,7 +797,14 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
         // will not come on by itself is what there is to know about it.
         let skipped = item.skipped == true && ![.onAir, .next, .fallback].contains(role)
         if skipped { (role, word) = (.done, "SKIPPED") }
-        var tile = SceneTile(id: item.id, name: name, detail: item.id + length, role: role, word: word)
+        let waits = item.media?.state == "loading"
+        if waits { word = "GETTING READY" }
+        if item.media?.state == "failed" { (role, word) = (.fault, "CANNOT BE SHOWN") }
+        // A file's item has no name of the show's to go by: what it is, is.
+        let what = item.media == nil ? item.id : item.clip == true ? "VIDEO" : "PICTURE"
+        var tile = SceneTile(id: item.id, name: name, detail: what + length, role: role, word: word)
+        tile.waits = waits
+        tile.reason = item.media?.reason
         if item.id != viewItem {
             tile.comesIn = TransitionSwitches.pair(to: item, from: viewItem, show: show)?.label(rate: rate)
         }

@@ -327,6 +327,8 @@ pub struct EngineState {
     /// Soundboard samples, resident from `show.load` (SPEC §8.4). RAM-resident
     /// is the requirement: a trigger that reads disk cannot meet AC-13.
     pub audio_assets: Mutex<std::collections::BTreeMap<String, Arc<Vec<f32>>>>,
+    /// The files put into the show while it runs (v0.4.46 row 36).
+    pub media: crate::media::Media,
     /// Item ref → what a take of that item plays, one source per audible
     /// element (SPEC §7.1 scenes, §8.7.3 takes; the device-audio design
     /// record, D4). Built once at `show.load` by walking item → scene →
@@ -603,6 +605,7 @@ impl EngineState {
             clip_retries_total: AtomicU64::new(0),
             clip_failures_total: AtomicU64::new(0),
             audio_assets: Mutex::new(std::collections::BTreeMap::new()),
+            media: crate::media::Media::default(),
             item_audio: Mutex::new(std::collections::BTreeMap::new()),
             items_with_own_audio: Mutex::new(std::collections::BTreeSet::new()),
             view_item_has_audio: AtomicU8::new(VIEW_AUDIO_NONE),

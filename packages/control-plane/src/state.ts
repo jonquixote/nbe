@@ -8,6 +8,7 @@
 //! - No mutate-then-throw: every precondition check runs before any write.
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
+import { join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
 import {
   LIVE_CUES_MAX,
@@ -28,11 +29,13 @@ import {
   type ElementPatch,
   type EngineHelloFrame,
   type ErrorCode,
+  type MediaReport,
   type ResyncViewItemEnd,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
+import { mediaFolder, openFolder, type MediaKind } from "./media.js";
 import { BOX_FIXED_KINDS } from "./package.js";
-import { asWritten, fitPlan, itemsOf, samePlan, type AddedItem, type RundownPlan, type SceneGraphic } from "./rundown.js";
+import { asWritten, fitPlan, itemsOf, samePlan, type AddedItem, type RundownPlan, type SceneGraphic, type ShowMedia } from "./rundown.js";
 
 export type ItemState = "READY" | "ARMED" | "LIVE" | "PLAYING" | "DONE" | "MISSING" | "ERROR";
 export type SceneState = "IDLE" | "ARMED" | "VIEW" | "TRANSITIONING";
@@ -146,6 +149,8 @@ export interface PackageElement {
   transform?: { x?: number; y?: number; w?: number; h?: number } | undefined;
   assetId?: string | undefined;
   templateId?: string | undefined;
+  /** v0.4.46 row 36: a `clip` element whose file is a picture: nothing of it plays. */
+  still?: boolean | undefined;
 }
 
 /** An element's box, its absent keys at the manifest's defaults (the render node's `rect_of`). */
@@ -725,6 +730,12 @@ export class ControlPlaneState {
   rundownPlans = new Map<string, RundownPlan>();
   /** The loaded package's items as it has them; `pkg.items` holds them as the operator does. */
   private writtenItems: Map<string, PackageItem> = new Map();
+  /** And its scenes, elements and assets, to which a file put into the show (row 36) adds its own. */
+  private written: Pick<PackageInfo, "scenes" | "elements" | "assets"> = { scenes: new Map(), elements: new Map(), assets: new Map() };
+  /** v0.4.46 row 36: where the shows' own media folders are; null when this control plane keeps none. */
+  mediaRoot: string | null = null;
+  /** How far the render node has each file of the show, by id, as it last said. Never journaled. */
+  private mediaReports: ReadonlyMap<string, MediaReport> = new Map();
   /** What can be undone and redone (`edit.undo`, `edit.redo`), the latest last. Of this run. */
   private undoList: Edit[] = [];
   private redoList: Edit[] = [];
@@ -1010,6 +1021,9 @@ export class ControlPlaneState {
               // pressed for it: its pairs (by the on-air item), else its own.
               transitionIn: i.transitionIn ?? null,
               transitionFrom: i.transitionFrom ?? null,
+              // v0.4.46 row 36: the file put into the show that it plays, and
+              // whether it can be shown yet.
+              media: this.mediaOf(i),
               // v0.4.46 row 34: the graphics that come in with it.
               graphics: (plan?.graphics ?? []).filter((g) => g.itemId === i.id).map(({ templateId, fields, seconds }) => ({ templateId, fields, seconds })),
             })),
@@ -1058,6 +1072,8 @@ export class ControlPlaneState {
             ),
           ]
         : null,
+      // v0.4.46 row 36: where a board on this Mac puts a file for the show.
+      mediaFolder: this.mediaFolder(),
       // v0.4.46 row 28: the web pages the show has, each with the address it
       // is given to start from, if any.
       browsers: pkg ? [...(pkg.browsers ?? [])].map(([browserId, url]) => ({ browserId, url })) : null,
@@ -1088,7 +1104,7 @@ export class ControlPlaneState {
    *  are stamped there, as the engine stamps them. `overFrames`: how long the
    *  transition shows the one it takes off after that. */
   take(itemRef: string, airDelayFrames = 0, overFrames = 0): ItemState {
-    this.requireItem(itemRef);
+    this.requireShowable(itemRef);
     const cur = this.itemStateOf(itemRef);
     if (cur !== "ARMED") throw new CpError("E_FORBIDDEN_STATE", `item ${itemRef} is ${cur}, cannot take`);
     const pkgItem = this.requireItem(itemRef);
@@ -1140,7 +1156,7 @@ export class ControlPlaneState {
     if (pkg === null) return false;
     if (item.assetId !== undefined) return pkg.videoClips?.has(item.assetId) ?? false;
     if (item.sceneRef === undefined) return false;
-    return (pkg.scenes.get(item.sceneRef)?.elements ?? []).some((e) => e.kind === "clip");
+    return (pkg.scenes.get(item.sceneRef)?.elements ?? []).some((e) => e.kind === "clip" && e.still !== true);
   }
 
   /** PLAYING -> READY. */
@@ -1279,6 +1295,8 @@ export class ControlPlaneState {
       elementPatches: Object.fromEntries(this.elementPatches),
       // v0.4.46 row 30: the items the operator added, the whole set.
       addedItems: this.addedItems(),
+      // v0.4.46 row 36: and the files put into the show.
+      addedMedia: this.addedMedia(),
       // v0.4.46 row 34: the graphics that come with an item, and the ones up
       // over every scene, each the whole set. A restarted engine had none of
       // them, while the board said they were up.
@@ -1349,11 +1367,80 @@ export class ControlPlaneState {
     const pkg = this.requirePackage();
     if (samePlan(plan, asWritten(this.writtenItems))) {
       this.rundownPlans.delete(pkg.showId);
-      pkg.items = this.writtenItems;
     } else {
       this.rundownPlans.set(pkg.showId, plan);
-      pkg.items = itemsOf(plan, this.writtenItems);
     }
+    this.layPlan();
+  }
+
+  /** The loaded show as the plan in force has it: its items, and the files put into it with what the render node says of them. */
+  private layPlan(): void {
+    const pkg = this.pkg!;
+    const plan = this.rundownPlans.get(pkg.showId);
+    const media = plan?.media ?? [];
+    const report = (m: ShowMedia) => this.mediaReports.get(m.id);
+    const lengths = new Map<string, number>();
+    for (const m of media) {
+      const frames = report(m)?.durationFrames;
+      if (frames !== undefined) lengths.set(m.id, frames);
+    }
+    pkg.items = plan ? itemsOf(plan, this.writtenItems, lengths) : this.writtenItems;
+    if (media.length === 0) {
+      Object.assign(pkg, this.written);
+      return;
+    }
+    const elements: PackageElement[] = media.map((m) => ({ id: m.id, kind: "clip", z: 0, assetId: m.id, transform: report(m)?.transform, still: m.kind === "image" }));
+    pkg.scenes = new Map(this.written.scenes);
+    media.forEach((m, i) => pkg.scenes.set(m.id, { name: m.name, elements: [elements[i]!] }));
+    pkg.elements = new Map([...this.written.elements, ...elements.map((e) => [e.id, e] as const)]);
+    pkg.assets = new Map([...this.written.assets, ...media.map((m) => [m.id, m.file] as const)]);
+  }
+
+  /** What the loaded package names things by, without what the operator put into the show. */
+  declared(): Pick<PackageInfo, "scenes" | "elements" | "assets"> {
+    return this.written;
+  }
+
+  /** v0.4.46 row 36: the folder of the loaded show's own files; null with none. */
+  mediaFolder(): string | null {
+    return this.pkg && this.mediaRoot !== null ? mediaFolder(this.mediaRoot, this.pkg.showId) : null;
+  }
+
+  /** The files put into the show, as the render node is sent them: the whole set. */
+  addedMedia(): Array<{ id: string; file: string; kind: MediaKind }> {
+    const folder = this.mediaFolder();
+    if (folder === null) return [];
+    return (this.rundownPlan()?.media ?? []).map(({ id, file, kind }) => ({ id, file: join(folder, file), kind }));
+  }
+
+  /**
+   * What the render node has of the show's files; whether anything changed. One
+   * it is getting ready again (it started anew) is as long as it was, so a
+   * clip on the air still ends where it did.
+   */
+  noteMedia(reports: readonly MediaReport[]): boolean {
+    const next = new Map(reports.map((r) => [r.id, r.state === "loading" ? { ...this.mediaReports.get(r.id), ...r } : r] as const));
+    if (JSON.stringify([...next]) === JSON.stringify([...this.mediaReports])) return false;
+    this.mediaReports = next;
+    if (this.pkg) this.layPlan();
+    return true;
+  }
+
+  /** The file an item shows, how far it has come, and why it failed; null for an item of the package's own. */
+  mediaOf(item: PackageItem): { name: string; file: string; state: MediaReport["state"]; reason: string | null } | null {
+    const m = this.rundownPlan()?.media.find((m) => m.id === item.sceneRef);
+    if (!m) return null;
+    const report = this.mediaReports.get(m.id);
+    return { name: m.name, file: m.file, state: report?.state ?? "loading", reason: report?.reason ?? null };
+  }
+
+  /** Refuses an item whose file is not there to be shown yet: the viewers would see nothing. */
+  requireShowable(itemRef: string): void {
+    const media = this.mediaOf(this.requireItem(itemRef));
+    if (media === null || media.state === "ready") return;
+    throw media.state === "loading"
+      ? new CpError("E_FORBIDDEN_STATE", `${media.name} is still getting ready`)
+      : new CpError("E_ASSET_MISSING", `${media.name} cannot be shown. ${media.reason ?? ""}`.trim());
   }
 
   /**
@@ -1500,14 +1587,20 @@ export class ControlPlaneState {
 
   /**
    * What plays after `itemRef` when it ends or the next scene is asked for: the
-   * first item after it that is neither skipped nor known to be broken.
+   * first item after it that is neither skipped, nor known to be broken, nor a
+   * file still getting ready.
    */
   itemAfter(itemRef: string): string | undefined {
     const plan = this.rundownPlan();
     if (!plan) return undefined;
     const at = plan.order.indexOf(itemRef);
     if (at < 0) return undefined;
-    return plan.order.slice(at + 1).find((id) => !plan.skipped.includes(id) && !["MISSING", "ERROR"].includes(this.itemStateOf(id)));
+    return plan.order.slice(at + 1).find((id) => !plan.skipped.includes(id) && !["MISSING", "ERROR"].includes(this.itemStateOf(id)) && this.canShow(id));
+  }
+
+  private canShow(itemRef: string): boolean {
+    const item = this.pkg?.items.get(itemRef);
+    return ((item && this.mediaOf(item)?.state) ?? "ready") === "ready";
   }
 
   recallSnapshot(name: string): void {
@@ -1626,10 +1719,14 @@ export class ControlPlaneState {
     this.pkg = pkg;
     // v0.4.46 row 30: the running order as the operator left this show.
     this.writtenItems = pkg.items;
+    this.written = { scenes: pkg.scenes, elements: pkg.elements, assets: pkg.assets };
+    this.mediaReports = new Map();
     this.undoList = [];
     this.redoList = [];
     const kept = this.rundownPlans.get(pkg.showId);
     if (kept) this.setRundownPlan(fitPlan(kept, pkg.items, pkg));
+    const folder = this.mediaFolder();
+    if (folder !== null) openFolder(folder, new Set(this.rundownPlan()?.media.map((m) => m.file)));
     this.showState = "LOADED";
     this.preflightPassed = false;
     this.viewItem = null;
@@ -1773,6 +1870,8 @@ export class ControlPlaneState {
   unloadPackage(): void {
     this.pkg = null;
     this.writtenItems = new Map();
+    this.written = { scenes: new Map(), elements: new Map(), assets: new Map() };
+    this.mediaReports = new Map();
     this.undoList = [];
     this.redoList = [];
     this.showState = "UNLOADED";

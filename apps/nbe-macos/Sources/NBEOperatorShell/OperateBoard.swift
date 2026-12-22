@@ -26,6 +26,9 @@ struct OperateBoard: View {
     @StateObject private var dragging = SceneDragFeed()
     @StateObject private var hands = ElementHands()
     @StateObject private var holding = GraphicDragFeed()
+    /// Files dragged in from the Mac, and those being brought in (row 36).
+    @StateObject private var filing = FileDragFeed()
+    @StateObject private var media = MediaDesk()
     /// Breaking news as it is typed (row 35); its words stay until it goes.
     @State private var breaking = Breaking()
     @State private var breakingOpen = boardFixture && UserDefaults.standard.bool(forKey: "fixture.breaking")
@@ -60,13 +63,18 @@ struct OperateBoard: View {
                     }
                 }
                 .coordinateSpace(name: BoardSpace.name)
+                .onDrop(of: FileDropping.types, delegate: FileDropping(
+                    feed: filing, may: { model.may(.rundownAdd(.scene(""), before: nil)) },
+                    target: { $0.target(in: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn) }, drop: put))
                 .overlay {
                     SceneDragView(feed: dragging, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                   running: showState == "RUNNING", transition: transition)
                     GraphicDragView(feed: holding, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+                    FileDragView(feed: filing, layout: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn, running: showState == "RUNNING")
                 }
-                // A graphic in the hand may be for any scene: they are in sight.
-                .onChange(of: holding.drag != nil) { held in if held { breakingOpen = false } }
+                // A graphic in the hand may be for any scene, and a file may go
+                // between any two: they are in sight.
+                .onChange(of: holding.drag != nil || filing.drag != nil) { held in if held { breakingOpen = false } }
                 .saturation(model.noContact ? 0 : 1)
                 .opacity(model.noContact ? 0.5 : 1)
                 // State as light around the frame (board v2 PR 4).
@@ -126,8 +134,8 @@ struct OperateBoard: View {
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
             .background(GlassTile(line: nil))
             SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, dragging: dragging,
-                       breaking: $breaking, breakingOpen: $breakingOpen, previewOn: previewOn, goBreaking: goBreaking,
-                       click: click) { item, drag in drop(item, drag, l) }
+                       media: media, breaking: $breaking, breakingOpen: $breakingOpen, previewOn: previewOn, goBreaking: goBreaking,
+                       bring: { files in put(on: .gap(model.show?.rundown?.items.count ?? 0)) { files } }, click: click) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
     }
@@ -139,7 +147,10 @@ struct OperateBoard: View {
 
     /// A dragged scene let go (v0.4.46 row 30).
     private func drop(_ item: ShowStateView.Item, _ drag: SceneDrag, _ l: OperateLayout) {
-        let target = drag.target(in: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn)
+        drop(item, on: drag.target(in: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn))
+    }
+
+    private func drop(_ item: ShowStateView.Item, on target: SceneDrag.Target) {
         guard let does = SceneDrag.drop(item, on: target, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                         running: showState == "RUNNING", transition: transition) else { return }
         act(does)
@@ -151,6 +162,46 @@ struct OperateBoard: View {
               let command = drag.drop(on: target, show: model.show, seconds: graphicsTimed ? GraphicsPane.time : nil) else { return }
         guard model.may(command) else { return say("That cannot be done now") }
         model.run(command)
+    }
+
+    /// Files let go over the board (v0.4.46 row 36), one after the other from
+    /// where the light was; the first goes where the hand put it.
+    private func put(on target: SceneDrag.Target, files: @escaping () async -> [URL]) {
+        if target == .view, showState != "RUNNING" { return say("Start the show first: then a video or a picture can go on air") }
+        let before = FileDrag.before(target, items: model.show?.rundown?.items ?? [], viewItem: viewItem)
+        let aired = viewItem
+        let dropped = Date()
+        Task {
+            for (i, file) in await files().enumerated() {
+                let (item, why) = await media.bring(file, before: before, model: model)
+                if let why { say(why) }
+                guard i == 0, let item else { continue }
+                if target == .preview { drop(item, on: target) }
+                // The others do not wait for it.
+                if target == .view { Task { await goOnAir(item.id, aired: aired, dropped: dropped) } }
+            }
+        }
+    }
+
+    /// A file dropped on the View goes on once the show has it ready.
+    private func goOnAir(_ id: String, aired: String?, dropped: Date) async {
+        while true {
+            let item = model.show?.rundown?.items.first { $0.id == id }
+            let name = item?.media?.name ?? ""
+            switch FileDrag.onAir(item, name: name, viewItem: viewItem, aired: aired, running: showState == "RUNNING",
+                                  seconds: Date().timeIntervalSince(dropped)) {
+            case .wait:
+                notice = "\(name) goes on air as soon as it is ready"
+                try? await Task.sleep(for: .milliseconds(40))
+            case .go:
+                notice = nil
+                return drop(item!, on: .view)
+            case .stop(let why):
+                notice = nil
+                if let why { say(why) }
+                return
+            }
+        }
     }
 
     /// Breaking news (v0.4.46 row 35): its scene added next, then what a click
@@ -695,10 +746,12 @@ struct SceneStrip: View {
     let fallback: Bool
     let notice: String?
     let dragging: SceneDragFeed
+    @ObservedObject var media: MediaDesk
     @Binding var breaking: Breaking
     @Binding var breakingOpen: Bool
     let previewOn: Bool
     let goBreaking: () -> Void
+    let bring: ([URL]) -> Void
     let click: (ShowStateView.Item) -> Void
     let drop: (ShowStateView.Item, SceneDrag) -> Void
 
@@ -706,7 +759,7 @@ struct SceneStrip: View {
         HStack(spacing: 0) {
             tiles
             VStack(spacing: 0) {
-                AddSceneKey(model: model)
+                AddSceneKey(model: model, bring: bring)
                 BreakingKey(not: Breaking.not(model.show), open: $breakingOpen)
             }
             .frame(width: SceneGrid.add)
@@ -717,11 +770,13 @@ struct SceneStrip: View {
         GeometryReader { g in
             let items = model.show?.rundown?.items ?? []
             let shape = SceneGrid.shape(count: items.count, width: g.size.width)
-            ZStack(alignment: .topTrailing) {
+            // Words about the scenes stand over the Preview's foot, at the left:
+            // never over SLATE or TO BLACK, and never in a click's way.
+            ZStack(alignment: .topLeading) {
                 if breakingOpen {
                     BreakingDesk(model: model, breaking: $breaking, viewItem: viewItem, previewOn: previewOn, go: goBreaking) { breakingOpen = false }
                 } else if items.isEmpty {
-                    Text("No scenes: open a show").font(.system(size: 14)).foregroundStyle(Color.faint)
+                    Text(model.show?.rundown == nil ? "No scenes: open a show" : "No scenes yet: drop a video or a picture here").font(.system(size: 14)).foregroundStyle(Color.faint)
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(GlassTile())
                 }
                 ForEach(breakingOpen ? [] : Array(items.enumerated()), id: \.element.id) { i, item in
@@ -741,6 +796,17 @@ struct SceneStrip: View {
                         .background(GlassTile(line: .on(.amber), foot: Foot(inset: 5, rise: 3, thickness: 1.5)))
                         .foregroundStyle(Color.core(.amber))
                         .offset(y: -30)
+                        .allowsHitTesting(false)
+                } else if let slow = media.making.last {
+                    // v0.4.46 row 36: how far it has come is its line of light.
+                    HStack(spacing: 10) {
+                        Text(slow.words).font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                        Button("STOP") { media.stop(slow.id) }.buttonStyle(.plain).font(.system(size: 10, weight: .bold)).fontWidth(.expanded)
+                            .help("Do not put \(slow.name) in the show")
+                    }
+                    .padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 7)
+                    .background(GlassTile(line: .along(.white, slow.part, of: 1), foot: Foot(inset: 5, rise: 3, thickness: 1.5)))
+                    .offset(y: -33)
                 }
             }
         }
@@ -780,7 +846,7 @@ struct SceneTileView: View {
                     .padding(.trailing, compact ? (key == nil ? 0 : 13) + (tile.graphics.isEmpty ? 0 : 15) : 0)
                 HStack(spacing: 6) {
                     Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).opacity(0.75)
-                    if strong || tile.role == .fault || tile.role == .done {
+                    if strong || tile.waits || tile.role == .fault || tile.role == .done {
                         Text(tile.word).font(.system(size: 8.5, weight: .bold)).fontWidth(.expanded).tracking(0.5)
                     } else if let comesIn = tile.comesIn {
                         // v0.4.46 row 10: the scene's own way on air.
@@ -813,6 +879,7 @@ struct SceneTileView: View {
 
     private var help: String {
         var out = ["\(tile.name) (\(tile.id)): \(tile.word.lowercased())"]
+        if let reason = tile.reason { out[0] += ". " + reason.trimmingCharacters(in: ["."]) }
         if let comesIn = tile.comesIn { out.append("Comes on air with its own \(comesIn.lowercased())") }
         if !tile.graphics.isEmpty { out.append("With " + tile.graphics.joined(separator: ", and ")) }
         if let key { out.append("Key \(key)") }
