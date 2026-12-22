@@ -268,6 +268,7 @@ pub mod command {
         "rundown.add",
         "rundown.remove",
         "rundown.graphic",
+        "scene.set",
         "rundown.restore",
         "edit.undo",
         "edit.redo",

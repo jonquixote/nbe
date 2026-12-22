@@ -158,6 +158,31 @@ export const MEDIA_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.(mp4|mov|m4v|png)$
 
 const sceneGraphicFields = z.record(z.unknown()).refine((f) => JSON.stringify(f).length <= 4_000, { message: "the words of one graphic are at most 4000 characters" });
 
+const mediaFile = z.string().regex(MEDIA_FILE);
+/** What the operator calls it. */
+const givenName = z.string().trim().min(1).max(200);
+
+/** v0.4.46 row 37: an id that a command makes something of, as the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
+const madeId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(128);
+/** Where an element is, the whole View being 0 to 1 each way: the manifest's ranges. */
+export const ElementBoxSchema = z
+  .object({ x: z.number().min(-2).max(3), y: z.number().min(-2).max(3), w: z.number().min(0).max(3), h: z.number().min(0).max(3) })
+  .strict();
+/** What an element made on the board shows: a camera, a guest or a web page by its id, or a file put into the show by its own. */
+export const ElementSourceSchema = z.object({ kind: z.enum(["camera", "guest", "browser", "media"]), id: madeId }).strict();
+/** What a command asks to be in a scene: something that is in it now, something another scene has, something new, or a file of the show's media folder. */
+export const AskedElementSchema = z.union([
+  z.object({ id }).strict(),
+  z.object({ id, of: id }).strict(),
+  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional() }).strict(),
+]);
+export type AskedElement = z.infer<typeof AskedElementSchema>;
+/** The most elements a command may put in one scene. */
+export const SCENE_ELEMENTS_MAX = 24;
+/** What is in a scene, the lowest first. */
+const sceneElements = z.array(AskedElementSchema).max(SCENE_ELEMENTS_MAX);
+
 /**
  * Whether `url` is a page on the web (v0.4.46 row 28): http or https, with a
  * host, and nothing a line-based protocol could trip on. Nothing else reaches
@@ -507,14 +532,19 @@ export const CommandPayloadSchemas = {
     .object({
       itemId: id.optional(),
       sceneId: id.optional(),
-      file: z.string().regex(MEDIA_FILE).optional(),
-      name: z.string().trim().min(1).max(200).optional(),
+      file: mediaFile.optional(),
+      name: givenName.optional(),
+      scene: z.object({ name: givenName, elements: sceneElements }).strict().optional(),
       beforeItemId: id.nullable(),
       graphic: z.object({ templateId: id, fields: sceneGraphicFields, seconds: graphicSeconds }).strict().optional(),
     })
     .strict()
-    .refine((p) => [p.itemId, p.sceneId, p.file].filter((v) => v !== undefined).length === 1, { message: "name an itemId, a sceneId or a file, one of them" })
+    .refine((p) => [p.itemId, p.sceneId, p.file, p.scene].filter((v) => v !== undefined).length === 1, { message: "name an itemId, a sceneId, a file or a scene, one of them" })
     .refine((p) => (p.name === undefined) === (p.file === undefined), { message: "a file has a name, and only a file" }),
+  "scene.set": z
+    .object({ sceneId: id, name: givenName.optional(), elements: sceneElements.optional() })
+    .strict()
+    .refine((p) => p.name !== undefined || p.elements !== undefined, { message: "give the scene a name, or what is in it" }),
   "rundown.remove": z.object({ itemId: id }).strict(),
   "rundown.graphic": z.object({ itemId: id, templateId: id, fields: sceneGraphicFields.nullable(), seconds: graphicSeconds }).strict(),
   "rundown.restore": z.object({}).strict(),

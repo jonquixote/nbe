@@ -121,6 +121,22 @@ fn a_helper_that_goes_silent_is_replaced() {
     replaced_when_stuck("exec sleep 600");
 }
 
+/// A busy Mac takes its time to start a program (2026-12-22: over 5 s, and
+/// the helper was replaced for it, by one as slow).
+#[test]
+fn a_helper_that_is_slow_to_start_is_given_time() {
+    let helper = Helper::new(
+        r#"sleep 7
+ready
+say '{"on":"frame","slot":0,"seq":1}'
+while :; do say '{"on":"alive"}'; sleep 0.2; done"#,
+    );
+    let state = EngineState::new(30);
+    open(&state, &helper, "WEB", NEWS);
+    assert_eq!(until("a picture", || picture(&state, "WEB")), (1, 10));
+    assert_eq!(line(&state, "WEB").unwrap().restarts, 0);
+}
+
 /// The page still moves, and its pictures still come, while the helper takes
 /// no orders (2026-12-22: stuck behind a question nobody could see).
 #[test]
@@ -371,6 +387,31 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
     let s = resync(&show, Some(serde_json::json!({ "WEB": NEWS })));
     show.send(RESYNC, s).await.unwrap();
     assert_eq!(show.open_pages(), ["WEB"]);
+
+    // Taken out of its scene (row 37) it stays open, to be put back or closed;
+    // a page the show never had is still none of its.
+    let scenes = |elements: serde_json::Value| {
+        serde_json::json!({ "added": [], "graphics": [], "media": [],
+            "scenes": [{ "id": "S", "elements": elements }] })
+    };
+    let more = serde_json::json!([{ "id": "p", "kind": "browser", "browserId": "MORE" }]);
+    show.send("rundown.items", scenes(more)).await.unwrap();
+    show.send("browser.open", open("MORE", NEWS)).await.unwrap();
+    show.send("rundown.items", scenes(serde_json::json!([])))
+        .await
+        .unwrap();
+    assert_eq!(show.open_pages(), ["MORE", "WEB"]);
+    let s = resync(
+        &show,
+        Some(serde_json::json!({ "WEB": NEWS, "MORE": NEWS })),
+    );
+    show.send(RESYNC, s).await.unwrap();
+    assert_eq!(show.open_pages(), ["MORE", "WEB"]);
+    let close = serde_json::json!({ "browserId": "MORE" });
+    show.send("browser.close", close.clone()).await.unwrap();
+    assert_eq!(show.open_pages(), ["WEB"]);
+    let e = show.send("browser.close", close).await.expect_err("gone");
+    assert!(e.contains("E_NOT_FOUND"), "{e}");
 
     // A load of a show that has the page keeps it; one that has not closes it.
     show.load().await;

@@ -73,13 +73,21 @@ public enum RunningOrder {
         case "show": "Show"
         case "hide": "Hide"
         case "element": "Change"
+        case "putIn": "Add"
+        case "takeOut": "Take Out"
+        case "layers": "Rearrange"
+        case "rename": "Rename"
+        case "scene": "Change"
         default: "Put the Show Back"
         }
         let element = edit.elementId.map { id in
-            let scene = edit.sceneId ?? show?.scenes?.first { $0.elements?.contains { $0.id == id } == true }?.id
-            return scene.flatMap { ElementInspector.rows(show: show, scene: $0, inputs: inputs).first { $0.id == id }?.name } ?? SoundName.of(id)
+            // One that was taken out has its name from another scene.
+            let homes = [edit.sceneId].compactMap { $0 } + (show?.scenes ?? []).map(\.id)
+            return homes.lazy.compactMap { ElementInspector.rows(show: show, scene: $0, inputs: inputs).first { $0.id == id }?.name }.first ?? SoundName.of(id)
         }
-        return ([verb, what] + [edit.itemId.flatMap { name($0, show: show) }, element].compactMap { $0 }).joined(separator: " ")
+        // A change of the scene itself is said of the scene.
+        let scene = element == nil && edit.itemId == nil ? edit.sceneId.map { id in show?.scenes?.first { $0.id == id }?.name ?? SoundName.of(id) } : nil
+        return ([verb, what] + [edit.itemId.flatMap { name($0, show: show) }, element, scene].compactMap { $0 }).joined(separator: " ")
     }
 }
 

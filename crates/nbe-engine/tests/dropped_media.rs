@@ -94,6 +94,8 @@ struct Engine {
 
 impl Engine {
     async fn new(first: Value) -> Engine {
+        static CAMERA: std::sync::Once = std::sync::Once::new();
+        CAMERA.call_once(|| std::env::set_var("NBE_CAMERAS", "slow=synthetic:700"));
         let dir = package();
         let state = Arc::new(EngineState::new(30));
         let out = Arc::new(OutgoingQueue::default());
@@ -713,6 +715,52 @@ async fn an_engine_that_comes_back_has_them_and_one_that_never_left_keeps_them()
     e.draw();
     assert!(e.render.resident_loops().is_empty());
     assert!(e.state.video.lock().unwrap().assets.is_empty());
+}
+
+/// An engine that comes back mid-show opens the show's camera before it puts
+/// anything on the View, and has long given the file up by then.
+#[tokio::test]
+async fn a_file_given_up_on_before_the_view_names_it_takes_the_slate() {
+    let mut e = Engine::new(json!({})).await;
+    let manifest = e.dir.path().join("manifest.json");
+    let mut show: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    show["scenes"].as_array_mut().unwrap().push(json!({
+        "id": "HOST", "elements": [{ "id": "cam", "kind": "camera", "z": 1, "cameraId": "slow" }]
+    }));
+    std::fs::write(&manifest, show.to_string()).unwrap();
+    let mut gone = clip("storm");
+    gone["file"] = json!(e.dir.path().join("gone.mp4"));
+    let snapshot = json!({
+        "showState": "RUNNING",
+        "packagePath": e.dir.path().to_string_lossy(),
+        "packageLoadStateVersion": 9,
+        "viewItem": "storm-item",
+        "viewItemStartFrame": e.frame + 1,
+        "fallbackActive": false,
+        "addedItems": [item("storm")],
+        "addedMedia": [gone],
+    });
+    let started = Instant::now();
+    e.send(command::RESYNC, json!({}), snapshot).await.unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_millis(700),
+        "the camera"
+    );
+    let missing: Vec<_> = e
+        .out
+        .drain()
+        .into_iter()
+        .filter_map(|f| match f {
+            EngineFrame::ItemEvent {
+                item_ref, event, ..
+            } => Some((item_ref, event)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(missing, [("storm-item".into(), ItemEvent::Missing)]);
+    e.draw();
+    let [slate] = e.view([MIDDLE]).await;
+    assert!(near(slate, [12, 200, 90]), "{slate:?}");
 }
 
 #[tokio::test]

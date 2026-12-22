@@ -4,11 +4,17 @@ import SwiftUI
 
 /// The inspector (v0.4.46 row 23): the library panel's Scene side. A scene's
 /// elements, top first; a press on the eye hides or shows one, a press on
-/// its name opens it in place. `ElementInspector` decides, this draws.
+/// its name opens it in place. Row 37: + puts something in, a drag puts a row
+/// over or under another. `ElementInspector` and `SceneMaking` decide, this
+/// draws.
 struct ScenePane: View {
     @ObservedObject var model: ShellModel
     @ObservedObject var hands: ElementHands
     let inputs: [InputRow]
+    /// Files for a scene.
+    let join: ([URL], InspectedScene) -> Void
+    /// Where the rows are, in the board's own coordinates.
+    @State private var frames: [String: CGRect] = [:]
     @AppStorage("operate.previewOn") private var previewOn = true
     @State private var page = 0
     @State private var everyScene = false
@@ -18,16 +24,27 @@ struct ScenePane: View {
         let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
         let scenes = ElementInspector.scenes(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
         if let scene = ElementInspector.held(scenes, picked: hands.place) {
-            let rows = GraphicRow.of(item: scene.item, show: model.show).map(StackRow.graphic)
-                + ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs).map(StackRow.element)
+            let elements = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs)
+            let rows = GraphicRow.of(item: scene.item, show: model.show).map(StackRow.graphic) + elements.map(StackRow.element)
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 0) { ForEach(scenes) { key($0, held: $0.id == scene.id) } }
+                HStack(spacing: 0) {
+                    ForEach(scenes) { key($0, held: $0.id == scene.id) }
+                    AddToSceneKey(model: model, scene: scene, rows: elements) { join($0, scene) }.frame(width: 44)
+                }
+                .frame(height: 40)
                 if rows.isEmpty {
-                    Text("Nothing in this scene").font(.system(size: 13)).foregroundStyle(Color.faint)
+                    Text("Nothing in this scene yet. Add a camera, a guest or a picture with +, or drop a file here.")
+                        .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 } else {
-                    GeometryReader { g in stack(rows, scene: scene, height: g.size.height) }
+                    GeometryReader { g in stack(rows, elements, scene: scene, height: g.size.height) }
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top).contentShape(Rectangle())
+            .overlay { FileOverList(feed: hands.filing, scene: scene) }
+            .onDrop(of: FileDropping.types, delegate: FileDropping(
+                feed: hands.filing, may: { model.may(.sceneSet(sceneId: scene.id, elements: [])) },
+                target: { $0.cannot == nil ? .gap(0) : .nowhere }, drop: { _, files in Task { join(await files(), scene) } }))
             .onChange(of: scene.id) { _, _ in page = 0 }
         } else {
             Text("No scene on a monitor. Press one below to set it up here.")
@@ -60,18 +77,33 @@ struct ScenePane: View {
         }
     }
 
-    private func stack(_ rows: [StackRow], scene: InspectedScene, height: Double) -> some View {
+    private func stack(_ rows: [StackRow], _ elements: [ElementRow], scene: InspectedScene, height: Double) -> some View {
         let capacity = ElementInspector.capacity(height: height, count: rows.count)
         let p = ElementInspector.page(count: rows.count, capacity: capacity, asked: page)
         let open = hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }
+        // The elements on this page, and the one it starts with.
+        let here = rows[p.range].compactMap { if case .element(let e) = $0 { e } else { nil } }
+        let first = here.first.flatMap { f in elements.firstIndex { $0.id == f.id } } ?? 0
         return VStack(alignment: .leading, spacing: ElementInspector.gap) {
             ForEach(rows[p.range]) { item in
                 switch item {
                 case .graphic(let row): GraphicRowView(model: model, row: row)
                 case .element(let row):
-                    ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id) {
+                    ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id,
+                                   takeOut: Layers.takeOut(row.id, rows: elements, in: scene),
+                                   lift: Draggable(feed: hands.lifting, held: { RowDrag(element: row.id, at: $0) }) { drag in
+                                       let gap = first + Layers.gap(at: drag.at.y, rows: here.compactMap { frames[$0.id] })
+                                       guard near(drag.at, here), let go = Layers.move(row.id, to: gap, rows: elements, in: scene), model.may(go) else { return }
+                                       model.run(go)
+                                   }) {
                         hands.picked = open == row.id ? nil : PickedElement(scene: scene.id, element: row.id)
                     }
+                    .contextMenu {
+                        ForEach(Layers.menu(row, rows: elements, in: scene)) { c in
+                            Button(c.not.map { "\(c.title) (\($0))" } ?? c.title) { model.run(c.command) }.disabled(c.not != nil || !model.may(c.command))
+                        }
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(BoardSpace.name)) } action: { frames[row.id] = $0 }
                     .onHover { on in
                         let this = PickedElement(scene: scene.id, element: row.id)
                         if on { hands.pointed = this } else if hands.pointed == this { hands.pointed = nil }
@@ -94,6 +126,17 @@ struct ScenePane: View {
             if let i = rows.firstIndex(where: { $0.id == id }) { page = i / max(1, capacity) }
         }
         .onDisappear { hands.pointed = nil }
+        .overlay(alignment: .topLeading) {
+            RowDragView(feed: hands.lifting, rows: here, frames: frames) { drag in
+                let gap = Layers.gap(at: drag.at.y, rows: here.compactMap { frames[$0.id] })
+                return near(drag.at, here) && Layers.move(drag.element, to: first + gap, rows: elements, in: scene) != nil ? gap : nil
+            }
+        }
+    }
+
+    /// A hand that strays a little off the rows still means the rows.
+    private func near(_ at: CGPoint, _ rows: [ElementRow]) -> Bool {
+        rows.compactMap { frames[$0.id] }.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -30, dy: -20).contains(at)
     }
 
     private func turn(_ symbol: String, _ words: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {
@@ -104,6 +147,74 @@ struct ScenePane: View {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).padding(.bottom, 4).frame(width: 30, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(!may).help(words)
+    }
+}
+
+/// The Scene list's Add key (v0.4.46 row 37): something more in the scene.
+private struct AddToSceneKey: View {
+    @ObservedObject var model: ShellModel
+    let scene: InspectedScene
+    let rows: [ElementRow]
+    let bring: ([URL]) -> Void
+
+    var body: some View {
+        Menu {
+            AddSourceLines(model: model, add: { model.run(AddMenu.put($0, in: scene, rows: rows)) },
+                           file: { FileDropping.pick("to put in \(scene.name)", bring) })
+        } label: {
+            RowEndKey(symbol: "plus", word: "ADD")
+        }
+        .menuStyle(.button).menuIndicator(.hidden)
+        .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .neutral, lit: false, foot: .panel, inset: 0))
+        .disabled(!model.may(.sceneSet(sceneId: scene.id, elements: [])))
+        .help(scene.live ? "Put something more in \(scene.name): it is on the air, and seen at once" : "Put something more in \(scene.name)")
+    }
+}
+
+/// A row in the hand, and the light where it would go.
+private struct RowDragView: View {
+    @ObservedObject var feed: RowDragFeed
+    let rows: [ElementRow]
+    let frames: [String: CGRect]
+    /// The gap among `rows` it would go into; nil where nothing would change.
+    let gap: (RowDrag) -> Int?
+
+    var body: some View {
+        GeometryReader { g in
+            let origin = g.frame(in: .named(BoardSpace.name)).origin
+            if let drag = feed.drag, let row = rows.first(where: { $0.id == drag.element }), let from = frames[row.id] {
+                Color.black.opacity(0.62).frame(width: from.width, height: from.height)
+                    .offset(x: from.minX - origin.x, y: from.minY - origin.y)
+                if let gap = gap(drag), let next = rows.indices.contains(gap) ? frames[rows[gap].id]?.minY : rows.last.flatMap({ frames[$0.id]?.maxY }) {
+                    let half = ElementInspector.gap / 2
+                    Rectangle().fill(.white).frame(width: g.size.width, height: 3).shadow(color: .white.opacity(0.9), radius: 5)
+                        .offset(y: next - origin.y + (gap < rows.count ? -half : half) - 1.5)
+                }
+                InHand(name: row.name, width: min(from.width, 190), lamp: .white, at: CGPoint(x: drag.at.x - origin.x, y: drag.at.y - origin.y + 27))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Files over the list: they go into its scene.
+private struct FileOverList: View {
+    @ObservedObject var feed: FileDragFeed
+    let scene: InspectedScene
+
+    var body: some View {
+        if let drag = feed.drag {
+            let lamp: Lamp = drag.cannot != nil ? .amber : scene.live ? .red : .green
+            VStack {
+                Spacer()
+                Text(drag.cannot ?? "Let go: into \(scene.name)").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.core(lamp))
+                    .lineLimit(2).minimumScaleFactor(0.7).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 13)
+                    .background(GlassTile(line: .on(lamp), foot: .panel, flood: 1)).padding(.bottom, 10)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { LampFrame(lamp: lamp, width: 4, strength: 1) }
+            .allowsHitTesting(false)
+        }
     }
 }
 
@@ -136,6 +247,9 @@ struct ElementRowView: View {
     let scene: InspectedScene
     @Binding var everyScene: Bool
     let isOpen: Bool
+    let takeOut: ShellCommand
+    /// The row's name picked up: over or under another.
+    let lift: Draggable<RowDrag>
     let toggle: () -> Void
     /// The opacity under the hand, until the control plane's state carries it back.
     @State private var held: Double?
@@ -167,7 +281,8 @@ struct ElementRowView: View {
                     .frame(height: ElementInspector.rowHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isOpen ? "Close \(row.name)" : "Change \(row.name)")
+                .modifier(lift)
+                .help(isOpen ? "Close \(row.name)" : "Change \(row.name). Drag it over or under another")
             }
             .opacity(row.visible ? 1 : 0.6)
             if isOpen { controls(may) }
@@ -217,6 +332,13 @@ struct ElementRowView: View {
                 .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
                 .disabled(back == nil || !may)
                 .help("Put \(row.name) back the way the show has it, in this scene")
+                Button { model.run(takeOut) } label: {
+                    Mark("xmark", size: 11).padding(.bottom, 4).frame(width: 26, height: 26).contentShape(Rectangle())
+                }
+                .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .neutral, lit: false))
+                .disabled(!model.may(takeOut))
+                .help("Take \(row.name) out of \(scene.name)")
+                .accessibilityLabel("Take \(row.name) out")
             }
         }
         .padding(.leading, 8)

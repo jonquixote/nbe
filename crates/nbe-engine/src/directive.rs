@@ -296,8 +296,13 @@ impl DirectiveHandler {
                 };
                 let added = read_given(d, "added")?.ok_or_else(|| missing("added"))?;
                 let graphics = read_given(d, "graphics")?.ok_or_else(|| missing("graphics"))?;
-                let media = read_given(d, "media")?;
-                self.set_added(added, media)?;
+                let changes = Changes {
+                    media: read_given(d, "media")?,
+                    scenes: read_given(d, "scenes")?,
+                    patches: given_patches(d)?,
+                };
+                self.set_added(added, changes)?;
+                self.sync_cameras_aside();
                 self.set_item_graphics(graphics).await;
             }
             nbe_protocol::command::ELEMENT_PATCHES => self.on_element_patches(d)?,
@@ -335,7 +340,11 @@ impl DirectiveHandler {
         // v0.4.46 row 30: what the operator added to this show, read before
         // anything is let go of for the new one.
         let added = read_given(d, "addedItems")?;
-        let media = read_given(d, "addedMedia")?;
+        let changes = Changes {
+            media: read_given(d, "addedMedia")?,
+            scenes: read_given(d, "changedScenes")?,
+            patches: given_patches(d)?,
+        };
         let graphics = read_given(d, "sceneGraphics")?;
         let result = self.load_package(path);
         // SPEC v0.4.8 row 5: the load's identity is this directive's
@@ -345,8 +354,9 @@ impl DirectiveHandler {
         if result.is_ok() {
             self.record_load(path, d.state_version);
             if let Some(added) = added {
-                self.set_added(added, media)?;
+                self.set_added(added, changes)?;
             }
+            self.sync_live(|_| false);
             if let Some(graphics) = graphics {
                 self.put_item_graphics(graphics);
             }
@@ -356,13 +366,19 @@ impl DirectiveHandler {
 
     /// The operator's added items are now exactly these (v0.4.46 row 30): the
     /// index a take resolves in, what each item plays, and its captions. And
-    /// so are the files put into the show (row 36), when `media` says which:
-    /// their scenes are here at once, their pictures when they are ready.
+    /// so is what `changes` names of the files put into the show (row 36), whose
+    /// scenes are here at once and their pictures when they are ready, of the
+    /// scenes that are not as written (row 37), and of the elements' changes.
     fn set_added(
         &self,
         added: Vec<crate::scene::AddedItem>,
-        media: Option<Vec<GivenMedia>>,
+        changes: Changes,
     ) -> Result<(), DirectiveError> {
+        let Changes {
+            media,
+            scenes,
+            patches,
+        } = changes;
         let count = added.len();
         // What draws now, read before the package's lock is taken.
         let mut showing: Vec<String> = Vec::new();
@@ -382,8 +398,15 @@ impl DirectiveHandler {
                 ));
             };
             index.set_added_items(added, |id| showing.iter().any(|s| s == id));
+            if let Some(scenes) = scenes {
+                index.set_changed_scenes(scenes);
+            }
             if let Some(media) = &media {
                 self.set_media(index, media);
+                index.lay_changed_scenes();
+            }
+            if let Some(patches) = patches {
+                index.replace_element_patches(patches);
             }
             (Self::item_audio_of(index), index.item_captions.clone())
         };
@@ -401,7 +424,7 @@ impl DirectiveHandler {
     /// draws: what is gone leaves the index, the libraries and the card.
     fn set_media(&self, index: &mut crate::scene::PackageIndex, given: &[GivenMedia]) {
         let mut shelf = self.state.media.shelf.locked();
-        let change = shelf.set(given, |id| index.is_shown_by_an_item(id));
+        let change = shelf.set(given, |id| index.is_media_shown_by_an_item(id));
         let mut sounds = Vec::new();
         for id in &change.gone {
             if !index.remove_media(id) {
@@ -457,7 +480,7 @@ impl DirectiveHandler {
 
     fn prepare_media(&self) {
         loop {
-            let wanted = self.scenes_on_the_buses();
+            let wanted = self.media_on_the_buses();
             let next = self.state.media.shelf.locked().next(&wanted);
             let Some((given, turn)) = next else { return };
             let started = std::time::Instant::now();
@@ -498,18 +521,21 @@ impl DirectiveHandler {
         }
     }
 
-    /// A file that cannot be shown while an item on the View shows it: an
+    /// A file that cannot be shown while it is all that the View shows: an
     /// engine came back mid-show and the file has gone since. The slate and
     /// `missing`, as for a package that did not load, and not a black View.
     fn missing_on_air(&self, id: &str) {
         let Some(item_ref) = self.state.view_item.locked().clone() else {
             return;
         };
-        let shows_it = {
+        let nothing_is_left = {
             let pkg = self.state.package.locked();
-            pkg.as_ref().and_then(|index| index.scene_of(&item_ref)) == Some(id)
+            pkg.as_ref().is_some_and(|index| {
+                let scene = index.scene_of(&item_ref);
+                scene.is_some_and(|s| index.assets_in(s).any(|a| a == id) && index.waits_whole(s))
+            })
         };
-        if shows_it {
+        if nothing_is_left {
             self.state
                 .engage_fallback(crate::state::FallbackSource::Held);
             self.outgoing.push(EngineFrame::ItemEvent {
@@ -521,9 +547,9 @@ impl DirectiveHandler {
         }
     }
 
-    /// The scenes on the View and in the Preview: a file one of them shows is
-    /// prepared before the others (an engine that came back mid-show).
-    fn scenes_on_the_buses(&self) -> Vec<String> {
+    /// The files on the View and in the Preview: they are prepared before the
+    /// others (an engine that came back mid-show).
+    fn media_on_the_buses(&self) -> Vec<String> {
         let items = [
             self.state.view_item.locked().clone(),
             self.state.preview_item.locked().clone(),
@@ -535,8 +561,62 @@ impl DirectiveHandler {
         items
             .iter()
             .flatten()
-            .filter_map(|item| index.scene_of(item).map(str::to_string))
+            .filter_map(|item| index.scene_of(item))
+            .flat_map(|scene| index.assets_in(scene).map(str::to_string))
             .collect()
+    }
+
+    /// The cameras the show's scenes have run, and no other. The ids are read
+    /// once it is this call's turn, and a load publishes its package before it
+    /// asks, so the last to run always leaves the cameras of the show there is.
+    fn sync_cameras(&self, on_air: bool) {
+        let _turn = self.state.live.cameras_turn.locked();
+        let ids = {
+            let pkg = self.state.package.locked();
+            pkg.as_ref().map(crate::scene::PackageIndex::camera_ids)
+        };
+        if let Some(ids) = ids {
+            self.state.live.ensure_cameras(&ids, on_air);
+        }
+    }
+
+    /// A show has loaded, with what a hand changed of it. Its cameras run from
+    /// here on (PR C), so a take of one finds frames already arriving; a web
+    /// page that was open stays open when the show has it, or it is `named`,
+    /// and closes when not (v0.4.46 row 28).
+    fn sync_live(&self, named: impl Fn(&str) -> bool) {
+        self.sync_cameras(false);
+        // Closed with the package's lock let go: the render thread takes it.
+        let open = self.state.live.open_pages();
+        let kept: Vec<String> = {
+            let pkg = self.state.package.locked();
+            let Some(index) = pkg.as_ref() else { return };
+            open.into_iter()
+                .filter(|id| index.has_browser(id) || named(id))
+                .collect()
+        };
+        self.state
+            .live
+            .close_pages(|id| kept.iter().any(|k| k == id));
+    }
+
+    /// [`Self::sync_cameras`] with nothing waiting for it: a device takes up
+    /// to a second to open, and the next directive may be a take.
+    fn sync_cameras_aside(&self) {
+        let ids = {
+            let pkg = self.state.package.locked();
+            pkg.as_ref().map(crate::scene::PackageIndex::camera_ids)
+        };
+        if ids.is_none_or(|ids| self.state.live.runs_exactly(&ids)) {
+            return;
+        }
+        let handler = self.clone();
+        let started = std::thread::Builder::new()
+            .name("nbe-cameras".into())
+            .spawn(move || handler.sync_cameras(true));
+        if let Err(e) = started {
+            tracing::error!(err = %e, "the thread that opens cameras did not start");
+        }
     }
 
     /// A prepared file joins the show: its picture, its sound, its shape. The
@@ -994,12 +1074,6 @@ impl DirectiveHandler {
                 gain_db: None,
             });
 
-        // The package's cameras run from the load on (PR C), so a take of a
-        // camera item finds frames already arriving.
-        self.state.live.ensure_cameras(&index.camera_ids());
-        // v0.4.46 row 28: an open web page stays open across a load of a
-        // show that has it, and closes when the new show does not.
-        self.state.live.close_pages(|id| index.has_browser(id));
         let faces: Vec<Vec<u8>> = index
             .font_order
             .iter()
@@ -2525,7 +2599,11 @@ impl DirectiveHandler {
         };
         // v0.4.46 row 30: and the items the operator added.
         let added_items = read_given(d, "addedItems")?;
-        let added_media = read_given(d, "addedMedia")?;
+        let changes = Changes {
+            media: read_given(d, "addedMedia")?,
+            scenes: read_given(d, "changedScenes")?,
+            patches: None, // below, as before there were such scenes
+        };
         // v0.4.46 row 34: the graphics given to items, and the ones up over
         // every scene.
         let scene_graphics = read_given(d, "sceneGraphics")?;
@@ -2571,8 +2649,11 @@ impl DirectiveHandler {
         // v0.4.46 row 30: the added items, the whole set, before the View and
         // the Preview name one of them.
         if let Some(added) = added_items.filter(|_| self.holds_a_package()) {
-            self.set_added(added, added_media)?;
+            self.set_added(added, changes)?;
         }
+        let (handler, pages) = (self.clone(), snapshot.get("browserPages").cloned());
+        let named = move |id: &str| pages.as_ref().is_some_and(|p| p.get(id).is_some());
+        let _ = tokio::task::spawn_blocking(move || handler.sync_live(named)).await;
         if let Some(given) = scene_graphics.filter(|_| self.holds_a_package()) {
             self.set_item_graphics(given).await;
         }
@@ -2752,6 +2833,12 @@ impl DirectiveHandler {
                 });
             }
         }
+        // v0.4.46 row 36: a file that was given up on before the View named it.
+        // They are prepared from the moment the added items are there, and the
+        // show's cameras, which take up to a second to open, come before the
+        // View: whoever gave the file up found nothing on it to say so for.
+        let given_up = self.state.media.shelf.locked().failed();
+        given_up.iter().for_each(|id| self.missing_on_air(id));
         // v0.4.46 row 11: a resync ends talkback. The control plane that sent
         // it believes no one is talking (state.ts `resyncSnapshot`), so a
         // control plane that restarted cannot leave the mic off the air.
@@ -3689,7 +3776,9 @@ impl DirectiveHandler {
             .locked()
             .as_ref()
             .is_some_and(|p| p.has_browser(id));
-        if !known {
+        // One that is open stays so when it is taken out of its last scene
+        // (v0.4.46 row 37), and can be steered and closed.
+        if !known && self.state.live.page(id).is_none() {
             return Err(DirectiveError::Invalid(format!(
                 "E_NOT_FOUND: no web page {id} in the loaded show"
             )));
@@ -3989,6 +4078,24 @@ fn read_given<T: serde::de::DeserializeOwned>(
             d.command
         ))
     })
+}
+
+/// What of the show is not as its package was written, beside the added items;
+/// `None` where a directive says nothing of it.
+struct Changes {
+    media: Option<Vec<GivenMedia>>,
+    scenes: Option<Vec<crate::scene::ChangedScene>>,
+    patches: Option<std::collections::HashMap<String, crate::scene::ElementPatch>>,
+}
+
+/// `elementPatches`, when `d` carries it (v0.4.46 row 37).
+fn given_patches(
+    d: &DirectiveFrame,
+) -> Result<Option<std::collections::HashMap<String, crate::scene::ElementPatch>>, DirectiveError> {
+    let given = d.payload.get("elementPatches");
+    given
+        .map(|v| read_element_patches(&d.command, v))
+        .transpose()
 }
 
 /// How long a `graphic.show` or a `breaking.show` is for (v0.4.46 row 34).

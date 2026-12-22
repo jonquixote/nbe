@@ -203,6 +203,24 @@ pub struct AddedItem {
     pub scene: Option<String>,
 }
 
+/// A scene that is not as the package has it (v0.4.46 row 37): what is in it,
+/// each element as a manifest declares one, the lowest first.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangedScene {
+    pub id: String,
+    pub elements: Vec<serde_json::Value>,
+}
+
+/// One of those, as the index holds it.
+#[derive(Debug)]
+struct Changed {
+    /// As given: a file's picture is not fitted into its box yet.
+    elements: Vec<ElementSpec>,
+    /// What the scene is without the change; `None` for one of the operator's.
+    written: Option<Vec<ElementSpec>>,
+}
+
 /// The slice of the manifest the renderer needs, indexed at `show.load`.
 #[derive(Debug, Default)]
 pub struct PackageIndex {
@@ -222,6 +240,10 @@ pub struct PackageIndex {
     added_items: std::collections::HashSet<String>,
     /// The scenes above that are files put into the running show (row 36).
     added_media: std::collections::HashSet<String>,
+    /// The scenes that are not as written (v0.4.46 row 37), by id.
+    changed_scenes: HashMap<String, Changed>,
+    /// Each ready file's picture in the whole View, and whether it has sound.
+    media_shapes: HashMap<String, ([f32; 4], bool)>,
     /// item id → the graphics the operator gave it (v0.4.46 row 34), drawn
     /// over its scene, in the order given.
     pub item_graphics: HashMap<String, Vec<crate::graphics::RuntimeGraphic>>,
@@ -1041,6 +1063,57 @@ impl PackageIndex {
             .collect()
     }
 
+    /// The scenes that are not as the package has them are now exactly these
+    /// (v0.4.46 row 37). One the package has, or a file's own, is this in its
+    /// place, and is itself again when it is not among them; another is a
+    /// scene more, and goes when no item shows it any longer.
+    pub fn set_changed_scenes(&mut self, given: Vec<ChangedScene>) {
+        let mut before = std::mem::take(&mut self.changed_scenes);
+        for ChangedScene { id, elements } in given {
+            let elements = elements.iter().filter_map(element_spec).collect();
+            let written = match before.remove(&id) {
+                Some(was) => was.written,
+                None => self.scenes.get(&id).cloned(),
+            };
+            self.changed_scenes
+                .insert(id, Changed { elements, written });
+        }
+        for (id, was) in before {
+            if let Some(written) = was.written {
+                self.scenes.insert(id, written);
+            } else if self.is_shown_by_an_item(&id) {
+                self.changed_scenes.insert(id, was); // with the next change
+            } else {
+                self.scenes.remove(&id);
+            }
+        }
+        self.lay_changed_scenes();
+    }
+
+    /// Put the changed scenes in force, a file's picture whole in the middle
+    /// of its box, silent until the file is ready.
+    pub fn lay_changed_scenes(&mut self) {
+        for (id, scene) in &self.changed_scenes {
+            let laid = scene.elements.iter().cloned().map(|mut e| {
+                let file = e
+                    .asset_id
+                    .as_ref()
+                    .filter(|a| self.added_media.contains(*a));
+                if let Some(file) = file {
+                    match self.media_shapes.get(file) {
+                        Some((shape, has_audio)) => {
+                            e.rect = fitted_in(e.rect, *shape);
+                            e.audio_muted |= !has_audio;
+                        }
+                        None => e.audio_muted = true,
+                    }
+                }
+                e
+            });
+            self.scenes.insert(id.clone(), laid.collect());
+        }
+    }
+
     /// The items the operator added to the show are now exactly `added`
     /// (v0.4.46 row 30), each a copy of the package's item it names, or a bare
     /// item for its scene. The package's own items never change. One no
@@ -1091,7 +1164,9 @@ impl PackageIndex {
     /// `false`, and nothing changed, when the package has a scene or an asset
     /// of that id: what it declares never changes.
     pub fn add_media(&mut self, id: &str, kind: crate::media::MediaKind) -> bool {
-        let taken = self.scenes.contains_key(id) || self.asset_kind.contains_key(id);
+        let made_here = matches!(self.changed_scenes.get(id), Some(c) if c.written.is_none());
+        let taken =
+            (self.scenes.contains_key(id) && !made_here) || self.asset_kind.contains_key(id);
         if taken && !self.added_media.contains(id) {
             return false;
         }
@@ -1103,17 +1178,29 @@ impl PackageIndex {
             // Nothing to hear until it is ready.
             "audio": { "muted": true },
         }));
-        self.scenes
-            .insert(id.to_string(), element.into_iter().collect());
+        self.media_shapes.remove(id);
+        let own: Vec<ElementSpec> = element.into_iter().collect();
+        match self.changed_scenes.get_mut(id) {
+            Some(changed) => changed.written = Some(own),
+            None => {
+                self.scenes.insert(id.to_string(), own);
+            }
+        }
         true
     }
 
     /// The file's picture is in `rect`, and whether it has any sound to play.
     pub fn place_media(&mut self, id: &str, rect: [f32; 4], has_audio: bool) {
-        for e in self.scenes.get_mut(id).into_iter().flatten() {
+        self.media_shapes.insert(id.to_string(), (rect, has_audio));
+        let own = match self.changed_scenes.get_mut(id) {
+            Some(changed) => changed.written.as_mut(),
+            None => self.scenes.get_mut(id),
+        };
+        for e in own.into_iter().flatten() {
             e.rect = rect;
             e.audio_muted = !has_audio;
         }
+        self.lay_changed_scenes();
     }
 
     /// `false`, and nothing changed, when `id` is not such a file's.
@@ -1123,15 +1210,46 @@ impl PackageIndex {
         }
         self.asset_kind.remove(id);
         self.images.remove(id);
-        self.scenes.remove(id);
-        self.element_patches.remove(id);
-        self.element_patches.remove(&scene_patch_key(id, id));
+        self.media_shapes.remove(id);
+        match self.changed_scenes.get_mut(id) {
+            Some(changed) => changed.written = None,
+            None => {
+                self.scenes.remove(id);
+            }
+        }
         true
     }
 
     /// Whether any item's scene is `scene_id`.
     pub fn is_shown_by_an_item(&self, scene_id: &str) -> bool {
         self.item_scene.values().any(|s| s == scene_id)
+    }
+
+    /// Whether the file `id` is in the scene of any item, its own or another.
+    pub fn is_media_shown_by_an_item(&self, id: &str) -> bool {
+        self.item_scene
+            .values()
+            .any(|s| s == id || self.assets_in(s).any(|a| a == id))
+    }
+
+    /// Whether files are all that `scene_id` shows, and none of them is ready.
+    pub fn waits_whole(&self, scene_id: &str) -> bool {
+        let waits = |e: &ElementSpec| {
+            let file = e.asset_id.as_ref();
+            file.is_some_and(|a| self.added_media.contains(a) && !self.media_shapes.contains_key(a))
+        };
+        self.scenes
+            .get(scene_id)
+            .is_some_and(|els| !els.is_empty() && els.iter().all(waits))
+    }
+
+    /// The assets the elements of `scene_id` name.
+    pub fn assets_in(&self, scene_id: &str) -> impl Iterator<Item = &str> {
+        self.scenes
+            .get(scene_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.asset_id.as_deref())
     }
 
     /// The scene an item shows, if it names one.
@@ -1206,23 +1324,21 @@ impl PackageIndex {
             .is_some_and(|els| els.iter().any(|e| e.id == element_id))
     }
 
-    /// A resync's `elementPatches`: the whole set, replacing what the engine
-    /// held (a present map, even an empty one, is the state; v0.4.44 row 5).
-    /// An id this package does not declare is skipped and said.
+    /// Every element's changes, the whole set, replacing what the engine held
+    /// (a present map, even an empty one, is the state; v0.4.44 row 5). One of
+    /// what is not in the show changes nothing until it is: an undo may bring
+    /// a scene back (v0.4.46 row 37), and only the change of scenes is sent.
     pub fn replace_element_patches(&mut self, patches: HashMap<String, ElementPatch>) {
-        self.element_patches = patches
-            .into_iter()
-            .filter(|(id, _)| {
-                let declared = match id.split_once('/') {
-                    Some((scene, element)) => self.scene_declares(scene, element),
-                    None => self.elements_named(id).next().is_some(),
-                };
-                if !declared {
-                    tracing::warn!(element = %id, "show.resync: a patch names an element this package does not declare; skipped");
-                }
-                declared
-            })
-            .collect();
+        for id in patches.keys() {
+            let declared = match id.split_once('/') {
+                Some((scene, element)) => self.scene_declares(scene, element),
+                None => self.elements_named(id).next().is_some(),
+            };
+            if !declared {
+                tracing::warn!(element = %id, "a change names an element that is not in the show; it waits for it");
+            }
+        }
+        self.element_patches = patches;
     }
 
     /// Build a text layer, resolving the element's template to its packaged
@@ -1289,14 +1405,22 @@ impl PackageIndex {
             .map(String::as_str)
     }
 
-    /// Every `cameraId` the package's elements name, overlays and scenes,
-    /// sorted and once each: the cameras `show.load` starts.
+    /// What the changed scenes have as written: any of it may be put back.
+    fn as_written(&self) -> impl Iterator<Item = &ElementSpec> {
+        let changed = self.changed_scenes.values();
+        changed.flat_map(|c| c.written.iter().flatten())
+    }
+
+    /// Every `cameraId` the show's elements name, overlays and scenes, sorted
+    /// and once each: the cameras that run. One the package names runs also
+    /// while no scene has it, since it may be put back (v0.4.46 row 37).
     pub fn camera_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
             .overlays
             .values()
             .flatten()
             .chain(self.scenes.values().flatten())
+            .chain(self.as_written())
             .filter(|e| e.kind == "camera")
             .filter_map(|e| e.camera_id.clone())
             .collect();
@@ -1311,6 +1435,7 @@ impl PackageIndex {
             .values()
             .flatten()
             .chain(self.scenes.values().flatten())
+            .chain(self.as_written())
             .any(|e| e.kind == "browser" && e.browser_id.as_deref() == Some(browser_id))
     }
 
@@ -1564,6 +1689,18 @@ fn clock_of(clock: Option<&serde_json::Value>) -> Option<ClockSpec> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
     })
+}
+
+/// A picture of `shape` (its own box in the whole View) as large as it goes in
+/// `area`, in the middle. The control plane's `fittedIn`.
+fn fitted_in(area: [f32; 4], shape: [f32; 4]) -> [f32; 4] {
+    let scale = (area[2] / shape[2]).min(area[3] / shape[3]);
+    if !scale.is_finite() {
+        return area;
+    }
+    let (w, h) = (shape[2] * scale, shape[3] * scale);
+    let (x, y) = (area[0] + (area[2] - w) / 2.0, area[1] + (area[3] - h) / 2.0);
+    [x, y, w, h]
 }
 
 /// Transform → normalized destination rect. Absent fields mean full frame.

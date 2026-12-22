@@ -83,6 +83,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// nil words take the template's off it.
     case rundownGraphic(itemId: String, templateId: String, fields: [String: String]?, seconds: Double? = nil)
     case rundownRemove(itemId: String)
+    /// v0.4.46 row 37: a scene's name, or what is in it, the lowest first.
+    case sceneSet(sceneId: String, name: String? = nil, elements: [SceneContent]? = nil)
     /// The show as it was written.
     case rundownRestore
     case editUndo
@@ -110,14 +112,39 @@ public enum ShellCommand: Equatable, Sendable {
         /// v0.4.46 row 36: a file the board put in the show's media folder,
         /// and what it is called.
         case file(String, name: String)
+        /// v0.4.46 row 37: a scene made here, and what is in it, the lowest first.
+        case made(name: String, [SceneContent])
 
         var payload: [String: JSONValue] {
             switch self {
             case .item(let id): ["itemId": .string(id)]
             case .scene(let id): ["sceneId": .string(id)]
             case .file(let file, let name): ["file": .string(file), "name": .string(name)]
+            case .made(let name, let elements): ["scene": .object(["name": .string(name), "elements": .array(elements.map(\.payload))])]
             }
         }
+    }
+
+    /// Something in a scene (v0.4.46 row 37), as a command names it.
+    public enum SceneContent: Equatable, Sendable {
+        /// What is in the scene now, by its id.
+        case has(String)
+        /// Something new, by what it shows; with no box, over the whole picture.
+        case source(SourceKind, String, box: ShowStateView.Box?)
+        /// A file the board put in the show's media folder, and what it is called.
+        case file(String, name: String, box: ShowStateView.Box?)
+
+        var payload: JSONValue {
+            switch self {
+            case .has(let id): .object(["id": .string(id)])
+            case .source(let kind, let id, let box): .object(["source": .object(["kind": .string(kind.rawValue), "id": .string(id)])].with(box: box))
+            case .file(let file, let name, let box): .object(["file": .string(file), "name": .string(name)].with(box: box))
+            }
+        }
+    }
+
+    public enum SourceKind: String, CaseIterable, Equatable, Sendable {
+        case camera, guest, browser, media
     }
 
     /// What `browser.control` asks of a page.
@@ -244,6 +271,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .rundownAdd: "rundown.add"
         case .rundownGraphic: "rundown.graphic"
         case .rundownRemove: "rundown.remove"
+        case .sceneSet: "scene.set"
         case .rundownRestore: "rundown.restore"
         case .editUndo: "edit.undo"
         case .editRedo: "edit.redo"
@@ -301,6 +329,10 @@ public enum ShellCommand: Equatable, Sendable {
             ["itemId": .string(item), "templateId": .string(template), "fields": fields.map { .object($0.mapValues { .string($0) }) } ?? .null]
                 .with(seconds: seconds)
         case .rundownRemove(let id): ["itemId": .string(id)]
+        case .sceneSet(let id, let name, let elements):
+            ["sceneId": .string(id)]
+                .merging(name.map { ["name": .string($0)] } ?? [:]) { a, _ in a }
+                .merging(elements.map { ["elements": .array($0.map(\.payload))] } ?? [:]) { a, _ in a }
         case .rundownRestore, .editUndo, .editRedo: [:]
         // The guest portal (row 19) spends a use on each join and each
         // reconnect, never on a page load; the most §9.6.1 allows sees a
@@ -340,7 +372,7 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id), "patch": .object(
                 (visible.map { ["visible": JSONValue.bool($0)] } ?? [:])
                     .merging(opacity.map { ["opacity": .number($0)] } ?? [:]) { a, _ in a }
-                    .merging(box.map { ["transform": .object(["x": .number($0.x), "y": .number($0.y), "w": .number($0.w), "h": .number($0.h)])] } ?? [:]) { a, _ in a }
+                    .merging(box.map { ["transform": $0.json] } ?? [:]) { a, _ in a }
             )].merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
         case .graphicShow(let template, let fields, let seconds):
             ItemGraphic(templateId: template, fields: fields, seconds: seconds).payload
@@ -393,6 +425,9 @@ public enum ShellCommand: Equatable, Sendable {
         .rundownMove(itemId: "B1", before: "A2"), .rundownMove(itemId: "B1", before: nil), .rundownSkip(itemId: "B1", skip: true),
         .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
         .rundownAdd(.file("storm-1.mp4", name: "Storm"), before: "A2"),
+        .rundownAdd(.made(name: "Two shot", [.source(.camera, "main", box: nil), .source(.guest, "g1", box: .init(x: 0.6, y: 0.1, w: 0.35, h: 0.35))]), before: nil),
+        .sceneSet(sceneId: "SCN_HOST", name: "Me"),
+        .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .source(.media, "media-storm", box: nil), .file("map-1.png", name: "Map", box: .full)]),
         .rundownAdd(.scene("SCN_HOST"), before: "A2", graphic: .init(templateId: "tpl_banner", fields: ["headline": "BREAKING"], seconds: 8)),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"]),
@@ -438,9 +473,18 @@ public enum AC16Action: String, CaseIterable, Sendable {
     }
 }
 
+extension ShowStateView.Box {
+    fileprivate var json: JSONValue { .object(["x": .number(x), "y": .number(y), "w": .number(w), "h": .number(h)]) }
+}
+
 extension [String: JSONValue] {
     /// The time a graphic stays, for one that has one.
     fileprivate func with(seconds: Double?) -> Self {
         merging(seconds.map { ["seconds": .number($0)] } ?? [:]) { a, _ in a }
+    }
+
+    /// Where something in a scene is, when that is said.
+    fileprivate func with(box: ShowStateView.Box?) -> Self {
+        merging(box.map { ["box": $0.json] } ?? [:]) { a, _ in a }
     }
 }

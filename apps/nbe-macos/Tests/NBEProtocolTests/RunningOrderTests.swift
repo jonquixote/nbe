@@ -181,7 +181,7 @@ final class RunningOrderTests: XCTestCase {
     }
 
     func testAChangeMadeAnywhereReachesTheBoard() {
-        for key in ["rundown", "itemStates", "elementPatches", "graphics", "pages", "package"] { XCTAssertTrue(ShellModel.showChanged([key]), key) }
+        for key in ["rundown", "itemStates", "elementPatches", "graphics", "pages", "guests", "package"] { XCTAssertTrue(ShellModel.showChanged([key]), key) }
         XCTAssertFalse(ShellModel.showChanged(["audioBuses"]))
         XCTAssertFalse(ShellModel.showChanged(["rundown.move"]), "a state change names keys of the state, never a command")
     }

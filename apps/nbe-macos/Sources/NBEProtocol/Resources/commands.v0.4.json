@@ -1760,6 +1760,245 @@
               "type": "string"
             }
           },
+          "scene": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "object",
+              "keys": {
+                "name": {
+                  "required": true,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "elements": {
+                  "required": true,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "array",
+                    "items": {
+                      "type": "union",
+                      "options": [
+                        {
+                          "type": "object",
+                          "keys": {
+                            "id": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "strict": true
+                        },
+                        {
+                          "type": "object",
+                          "keys": {
+                            "id": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "of": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "strict": true
+                        },
+                        {
+                          "type": "object",
+                          "keys": {
+                            "source": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "kind": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "camera",
+                                        "guest",
+                                        "browser",
+                                        "media"
+                                      ]
+                                    }
+                                  },
+                                  "id": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
+                            },
+                            "box": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "x": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": -2,
+                                      "max": 3
+                                    }
+                                  },
+                                  "y": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": -2,
+                                      "max": 3
+                                    }
+                                  },
+                                  "w": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 3
+                                    }
+                                  },
+                                  "h": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 3
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
+                            }
+                          },
+                          "strict": true
+                        },
+                        {
+                          "type": "object",
+                          "keys": {
+                            "file": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "name": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "box": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "x": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": -2,
+                                      "max": 3
+                                    }
+                                  },
+                                  "y": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": -2,
+                                      "max": 3
+                                    }
+                                  },
+                                  "w": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 3
+                                    }
+                                  },
+                                  "h": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 3
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "strict": true
+            }
+          },
           "beforeItemId": {
             "required": true,
             "hasDefault": false,
@@ -2008,6 +2247,256 @@
             "nullable": false,
             "value": {
               "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "scene.set",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "sceneId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "elements": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "union",
+                "options": [
+                  {
+                    "type": "object",
+                    "keys": {
+                      "id": {
+                        "required": true,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "strict": true
+                  },
+                  {
+                    "type": "object",
+                    "keys": {
+                      "id": {
+                        "required": true,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "of": {
+                        "required": true,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "strict": true
+                  },
+                  {
+                    "type": "object",
+                    "keys": {
+                      "source": {
+                        "required": true,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "kind": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "camera",
+                                  "guest",
+                                  "browser",
+                                  "media"
+                                ]
+                              }
+                            },
+                            "id": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      },
+                      "box": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "x": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": -2,
+                                "max": 3
+                              }
+                            },
+                            "y": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": -2,
+                                "max": 3
+                              }
+                            },
+                            "w": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 3
+                              }
+                            },
+                            "h": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 3
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      }
+                    },
+                    "strict": true
+                  },
+                  {
+                    "type": "object",
+                    "keys": {
+                      "file": {
+                        "required": true,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "name": {
+                        "required": true,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "box": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "x": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": -2,
+                                "max": 3
+                              }
+                            },
+                            "y": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": -2,
+                                "max": 3
+                              }
+                            },
+                            "w": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 3
+                              }
+                            },
+                            "h": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 3
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      }
+                    },
+                    "strict": true
+                  }
+                ]
+              }
             }
           }
         },

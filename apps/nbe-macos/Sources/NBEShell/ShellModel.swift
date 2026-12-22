@@ -303,6 +303,7 @@ public final class ShellModel: ObservableObject {
         note("→ \(command.name) \(command.payload.isEmpty ? "" : String(describing: command.payload))")
         if case .fixture = connection {
             fixtureSent.append(command)
+            if case .sceneSet(let scene, let name, let elements) = command { show?.set(scene: scene, name: name, elements: elements) }
             return
         }
         guard let session else { return }
@@ -445,6 +446,7 @@ public final class ShellModel: ObservableObject {
             fixtureSent.append(command)
             switch command {
             case .rundownAdd(.scene(let scene), let before, _): return (true, show?.add(scene: scene, before: before))
+            case .rundownAdd(.made(let name, let elements), let before, _): return (true, show?.add(made: name, elements, before: before))
             case .rundownAdd(.file(let file, let name), let before, _): return (true, show?.add(file: file, name: name, before: before, state: "loading"))
             default: return (true, nil)
             }
@@ -490,7 +492,7 @@ public final class ShellModel: ObservableObject {
     }
 
     private nonisolated static let drawnFrom: Set<String> = [
-        "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages",
+        "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages", "guests",
         "previewPlaying", "visibleOverlays", "engine:adopted",
     ]
 
@@ -665,7 +667,7 @@ public enum Fixture {
                       {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
                       {"id":"tpl_ticker","kind":"ticker","fields":[{"name":"text","label":"Item text"}]}],
          "graphics":[{"elementId":"rt_tpl_name","templateId":"tpl_name"}],"breakingVisible":false,"ftbActive":false,
-         "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"browsers":[{"browserId":"web","url":null}]}
+         "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"cameraIds":["main"],"browsers":[{"browserId":"web","url":null}]}
         """
 
     public static let status: StatusSnapshot = {

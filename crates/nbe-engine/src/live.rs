@@ -96,7 +96,13 @@ pub struct FrameMailbox {
     pub frames_in: AtomicU64,
     /// Frames replaced before the uploader took them.
     pub frames_overwritten: AtomicU64,
+    /// How long after `epoch` its first frame may take.
+    patience: Duration,
 }
+
+/// How long a camera put into a scene on the View may take to give its first
+/// picture: a webcam takes about a second, a phone up to three.
+const CAMERA_START: Duration = Duration::from_secs(5);
 
 impl Default for FrameMailbox {
     fn default() -> Self {
@@ -107,11 +113,17 @@ impl Default for FrameMailbox {
             last_at_ms: AtomicU64::new(u64::MAX),
             frames_in: AtomicU64::new(0),
             frames_overwritten: AtomicU64::new(0),
+            patience: Duration::ZERO,
         }
     }
 }
 
 impl FrameMailbox {
+    /// Whether its first frame is still to come, and not late.
+    pub fn is_starting(&self) -> bool {
+        self.age().is_none() && self.epoch.elapsed() < self.patience
+    }
+
     /// The capture side: replace the newest frame.
     pub fn publish(&self, frame: LiveFrame) {
         let mut slot = self.slot.locked();
@@ -152,6 +164,10 @@ impl FrameMailbox {
 
 /// Something producing frames (or samples) until dropped.
 pub trait CaptureHandle: Send {}
+
+/// The place of a camera whose device is being opened.
+struct NotOpenYet;
+impl CaptureHandle for NotOpenYet {}
 
 // ---------------------------------------------------------------------------
 // Live audio: a camera's mic into the bus its element declares (PR C).
@@ -515,6 +531,8 @@ type MicSource = (Arc<LiveAudio>, Box<dyn CaptureHandle>);
 #[derive(Default)]
 pub struct LiveInputs {
     sources: Mutex<HashMap<String, VideoSource>>,
+    /// Held by whoever makes the running cameras the show's, one at a time.
+    pub cameras_turn: Mutex<()>,
     /// Running mics, keyed by their `live:` id.
     mics: Mutex<HashMap<String, MicSource>>,
     /// Connected guests' audio inputs, keyed by source id (`guest:<id>`),
@@ -597,42 +615,81 @@ impl LiveInputs {
         self.sources.locked().get(source_id).map(|(m, _)| m.clone())
     }
 
+    /// Whether these cameras run, or are being opened, and no other.
+    pub fn runs_exactly(&self, camera_ids: &[String]) -> bool {
+        let sources = self.sources.locked();
+        let running = sources.keys().filter(|k| k.starts_with("camera:")).count();
+        let wanted = |c: &String| sources.contains_key(&camera_source_id(c));
+        running == camera_ids.len() && camera_ids.iter().all(wanted)
+    }
+
     /// Make exactly these cameras run: start the missing ones, stop the rest.
-    /// Called at `show.load` with the package's `cameraId`s. A camera that
+    /// Called with the show's `cameraId`s, sorted and once each, at
+    /// `show.load` and when its scenes change (v0.4.46 row 37). A camera that
     /// fails to open is logged and left absent: its layer draws nothing and
     /// its loss engages the slate when it goes on air, as a lost camera does.
-    pub fn ensure_cameras(&self, camera_ids: &[String]) {
+    ///
+    /// A device takes up to a second to open or to stop, and the render thread
+    /// asks for `sources` every frame: neither is done under its lock. With
+    /// `on_air` the scene on the View may have just been given one, and that
+    /// it has no picture yet is no loss ([`FrameMailbox::is_starting`]).
+    pub fn ensure_cameras(&self, camera_ids: &[String], on_air: bool) {
         let wanted: Vec<String> = camera_ids.iter().map(|c| camera_source_id(c)).collect();
-        let mut sources = self.sources.locked();
-        sources.retain(|k, _| {
+        let (gone, new) = {
+            let mut sources = self.sources.locked();
             // Guests are not the package's: they come and go by command.
-            let keep = wanted.contains(k) || !k.starts_with("camera:");
-            if !keep {
-                tracing::info!(source = %k, "live source stopped (not in the package)");
+            let gone: Vec<String> = sources
+                .keys()
+                .filter(|k| k.starts_with("camera:") && !wanted.contains(k))
+                .cloned()
+                .collect();
+            let gone: Vec<(String, VideoSource)> = gone
+                .iter()
+                .filter_map(|k| sources.remove_entry(k))
+                .collect();
+            let mut new = Vec::new();
+            for (camera_id, key) in camera_ids.iter().zip(wanted) {
+                if !sources.contains_key(&key) {
+                    let mailbox = Arc::new(FrameMailbox {
+                        patience: if on_air { CAMERA_START } else { Duration::ZERO },
+                        ..FrameMailbox::default()
+                    });
+                    sources.insert(key.clone(), (mailbox.clone(), Box::new(NotOpenYet)));
+                    new.push((camera_device_for(camera_id), key, mailbox));
+                }
             }
-            keep
-        });
-        drop(sources);
+            (gone, new)
+        };
+        if !gone.is_empty() || !new.is_empty() {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        for (source, stopped) in gone {
+            tracing::info!(%source, "live source stopped (not in the show)");
+            drop(stopped);
+        }
         self.ensure_mics(camera_ids);
-        let mut sources = self.sources.locked();
-        for camera_id in camera_ids {
-            let key = camera_source_id(camera_id);
-            if sources.contains_key(&key) {
+        for (device, key, mailbox) in new {
+            let opened = open_camera(&device, mailbox.clone());
+            let mut sources = self.sources.locked();
+            // Not there: every source was stopped meanwhile.
+            let still = |s: &VideoSource| Arc::ptr_eq(&s.0, &mailbox);
+            if !sources.get(&key).is_some_and(still) {
+                drop(sources);
                 continue;
             }
-            let device = camera_device_for(camera_id);
-            let mailbox = Arc::new(FrameMailbox::default());
-            match open_camera(&device, mailbox.clone()) {
+            match opened {
                 Ok(handle) => {
                     tracing::info!(source = %key, device = %device, "live source started");
                     sources.insert(key, (mailbox, handle));
                 }
                 Err(e) => {
                     tracing::warn!(source = %key, device = %device, error = %e, "live source failed to open");
+                    sources.remove(&key);
+                    drop(sources);
+                    self.generation.fetch_add(1, Ordering::SeqCst);
                 }
             }
         }
-        self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Each camera's mic, per `NBE_MICS`; a camera with no mapping has none.
@@ -758,6 +815,11 @@ impl LiveInputs {
         }
     }
 
+    /// The open pages' ids.
+    pub fn open_pages(&self) -> Vec<String> {
+        self.pages.locked().keys().cloned().collect()
+    }
+
     /// The telemetry lines of the open pages, by id.
     pub fn page_lines(&self) -> Vec<nbe_protocol::BrowserLine> {
         self.pages.locked().values().map(|p| p.line()).collect()
@@ -842,7 +904,14 @@ pub fn camera_device_for(camera_id: &str) -> String {
 }
 
 fn open_camera(device: &str, mailbox: Arc<FrameMailbox>) -> Result<Box<dyn CaptureHandle>, String> {
-    if device == "synthetic" {
+    // `synthetic:700` is one that takes 700 ms to open, as a device does.
+    let slow = device
+        .strip_prefix("synthetic:")
+        .and_then(|ms| ms.parse().ok());
+    if let Some(ms) = slow {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    if device == "synthetic" || slow.is_some() {
         return Ok(Box::new(SyntheticCamera::start(
             mailbox,
             SyntheticConfig::from_env(),
@@ -1442,6 +1511,29 @@ fn make_live_texture(device: &wgpu::Device, width: u32, height: u32, label: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.4.46 row 37: a camera opened for the scene on the air is awaited
+    /// until it gives a picture, and not for ever.
+    #[test]
+    fn a_camera_that_gives_no_picture_is_awaited_for_so_long() {
+        let opened = |patience| FrameMailbox {
+            patience,
+            ..FrameMailbox::default()
+        };
+        assert!(!FrameMailbox::default().is_starting(), "not awaited at all");
+        let m = opened(Duration::from_millis(60));
+        assert!(m.is_starting());
+        std::thread::sleep(Duration::from_millis(70));
+        assert!(!m.is_starting(), "it is late");
+        let m = opened(Duration::from_secs(60));
+        m.publish(LiveFrame {
+            width: 2,
+            height: 2,
+            pixels: FramePixels::Packed(vec![0; 16]),
+            seq: 1,
+        });
+        assert!(!m.is_starting(), "it is here");
+    }
 
     /// 2026-11-29: the upload thread logs a gap of 200 ms or more between
     /// uploads, or one write of 33 ms or more, and nothing else; and no more

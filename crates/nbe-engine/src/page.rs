@@ -34,6 +34,9 @@ use std::time::{Duration, Instant};
 /// A helper says it runs twice a second. Silent for this long but for its
 /// pictures, it is stuck, and is replaced.
 const SILENT_IS_STUCK: Duration = Duration::from_secs(5);
+/// And how long it may take to say its first word. A busy Mac needs seconds to
+/// start a program, and the next one would be no faster.
+const SLOW_START: Duration = Duration::from_secs(30);
 /// How long a helper whose orders have closed gets to end by itself.
 const END_DEADLINE: Duration = Duration::from_secs(2);
 /// The wait before a helper that ended is started again: doubled each time it
@@ -136,7 +139,8 @@ pub struct Page {
     began: Instant,
     child: Mutex<Option<Child>>,
     orders: Mutex<Option<ChildStdin>>,
-    heard: Mutex<Instant>,
+    /// When the helper last said something, and how long it may be silent.
+    heard: Mutex<(Instant, Duration)>,
     /// The page to open again when the helper is replaced: the one asked for,
     /// then wherever its links have led.
     want: Mutex<String>,
@@ -196,7 +200,7 @@ impl Page {
         let out = child.stdout.take();
         let orders = child.stdin.take();
         *self.child.locked() = Some(child);
-        *self.heard.locked() = Instant::now();
+        *self.heard.locked() = (Instant::now(), SLOW_START);
         *self.orders.locked() = orders;
         out.ok_or_else(|| std::io::Error::other("the helper has no output"))
     }
@@ -229,7 +233,7 @@ impl Page {
         // Pictures alone are not an answer: the capture goes on sending a page
         // that moves while the thread that takes the orders is stuck.
         if on != Some("frame") {
-            *self.heard.locked() = Instant::now();
+            *self.heard.locked() = (Instant::now(), SILENT_IS_STUCK);
         }
         match on {
             Some("ready") => {
@@ -363,13 +367,13 @@ impl Page {
                 told = watched;
                 self.say(&watched_line(watched));
             }
-            let silent = self.heard.locked().elapsed() > SILENT_IS_STUCK;
-            if silent {
+            let (heard, patience) = *self.heard.locked();
+            if heard.elapsed() > patience {
                 if let Some(child) = self.child.locked().as_mut() {
                     tracing::warn!(page = %self.id, "the web page helper stopped answering; ending it");
                     let _ = child.kill();
                 }
-                *self.heard.locked() = Instant::now();
+                *self.heard.locked() = (Instant::now(), patience);
             }
         }
     }
@@ -411,7 +415,7 @@ impl PageSession {
             began: Instant::now(),
             child: Mutex::new(None),
             orders: Mutex::new(None),
-            heard: Mutex::new(Instant::now()),
+            heard: Mutex::new((Instant::now(), SLOW_START)),
             want: Mutex::new(url.to_string()),
             line: Mutex::new(BrowserLine::opening(browser_id)),
             pictures: AtomicU64::new(0),

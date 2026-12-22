@@ -11,7 +11,7 @@ import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.j
 import type { ControlPlaneState } from "../state.js";
 
 function mustBeInTheShow(state: ControlPlaneState, browserId: string): void {
-  if (!state.pkg?.browsers?.has(browserId)) {
+  if (!state.hasPage(browserId)) {
     throw new CpError("E_NOT_FOUND", `the show has no web page ${browserId}`);
   }
 }

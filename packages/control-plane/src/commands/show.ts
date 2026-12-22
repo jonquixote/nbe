@@ -70,10 +70,8 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
         afterBump: (sv) => {
           state.packageLoadStateVersion = sv;
         },
-        // v0.4.46 rows 30, 34, 36: the show opens with what the operator added to it.
-        ...(state.addedItems().length + state.sceneGraphics().length > 0
-          ? { carries: { addedItems: state.addedItems(), addedMedia: state.addedMedia(), sceneGraphics: state.sceneGraphics() } }
-          : {}),
+        // v0.4.46 rows 30, 34, 36, 37: the show opens the way the operator left it.
+        ...(state.showChanged() ? { carries: state.changesForLoad() } : {}),
         data: {
           packagePath: loaded.pkg.packagePath,
           showId: loaded.pkg.showId,

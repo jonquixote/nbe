@@ -105,7 +105,7 @@ test("a clip dropped is a scene of its own at once, and the render node gets the
   assert.deepEqual(sent(), [
     {
       command: "rundown.items",
-      payload: { added: [{ id: itemId, of: null, sceneRef: id }], graphics: [], media: [{ id, file: join(folder, "storm-1.mp4"), kind: "video" }] },
+      payload: { added: [{ id: itemId, of: null, sceneRef: id }], graphics: [], media: [{ id, file: join(folder, "storm-1.mp4"), kind: "video" }], scenes: [] },
     },
   ]);
   assert.deepEqual(item(state, itemId).media, { name: "Storm clip (1).MP4", file: "storm-1.mp4", state: "loading", reason: null });
@@ -170,7 +170,7 @@ test("the same file twice is one scene; it leaves the show with the last item th
   assert.equal(state.addedMedia().length, 1, "one still plays it");
   sent();
   await run("rundown.remove", { itemId: copy.itemId });
-  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [], graphics: [], media: [] } }]);
+  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [], graphics: [], media: [], scenes: [] } }]);
   assert.equal(state.pkg!.scenes.has("media-storm"), false);
   assert.equal(state.pkg!.elements.has("media-storm") || state.pkg!.assets.has("media-storm"), false);
   await run("edit.undo");

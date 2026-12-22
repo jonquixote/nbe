@@ -14,6 +14,10 @@ import SwiftUI
 final class ElementHands: ObservableObject {
     @Published var place = InspectedScene.Place.next
     @Published var picked: PickedElement?
+    /// A row of the Scene list in the hand, and files over the list (v0.4.46
+    /// row 37).
+    let lifting = RowDragFeed()
+    let filing = FileDragFeed()
     /// The element whose row in the Scene list the pointer is on.
     @Published var pointed: PickedElement?
     @Published fileprivate(set) var drag: ElementDrag?
@@ -36,6 +40,7 @@ final class ElementHands: ObservableObject {
     /// Escape: the picture in the hand goes back to where it was. True when
     /// there was one.
     func cancel() -> Bool {
+        if lifting.cancel() { return true }
         guard let drag else { return false }
         self.drag = nil
         over = true

@@ -106,6 +106,8 @@ let breakingItem = "";
 /** The one it made for a file dropped on the board, and what became of it. */
 let droppedItem = "";
 let droppedReady: unknown = null;
+/** The one it made for a scene made on the board. */
+let madeItem = "";
 
 const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
@@ -316,6 +318,26 @@ before(async () => {
   mark("dropped");
   await sleep(900);
 
+  // v0.4.46 row 37: a scene made on the board, of the camera with that clip on
+  // its right; then, on the air, the camera put in front of the clip.
+  const made = await send("rundown.add", {
+    scene: {
+      name: "Me and the harbour",
+      elements: [{ source: { kind: "camera", id: "main" } }, { source: { kind: "media", id: "media-harbour" }, box: { x: 0.5, y: 0, w: 0.5, h: 1 } }],
+    },
+    beforeItemId: "C1",
+  });
+  assert.equal(made["status"], "ok", `rundown.add of a scene: ${JSON.stringify(made)}`);
+  madeItem = String((made["data"] as { itemId: string }).itemId);
+  await take(madeItem);
+  await sleep(700);
+  mark("made");
+  await sleep(500);
+  await run("scene.set", { sceneId: "scene-me-and-the-harbour", elements: [{ id: "media-harbour" }, { id: "cam" }] });
+  await sleep(400);
+  mark("inFront");
+  await sleep(600);
+
   for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) await run("soundboard.play", { assetId: sound });
   await run("soundboard.stopAll");
   await take("C1");
@@ -391,7 +413,7 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // loop or a live input) are the ones whose Preview switch does something.
   const items = (r["data"] as { rundown: { items: Array<{ id: string; clip: boolean }> } }).rundown.items;
   // The clip dropped into the show (row 36) is one of them.
-  assert.deepEqual(items.filter((i) => i.clip).map((i) => i.id), ["A1", "B2", droppedItem, "C2"]);
+  assert.deepEqual(items.filter((i) => i.clip).map((i) => i.id), ["A1", "B2", droppedItem, madeItem, "C2"]);
   const transitions = (r["data"] as { transitions: Array<{ id: string; kind: string; durationFrames: number }> }).transitions;
   assert.deepEqual(transitions, [
     { id: "mix", kind: "mix", durationFrames: 15 },
@@ -412,7 +434,7 @@ test("a clip staged on the Preview waits until played, and the engine applies th
 
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.equal(takes.length, 10, `ten takes: ${JSON.stringify(takes)}`);
+  assert.equal(takes.length, 11, `eleven takes: ${JSON.stringify(takes)}`);
   assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
 });
 
@@ -453,7 +475,7 @@ for (const name of ["name", "headline", "breaking"]) {
 
 test("a scene added with a breaking banner airs next with the banner on it, and the banner goes by itself (v0.4.46 rows 34, 35)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.deepEqual(state.rundownPlan()?.order.slice(-4), [breakingItem, droppedItem, "C1", "C2"], "straight after the scene it broke into");
+  assert.deepEqual(state.rundownPlan()?.order.slice(-5), [breakingItem, droppedItem, madeItem, "C1", "C2"], "straight after the scene it broke into");
   // The same loop from its own start, so compared within the one airing.
   const alone = at("sceneAlone");
   const n = changed(frame(at("withScene", alone)), frame(alone));
@@ -475,6 +497,20 @@ test("a phone's clip dropped into the running show airs upright, whole, in the m
       assert.ok(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > 150, `four corners, four colours: ${JSON.stringify(corners)}`);
     }
   }
+});
+
+test("a scene made on the board airs as it was made, and changes on the air (v0.4.46 row 37)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const light = (f: Buffer, [x, y]: readonly [number, number]) => Math.max(...px(f, x, y));
+  // The clip stands whole in the right half, 304 of its 480 across; the
+  // camera's dark grey is beside it. (Clear of the camera's own code blocks,
+  // y 243 to 291, and its bar, 432 to 486; and of the show's logo.)
+  const clip = [[585, 40], [854, 120], [585, 420], [854, 420]] as const;
+  const camera = [[500, 100], [940, 100]] as const;
+  const made = frame(at("made"));
+  assert.deepEqual([clip.map((p) => light(made, p) > 180), camera.map((p) => light(made, p) < 90)], [[true, true, true, true], [true, true]], "the camera, and the clip over it");
+  const inFront = frame(at("inFront"));
+  assert.deepEqual(clip.map((p) => light(inFront, p) < 90), [true, true, true, true], "the camera is in front of it now");
 });
 
 test("with every graphic hidden the picture is back to the clean loop", (t) => {

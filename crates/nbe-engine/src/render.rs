@@ -2965,11 +2965,13 @@ impl RenderLoop {
         let lost: Vec<&String> = on_view
             .iter()
             .filter(|id| {
-                self.state
-                    .live
-                    .mailbox(id)
-                    .and_then(|m| m.age())
-                    .is_none_or(|age| age > Duration::from_millis(crate::live::LIVE_LOSS_MS))
+                let mailbox = self.state.live.mailbox(id);
+                // One put into the scene while it is on the View has not been
+                // lost before it came (v0.4.46 row 37).
+                !mailbox.as_ref().is_some_and(|m| m.is_starting())
+                    && mailbox
+                        .and_then(|m| m.age())
+                        .is_none_or(|age| age > Duration::from_millis(crate::live::LIVE_LOSS_MS))
             })
             .filter(|id| {
                 let rects: Vec<[f32; 4]> = live_layers

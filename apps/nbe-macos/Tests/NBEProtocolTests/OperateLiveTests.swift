@@ -299,6 +299,45 @@ final class OperateLiveTests: XCTestCase {
         }
         XCTAssertEqual(s.rundown?.items.map(\.id), written, "the show as written")
 
+        // A scene made on the board (row 37): SCENE and the camera, ADD and
+        // the guest, the guest dragged under the camera, a name typed on its
+        // tile; on the air as itself, and all of it taken back by name.
+        let menu = AddMenu.sources(show: s, inputs: [])
+        let camera = try XCTUnwrap(menu.first?.first)
+        let guest = try XCTUnwrap(menu.dropFirst().first?.first)
+        XCTAssertEqual([camera.kind, guest.kind], [.camera, .guest])
+        try await ok(c, AddMenu.scene(of: camera), "SCENE, the camera")
+        s = try await state(c)
+        let made = try XCTUnwrap(s.rundown?.items.last)
+        let sceneId = try XCTUnwrap(made.sceneRef)
+        try await ok(c, .previewSet(itemRef: made.id), "the made scene next")
+        let its = { (s: ShowStateView) in ElementInspector.rows(show: s, scene: sceneId, inputs: []) }
+        let there = InspectedScene(place: .next, id: sceneId, item: made.id, name: camera.name, live: false)
+        XCTAssertEqual(its(s).map(\.box), [.full])
+        try await ok(c, AddMenu.put(guest, in: there, rows: its(s)), "ADD, the guest")
+        s = try await state(c)
+        XCTAssertEqual(its(s).map(\.id), ["guest", "cam"], "over the camera, by the ids the show knows them by")
+        XCTAssertEqual(its(s).first?.box, BoxPreset.bottomRight.box)
+        try await ok(c, try XCTUnwrap(Layers.move("guest", to: 2, rows: its(s), in: there)), "the guest dragged under the camera")
+        try await ok(c, .sceneSet(sceneId: sceneId, name: "Two of us"), "Rename")
+        s = try await state(c)
+        XCTAssertEqual(its(s).map(\.id), ["cam", "guest"])
+        XCTAssertEqual(RunningOrder.name(made.id, show: s), "Two of us")
+        try await ok(c, .cut(itemRef: made.id), "the made scene on air")
+        try await wait("the made scene on air", ticks) { $0.viewItem == made.id }
+        try await ok(c, .cut(itemRef: onAir), "back to what was on air")
+        var undone: [String] = []
+        for _ in 0..<4 {
+            s = try await state(c)
+            undone.append(RunningOrder.title("Undo", s.rundown?.undo, show: s))
+            try await ok(c, .editUndo, "⌘Z")
+        }
+        s = try await state(c)
+        XCTAssertEqual(undone, ["Undo Rename Two of us", "Undo Rearrange \(camera.name)", "Undo Add Guest", "Undo Add \(camera.name)"])
+        XCTAssertEqual(s.rundown?.items.map(\.id), written, "the show as written")
+        XCTAssertNil(s.previewItem, "a scene taken out is not next any more")
+        try await ok(c, .previewSet(itemRef: twoShot.id), "the two-shot next again")
+
         // The T-bar, three seconds under a hand (row 32): every move is
         // taken, the bottom puts the two-shot on air, and so is the CUT the
         // moment after. Refused moves were a jerky bar and a red line.

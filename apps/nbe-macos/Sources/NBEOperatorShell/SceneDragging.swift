@@ -18,6 +18,7 @@ protocol HeldInHand {
 extension SceneDrag: HeldInHand { var what: String { item } }
 extension GraphicDrag: HeldInHand { var what: String { page.id } }
 extension FileDrag: HeldInHand { var what: String { title } }
+extension RowDrag: HeldInHand { var what: String { element } }
 
 /// The drag, apart from the board: only what draws it follows the pointer.
 @MainActor
@@ -57,6 +58,7 @@ final class DragFeed<Held: HeldInHand>: ObservableObject {
 typealias SceneDragFeed = DragFeed<SceneDrag>
 typealias GraphicDragFeed = DragFeed<GraphicDrag>
 typealias FileDragFeed = DragFeed<FileDrag>
+typealias RowDragFeed = DragFeed<RowDrag>
 
 /// What can be picked up. A press that does not travel is a click still.
 struct Draggable<Held: HeldInHand>: ViewModifier {
@@ -251,8 +253,31 @@ struct GraphicDragView: View {
     }
 }
 
-/// The key by the scenes' row: another airing of any of the show's
-/// scenes, at the end, and the show back as it was written.
+/// The Add menu's lines (v0.4.46 row 37): what there is to show, by its name.
+/// The same by the scenes' row and in the Scene list.
+struct AddSourceLines: View {
+    @ObservedObject var model: ShellModel
+    let add: (AddSource) -> Void
+    let file: () -> Void
+
+    var body: some View {
+        let names = InputNames.decode(UserDefaults.standard.string(forKey: InputNames.storageKey) ?? "{}")
+        let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
+        ForEach(AddMenu.sources(show: model.show, inputs: inputs), id: \.first!.id) { kind in
+            Section {
+                ForEach(kind) { s in
+                    Button { add(s) } label: { Label(s.title, systemImage: s.symbol) }
+                }
+            }
+        }
+        Section {
+            Button(action: file) { Label("Video or Picture…", systemImage: "photo.on.rectangle") }
+        }
+    }
+}
+
+/// The key by the scenes' row: a new scene at the end of the show, or one it
+/// has once more, and the show back as it was written.
 struct AddSceneKey: View {
     @ObservedObject var model: ShellModel
     /// Files picked in the Mac's own window, for the end of the show.
@@ -261,13 +286,15 @@ struct AddSceneKey: View {
     var body: some View {
         let scenes = model.show?.scenes ?? []
         Menu {
-            Section("Add to the end of the show") {
+            AddSourceLines(model: model, add: { model.run(AddMenu.scene(of: $0)) }, file: { FileDropping.pick("to add to the end of the show", bring) })
+            Button { model.run(AddMenu.scene(of: nil)) } label: { Label("Empty Scene", systemImage: "rectangle.dashed") }
+            Divider()
+            Menu("Show a Scene Again") {
                 ForEach(scenes) { scene in
                     Button(scene.name ?? SoundName.of(scene.id)) { model.run(.rundownAdd(.scene(scene.id), before: nil)) }
                 }
-                Button("Video or Picture…") { FileDropping.pick(bring) }
             }
-            Divider()
+            .disabled(scenes.isEmpty)
             Button("Put the Show Back as Written") { model.run(.rundownRestore) }
                 .disabled(model.show?.rundown?.changed != true || !model.may(.rundownRestore))
         } label: {
@@ -277,12 +304,12 @@ struct AddSceneKey: View {
         .menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, foot: .panel, inset: 0))
         .disabled(model.show?.rundown == nil || !model.may(.rundownAdd(.scene(""), before: nil)))
-        .help("Add a scene to the show, or a video or a picture: those can be dropped on the board too")
+        .help("Add a scene: a camera, a guest, a web page, a video or a picture. Files can be dropped on the board too")
     }
 }
 
 /// A key at the end of the scenes' row: its mark over its word.
-private struct RowEndKey: View {
+struct RowEndKey: View {
     let symbol: String
     let word: String
 

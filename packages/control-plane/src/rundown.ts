@@ -16,13 +16,19 @@
 //! a scene of its own that items play as they play any other, and leaves the
 //! show with the last item that plays it.
 //!
+//! A scene can be made on the board, or one of the show's changed (row 37,
+//! `scenes.ts`), and what is changed by hand of an element is kept with them:
+//! the show opens the way it was left.
+//!
 //! A graphic can be given to an item (row 34): the operator's words in one of
 //! the package's templates, up exactly while that item is, as if its scene had
 //! been written with it.
 
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { mediaKind } from "./media.js";
-import { CpError, MEDIA_FILE } from "./protocol.js";
+import { CpError, ElementPatchSchema, MEDIA_FILE } from "./protocol.js";
+import { fitted, SCENES_MAX, ShowSceneSchema, showsFile, type ShowScene, type WrittenScenes } from "./scenes.js";
 import type { PackageItem } from "./state.js";
 
 const itemId = z.string().min(1).max(128);
@@ -49,9 +55,11 @@ export const RundownPlanSchema = z
     added: z.array(AddedItemSchema).max(1_000),
     graphics: z.array(SceneGraphicSchema).max(1_000).default([]),
     media: z.array(ShowMediaSchema).max(1_000).default([]),
+    scenes: z.array(ShowSceneSchema).max(1_000).default([]),
+    patches: z.record(ElementPatchSchema).default({}),
   })
   .strict();
-/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, and the files put into the show. */
+/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, the files put into the show, the scenes made or changed, and what was changed by hand of an element (its key as `elementPatches` has it). */
 export type RundownPlan = z.infer<typeof RundownPlanSchema>;
 
 /** The most items one show may have added to it by hand. */
@@ -65,7 +73,7 @@ type Items = ReadonlyMap<string, PackageItem>;
 type Ids = { has(id: string): boolean };
 /** What a package names things by, which a file put into the show may not take. */
 interface Declared {
-  scenes: Ids;
+  scenes: WrittenScenes;
   elements: Ids;
   assets: Ids;
 }
@@ -73,11 +81,16 @@ const declares = (pkg: Declared, id: string) => pkg.scenes.has(id) || pkg.elemen
 
 /** The show as the package has it. */
 export function asWritten(items: Items): RundownPlan {
-  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [] };
+  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [], scenes: [], patches: {} };
 }
 
 export function samePlan(a: RundownPlan, b: RundownPlan): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return isDeepStrictEqual(a, b);
+}
+
+/** The same show but for what was changed of its elements by hand, whose undo is its own. */
+export function sameOrder(a: RundownPlan, b: RundownPlan): boolean {
+  return samePlan({ ...a, patches: {} }, { ...b, patches: {} });
 }
 
 /**
@@ -86,12 +99,14 @@ export function samePlan(a: RundownPlan, b: RundownPlan): boolean {
  * the package.
  */
 export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templates: Ids }): RundownPlan {
-  const media = plan.media.filter((m) => !declares(pkg, m.id));
+  const files = plan.media.filter((m) => !declares(pkg, m.id));
+  const all = withFiles(pkg.scenes, files);
+  const scenes = fitted(plan.scenes, all);
   const added = plan.added.flatMap((a): AddedItem[] => {
     if (items.has(a.id)) return []; // the package has taken the id since
     const of = a.of === null ? undefined : items.get(a.of);
     if (of) return [{ id: a.id, of: of.id, sceneRef: of.sceneRef ?? null }];
-    const has = (id: string) => pkg.scenes.has(id) || media.some((m) => m.id === id);
+    const has = (id: string) => all.has(id) || scenes.some((s) => s.id === id);
     return a.sceneRef !== null && has(a.sceneRef) ? [{ id: a.id, of: null, sceneRef: a.sceneRef }] : [];
   });
   const has = new Set([...items.keys(), ...added.map((a) => a.id)]);
@@ -108,13 +123,26 @@ export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templ
     skipped: order.filter((id) => plan.skipped.includes(id)),
     added,
     graphics: plan.graphics.filter((g) => has.has(g.itemId) && pkg.templates.has(g.templateId)),
-    media: played(media, added),
+    ...played(files, scenes, added),
+    patches: plan.patches,
   };
 }
 
-/** The files an item still plays. */
-function played(media: readonly ShowMedia[], added: readonly AddedItem[]): ShowMedia[] {
-  return media.filter((m) => added.some((a) => a.sceneRef === m.id));
+/** The package's scenes, and each file's own: the picture by itself. */
+export function withFiles(scenes: WrittenScenes, media: readonly ShowMedia[]): WrittenScenes {
+  if (media.length === 0) return scenes;
+  return new Map([...scenes, ...media.map((m) => [m.id, { name: m.name, elements: [{ id: m.id, kind: "clip", z: 0, assetId: m.id, still: m.kind === "image" }] }] as const)]);
+}
+
+/**
+ * What is still in the show of the files and the scenes the operator put into
+ * it: a scene of theirs, and a file's own, while an item plays it; a file, while
+ * one plays it or it is in a scene.
+ */
+function played(files: readonly ShowMedia[], changed: readonly ShowScene[], added: readonly AddedItem[]): { media: ShowMedia[]; scenes: ShowScene[] } {
+  const plays = (sceneId: string) => added.some((a) => a.sceneRef === sceneId);
+  const scenes = changed.filter((s) => (!s.made && !files.some((m) => m.id === s.id)) || plays(s.id));
+  return { media: files.filter((m) => plays(m.id) || scenes.some((s) => showsFile(s, m.id))), scenes };
 }
 
 /** The items a plan plays, in its order, added ones made from what they are of. A clip put into the show is as long as `lengths` has it, by its id. */
@@ -258,6 +286,28 @@ export function removing(plan: RundownPlan, id: string): RundownPlan {
     skipped: plan.skipped.filter((o) => o !== id),
     added,
     graphics: plan.graphics.filter((g) => g.itemId !== id),
-    media: played(plan.media, added),
+    ...played(plan.media, plan.scenes, added),
+    patches: plan.patches,
   };
+}
+
+function roomForScene(plan: RundownPlan): void {
+  if (plan.scenes.length >= SCENES_MAX) {
+    throw new CpError("E_FORBIDDEN_STATE", `the show already has ${SCENES_MAX} scenes made or changed: take some out first`);
+  }
+}
+
+/** With a scene of the operator's making, which the item that plays it is added with. */
+export function withNewScene(plan: RundownPlan, scene: ShowScene): RundownPlan {
+  roomForScene(plan);
+  return { ...plan, scenes: [...plan.scenes, scene] };
+}
+
+/** With `scene` as it is given, in place of what it was; or as the package has it, when that is what it now is (`same`). */
+export function withScene(plan: RundownPlan, scene: ShowScene, same: boolean): RundownPlan {
+  const at = plan.scenes.findIndex((s) => s.id === scene.id);
+  if (at < 0 && !same) roomForScene(plan);
+  const rest = plan.scenes.filter((s) => s.id !== scene.id);
+  if (!same) rest.splice(at < 0 ? rest.length : at, 0, scene);
+  return { ...plan, ...played(plan.media, rest, plan.added) };
 }

@@ -8,6 +8,7 @@
 //! - No mutate-then-throw: every precondition check runs before any write.
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
 import {
@@ -35,7 +36,8 @@ import {
 import type { Alert } from "./alerts.js";
 import { mediaFolder, openFolder, type MediaKind } from "./media.js";
 import { BOX_FIXED_KINDS } from "./package.js";
-import { asWritten, fitPlan, itemsOf, samePlan, type AddedItem, type RundownPlan, type SceneGraphic, type ShowMedia } from "./rundown.js";
+import { asWritten, fitPlan, itemsOf, sameOrder, samePlan, withFiles, type AddedItem, type RundownPlan, type SceneGraphic, type ShowMedia } from "./rundown.js";
+import { elementsOf, sceneNow, type ShowScene, type WrittenScenes } from "./scenes.js";
 
 export type ItemState = "READY" | "ARMED" | "LIVE" | "PLAYING" | "DONE" | "MISSING" | "ERROR";
 export type SceneState = "IDLE" | "ARMED" | "VIEW" | "TRANSITIONING";
@@ -153,12 +155,22 @@ export interface PackageElement {
   still?: boolean | undefined;
 }
 
+/** What a package names things by, to which the operator adds. */
+type Declarations = Pick<PackageInfo, "scenes" | "elements" | "assets"> & { browsers: Map<string, string | null> };
+
 /** An element's box, its absent keys at the manifest's defaults (the render node's `rect_of`). */
 export interface ElementBox {
   x: number;
   y: number;
   w: number;
   h: number;
+}
+/** A picture of `shape` (its own box in the whole View) as large as it goes in `area`, in the middle: the render node's `fitted_in`. */
+function fittedIn(area: ElementBox, shape: ElementBox): ElementBox {
+  const scale = Math.min(area.w / shape.w, area.h / shape.h);
+  if (!Number.isFinite(scale)) return area;
+  const [w, h] = [shape.w * scale, shape.h * scale];
+  return { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h };
 }
 export function boxOf(t: { x?: number | undefined; y?: number | undefined; w?: number | undefined; h?: number | undefined } | undefined): ElementBox {
   return { x: t?.x ?? 0, y: t?.y ?? 0, w: t?.w ?? 1, h: t?.h ?? 1 };
@@ -185,6 +197,9 @@ export interface SceneElementView {
   changedHere: string[];
   changedEverywhere: string[];
 }
+
+/** A file the operator put into the show (v0.4.46 row 36), as the board is told of it. */
+export type ShowFile = Pick<ShowMedia, "id" | "name" | "file" | "kind"> & { state: MediaReport["state"]; reason: string | null };
 
 export interface PackageInfo {
   packagePath: string;
@@ -287,15 +302,22 @@ export interface StateKeys {
   pkg: PackageInfo | null;
 }
 
-/** What a change touched, as it stood on one side of it: the running order, or elements' patches by their keys (null: none). */
-type EditSide = { plan: RundownPlan } | { patches: ReadonlyArray<readonly [string, ElementPatch | null]> };
+/**
+ * What a change touched, as it stood on one side of it: the running order with
+ * the scenes and files of the plan, or elements' patches by their keys (null:
+ * none), or, of the whole show put back as written, both.
+ */
+interface EditSide {
+  plan?: RundownPlan;
+  patches?: ReadonlyArray<readonly [string, ElementPatch | null]>;
+}
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "opacity" | "show" | "hide" | "element";
-  /** The item it was about; null for the whole order and for an element. */
+  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene";
+  /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
-  /** The element it was about, else null, and the scene it was changed in (null: every scene). */
+  /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
   elementId: string | null;
   sceneId: string | null;
   before: EditSide;
@@ -346,7 +368,14 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
     get: (s) => [...s.elementOverrides],
     set: (s, v: Array<[string, Record<string, unknown>]>) => void (s.elementOverrides = new Map(v)),
   },
-  elementPatches: { keyed: true, get: (s) => [...s.elementPatches], set: (s, v: Array<[string, ElementPatch]>) => void (s.elementPatches = new Map(v)) },
+  elementPatches: {
+    keyed: true,
+    get: (s) => [...s.elementPatches],
+    set: (s, v: Array<[string, ElementPatch]>) => {
+      s.elementPatches = new Map(v);
+      s.keepByHand(s.keysByHand());
+    },
+  },
   graphics: {
     keyed: true,
     get: (s) => [...s.graphics],
@@ -376,7 +405,14 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   soundboardPings: { get: (s) => s.soundboardPings, set: (s, v: ControlPlaneState["soundboardPings"]) => void (s.soundboardPings = v) },
   guests: { keyed: true, get: (s) => [...s.guests], set: (s, v: Array<[string, GuestState]>) => void (s.guests = new Map(v)) },
   pages: { keyed: true, get: (s) => [...s.pages], set: (s, v: Array<[string, string]>) => void (s.pages = new Map(v)) },
-  rundown: { get: (s) => s.rundownPlan(), set: (s, v: RundownPlan | null) => void (v && s.setRundownPlan(v)) },
+  // Without the elements' changes it keeps: those are undone key by key, above.
+  rundown: {
+    get: (s) => {
+      const plan = s.rundownPlan();
+      return plan && { ...plan, patches: {} };
+    },
+    set: (s, v: RundownPlan | null) => void (v && s.setRundownPlan({ ...v, patches: s.rundownPlan()!.patches })),
+  },
   automationHold: { get: (s) => s.automationHold, set: (s, v: boolean) => void (s.automationHold = v) },
   markers: { get: (s) => s.markers, set: (s, v: ControlPlaneState["markers"]) => void (s.markers = v) },
   liveCaptions: { get: (s) => s.liveCaptions, set: (s, v: LiveCue[]) => void (s.liveCaptions = v) },
@@ -731,7 +767,7 @@ export class ControlPlaneState {
   /** The loaded package's items as it has them; `pkg.items` holds them as the operator does. */
   private writtenItems: Map<string, PackageItem> = new Map();
   /** And its scenes, elements and assets, to which a file put into the show (row 36) adds its own. */
-  private written: Pick<PackageInfo, "scenes" | "elements" | "assets"> = { scenes: new Map(), elements: new Map(), assets: new Map() };
+  private written: Declarations = { scenes: new Map(), elements: new Map(), assets: new Map(), browsers: new Map() };
   /** v0.4.46 row 36: where the shows' own media folders are; null when this control plane keeps none. */
   mediaRoot: string | null = null;
   /** How far the render node has each file of the show, by id, as it last said. Never journaled. */
@@ -903,6 +939,23 @@ export class ControlPlaneState {
     return changed;
   }
 
+  /** Whether the show has the web page, or it is open: it stays open when it is taken out of its scene. */
+  hasPage(browserId: string): boolean {
+    return this.pages.has(browserId) || this.pkg?.browsers?.has(browserId) === true;
+  }
+
+  /**
+   * The cameras, or the guests, that the show's scenes have, and those they
+   * had as written: one taken out of its only scene can be put back. Read off
+   * the scenes' own elements, as `sourcesOf` reads them: the element index
+   * keeps one entry per id and no live source.
+   */
+  private sourcesInShow(kind: "camera" | "guest"): string[] {
+    const key = `${kind}Id` as const;
+    const scenes = [...this.written.scenes.values(), ...(this.pkg?.scenes.values() ?? [])];
+    return [...new Set(scenes.flatMap((sc) => sc.elements.flatMap((e) => (e.kind === kind && e[key] ? [e[key]] : []))))];
+  }
+
   /** A load keeps the pages the new show has and forgets the rest, as the engine does. */
   private keepPagesInShow(): void {
     for (const id of [...this.pages.keys()]) if (!this.pkg?.browsers?.has(id)) this.pages.delete(id);
@@ -1063,20 +1116,18 @@ export class ControlPlaneState {
             durationFrames: typeof t.durationFrames === "number" ? t.durationFrames : null,
           }))
         : null,
-      // Read off the scenes' own elements, as `sourcesOf` reads them: the
-      // element index keeps one entry per id and no live source.
-      guestIds: pkg
-        ? [
-            ...new Set(
-              [...pkg.scenes.values()].flatMap((sc) => sc.elements.flatMap((e) => (e.kind === "guest" && e.guestId ? [e.guestId] : []))),
-            ),
-          ]
-        : null,
-      // v0.4.46 row 36: where a board on this Mac puts a file for the show.
+      // v0.4.46 row 37: a guest who is connected stays in the list when the
+      // last scene that shows them is changed, and a page that is open too:
+      // each can be put back in a scene, or let go.
+      guestIds: pkg ? [...new Set([...this.sourcesInShow("guest"), ...this.guests.keys()])] : null,
+      cameraIds: pkg ? this.sourcesInShow("camera") : null,
+      // v0.4.46 row 36: the files put into the show, by the names they were
+      // given, and where a board on this Mac puts one.
+      files: pkg ? this.files() : null,
       mediaFolder: this.mediaFolder(),
       // v0.4.46 row 28: the web pages the show has, each with the address it
       // is given to start from, if any.
-      browsers: pkg ? [...(pkg.browsers ?? [])].map(([browserId, url]) => ({ browserId, url })) : null,
+      browsers: pkg ? [...new Set([...(pkg.browsers?.keys() ?? []), ...this.pages.keys()])].map((browserId) => ({ browserId, url: pkg.browsers?.get(browserId) ?? null })) : null,
     };
   }
 
@@ -1297,6 +1348,8 @@ export class ControlPlaneState {
       addedItems: this.addedItems(),
       // v0.4.46 row 36: and the files put into the show.
       addedMedia: this.addedMedia(),
+      // v0.4.46 row 37: and the scenes that are not as written.
+      changedScenes: this.changedScenes(),
       // v0.4.46 row 34: the graphics that come with an item, and the ones up
       // over every scene, each the whole set. A restarted engine had none of
       // them, while the board said they were up.
@@ -1362,15 +1415,78 @@ export class ControlPlaneState {
     return this.writtenItems;
   }
 
-  /** Put a plan in force: kept for the show unless it is the show as written. */
+  /** Put a plan in force. */
   setRundownPlan(plan: RundownPlan): void {
-    const pkg = this.requirePackage();
-    if (samePlan(plan, asWritten(this.writtenItems))) {
-      this.rundownPlans.delete(pkg.showId);
-    } else {
-      this.rundownPlans.set(pkg.showId, plan);
-    }
+    this.keepPlan(plan);
     this.layPlan();
+  }
+
+  /** A plan is kept for the show unless it is the show as written. */
+  private keepPlan(plan: RundownPlan): void {
+    const { showId } = this.requirePackage();
+    if (samePlan(plan, asWritten(this.writtenItems))) this.rundownPlans.delete(showId);
+    else this.rundownPlans.set(showId, plan);
+  }
+
+  /**
+   * The elements' changes made by hand are kept with the show (v0.4.46 row
+   * 37), as its order is: `keys`, just changed by hand, and those kept before,
+   * as they are now. What a rule changed is tonight's.
+   */
+  keepByHand(keys: readonly string[]): void {
+    const plan = this.rundownPlan();
+    if (!plan) return;
+    const patches: Record<string, ElementPatch> = {};
+    for (const key of new Set([...Object.keys(plan.patches), ...keys])) {
+      const patch = this.thatChanges(key, this.elementPatches.get(key) ?? {});
+      if (Object.keys(patch).length > 0) patches[key] = patch;
+    }
+    this.keepPlan({ ...plan, patches });
+  }
+
+  /**
+   * What of a change makes a difference to the show as written: an element put
+   * back by hand to where it was is not changed any more. An element's `all`
+   * change is measured by `visible` alone: what an overlay says of the rest is
+   * not at hand here.
+   */
+  private thatChanges(key: string, patch: ElementPatch): ElementPatch {
+    const slash = key.indexOf("/");
+    const id = key.slice(slash + 1);
+    const inScene = (sc: { elements: PackageElement[] } | undefined) => (sc?.elements ?? []).filter((e) => e.id === id);
+    const all = slash < 0 ? undefined : (this.elementPatches.get(id) ?? {});
+    const declared = all ? inScene(this.pkg!.scenes.get(key.slice(0, slash))) : [...this.pkg!.scenes.values()].flatMap(inScene);
+    const anywhere = this.pkg!.elements.get(id);
+    const shown = all || !anywhere ? declared : [...declared, anywhere];
+    const same: Record<keyof ElementPatch, () => boolean> = {
+      visible: () => shown.every((e) => (e.visible ?? true) === patch.visible),
+      opacity: () => all !== undefined && declared.every((e) => (e.opacity ?? 1) === patch.opacity),
+      transform: () => all !== undefined && declared.every((e) => isDeepStrictEqual(boxOf(e.transform), boxOf(patch.transform))),
+    };
+    return Object.fromEntries(
+      Object.entries(patch).filter(([f]) => (all !== undefined && f in all) || !same[f as keyof ElementPatch]()),
+    ) as ElementPatch;
+  }
+
+  /** The keys of the elements' changes that were made by hand since the load. */
+  keysByHand(): string[] {
+    return [...this.undoList, ...this.redoList].flatMap((e) => [e.before, e.after].flatMap((s) => (s.patches ?? []).map(([key]) => key)));
+  }
+
+  /** Whether an id for a scene is one the show has, or had tonight: a change kept for one scene must not come to another. */
+  sceneIdTaken(id: string): boolean {
+    const had = (s: EditSide) => s.plan?.scenes.some((sc) => sc.id === id) ?? false;
+    return (
+      this.requirePackage().scenes.has(id) ||
+      [...this.elementPatches.keys()].some((key) => key.startsWith(`${id}/`)) ||
+      [...this.undoList, ...this.redoList].some((e) => had(e.before) || had(e.after))
+    );
+  }
+
+  /** Whether the show has the element, or the one scene's, that a patch's key names. */
+  private hasPatched(key: string): boolean {
+    const slash = key.indexOf("/");
+    return slash < 0 ? this.pkg!.elements.has(key) : this.sceneDeclares(key.slice(0, slash), key.slice(slash + 1));
   }
 
   /** The loaded show as the plan in force has it: its items, and the files put into it with what the render node says of them. */
@@ -1385,19 +1501,68 @@ export class ControlPlaneState {
       if (frames !== undefined) lengths.set(m.id, frames);
     }
     pkg.items = plan ? itemsOf(plan, this.writtenItems, lengths) : this.writtenItems;
-    if (media.length === 0) {
+    const changed = plan?.scenes ?? [];
+    if (media.length === 0 && changed.length === 0) {
       Object.assign(pkg, this.written);
       return;
     }
-    const elements: PackageElement[] = media.map((m) => ({ id: m.id, kind: "clip", z: 0, assetId: m.id, transform: report(m)?.transform, still: m.kind === "image" }));
-    pkg.scenes = new Map(this.written.scenes);
-    media.forEach((m, i) => pkg.scenes.set(m.id, { name: m.name, elements: [elements[i]!] }));
-    pkg.elements = new Map([...this.written.elements, ...elements.map((e) => [e.id, e] as const)]);
+    const files = new Map(media.map((m) => [m.id, m]));
+    // A file's picture is shown whole in its place, once its shape is known.
+    const whole = (e: PackageElement): PackageElement => {
+      const m = e.assetId === undefined ? undefined : files.get(e.assetId);
+      const shape = m && report(m)?.transform;
+      return m ? { ...e, still: m.kind === "image", transform: shape && e.transform ? fittedIn(boxOf(e.transform), shape) : (shape ?? e.transform) } : e;
+    };
+    const was = this.writtenScenes();
+    const now = new Map<string, { elements: PackageElement[]; name?: string }>();
+    for (const [id, s] of was) now.set(id, this.written.scenes.get(id) ?? { name: s.name!, elements: s.elements.map(whole) });
+    for (const s of changed) {
+      const name = s.name ?? was.get(s.id)?.name;
+      now.set(s.id, { ...(name === undefined ? {} : { name }), elements: elementsOf(s, was).map(whole) });
+    }
+    pkg.scenes = now;
+    const all = [...now.values()].flatMap((s) => s.elements);
+    pkg.elements = new Map(this.written.elements);
+    for (const e of all) if (!pkg.elements.has(e.id)) pkg.elements.set(e.id, { id: e.id, kind: e.kind, visible: true, boxFixed: BOX_FIXED_KINDS.has(e.kind) });
     pkg.assets = new Map([...this.written.assets, ...media.map((m) => [m.id, m.file] as const)]);
+    pkg.browsers = new Map(this.written.browsers);
+    for (const e of all) if (e.browserId !== undefined && !pkg.browsers.has(e.browserId)) pkg.browsers.set(e.browserId, null);
+  }
+
+  /** Whether the show is not as its package was written. */
+  showChanged(): boolean {
+    return this.pkg !== null && this.rundownPlans.has(this.pkg.showId);
+  }
+
+  /** What the render node is told with a load, of a show that is not as written: what a resync says of the same. */
+  changesForLoad(): Record<string, unknown> {
+    return {
+      addedItems: this.addedItems(),
+      addedMedia: this.addedMedia(),
+      sceneGraphics: this.sceneGraphics(),
+      changedScenes: this.changedScenes(),
+      elementPatches: Object.fromEntries(this.elementPatches),
+    };
+  }
+
+  /** The scenes before the operator made or changed any: the package's, and each file's own. */
+  writtenScenes(): WrittenScenes {
+    return withFiles(this.written.scenes, this.rundownPlan()?.media ?? []);
+  }
+
+  /** Scene `sceneId` as the list of what is in it now; undefined when the show has none. */
+  sceneAsList(sceneId: string): ShowScene | undefined {
+    return sceneNow(this.rundownPlan()?.scenes ?? [], this.writtenScenes(), sceneId);
+  }
+
+  /** The scenes that are not as written, as the render node is sent them: the whole set, each element as a manifest declares it. */
+  changedScenes(): Array<{ id: string; elements: PackageElement[] }> {
+    const was = this.writtenScenes();
+    return (this.rundownPlan()?.scenes ?? []).map((s) => ({ id: s.id, elements: elementsOf(s, was).map(({ still: _, ...e }) => e) }));
   }
 
   /** What the loaded package names things by, without what the operator put into the show. */
-  declared(): Pick<PackageInfo, "scenes" | "elements" | "assets"> {
+  declared(): Declarations {
     return this.written;
   }
 
@@ -1426,32 +1591,50 @@ export class ControlPlaneState {
     return true;
   }
 
-  /** The file an item shows, how far it has come, and why it failed; null for an item of the package's own. */
-  mediaOf(item: PackageItem): { name: string; file: string; state: MediaReport["state"]; reason: string | null } | null {
-    const m = this.rundownPlan()?.media.find((m) => m.id === item.sceneRef);
-    if (!m) return null;
-    const report = this.mediaReports.get(m.id);
-    return { name: m.name, file: m.file, state: report?.state ?? "loading", reason: report?.reason ?? null };
+  /** The files put into the show: what each is called, how far the render node has come with it, and why it failed. */
+  files(): ShowFile[] {
+    return (this.rundownPlan()?.media ?? []).map(({ id, name, file, kind }) => {
+      const report = this.mediaReports.get(id);
+      return { id, name, file, kind, state: report?.state ?? "loading", reason: report?.reason ?? null };
+    });
   }
 
-  /** Refuses an item whose file is not there to be shown yet: the viewers would see nothing. */
+  /** The file an item waits for: it shows files alone, and none of them can be shown yet. */
+  private waitsFor(item: PackageItem): ShowFile | undefined {
+    const files = this.files();
+    const shows = (item.sceneRef == null ? undefined : this.pkg!.scenes.get(item.sceneRef)?.elements) ?? [];
+    const waits = shows.map((e) => files.find((f) => f.id === e.assetId && f.state !== "ready"));
+    return waits.includes(undefined) ? undefined : (waits.find((f) => f!.state === "loading") ?? waits[0]);
+  }
+
+  /** The file an item is of, or is held up by; null for one that has nothing to wait for. */
+  mediaOf(item: PackageItem): Pick<ShowFile, "name" | "file" | "state" | "reason"> | null {
+    const f = this.waitsFor(item) ?? this.files().find((f) => f.id === item.sceneRef && f.state === "ready");
+    return f ? { name: f.name, file: f.file, state: f.state, reason: f.reason } : null;
+  }
+
+  /** Refuses an item that waits for its file: the viewers would see nothing. */
   requireShowable(itemRef: string): void {
-    const media = this.mediaOf(this.requireItem(itemRef));
-    if (media === null || media.state === "ready") return;
-    throw media.state === "loading"
-      ? new CpError("E_FORBIDDEN_STATE", `${media.name} is still getting ready`)
-      : new CpError("E_ASSET_MISSING", `${media.name} cannot be shown. ${media.reason ?? ""}`.trim());
+    const f = this.waitsFor(this.requireItem(itemRef));
+    if (!f) return;
+    throw f.state === "failed"
+      ? new CpError("E_ASSET_MISSING", `${f.name} cannot be shown. ${f.reason ?? ""}`.trim())
+      : new CpError("E_FORBIDDEN_STATE", `${f.name} is still getting ready`);
   }
 
   /**
    * One change of the running order, which `edit.undo` takes back. An item on
    * the View or in the Preview cannot leave the show by it.
    */
-  changeRundown(did: Edit["did"], itemId: string | null, next: RundownPlan): void {
+  changeRundown(did: Edit["did"], about: { itemId?: string; elementId?: string; sceneId?: string }, next: RundownPlan): void {
     const before = this.rundownPlan()!;
     if (samePlan(before, next)) return;
-    this.setSide({ plan: next });
-    this.noteEdit({ did, itemId, elementId: null, sceneId: null, before: { plan: before }, after: { plan: next }, at: Date.now() });
+    // The show as written has its elements as written too.
+    const byHand = did === "restore" ? Object.keys(before.patches) : [];
+    const after: EditSide = { plan: next, ...(byHand.length === 0 ? {} : { patches: byHand.map((k) => [k, null] as const) }) };
+    const was: EditSide = { plan: before, ...(byHand.length === 0 ? {} : this.patchesNow(byHand)) };
+    this.setSide(after);
+    this.noteEdit({ did, itemId: about.itemId ?? null, elementId: about.elementId ?? null, sceneId: about.sceneId ?? null, before: was, after, at: Date.now() });
   }
 
   /**
@@ -1466,31 +1649,33 @@ export class ControlPlaneState {
         : [elementId, ...[...this.pkg!.scenes.keys()].map((id) => scenePatchKey(id, elementId))];
     const before = this.patchesNow(keys);
     this.patchElement(elementId, patch, sceneId);
+    this.keepByHand(keys);
     const fields = Object.keys(patch);
     const did = fields.length !== 1 ? "element" : patch.transform ? "place" : patch.opacity !== undefined ? "opacity" : patch.visible ? "show" : "hide";
     this.noteEdit({ did, itemId: null, elementId, sceneId: sceneId ?? null, before, after: this.patchesNow(keys), at: Date.now() });
   }
 
-  private patchesNow(keys: readonly string[]): { patches: Array<readonly [string, ElementPatch | null]> } {
+  private patchesNow(keys: readonly string[]) {
     return { patches: keys.map((k) => [k, this.elementPatches.get(k) ?? null] as const) };
   }
 
   /** Whether what `side` holds is what stands now. */
   private stands(side: EditSide): boolean {
-    if ("plan" in side) return samePlan(side.plan, this.rundownPlan()!);
-    return JSON.stringify(this.patchesNow(side.patches.map(([k]) => k)).patches) === JSON.stringify(side.patches);
+    if (side.plan && !sameOrder(side.plan, this.rundownPlan()!)) return false;
+    return !side.patches || JSON.stringify(this.patchesNow(side.patches.map(([k]) => k)).patches) === JSON.stringify(side.patches);
   }
 
   private setSide(side: EditSide): void {
-    if ("plan" in side) {
+    if (side.plan) {
       this.mustKeepOnAir(side.plan);
-      this.setRundownPlan(side.plan);
-      return;
+      this.setRundownPlan({ ...side.plan, patches: this.rundownPlan()!.patches });
     }
+    if (!side.patches) return;
     for (const [key, patch] of side.patches) {
       if (patch === null) this.elementPatches.delete(key);
       else this.elementPatches.set(key, patch);
     }
+    this.keepByHand(side.patches.map(([key]) => key));
   }
 
   private noteEdit(edit: Edit): void {
@@ -1548,7 +1733,7 @@ export class ControlPlaneState {
 
   /** Whether an item id is spoken for: it has aired or been made ready, or an undo could bring it back. */
   itemIdTaken(id: string): boolean {
-    return this.itemStates.has(id) || [...this.undoList, ...this.redoList].some((e) => [e.before, e.after].some((s) => "plan" in s && s.plan.order.includes(id)));
+    return this.itemStates.has(id) || [...this.undoList, ...this.redoList].some((e) => [e.before, e.after].some((s) => s.plan?.order.includes(id)));
   }
 
   /** The items the operator added, as the render node is sent them: the whole set. */
@@ -1719,7 +1904,7 @@ export class ControlPlaneState {
     this.pkg = pkg;
     // v0.4.46 row 30: the running order as the operator left this show.
     this.writtenItems = pkg.items;
-    this.written = { scenes: pkg.scenes, elements: pkg.elements, assets: pkg.assets };
+    this.written = { scenes: pkg.scenes, elements: pkg.elements, assets: pkg.assets, browsers: pkg.browsers ?? new Map() };
     this.mediaReports = new Map();
     this.undoList = [];
     this.redoList = [];
@@ -1736,7 +1921,10 @@ export class ControlPlaneState {
     this.previewItem = null;
     this.itemStates.clear();
     this.sceneStates.clear();
-    this.elementPatches.clear();
+    // Each element as the package has it, but for what was changed by hand
+    // the last time (v0.4.46 row 37), of what the show still has.
+    this.elementPatches = new Map(Object.entries(this.rundownPlan()!.patches).filter(([key]) => this.hasPatched(key)));
+    this.keepByHand([]);
     this.takeGraphicsDown();
     this.libraryLevels.clear();
     this.showLength = null;
@@ -1819,11 +2007,7 @@ export class ControlPlaneState {
     // scene declares the element.
     for (const [id, patch] of Object.entries((j.elementPatches ?? {}) as Record<string, unknown>)) {
       const parsed = ElementPatchSchema.safeParse(patch);
-      const slash = id.indexOf("/");
-      const declared = slash < 0
-        ? pkg.elements.has(id)
-        : (pkg.scenes.get(id.slice(0, slash))?.elements.some((e) => e.id === id.slice(slash + 1)) ?? false);
-      if (parsed.success && declared) this.elementPatches.set(id, parsed.data);
+      if (parsed.success && this.hasPatched(id)) this.elementPatches.set(id, parsed.data);
     }
     this.breakingVisible = j.breakingVisible === true;
     this.ftbActive = j.ftbActive === true;
@@ -1870,7 +2054,7 @@ export class ControlPlaneState {
   unloadPackage(): void {
     this.pkg = null;
     this.writtenItems = new Map();
-    this.written = { scenes: new Map(), elements: new Map(), assets: new Map() };
+    this.written = { scenes: new Map(), elements: new Map(), assets: new Map(), browsers: new Map() };
     this.mediaReports = new Map();
     this.undoList = [];
     this.redoList = [];
