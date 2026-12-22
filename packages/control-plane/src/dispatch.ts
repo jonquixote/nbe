@@ -189,8 +189,8 @@ export interface DispatchResult {
 }
 
 export interface RateLimiter {
-  /** returns false when the (connection, family) bucket is exhausted */
-  allow(connectionId: string, family: string): boolean;
+  /** returns false when the bucket `command` is counted in is empty for this connection */
+  allow(connectionId: string, command: string): boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +247,14 @@ const OPERATOR_COMMANDS = new Set([
   "browser.open",
   "browser.control",
   "browser.close",
+  // v0.4.46 row 30: the running order, as the show runs.
+  "rundown.move",
+  "rundown.skip",
+  "rundown.add",
+  "rundown.remove",
+  "rundown.restore",
+  "edit.undo",
+  "edit.redo",
   "snapshot.save",
   "snapshot.recall",
   "marker.add",
@@ -269,6 +277,14 @@ const PRODUCER_COMMANDS = new Set([
   "show.load",
   // v0.4.46 row 21: the show's planned length, part of preparing it too.
   "show.length.set",
+  // v0.4.46 row 30: and so is its running order.
+  "rundown.move",
+  "rundown.skip",
+  "rundown.add",
+  "rundown.remove",
+  "rundown.restore",
+  "edit.undo",
+  "edit.redo",
   "show.preflight",
   "show.unload",
   "guest.connect",
@@ -330,12 +346,18 @@ export interface HandlerCtx {
    * it: the talk a surface began ends when that surface's connection does.
    */
   connectionId?: string | undefined;
+  /** A rule is acting, not a hand: what it changes is not a hand's to undo (v0.4.46 row 33). */
+  byRule?: boolean | undefined;
+  /** Whether the sender's role may run a command: for one that does another's work (`edit.undo`). */
+  may?: ((command: CommandName) => boolean) | undefined;
 }
 
 export interface HandlerOutput {
   data?: Record<string, unknown>;
   /** directive commands forwarded to the render bridge alongside this one */
   extraDirectives?: Array<{ command: string; target?: Record<string, unknown>; payload: Record<string, unknown> }>;
+  /** What the command's own directive (`forward`) carries beside the client's payload: what only the control plane knows. */
+  carries?: Record<string, unknown>;
   /** warning to log (exact strings asserted in tests) */
   warnings?: string[];
   /**
@@ -393,6 +415,13 @@ export const NODE_OPTIONAL: ReadonlySet<string> = new Set([
   "stream.stop",
   "guest.disconnect",
   "browser.close",
+  // v0.4.46 row 30: a show is put in order before anything runs; the resync
+  // carries the added items.
+  "rundown.add",
+  "rundown.remove",
+  "rundown.restore",
+  "edit.undo",
+  "edit.redo",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -408,6 +437,7 @@ import { tickerHandlers } from "./commands/ticker.js";
 import { audioHandlers } from "./commands/audio.js";
 import { guestHandlers } from "./commands/guest.js";
 import { browserHandlers } from "./commands/browser.js";
+import { rundownHandlers } from "./commands/rundown.js";
 import { outputHandlers } from "./commands/output.js";
 import { stateHandlers } from "./commands/state.js";
 import { systemHandlers } from "./commands/system.js";
@@ -426,6 +456,7 @@ export function buildRegistry(deps: DispatchDeps): CommandRegistry {
     audioHandlers,
     guestHandlers,
     browserHandlers,
+    rundownHandlers,
     outputHandlers,
     stateHandlers,
     systemHandlers,
@@ -444,6 +475,8 @@ export interface DispatchOptions {
   role: Role;
   envelope: Envelope;
   systemHooks?: import("./commands/system.js").SystemHooks;
+  /** A rule, or autoFollow, is acting (§13.3). */
+  byRule?: boolean;
   /**
    * Called once, when the command's own change is complete (after its send
    * and its afterForward) and before its reply waits on the directive's
@@ -492,8 +525,7 @@ export async function dispatch(
   }
 
   // 5. rate limiting (Section 10.7: ticker flood protection)
-  const family = command.split(".")[0] ?? command;
-  if (deps.rateLimiter && !deps.rateLimiter.allow(opts.connectionId, family)) {
+  if (deps.rateLimiter && !deps.rateLimiter.allow(opts.connectionId, command)) {
     // SPEC §16 registry: E_RATE_LIMITED is distinct from E_FORBIDDEN_STATE.
     // The command was well-formed and permitted, merely too frequent, and
     // this rejection mutates nothing and bumps nothing.
@@ -527,6 +559,8 @@ export async function dispatch(
       stateVersion: state.stateVersion + 1,
       systemHooks: opts.systemHooks,
       connectionId: opts.connectionId,
+      byRule: opts.byRule,
+      may: (c) => roleAllowed(opts.role, c),
     },
     parsed.data as Payload,
   );
@@ -573,7 +607,7 @@ export async function dispatch(
     deps.bridge.send({
       command,
       target: {},
-      payload: parsed.data as Record<string, unknown>,
+      payload: { ...(parsed.data as Record<string, unknown>), ...out.carries },
       stateVersion: sv,
     });
   }

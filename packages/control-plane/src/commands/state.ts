@@ -102,6 +102,13 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       const state = ctx.state;
       const name = String(payload.name);
       const snap = state.requireSnapshot(name);
+      // v0.4.46 row 30: an added scene the snapshot has on air can have been
+      // removed since; the engine would air black for it.
+      for (const id of [snap.viewItem, snap.previewItem]) {
+        if (id !== null && state.pkg && !state.pkg.items.has(id) && !state.pkg.scenes.has(id)) {
+          throw new CpError("E_NOT_FOUND", `the snapshot ${name} has ${id}, which is no longer in the show`);
+        }
+      }
       // The View the audience sees, applied as a cut through the take's own
       // resolution: `target.itemRef` only when the recalled item is not the
       // one on air (view.cut's "already on view" rule — a recall does not

@@ -813,3 +813,59 @@ async fn e8_a_change_scoped_to_a_scene_lands_in_that_scene_only() {
         "only the declared scene's element was kept"
     );
 }
+
+/// v0.4.46 row 33: `element.patches`, what an undo sends, is the whole set. A
+/// scene's own change that it leaves out is gone, so the picture is the show's
+/// own again; a set that does not read changes nothing.
+#[tokio::test]
+async fn e9_an_undo_leaves_the_patches_it_names_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    let mut e = loaded_engine(dir.path()).await;
+    e.handler.apply(&toggle(3, "top", false)).await.unwrap();
+    e.handler
+        .apply(&scoped(
+            4,
+            "element.set",
+            "SCN_A1",
+            "base",
+            serde_json::json!({ "patch": { "opacity": 1.0 } }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(centre(&mut e).await, RED, "the picture on top is hidden");
+
+    let whole = |sv: u64, set: serde_json::Value| {
+        directive(
+            nbe_protocol::command::ELEMENT_PATCHES,
+            sv,
+            serde_json::json!({ "patches": set }),
+        )
+    };
+    refused_with(
+        e.handler
+            .apply(&whole(5, serde_json::json!({ "top": { "opacity": 7 } })))
+            .await,
+        "E_BAD_PAYLOAD",
+    );
+    refused_with(
+        e.handler.apply(&whole(6, serde_json::json!(null))).await,
+        "E_BAD_PAYLOAD",
+    );
+    assert_eq!(centre(&mut e).await, RED, "refused: nothing changed");
+
+    e.handler
+        .apply(&whole(
+            7,
+            serde_json::json!({ "SCN_A1/base": { "opacity": 1.0 } }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(centre(&mut e).await, GREEN, "the hide is taken back");
+    assert_eq!(patches(&e).len(), 1, "and the change it names stands");
+    e.handler
+        .apply(&whole(8, serde_json::json!({})))
+        .await
+        .unwrap();
+    assert!(patches(&e).is_empty(), "the show as written");
+}

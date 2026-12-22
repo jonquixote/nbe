@@ -14,6 +14,7 @@ import SwiftUI
 /// panel with a switcher on top (principle 9).
 struct InColumn: View {
     @ObservedObject var model: ShellModel
+    let hands: ElementHands
     @State private var links: [String: GuestLinkInfo] = [:]
     @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
     /// Principle 7: the operator's names for devices and guests, by source.
@@ -48,7 +49,7 @@ struct InColumn: View {
                     })
                 }
             }
-            LibraryPanel(model: model, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
+            LibraryPanel(model: model, hands: hands, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
                 .frame(maxHeight: .infinity, alignment: .top)
         }
     }
@@ -389,6 +390,7 @@ enum LibraryTab: String, CaseIterable {
 /// played from here shows above, in IN, while it plays.
 struct LibraryPanel: View {
     @ObservedObject var model: ShellModel
+    let hands: ElementHands
     let inputs: [InputRow]
     @Binding var tab: LibraryTab
 
@@ -407,7 +409,7 @@ struct LibraryPanel: View {
             VStack(alignment: .leading, spacing: 9) {
                 switch tab {
                 // It counts the rows that fit, so it is given all the room.
-                case .scene: ScenePane(model: model, inputs: inputs).layoutPriority(1)
+                case .scene: ScenePane(model: model, hands: hands, inputs: inputs).layoutPriority(1)
                 case .sounds: SoundsPane(model: model)
                 case .graphics: GraphicsPane(model: model)
                 case .overlays: OverlaysPane(model: model)

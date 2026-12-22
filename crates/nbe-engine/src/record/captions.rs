@@ -102,6 +102,12 @@ pub fn set_package(captions: Option<HashMap<String, ItemCaptions>>) {
     AIRINGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
+/// The items' captions as they are now, an item added to the show or removed
+/// (v0.4.46 row 30): what has aired stays aired.
+pub fn set_items(captions: HashMap<String, ItemCaptions>) {
+    *PACKAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(captions);
+}
+
 /// Note a change of what is on the View. The same airing noted again (a
 /// resync that leaves the item where it is) adds nothing.
 pub fn note_airing(item: Option<&str>, start: u64, from: u64) {

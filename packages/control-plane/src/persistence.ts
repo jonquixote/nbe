@@ -30,6 +30,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, open, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { RundownPlanSchema } from "./rundown.js";
 import type { ControlPlaneState, ManifestIdentity } from "./state.js";
 
 export interface PersistedSnapshot {
@@ -68,7 +69,7 @@ export interface PersistenceHooks {
 }
 
 /** Commands whose effect is on air: written before their response. */
-const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest."];
+const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "edit."];
 
 export function changesOnAirIntent(command: string): boolean {
   return ON_AIR_PREFIXES.some((p) => command.startsWith(p));
@@ -110,6 +111,8 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     guests: obj(state.guests),
     // v0.4.46 row 28: where each open web page is, so a restart opens it again.
     pages: obj(state.pages),
+    // v0.4.46 row 30: each show's running order as the operator left it.
+    rundownPlans: obj(state.rundownPlans),
     automationHold: state.automationHold,
     automationRules: obj(state.automationRules),
     snapshots: obj(state.snapshots),
@@ -284,7 +287,8 @@ export class StatePersistence implements PersistenceHooks {
    * Rule 10: restore the version + package identity, mark recovered,
    * require an explicit show.load. NEVER restore showState RUNNING. The
    * newest journal whose checksum holds is read: the file, then the
-   * previous one.
+   * previous one. With them come the operator's running orders (v0.4.46 row
+   * 30): preparation, not a state of the air, and each waits for its show.
    */
   restore(): boolean {
     this.restoredFrom = null;
@@ -304,6 +308,10 @@ export class StatePersistence implements PersistenceHooks {
       this.state.pkg = null;
       this.restoredFrom = which;
       this.restored = "journal" in data ? data : null;
+      for (const [showId, kept] of Object.entries((this.restored?.journal.rundownPlans ?? {}) as Record<string, unknown>)) {
+        const plan = RundownPlanSchema.safeParse(kept);
+        if (plan.success) this.state.rundownPlans.set(showId, plan.data);
+      }
       return data.manifestIdentity != null;
     }
     return false;

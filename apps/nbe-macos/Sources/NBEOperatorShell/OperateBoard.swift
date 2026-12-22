@@ -23,6 +23,8 @@ struct OperateBoard: View {
     @AppStorage("operate.transition") private var picked = ""
     @State private var armed = ArmedStops()
     @State private var notice: String?
+    @StateObject private var dragging = SceneDragFeed()
+    @StateObject private var hands = ElementHands()
 
     private var showState: String? { OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState) }
     private var viewItem: String? { OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem) }
@@ -41,7 +43,7 @@ struct OperateBoard: View {
                         .frame(height: OperateLayout.strip)
                         .zIndex(2)
                     HStack(alignment: .top, spacing: 0) {
-                        InColumn(model: model)
+                        InColumn(model: model, hands: hands)
                             .frame(width: l.side, height: l.body, alignment: .top)
                         centre(l)
                             .frame(width: l.centre, height: l.body, alignment: .top)
@@ -50,6 +52,11 @@ struct OperateBoard: View {
                                                       armed: boardFixture ? model.fixtureArmed : deck.keys, problem: model.lastProblem))
                             .frame(width: l.side, height: l.body, alignment: .top)
                     }
+                }
+                .coordinateSpace(name: BoardSpace.name)
+                .overlay {
+                    SceneDragView(feed: dragging, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
+                                  running: showState == "RUNNING", transition: transition)
                 }
                 .saturation(model.noContact ? 0 : 1)
                 .opacity(model.noContact ? 0.5 : 1)
@@ -70,9 +77,13 @@ struct OperateBoard: View {
 
     /// A key does what a click does (`BoardKey`, `KeyAction`).
     private func press(_ key: BoardKey) {
+        // Escape puts back the scene or the picture in the hand, and only that.
+        if key == .escape, dragging.cancel() || hands.cancel() { return }
         switch KeyAction.of(key, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
-        case .click(let item): click(item)
+        case .click(let item, let note):
+            click(item)
+            if let note { say(note) }
         case .send(let command):
             notice = nil
             model.run(command)
@@ -102,17 +113,27 @@ struct OperateBoard: View {
             .frame(width: l.viewWidth + 2 * OperateLayout.air, alignment: .leading)
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
             .background(GlassTile(line: nil))
-            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice) { item in
-                click(item)
-            }
+            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, dragging: dragging,
+                       click: click) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
     }
 
     private func click(_ item: ShowStateView.Item) {
         let pair = TransitionSwitches.pair(to: item, from: viewItem, show: model.show)
-        switch SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition,
-                             pair: pair) {
+        act(SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition, pair: pair))
+    }
+
+    /// A dragged scene let go (v0.4.46 row 30).
+    private func drop(_ item: ShowStateView.Item, _ drag: SceneDrag, _ l: OperateLayout) {
+        let target = drag.target(in: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn)
+        guard let does = SceneDrag.drop(item, on: target, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
+                                        running: showState == "RUNNING", transition: transition) else { return }
+        act(does)
+    }
+
+    private func act(_ does: SceneClick) {
+        switch does {
         case .send(let commands):
             notice = nil
             Task { await model.runSequence(commands) }
@@ -163,6 +184,7 @@ struct OperateBoard: View {
         ) {
             EmptyView()
         } floating: {
+            if !fallback { pictures(.onAir, width: width) }
             // Principle 3: a monitor is a switch. With the show not running,
             // the View is the way to start it, or to open one.
             if step != .stop {
@@ -181,6 +203,15 @@ struct OperateBoard: View {
         .onTapGesture { if step != .stop, ready { go() } }
     }
 
+    /// The pictures of the monitor's scene, to be moved where they are.
+    @ViewBuilder private func pictures(_ place: InspectedScene.Place, width: Double) -> some View {
+        if let scene = ElementInspector.underHand(place, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn),
+           model.may(.elementSet(elementId: "", scope: scene.id, box: .full)) {
+            ElementHandsView(model: model, hands: hands, place: place, scene: scene, size: CGSize(width: width, height: width * 9 / 16))
+                .id("\(place)/\(scene.id)")
+        }
+    }
+
     private func previewMonitor(width: Double) -> some View {
         Group {
             if previewOn {
@@ -194,6 +225,7 @@ struct OperateBoard: View {
                     .buttonStyle(.plain).foregroundStyle(Color.faint)
                     .help("Turn the Preview off: a scene you click then goes straight to air")
                 } floating: {
+                    pictures(.next, width: width)
                     // Principle 8: a clip waits on its first frame; this runs it.
                     if let cue = PreviewCueSwitch.of(model.show) {
                         VStack {
@@ -621,15 +653,21 @@ struct SceneStrip: View {
     let previewItem: String?
     let fallback: Bool
     let notice: String?
+    let dragging: SceneDragFeed
     let click: (ShowStateView.Item) -> Void
+    let drop: (ShowStateView.Item, SceneDrag) -> Void
 
     var body: some View {
+        HStack(spacing: 0) {
+            tiles
+            AddSceneKey(model: model).frame(width: SceneGrid.add)
+        }
+    }
+
+    private var tiles: some View {
         GeometryReader { g in
             let items = model.show?.rundown?.items ?? []
             let shape = SceneGrid.shape(count: items.count, width: g.size.width)
-            let s = SceneGrid.spacing
-            let w = shape.columns > 0 ? (g.size.width - Double(shape.columns - 1) * s) / Double(shape.columns) : 0
-            let h = shape.rows > 0 ? (g.size.height - Double(shape.rows - 1) * s) / Double(shape.rows) : 0
             ZStack(alignment: .topTrailing) {
                 if items.isEmpty {
                     Text("No scenes: open a show").font(.system(size: 14)).foregroundStyle(Color.faint)
@@ -638,9 +676,12 @@ struct SceneStrip: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
                     let through = t.role == .onAir ? SceneTile.progress(item, startFrame: model.status.viewItemStartFrame, masterFrame: model.telemetry.masterClockFrame) : nil
+                    let at = SceneGrid.frame(i, count: items.count, in: CGRect(origin: .zero, size: g.size))
                     SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through) { click(item) }
-                        .frame(width: w, height: h)
-                        .offset(x: Double(i % max(1, shape.columns)) * (w + s), y: Double(i / max(1, shape.columns)) * (h + s))
+                        .contextMenu { menu(item) }
+                        .modifier(Draggable(item: item.id, feed: dragging) { drop(item, $0) })
+                        .frame(width: at.width, height: at.height)
+                        .offset(x: at.minX, y: at.minY)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 if let notice {
@@ -651,6 +692,39 @@ struct SceneStrip: View {
                         .offset(y: -30)
                 }
             }
+        }
+    }
+}
+
+extension SceneStrip {
+    /// A right-click: what else can be done with a scene (`SceneMenu`).
+    @ViewBuilder private func menu(_ item: ShowStateView.Item) -> some View {
+        ForEach(SceneMenu.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem)) { c in
+            Button(c.not.map { "\(c.title) (\($0))" } ?? c.title) { model.run(c.command) }
+                .disabled(c.not != nil || !model.may(c.command))
+        }
+        Divider()
+        Button("Put the Show Back as Written") { model.run(.rundownRestore) }
+            .disabled(model.show?.rundown?.changed != true || !model.may(.rundownRestore))
+    }
+
+    /// A tile that can be picked up. A press that does not travel is a click
+    /// still.
+    private struct Draggable: ViewModifier {
+        let item: String
+        let feed: SceneDragFeed
+        let drop: (SceneDrag) -> Void
+        /// Falls back by itself when the drag ends, or is cut short.
+        @GestureState private var held = false
+
+        func body(content: Content) -> some View {
+            content
+                .highPriorityGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named(BoardSpace.name))
+                    .updating($held) { _, held, _ in held = true }
+                    .onChanged { feed.move(item, to: $0.location) }
+                    .onEnded { v in if let end = feed.letGo(at: v.location) { drop(end) } })
+                .onChange(of: held) { now in if !now { feed.over() } }
+                .onDisappear { if feed.drag?.item == item { feed.over() } }
         }
     }
 }
@@ -695,7 +769,7 @@ struct SceneTileView: View {
                 }
                 .padding(.top, 5).padding(.trailing, 2)
             }
-            .opacity(tile.role == .done ? 0.55 : 1)
+            .opacity(tile.skipped ? 0.4 : tile.role == .done ? 0.55 : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: tile.role, lit: strong, line: strong ? progress.map { .along(.red, $0, of: 1) } : nil,

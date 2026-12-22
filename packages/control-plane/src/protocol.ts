@@ -468,6 +468,20 @@ export const CommandPayloadSchemas = {
     .strict(),
   "browser.close": z.object({ browserId: id }).strict(),
 
+  // 16.4a the running order (v0.4.46 row 30). `beforeItemId` is the item it
+  // goes in front of; null is the end.
+  "rundown.move": z.object({ itemId: id, beforeItemId: id.nullable() }).strict(),
+  "rundown.skip": z.object({ itemId: id, skip: z.boolean() }).strict(),
+  // Another airing of an item, or of a scene: one of the two.
+  "rundown.add": z
+    .object({ itemId: id.optional(), sceneId: id.optional(), beforeItemId: id.nullable() })
+    .strict()
+    .refine((p) => (p.itemId === undefined) !== (p.sceneId === undefined), { message: "name an itemId or a sceneId, one of them" }),
+  "rundown.remove": z.object({ itemId: id }).strict(),
+  "rundown.restore": z.object({}).strict(),
+  "edit.undo": z.object({}).strict(),
+  "edit.redo": z.object({}).strict(),
+
   // 16.10 automation
   "automation.enable": z.object({ ruleId: id }).strict(),
   "automation.disable": z.object({ ruleId: id }).strict(),
@@ -1180,4 +1194,13 @@ export type CommandOutcomeFrame = {
  * issue it.
  */
 export const RESYNC_COMMAND = "show.resync" as const;
+/**
+ * v0.4.46 row 30, directive-only: the items the operator added, the whole set
+ * (`{ added: [{ id, of, sceneRef }] }`). The render node resolves an item by
+ * its id, so it is told of these and of nothing else about the running order.
+ */
+export const RUNDOWN_ITEMS_DIRECTIVE = "rundown.items" as const;
+
+/** v0.4.46 row 33: directive-only. Every element's changes, the whole set, as `show.resync` carries them: what an undo leaves. */
+export const ELEMENT_PATCHES_DIRECTIVE = "element.patches" as const;
 export type EngineFrame = z.infer<typeof EngineFrameSchema>;

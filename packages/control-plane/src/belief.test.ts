@@ -304,7 +304,9 @@ test("D4: a correction is one bump and one belief.corrected row, with no stateCh
 // --- §13.2's transition rule: live→held on the command path --------------------------
 
 test("§13.2: live→held fires from:\"live\" and to:\"held\" once, on the command path; to:\"idle\" stays silent, and the correction after fires nothing", { skip: NO_PREFLIGHT }, async (t) => {
-  let transport = "live";
+  // Live once it is started, as an engine is. One that reads live before that
+  // corrects the belief first, and a slow machine's start is then refused.
+  let transport = "none";
   await engine(t, () => transport, new Set(["show.stop"]));
   const admin = await loadAndStart([
     rule("left-air", { from: "live" }),
@@ -312,7 +314,10 @@ test("§13.2: live→held fires from:\"live\" and to:\"held\" once, on the comma
     rule("to-idle", { to: "idle" }),
   ]);
   t.after(() => admin.close());
-  assert.equal((await send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k" })).status, "ok");
+  const starting = send(admin, "stream.start", { url: "rtmp://127.0.0.1:9/live/k" });
+  transport = "live";
+  const started = await starting;
+  assert.equal(started.status, "ok", JSON.stringify(started));
   await server.automation.settled();
   transport = "closed"; // the engine quiesces, and withholds show.stop's acknowledgement
   assert.equal((await send(admin, "show.stop", { quiesceOutputs: true })).status, "ok");

@@ -637,6 +637,32 @@
       }
     },
     {
+      "name": "edit.redo",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {},
+        "strict": true
+      }
+    },
+    {
+      "name": "edit.undo",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {},
+        "strict": true
+      }
+    },
+    {
       "name": "element.set",
       "roles": [
         "operator",
@@ -1665,6 +1691,139 @@
       "payload": {
         "type": "object",
         "keys": {},
+        "strict": true
+      }
+    },
+    {
+      "name": "rundown.add",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "itemId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "sceneId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "beforeItemId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": true,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "rundown.move",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "itemId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "beforeItemId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": true,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "rundown.remove",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "itemId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "rundown.restore",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {},
+        "strict": true
+      }
+    },
+    {
+      "name": "rundown.skip",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "itemId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "skip": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
         "strict": true
       }
     },

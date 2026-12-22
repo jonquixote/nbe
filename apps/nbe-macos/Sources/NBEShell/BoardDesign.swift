@@ -178,8 +178,8 @@ public struct TimingLane: Equatable, Sendable {
             }
         }
         // What can still play: after the scene on air, in rundown order; a
-        // played clip and a missing one will not.
-        for item in items[(at.map { $0 + 1 } ?? 0)...] where item.state != "DONE" && item.state != "MISSING" {
+        // played clip, a missing one and a skipped one will not.
+        for item in items[(at.map { $0 + 1 } ?? 0)...] where item.state != "DONE" && item.state != "MISSING" && item.skipped != true {
             if let p = plan(item) { toGo += p } else { untimed += 1 }
         }
 

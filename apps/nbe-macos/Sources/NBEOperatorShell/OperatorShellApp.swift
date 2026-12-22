@@ -39,6 +39,7 @@ struct OperatorShellApp: App {
                     .keyboardShortcut("o")
                     .disabled(!model.mayOpenShow)
             }
+            EditCommands(model: model)
         }
         // v0.4.46 row 12 (sheet 2 A10): the soundboard, a window of its own
         // over the board; the Sounds tab's SOUNDBOARD and Shift-Command-S open it.

@@ -1289,6 +1289,8 @@ fn rust_and_typescript_agree_on_the_show_state_item_fields() {
         clip: false,
         transition_in: None,
         transition_from: None,
+        skipped: false,
+        added: false,
     })
     .unwrap();
     let ours: BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();

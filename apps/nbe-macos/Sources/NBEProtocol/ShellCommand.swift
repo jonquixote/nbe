@@ -72,6 +72,24 @@ public enum ShellCommand: Equatable, Sendable {
     case browserControl(browserId: String, action: PageAction)
     case browserClose(browserId: String)
 
+    // 16.4a the running order (v0.4.46 row 30). `before` is the item it goes
+    // in front of; nil is the end.
+    case rundownMove(itemId: String, before: String?)
+    case rundownSkip(itemId: String, skip: Bool)
+    /// Another airing of an item, or of a scene.
+    case rundownAdd(Added, before: String?)
+    case rundownRemove(itemId: String)
+    /// The show as it was written.
+    case rundownRestore
+    case editUndo
+    case editRedo
+
+    /// What `rundown.add` adds.
+    public enum Added: Equatable, Sendable {
+        case item(String)
+        case scene(String)
+    }
+
     /// What `browser.control` asks of a page.
     public enum PageAction: String, CaseIterable, Equatable, Sendable {
         case back, forward, reload, fill, unfill, bigger, smaller, showControls, hideControls
@@ -191,6 +209,13 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserOpen: "browser.open"
         case .browserControl: "browser.control"
         case .browserClose: "browser.close"
+        case .rundownMove: "rundown.move"
+        case .rundownSkip: "rundown.skip"
+        case .rundownAdd: "rundown.add"
+        case .rundownRemove: "rundown.remove"
+        case .rundownRestore: "rundown.restore"
+        case .editUndo: "edit.undo"
+        case .editRedo: "edit.redo"
         case .viewFtb: "view.ftb"
         case .soundboardPlay: "soundboard.play"
         case .soundboardStopAll: "soundboard.stopAll"
@@ -236,6 +261,12 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserOpen(let id, let url): ["browserId": .string(id), "url": .string(url)]
         case .browserControl(let id, let action): ["browserId": .string(id), "action": .string(action.rawValue)]
         case .browserClose(let id): ["browserId": .string(id)]
+        case .rundownMove(let id, let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
+        case .rundownSkip(let id, let skip): ["itemId": .string(id), "skip": .bool(skip)]
+        case .rundownAdd(.item(let id), let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
+        case .rundownAdd(.scene(let id), let before): ["sceneId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
+        case .rundownRemove(let id): ["itemId": .string(id)]
+        case .rundownRestore, .editUndo, .editRedo: [:]
         // The guest portal (row 19) spends a use on each join and each
         // reconnect, never on a page load; the most §9.6.1 allows sees a
         // guest through a flaky evening, still for this guest's path only
@@ -322,7 +353,10 @@ public enum ShellCommand: Equatable, Sendable {
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
         .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
-        .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"), .viewFtb(on: true), .viewFtb(on: false),
+        .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
+        .rundownMove(itemId: "B1", before: "A2"), .rundownMove(itemId: "B1", before: nil), .rundownSkip(itemId: "B1", skip: true),
+        .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
+        .rundownRestore, .editUndo, .editRedo, .viewFtb(on: true), .viewFtb(on: false),
         .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),

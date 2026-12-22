@@ -1,8 +1,8 @@
 //! Section 16.5 — element/graphic commands.
 
-import { CpError, ElementPatchSchema } from "../protocol.js";
+import { CpError, ElementPatchSchema, type ElementPatch } from "../protocol.js";
 import { BOX_FIXED_KINDS } from "../package.js";
-import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
+import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
 import type { ControlPlaneState } from "../state.js";
 
 /**
@@ -20,6 +20,12 @@ function sceneScope(state: ControlPlaneState, elementId: string, scope: unknown)
     throw new CpError("E_NOT_FOUND", `element ${elementId}: scene ${sceneId} declares no element ${elementId}. Nothing changed`);
   }
   return sceneId;
+}
+
+/** Change an element; by a hand, so that `edit.undo` takes it back (v0.4.46 row 33). */
+function change(ctx: HandlerCtx, elementId: string, patch: ElementPatch, scope: string | undefined): void {
+  if (ctx.byRule) ctx.state.patchElement(elementId, patch, scope);
+  else ctx.state.changeElement(elementId, patch, scope);
 }
 
 /**
@@ -53,7 +59,7 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       ctx.state.requireElement(elementId);
       const scope = sceneScope(ctx.state, elementId, payload.scope);
       const visible = (payload.visible as boolean | undefined) ?? !ctx.state.elementVisible(elementId, scope);
-      ctx.state.patchElement(elementId, { visible }, scope);
+      change(ctx, elementId, { visible }, scope);
       const at = scope === undefined ? {} : { scope };
       return {
         data: { elementId, ...at, visible },
@@ -99,7 +105,7 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       if (!parsed.success) {
         throw new CpError("E_BAD_PAYLOAD", `element ${elementId}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
       }
-      ctx.state.patchElement(elementId, parsed.data, scope);
+      change(ctx, elementId, parsed.data, scope);
       const at = scope === undefined ? {} : { scope };
       return {
         data: { elementId, ...at },

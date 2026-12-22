@@ -20,7 +20,7 @@ extension Color {
 let boardRate = 30
 
 /// Fixture runs (`--fixture`, `--snapshot`) draw test cards in the panes.
-let boardFixture = CommandLine.arguments.contains { ["--fixture", "--snapshot", "--snapshot-all"].contains($0) }
+var boardFixture = CommandLine.arguments.contains { ["--fixture", "--snapshot", "--snapshot-all"].contains($0) }
 
 /// A state's mark without color alone: a filled dot (on air), a ring
 /// (ready), a spinner (preparing), a slash (muted), ▲ (warning), ⛔ (fault).

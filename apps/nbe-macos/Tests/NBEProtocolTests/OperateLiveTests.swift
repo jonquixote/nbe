@@ -65,6 +65,28 @@ final class OperateLiveTests: XCTestCase {
         return r
     }
 
+    /// The T-bar pulled from the top to the bottom in three seconds, as the
+    /// board sends it: how many moves went out, and what was refused.
+    @MainActor
+    private func dragTheTbar(_ c: ControlPlaneClient) async throws -> (moves: Int, refusals: [String]) {
+        let hand = HandSender()
+        var moves = 0
+        var refusals: [String] = []
+        for i in 1...180 {
+            hand.move("tbar", .viewTbar(position: Double(i) / 180, transition: .mix, durationFrames: nil)) { command in
+                moves += 1
+                do {
+                    if let e = try await c.send(command).error { refusals.append("\(e.code) \(e.message)") }
+                } catch {
+                    refusals.append("\(error)")
+                }
+            }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        return (moves, refusals)
+    }
+
     private func overlays(_ t: Telemetry) -> [String] { t.engineOverlayState?.overlays ?? [] }
 
     /// A scene tile's click as the board sends it: `SceneClick`'s commands,
@@ -196,6 +218,60 @@ final class OperateLiveTests: XCTestCase {
         try await ok(c, try XCTUnwrap(ElementInspector.asPlanned(rows[0], in: held)), "AS PLANNED")
         (held, rows, view) = try await inspected()
         XCTAssertFalse(rows.contains(where: \.changed), "back as the show has it")
+
+        // The guest dragged on the Preview (row 33): many values, one ⌘Z,
+        // and the engine took what each step left.
+        for x in [0.3, 0.2, 0.1] {
+            try await ok(c, ElementInspector.put(.init(x: x, y: 0.1, w: 0.4, h: 0.4), rows[0], in: held, everyScene: false), "the guest at \(x)")
+        }
+        (held, rows, view) = try await inspected()
+        XCTAssertEqual(rows[0].box.x, 0.1)
+        XCTAssertEqual(RunningOrder.title("Undo", view.rundown?.undo, show: view), "Undo Move Guest")
+        try await ok(c, .editUndo, "⌘Z")
+        (held, rows, _) = try await inspected()
+        XCTAssertFalse(rows.contains(where: \.changed), "the whole drag is taken back")
+        try await ok(c, .editRedo, "⇧⌘Z")
+        (held, rows, _) = try await inspected()
+        XCTAssertEqual(rows[0].box, .init(x: 0.1, y: 0.1, w: 0.4, h: 0.4))
+        try await ok(c, .editUndo, "⌘Z")
+        (held, rows, view) = try await inspected()
+        XCTAssertFalse(rows.contains(where: \.changed), "back as the show has it")
+
+        // The running order (v0.4.46 row 30): the two-shot dragged to the
+        // front, added again and put on air as itself, then all taken back.
+        let written = try XCTUnwrap(view.rundown?.items.map(\.id))
+        let first = try XCTUnwrap(written.first)
+        let drag = SceneDrag.drop(twoShot, on: .gap(0), show: view, viewItem: view.viewItem, previewItem: view.previewItem, previewOn: true, running: true, transition: .cut)
+        XCTAssertEqual(drag, .send([.rundownMove(itemId: twoShot.id, before: first)]))
+        try await ok(c, .rundownMove(itemId: twoShot.id, before: first), "the two-shot first")
+        try await ok(c, .rundownSkip(itemId: first, skip: true), "Skip")
+        try await ok(c, .rundownAdd(.item(twoShot.id), before: nil), "Add Again")
+        s = try await state(c)
+        let again = try XCTUnwrap(s.rundown?.items.last)
+        XCTAssertEqual([again.id, again.sceneRef, s.rundown?.items.first?.id], ["\(twoShot.id)-2", "SCN_TWO_SHOT", twoShot.id])
+        XCTAssertEqual([again.added, s.rundown?.changed, s.rundown?.items[1].skipped], [true, true, true])
+        let onAir = try XCTUnwrap(s.viewItem, "a scene on air")
+        try await ok(c, .cut(itemRef: again.id), "the added scene on air")
+        try await wait("the added scene on air", ticks) { $0.viewItem == again.id }
+        let refused = try await c.send(.rundownRemove(itemId: again.id))
+        XCTAssertEqual(refused.error?.code, "E_FORBIDDEN_STATE", "not from under the viewers")
+        try await ok(c, .cut(itemRef: onAir), "back to what was on air")
+        for _ in 0..<3 { try await ok(c, .editUndo, "⌘Z") }
+        s = try await state(c)
+        XCTAssertEqual(s.rundown?.items.map(\.id), written, "the show as written")
+        XCTAssertEqual(s.rundown?.changed, false)
+        XCTAssertEqual(s.rundown?.undo?.elementId, "guest", "what comes back next is the change before the order's")
+
+        // The T-bar, three seconds under a hand (row 32): every move is
+        // taken, the bottom puts the two-shot on air, and so is the CUT the
+        // moment after. Refused moves were a jerky bar and a red line.
+        let before = try XCTUnwrap(view.viewItem, "a scene on air")
+        let (moves, refusals) = try await dragTheTbar(c)
+        try await wait("the two-shot on air by the T-bar", ticks) { $0.viewItem == twoShot.id }
+        XCTAssertEqual(refusals, [], "of \(moves) moves")
+        XCTAssertGreaterThan(moves, 30, "the picture follows the hand")
+        try await ok(c, .cut(itemRef: before), "a CUT right after the T-bar")
+        try await wait("back to what was on air", ticks) { $0.viewItem == before }
 
         // TO BLACK and FROM BLACK.
         try await ok(c, .viewFtb(on: true), "TO BLACK")
