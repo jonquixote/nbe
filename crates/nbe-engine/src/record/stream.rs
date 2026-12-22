@@ -189,6 +189,14 @@ impl StreamThreadPhase {
     }
 }
 
+/// How long past its time a delayed stream's payload waits for room in the
+/// publisher's queue before it is shed, as a stream with no delay sheds at
+/// once. A Mac that stalls for a moment finds everything it held come due
+/// together, more than the queue takes (`PUBLISH_CHANNEL_BOUND`), all of it
+/// still wanted; an uplink too slow for the stream puts the audience at most
+/// this much further behind.
+const CATCH_UP: Duration = Duration::from_secs(5);
+
 /// The stream tap's ring: one second of 48 kHz stereo. The stream thread
 /// drains it at least every [`AUDIO_POLL`]; the ring only fills if the thread
 /// stalls, and then a live stream wants the present, not five seconds of the
@@ -209,6 +217,15 @@ const AAC_PRIMING_TRIM_PACKETS: u64 = crate::record::writer::AAC_PRIMING_TRIM_PA
 /// Forced-unavailable seam (tests only): when set, [`probe_stream_pool`]
 /// reports no chain without touching the GPU.
 static FORCE_NO_CHAIN: AtomicBool = AtomicBool::new(false);
+
+/// How long a draining stream thread stalls first, ms. Test seam only.
+static DRAIN_STALL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Stall the next drains at their start, as a Mac that stops for a moment
+/// does; zero releases it. Test seam only.
+pub fn set_drain_stall(stall: Duration) {
+    DRAIN_STALL_MS.store(stall.as_millis() as u64, Ordering::SeqCst);
+}
 
 /// Force (or release) the chain-less path. Test seam only.
 pub fn set_force_no_chain(force: bool) {
@@ -859,6 +876,16 @@ impl StreamSession {
         self.closed = true;
     }
 
+    /// How far the publisher has got: what it took, and what it has still to
+    /// write.
+    fn sent(&self) -> (u64, u64, usize) {
+        (
+            self.stats.video_units_published.load(Ordering::SeqCst),
+            self.stats.audio_packets_published.load(Ordering::SeqCst),
+            self.publisher.as_ref().map_or(0, |p| p.buffered_bytes()),
+        )
+    }
+
     /// Signal the thread and await its exit EVENT, bounded by
     /// [`STREAM_THREAD_EXIT_BACKSTOP`] (R11's rebound). `Ok` once the thread
     /// has exited, however long that took inside the backstop. `Err` carries
@@ -873,18 +900,28 @@ impl StreamSession {
     /// `Drain` (v0.4.46 row 15), whose bound is the delay plus the backstop.
     /// The control channel stays open while the thread works (a closed one
     /// is the thread's signal to exit) and is dropped after the wait, so a
-    /// drain that outlives its bound is ended.
+    /// drain that outlives its bound is ended. A drain past its bound that
+    /// still sends is late, not hung (the Mac stopped for a moment): it goes
+    /// on for as long as each further backstop sees something go out.
     async fn stop_thread(&mut self, first: StreamControl, bound: Duration) -> Result<(), String> {
         self.stats.teardown.mark(TeardownMark::StopRequested);
         self.frame_tx.take();
         let control = self.control_tx.take();
+        let Some(mut rx) = self.done_rx.take() else {
+            return Ok(());
+        };
+        let drains = matches!(first, StreamControl::Drain);
         if let Some(c) = &control {
             let _ = c.send(first);
         }
-        let Some(rx) = self.done_rx.take() else {
-            return Ok(());
-        };
-        let waited = tokio::time::timeout(bound, rx).await;
+        let mut waited = tokio::time::timeout(bound, &mut rx).await;
+        while drains && waited.is_err() {
+            let sent = self.sent();
+            waited = tokio::time::timeout(STREAM_THREAD_EXIT_BACKSTOP, &mut rx).await;
+            if self.sent() == sent {
+                break;
+            }
+        }
         drop(control);
         match waited {
             // Fired, or dropped unfired (a panicked thread has exited too):
@@ -1126,10 +1163,22 @@ impl StreamThread {
     }
 
     /// Hand the publisher every payload whose time has come, counted as the
-    /// direct publish was: a unit out, or a shed.
+    /// direct publish was: a unit out, or a shed. A delayed stream's payload
+    /// waits in the line while the publisher is live and has no room, until
+    /// it is [`CATCH_UP`] past its time.
     fn flush(&mut self, a: &StreamThreadArgs) {
         let now = Instant::now();
-        while let Some(h) = self.line.pop_due(now) {
+        while let Some(due) = self.line.next_due(now) {
+            if !self.line.delay().is_zero()
+                && now < due + CATCH_UP
+                && a.publisher.publisher_state() == PublisherState::Live
+                && !a.publisher.has_room()
+            {
+                return;
+            }
+            let Some(h) = self.line.pop_due(now) else {
+                return;
+            };
             match h.kind {
                 DelayKind::Video => {
                     let header =
@@ -1202,8 +1251,21 @@ impl StreamThread {
     }
 
     fn run(&mut self, a: &StreamThreadArgs) {
+        // No more frames: the session is ending, and its word, a moment
+        // behind, says how. To leave on the frames' end alone would lose a
+        // delayed stream's whole delay whenever this thread was waiting for a
+        // frame at END STREAM.
+        let mut frames_ended = false;
         loop {
-            match a.control_rx.try_recv() {
+            let word = if frames_ended {
+                a.control_rx.recv_timeout(AUDIO_POLL).map_err(|e| match e {
+                    RecvTimeoutError::Timeout => TryRecvError::Empty,
+                    RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+                })
+            } else {
+                a.control_rx.try_recv()
+            };
+            match word {
                 Ok(StreamControl::Stop) | Err(TryRecvError::Disconnected) => return,
                 Ok(StreamControl::Dump) => self.dump(a),
                 Ok(StreamControl::Drain) => {
@@ -1212,14 +1274,16 @@ impl StreamThread {
                 }
                 Err(TryRecvError::Empty) => {}
             }
-            match a.frame_rx.recv_timeout(AUDIO_POLL) {
-                Ok(StreamMsg::Surface {
-                    surface,
-                    drawn,
-                    frame,
-                }) => self.encode_video(a, surface, &drawn, frame),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+            if !frames_ended {
+                match a.frame_rx.recv_timeout(AUDIO_POLL) {
+                    Ok(StreamMsg::Surface {
+                        surface,
+                        drawn,
+                        frame,
+                    }) => self.encode_video(a, surface, &drawn, frame),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => frames_ended = true,
+                }
             }
             self.drain_audio(a);
             self.flush(a);
@@ -1227,11 +1291,16 @@ impl StreamThread {
     }
 
     /// END STREAM on a delayed stream (v0.4.46 row 15): the frames already
-    /// queued were made before the stop, so they are encoded; the sound the
-    /// tap still holds is drained; then every held payload goes out when it
-    /// comes due, and the thread exits once the line is empty. A `Stop`, or
-    /// the session closing the control channel at its bound, ends it at once.
+    /// queued were made before the stop, so they are encoded, and so were
+    /// those the encoder still holds, so it is flushed; the sound the tap
+    /// still holds is drained; then every held payload goes out when it
+    /// comes due, and the thread exits once the line is empty and the
+    /// publisher has written it all (its close drops what it still queues).
+    /// A `Stop`, or the session closing the control channel at its bound,
+    /// ends it at once.
     fn drain_out(&mut self, a: &StreamThreadArgs) {
+        let pressed = Instant::now();
+        std::thread::sleep(Duration::from_millis(DRAIN_STALL_MS.load(Ordering::SeqCst)));
         while let Ok(StreamMsg::Surface {
             surface,
             drawn,
@@ -1240,10 +1309,26 @@ impl StreamThread {
         {
             self.encode_video(a, surface, &drawn, frame);
         }
+        // The encoder hands a picture back some frames after it was given
+        // (four on the reference Mac), and only when asked: those it still
+        // holds are the last ones made.
+        if let Some(enc) = self.encoder.as_mut() {
+            match enc.flush() {
+                Ok(units) => self.hold(a, &units, pressed),
+                Err(e) => {
+                    tracing::error!(err = %e, "stream thread: the encoder did not give up its last pictures")
+                }
+            }
+        }
         self.drain_audio(a);
         loop {
             self.flush(a);
-            if self.line.held() == 0 {
+            // A publisher that lost its peer drops what it queued when it
+            // comes back, so there is nothing to wait for.
+            if self.line.held() == 0
+                && (a.publisher.buffered_bytes() == 0
+                    || a.publisher.publisher_state() != PublisherState::Live)
+            {
                 return;
             }
             match a.control_rx.recv_timeout(DRAIN_POLL) {
@@ -1306,6 +1391,13 @@ impl StreamThread {
             }
         };
         a.stats.video_frames_encoded.fetch_add(1, Ordering::SeqCst);
+        self.hold(a, &units, Instant::now());
+        self.flush(a);
+    }
+
+    /// Put the encoder's `units`, made at `made`, in the delay line, the
+    /// stream's sequence header ahead of its first.
+    fn hold(&mut self, a: &StreamThreadArgs, units: &[EncodedUnit], made: Instant) {
         if units.is_empty() {
             return;
         }
@@ -1313,8 +1405,10 @@ impl StreamThread {
             // The first unit is the forced IDR, and the parameter sets are
             // captured from its format description — so they exist now. A
             // stream must never carry NALUs its peer has no avcC for.
-            let seq = enc
-                .parameter_sets()
+            let seq = self
+                .encoder
+                .as_ref()
+                .and_then(EncodeSession::parameter_sets)
                 .and_then(|(sps, pps)| avc_sequence_header(&sps, &pps));
             let Some(seq) = seq else {
                 Self::drop_frame(a, SkipPath::NoSequenceHeader, units.len() as u64);
@@ -1322,28 +1416,25 @@ impl StreamThread {
             };
             // Cached at send time even if shed, so a redial re-announces it
             // (through the delay line, in order: it goes out first).
-            let now = Instant::now();
             self.line.push(
                 DelayKind::Video,
                 seq,
                 media_ts_ms(units[0].pts_seconds),
-                now,
+                made,
             );
             self.seq_sent = true;
         }
-        let now = Instant::now();
-        for u in &units {
+        for u in units {
             if !self.line.push(
                 DelayKind::Video,
                 flv_video_tag(u),
                 media_ts_ms(u.pts_seconds),
-                now,
+                made,
             ) {
                 // Made after a dump, before its keyframe: its reference is gone.
                 a.stats.dumped_video_units.fetch_add(1, Ordering::SeqCst);
             }
         }
-        self.flush(a);
     }
 
     fn drain_audio(&mut self, a: &StreamThreadArgs) {
@@ -1601,6 +1692,32 @@ mod tests {
         );
         assert!(s.is_closed());
         assert_eq!(stats.phase(), StreamThreadPhase::Done);
+    }
+
+    /// END STREAM drops the frames' sender and then says `Drain`: a thread
+    /// caught waiting for a frame hears the first alone for a moment. It used
+    /// to leave on that, and a delayed stream lost everything it held (4 of 26
+    /// local runs; main 2235042's red has the same shape).
+    #[tokio::test]
+    async fn the_frames_end_alone_does_not_end_the_thread() {
+        let _serial = STOP_SERIAL.lock().await;
+        let sel = crate::record::tap_path::select_stream(true).unwrap();
+        let mut s = StreamSession::open(
+            "rtmp://127.0.0.1:9/live/k",
+            sel,
+            params().with_delay_ms(1000),
+            Arc::new(AtomicU64::new(0)),
+        );
+        until_running(&s).await;
+        s.frame_tx.take();
+        tokio::time::sleep(AUDIO_POLL * 20).await;
+        assert_eq!(
+            s.stats().phase(),
+            StreamThreadPhase::Running,
+            "the thread waits for the word that says how to end"
+        );
+        s.drain_and_close().await.expect("and ends on it");
+        assert_eq!(s.stats().phase(), StreamThreadPhase::Done);
     }
 
     /// A thread that never exits inside the backstop is the deadlock the

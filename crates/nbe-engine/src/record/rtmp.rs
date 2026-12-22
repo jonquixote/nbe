@@ -385,6 +385,12 @@ impl PublisherHandle {
         }
     }
 
+    /// Whether the queue takes another payload. With one feeder (the stream
+    /// thread) a payload sent on a yes is not shed.
+    pub fn has_room(&self) -> bool {
+        self.tx.capacity() > 0
+    }
+
     /// Bytes currently held (accepted, unwritten). Honest, not estimated.
     pub fn buffered_bytes(&self) -> usize {
         self.buffered.load(Ordering::SeqCst)

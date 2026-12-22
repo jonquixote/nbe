@@ -114,6 +114,11 @@ impl DelayLine {
         true
     }
 
+    /// When the next payload came due, if it has.
+    pub fn next_due(&self, now: Instant) -> Option<Instant> {
+        self.held.front().map(|h| h.due).filter(|due| *due <= now)
+    }
+
     /// The next payload whose time has come, in the order made.
     pub fn pop_due(&mut self, now: Instant) -> Option<Held> {
         if self.held.front().is_some_and(|h| h.due <= now) {

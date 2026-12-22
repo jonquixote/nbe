@@ -3360,11 +3360,96 @@ fn tick_drain_left(state: &Arc<EngineState>) -> Option<u64> {
 /// does, the tick says how long is left and a new start is refused by name;
 /// after it, a start is taken.
 /// Falsified by: the stop closing the session as before (the last seconds
-/// never arrive); the drain on the directive path (the stop takes the delay);
+/// never arrive); the encoder not flushed (the last few pictures never do); the drain on the directive path (the stop takes the delay);
 /// the start not waiting (a second publisher to the same destination).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn end_stream_on_a_delayed_stream_sends_the_audience_the_end_first() {
+    end_stream_sends_the_end(Duration::ZERO).await;
+}
+
+/// The same, on a Mac that stops for longer than the delay just after the
+/// press (main's push run at 2235042: 12 pictures seen at the press, 13 at
+/// the end). Everything held comes due together, more than the publisher's
+/// queue takes, and past the drain's bound. It still goes out whole.
+/// Falsified by: a held payload shed when the queue is full; the stream
+/// closed with the queue unsent; the drain ended at its bound while it sends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stall_at_the_end_stream_press_costs_the_audience_nothing() {
+    end_stream_sends_the_end(Duration::from_millis(3500)).await;
+}
+
+/// END STREAM on a delayed stream whose last pictures are out of the delay
+/// line but not yet written: a slow uplink is still taking them. The
+/// transport closes once they are. No encoder in it: the payloads go straight
+/// to the live session's publisher.
+/// Falsified by: the drain over once the delay line is empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn end_stream_writes_what_the_publisher_still_queues() {
     let _serial = SERIAL.lock().await;
+    let dbl = TestDouble::start();
+    let (state, _handler, _) = harness();
+    let mut session = StreamSession::open(
+        dbl.url("live", "queued"),
+        zero_copy_selection(),
+        StreamParams::new(1920, 1080, 30).with_delay_ms(1000),
+        state.skipped_stream_frames.clone(),
+    );
+    let live = || session.publisher().map(PublisherHandle::publisher_state);
+    assert!(
+        poll_until(Duration::from_secs(5), || live()
+            == Some(PublisherState::Live))
+        .await
+    );
+    // The peer reads nothing: its socket fills, and the rest waits here.
+    dbl.stall.store(true, Ordering::SeqCst);
+    const PICTURES: u32 = 60;
+    for i in 0..PICTURES {
+        let p = session.publisher().expect("a live publisher");
+        admit(
+            p,
+            true,
+            patterned(&[0x27, 0x01, 0, 0, 0], 60_000, i),
+            1000 + i,
+        )
+        .await;
+    }
+    let queued = session.publisher().map_or(0, |p| p.buffered_bytes());
+    assert!(
+        queued > 1_000_000,
+        "the pictures wait in the queue ({queued} bytes)"
+    );
+    let peer = dbl.stall.clone();
+    let reads_again = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        peer.store(false, Ordering::SeqCst);
+    });
+    session.drain_and_close().await.expect("the drain ends");
+    reads_again.await.unwrap();
+    let all = || dbl.with(|r| r.video_media().len()) == PICTURES as usize;
+    assert!(
+        poll_until(Duration::from_secs(2), all).await,
+        "every queued picture is written before the close ({} of {PICTURES})",
+        dbl.with(|r| r.video_media().len())
+    );
+}
+
+/// Releases the drain stall however the test ends.
+struct DrainStall;
+impl DrainStall {
+    fn of(stall: Duration) -> Self {
+        nbe_engine::record::stream::set_drain_stall(stall);
+        Self
+    }
+}
+impl Drop for DrainStall {
+    fn drop(&mut self) {
+        nbe_engine::record::stream::set_drain_stall(Duration::ZERO);
+    }
+}
+
+async fn end_stream_sends_the_end(stall: Duration) {
+    let _serial = SERIAL.lock().await;
+    let _stall = DrainStall::of(stall);
     let (state, handler, _) = harness();
     let Some(mut render) = live_rig_or_skip(&state).await else {
         return;
@@ -3390,6 +3475,13 @@ async fn end_stream_on_a_delayed_stream_sends_the_audience_the_end_first() {
         .expect("a master frame");
     let stop_ts = ((last - base) * 1000 / 30) as u32;
     let seen_at_press = dbl.with(|r| r.video_media().len());
+    let stats = state
+        .stream_session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .expect("the session is live")
+        .stats();
 
     let pressed = Instant::now();
     handler
@@ -3424,7 +3516,10 @@ async fn end_stream_on_a_delayed_stream_sends_the_audience_the_end_first() {
 
     // The loop runs on, its frames going nowhere; the end goes out on its own.
     let _after = run_frames(&mut render, &state, 30, 90).await;
-    let done = poll_until(Duration::from_secs(3), || tick_drain_left(&state).is_none()).await;
+    let done = poll_until(Duration::from_secs(10), || {
+        tick_drain_left(&state).is_none()
+    })
+    .await;
     assert!(
         done,
         "the drain ends ({:?} ms left)",
@@ -3435,11 +3530,29 @@ async fn end_stream_on_a_delayed_stream_sends_the_audience_the_end_first() {
         assert_eq!(r.parse_error, None);
         let video = r.video_media();
         let last_seen = video.last().map(|v| v.1).unwrap_or(0);
+        // Every picture the encoder took reaches the audience: those held for
+        // the delay, and the last few, still inside the encoder at the press
+        // (four on the reference Mac). One the publisher shed is counted.
+        let taken = stats.video_frames_encoded.load(Ordering::SeqCst);
+        let shed = state
+            .skipped_stream_frames
+            .path(nbe_engine::record::SkipPath::Shed);
+        let account = format!(
+            "{seen_at_press} seen at the press, {} at the end, {taken} taken by the encoder, \
+             last picture {last_seen} ms, press at {stop_ts} ms, skips {}; {}",
+            video.len(),
+            state.skipped_stream_frames.by_path(),
+            stats.capture()
+        );
+        eprintln!("END STREAM: {account}");
+        assert_eq!(
+            video.len() as u64 + shed,
+            taken,
+            "every picture made before the press goes out: {account}"
+        );
         assert!(
             video.len() > seen_at_press + 30,
-            "the held pictures went out after the press ({} at the press, {} now)",
-            seen_at_press,
-            video.len()
+            "the held pictures went out after the press: {account}"
         );
         assert!(
             last_seen + 200 >= stop_ts,
