@@ -113,19 +113,6 @@ final class ShellModelTests: XCTestCase {
         XCTAssertEqual(AlertFeed.current(status: model.status, telemetry: model.telemetry), [])
     }
 
-    /// Only the costly stops ask for confirmation; TAKE, CUT and the rest
-    /// are one press.
-    func testOnlyTheCostlyStopsAskForConfirmation() {
-        let model = ShellModel()
-        let costly: [ShellCommand] = [.showStop(force: false), .showStop(force: true), .recordStop, .streamStop]
-        for c in costly {
-            XCTAssertNotNil(model.confirmation(for: c), "\(c.name) must ask first")
-        }
-        for c in ShellCommand.samples where !costly.contains(c) {
-            XCTAssertNil(model.confirmation(for: c), "\(c.name) must be one press")
-        }
-    }
-
     /// Every fixture state gives its own condition, and only its own.
     func testEachFixtureStateGivesItsCondition() {
         for state in FixtureState.allCases {
@@ -136,6 +123,7 @@ final class ShellModelTests: XCTestCase {
             XCTAssertEqual(model.noContact, state == .noContact, "\(state): NO CONTACT")
             XCTAssertEqual(model.telemetry.fallbackActive == true, state == .fallback, "\(state): the fallback")
             XCTAssertEqual(alerts.count, state == .alerts ? 3 : 0, "\(state): the alerts")
+            XCTAssertEqual(ShowStep.of(model.status.showState) == .open, state == .noShow, "\(state): a show to open")
             switch (state, model.connection) {
             case (.lost, .lost), (.connecting, .connecting), (.failed, .failed): break
             case (.lost, _), (.connecting, _), (.failed, _):

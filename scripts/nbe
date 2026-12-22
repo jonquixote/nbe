@@ -33,9 +33,6 @@
 #                     allow incoming connections
 #   --no-deck         do not start the Companion bridge
 #   --no-board        do not open the board window
-#   --read-only-board open the read-only board (monitor role; the deck is the
-#                     only control) instead of the operating one (admin role:
-#                     the window is the control, the deck beside it)
 #   --no-load         start everything but do not load the show
 #   --force           start even when a check FAILs
 #
@@ -91,7 +88,7 @@ DECK=$CP_DIR/decks/first-show.deck.json
 AUDIO=device
 PREVIEW=${NBE_PREVIEW_PORT:-8471}
 VIEWTHUMBS=${NBE_VIEW_PORT:-8472}
-BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0; READONLY_BOARD=0
+BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0
 # The host's voice: the camera "main" takes the default input device, unless
 # NBE_MICS says otherwise (an empty NBE_MICS, or --no-mic: no mic at all).
 MICS=${NBE_MICS-main=default}
@@ -398,13 +395,11 @@ up() {
     else node "$REPO/scripts/nbe-helper.mjs" load "$SHOW" "$CP_PORT" "$TOK/admin.token" || abort_up; fi
   fi
   if [ "$BOARD" = 1 ]; then
-    # The operating board by default (the goal of 2026-12-18: the operator
-    # runs the show from this window). It connects as admin: §16.0 gives
+    # One window runs the show (the goal of 2026-12-18; the operator's word of
+    # 2026-12-21: one unified UI only). It connects as admin: §16.0 gives
     # show.start to admin alone and guest links to the producer, and one
-    # person runs this show. --read-only-board keeps the monitor's window.
-    if [ "$READONLY_BOARD" = 1 ]; then BOARD_ROLE=monitor; BOARD_FLAG=--board
-    else BOARD_ROLE=admin; BOARD_FLAG=--operate; fi
-    if [ "$DRY" = 1 ]; then echo "  would open the board window ($BOARD_ROLE role, $BOARD_FLAG)"
+    # person runs this show.
+    if [ "$DRY" = 1 ]; then echo "  would open the board window (admin role)"
     else
       # The board is a window, not the show: if it does not open, the show runs on.
       # Quitting it turns this session off (the operator's word of 2026-12-21):
@@ -422,13 +417,13 @@ up() {
             swift build -q --product nbe-operator-shell || exit 1
             bin="$(swift build --show-bin-path)/nbe-operator-shell"
           fi
-          export NBE_SHELL_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_SHELL_ROLE="$BOARD_ROLE" \
-            NBE_SHELL_TOKEN="$(cat "$TOK/$BOARD_ROLE.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" NBE_GUEST_PORT="$GUEST_PORT" \
+          export NBE_SHELL_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_SHELL_ROLE=admin \
+            NBE_SHELL_TOKEN="$(cat "$TOK/admin.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" NBE_GUEST_PORT="$GUEST_PORT" \
             NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}" \
             NBE_DOWN_ON_QUIT="$REPO/scripts/nbe" NBE_DOWN_ON_QUIT_LOG="$RUN/down-on-quit.log"
           [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"
           [ -z "$VIEWTHUMBS" ] || export NBE_VIEW_THUMBS="$VIEWTHUMBS"
-          start board - "$bin" "$BOARD_FLAG" )
+          start board - "$bin" )
       }
       start_board & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=
       [ "$_rc" = 0 ] || echo "  the board window did not open (log: $RUN/board.log); the show runs without it"
@@ -524,7 +519,6 @@ while [ $# -gt 0 ]; do
     --no-deck) DECKON=0 ;;
     --no-board) BOARD=0 ;;
     --no-mic) MICS= ;;
-    --read-only-board) READONLY_BOARD=1 ;;
     --no-load) LOAD=0 ;;
     --force) FORCE=1 ;;
     *) die "unknown option: $1 (scripts/nbe with no command prints the usage)" ;;
@@ -540,5 +534,5 @@ case $cmd in
   status) status ;;
   down) down ;;
   fetch-mediamtx) fetch_mediamtx ;;
-  *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
+  *) sed -n '2,/^#   --force/p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
 esac

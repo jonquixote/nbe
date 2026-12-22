@@ -479,43 +479,6 @@ struct Knob: View {
 
 // MARK: - Plain controls
 
-/// A titled group: one blank piece, its name on it.
-struct GlassGroup: GroupBoxStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            configuration.label.font(.system(size: 9.5, weight: .semibold)).fontWidth(.expanded).textCase(.uppercase).tracking(1.3)
-                .foregroundStyle(Color.faint)
-            configuration.content
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(GlassTile(line: nil))
-    }
-}
-
-/// A button that is only a word or a mark: the board's key, sized to it.
-struct GlassWordStyle: ButtonStyle {
-    var role = BoardRole.neutral
-    var lit = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        BoardButtonStyle(role: role, lit: lit, inset: 11, room: 5).makeBody(configuration: configuration)
-            .font(.system(size: 11.5, weight: .semibold))
-            .fixedSize()
-    }
-}
-
-/// On or off: a small piece whose lamp is lit while it is on.
-struct GlassSwitchStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            Rectangle().fill(.clear).frame(width: 14, height: 20)
-        }
-        .buttonStyle(BoardButtonStyle(role: .ready, lit: configuration.isOn))
-        .accessibilityValue(configuration.isOn ? "on" : "off")
-    }
-}
-
 /// A state the whole window is in: the room goes dark, and one piece of glass
 /// says it. What was there stays visible, dim, behind it.
 struct GlassCurtain: View {

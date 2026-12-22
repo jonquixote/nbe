@@ -4,11 +4,11 @@ import NBEProtocol
 import NBEShell
 import SwiftUI
 
-// Board v3: the operating window (`--operate`), laid out as the operator's
+// The board: the app's one window, laid out as the operator's
 // circulation plan of 2026-12-19. Inputs come in at the left, the program
 // sits in the centre, outputs go out at the right. Red is on air and green
 // is next, in every zone; every module shown is a working control; nothing
-// scrolls. The read-only board (`--board`) is unchanged.
+// scrolls.
 //
 // Decisions live in NBEShell (`OperateDesign.swift`), where tests hold them.
 
@@ -70,7 +70,6 @@ struct OperateBoard: View {
 
     /// A key does what a click does (`BoardKey`, `KeyAction`).
     private func press(_ key: BoardKey) {
-        guard !model.readOnly else { return }
         switch KeyAction.of(key, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
         case .click(let item): click(item)
@@ -153,7 +152,9 @@ struct OperateBoard: View {
         let clock = BoardTime.onAir(
             masterFrame: model.telemetry.masterClockFrame, startFrame: model.status.viewItemStartFrame,
             durationFrames: onAirItem?.durationFrames, plannedFrames: onAirItem?.plannedFrames, rate: boardRate)
-        let start = ShellCommand.showStart
+        let step = ShowStep.of(showState)
+        let ready = step == .open ? model.mayOpenShow : model.may(.showStart) && !ShowStep.isWaiting(showState)
+        let go = { if step == .open { OpenShow.choose(model) } else { model.run(.showStart) } }
         return Monitor(
             role: fallback ? .fallback : running ? .onAir : .done,
             tag: fallback ? "VIEW · SLATE" : running ? "VIEW · ON AIR" : "VIEW",
@@ -163,27 +164,28 @@ struct OperateBoard: View {
             EmptyView()
         } floating: {
             // Principle 3: a monitor is a switch. With the show not running,
-            // the View is the way to start it.
-            if !running {
-                Button { model.run(start) } label: {
-                    Label("START SHOW", systemImage: "play.fill")
+            // the View is the way to start it, or to open one.
+            if step != .stop {
+                Button(action: go) {
+                    Label(step.title, systemImage: step == .open ? "folder.fill" : "play.fill")
                         .font(.system(size: 17, weight: .bold)).fontWidth(.expanded).tracking(1)
                         .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
                 }
                 .buttonStyle(BoardButtonStyle(role: .next, lit: true, foot: .bar))
-                .disabled(!model.may(start))
-                .help(model.may(start) ? "Start the show: the View goes on air" : model.why(start))
+                .disabled(!ready)
+                .help(step == .open ? "Choose the folder of a show to load"
+                      : ready ? "Start the show: the View goes on air" : model.why(.showStart))
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { if !running, model.may(start) { model.run(start) } }
+        .onTapGesture { if step != .stop, ready { go() } }
     }
 
     private func previewMonitor(width: Double) -> some View {
         Group {
             if previewOn {
                 Monitor(
-                    role: .next, tag: "PREVIEW · NEXT", title: tile(previewItem)?.name, detail: previewItem, clock: nil,
+                    role: previewItem == nil ? .done : .next, tag: previewItem == nil ? "PREVIEW" : "PREVIEW · NEXT", title: tile(previewItem)?.name, detail: previewItem, clock: nil,
                     picture: preview.picture, fixtureItem: previewItem, width: width, prominent: false
                 ) {
                     Button { previewOn = false } label: {
@@ -394,7 +396,7 @@ struct TransitionBar: View {
     private func key(_ s: TransitionChoice) -> some View {
         // What the space bar uses (`BoardKey.next`): a point of light at its
         // foot says so.
-        let space = s == inForce && spaceGoes == nil && !model.readOnly
+        let space = s == inForce && spaceGoes == nil
         let usable = previewOn ? hasPreview && model.may(s.take) : true
         return Button {
             picked = s.id
@@ -433,11 +435,9 @@ struct TransitionBar: View {
         let own = spaceGoes
         let shape = plan.columns == 1 ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))
         shape {
-            if !model.readOnly {
-                Plate("SPACE", size: 7.5)
-                Text(own.map { $0.label(rate: boardRate) } ?? inForce.word).font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(own == nil ? Color.etched : Color.core(.green))
-            }
+            Plate("SPACE", size: 7.5)
+            Text(own.map { $0.label(rate: boardRate) } ?? inForce.word).font(.system(size: 10, weight: .bold))
+                .foregroundStyle(own == nil ? Color.etched : Color.core(.green))
         }
         .lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 5)
         .frame(maxWidth: .infinity, minHeight: BarPlan.note, maxHeight: .infinity)
@@ -514,8 +514,7 @@ struct TBarView: View {
 
     var body: some View {
         let held = model.status.tbar
-        let usable = !model.readOnly
-            && TBar.usable(previewOn: previewOn, previewItem: model.status.previewItem, held: held)
+        let usable = TBar.usable(previewOn: previewOn, previewItem: model.status.previewItem, held: held)
             && model.may(.viewTbar(position: 1, transition: nil, durationFrames: nil))
         let shown = TBar.shown(dragging: dragging, status: model.status)
         GeometryReader { g in
@@ -584,12 +583,7 @@ struct ArmedButton: View {
                     model.run(command)
                 }
             } label: {
-                Text(left == nil ? title : "CONFIRM \(title)")
-                    .font(.system(size: compact ? 10.5 : 12, weight: .bold)).fontWidth(.expanded).tracking(0.5)
-                    .lineLimit(1).minimumScaleFactor(0.55)
-                    .padding(.bottom, compact ? 5 : 7)
-                    .frame(maxWidth: .infinity, minHeight: compact ? BarPlan.stop : 38)
-                    .contentShape(Rectangle())
+                WideKeyWord(text: left == nil ? title : "CONFIRM \(title)", compact: compact)
             }
             // Armed, its line runs out with the time left to press again.
             .buttonStyle(BoardButtonStyle(role: left != nil ? .armed : role, lit: left != nil || lit,
@@ -598,6 +592,21 @@ struct ArmedButton: View {
             .disabled(!enabled || !model.may(command))
             .help(ArmedStops.needsArming(command) ? "Press twice: the first press arms, the second within 3 s acts" : model.why(command))
         }
+    }
+}
+
+/// What is written on a key as wide as its zone.
+struct WideKeyWord: View {
+    let text: String
+    var compact = false
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: compact ? 10.5 : 12, weight: .bold)).fontWidth(.expanded).tracking(0.5)
+            .lineLimit(1).minimumScaleFactor(0.55)
+            .padding(.bottom, compact ? 5 : 7)
+            .frame(maxWidth: .infinity, minHeight: compact ? BarPlan.stop : 38)
+            .contentShape(Rectangle())
     }
 }
 
@@ -623,16 +632,15 @@ struct SceneStrip: View {
             let h = shape.rows > 0 ? (g.size.height - Double(shape.rows - 1) * s) / Double(shape.rows) : 0
             ZStack(alignment: .topTrailing) {
                 if items.isEmpty {
-                    Text("No scenes: load a show").font(.system(size: 14)).foregroundStyle(Color.faint)
+                    Text("No scenes: open a show").font(.system(size: 14)).foregroundStyle(Color.faint)
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(GlassTile())
                 }
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
                     let through = t.role == .onAir ? SceneTile.progress(item, startFrame: model.status.viewItemStartFrame, masterFrame: model.telemetry.masterClockFrame) : nil
-                    SceneTileView(tile: t, compact: shape.rows > 1, key: model.readOnly ? nil : BoardKey.label(tile: i), progress: through) { click(item) }
+                    SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through) { click(item) }
                         .frame(width: w, height: h)
                         .offset(x: Double(i % max(1, shape.columns)) * (w + s), y: Double(i / max(1, shape.columns)) * (h + s))
-                        .disabled(model.readOnly)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 if let notice {
@@ -785,7 +793,7 @@ struct TimingLaneView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(model.readOnly || !model.may(.showLength(frames: nil)))
+        .disabled(!model.may(.showLength(frames: nil)))
         .help("The show's length: the lane counts back to it. Click to set it")
         .popover(isPresented: $choosing, arrowEdge: .bottom) { lengths }
     }

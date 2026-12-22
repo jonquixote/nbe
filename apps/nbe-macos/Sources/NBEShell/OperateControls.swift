@@ -1,8 +1,7 @@
 import Foundation
 import NBEProtocol
 
-// The operate mode's pure parts (`--operate`, the operator's goal of
-// 2026-12-18): what its controls send and say, tested without a window.
+// The board's pure parts (the operator's goal of 2026-12-18): what its controls send and say, tested without a window.
 
 /// A guest's way in (SPEC §9.6.1): the media server's WHIP endpoint for the
 /// guest's path, which `guest.connect` names so the engine pulls that path;

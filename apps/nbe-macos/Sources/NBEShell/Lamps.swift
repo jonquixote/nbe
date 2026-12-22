@@ -529,13 +529,14 @@ public enum TopBar {
     static func record(_ s: StatusSnapshot, _ t: Telemetry, _ now: Date) -> TopBarCell {
         let state = OperatorView.pick(telemetry: t.recordState, status: s.recordState)
         let on = ["recording", "starting", "held"].contains(state ?? "")
-        let out = BannerTiles.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
-        var c = TopBarCell(.record, "Recording", words(out, since: BannerTiles.liveFor(t.recordLiveSince, now: now),
+        let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
+        var c = TopBarCell(.record, "Recording", words(out, since: BoardSignals.liveFor(t.recordLiveSince, now: now),
                                                        on: "recording", why: OperatorView.pick(telemetry: t.recordFailure, status: s.recordFailure)))
         light(&c, out.0, on: .red, line: RecordRoom.line(minutesLeft: t.recordMinutesLeft, .red))
         if on, let room = RecordRoom.words(minutesLeft: t.recordMinutesLeft) { c.words += ", " + room }
         c.press = [on ? .recordStop : .recordStart(outputId: nil)]
         c.pressWords = on ? "Press twice to stop" : "Press to record"
+        waitForShow(&c, on: on, s, t)
         return c
     }
 
@@ -549,21 +550,30 @@ public enum TopBar {
             c.line = .running(.blue)
             return c
         }
-        let out = BannerTiles.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
-        let base = words(out, since: BannerTiles.liveFor(t.streamLiveSince, now: now), on: "live",
+        let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
+        let base = words(out, since: BoardSignals.liveFor(t.streamLiveSince, now: now), on: "live",
                          why: OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure))
         var c = TopBarCell(.stream, "Stream", [base, on ? StreamDelay.behind(s.streamDelaySeconds) : nil].compactMap { $0 }.joined(separator: ", "))
         light(&c, out.0, on: .blue, line: .running(.blue))
         c.press = [on ? .streamStop : .streamStart(outputId: nil, delaySeconds: delaySeconds)]
         c.pressWords = on ? "Press twice to end it" : "Press to go live"
+        waitForShow(&c, on: on, s, t)
         return c
+    }
+
+    /// Dark, with nothing to press, until the show it would carry runs.
+    private static func waitForShow(_ c: inout TopBarCell, on: Bool, _ s: StatusSnapshot, _ t: Telemetry) {
+        guard !on, !ShowStep.outputsMayStart(OperatorView.pick(telemetry: t.showState, status: s.showState)) else { return }
+        c.press = []
+        c.pressWords = ShowStep.outputsWait
+        c.present = c.alert != nil
     }
 
     private static func words(_ out: (BoardRole, String), since: String?, on: String, why: String?) -> String {
         switch out.0 {
         case .onAir: since.map { "\(on) \($0)" } ?? on
         case .fault: why ?? "failed"
-        default: out.1 == BannerTiles.configured ? "off" : out.1.lowercased()
+        default: out.1 == BoardSignals.configured ? "off" : out.1.lowercased()
         }
     }
 
@@ -595,7 +605,6 @@ public enum TopBar {
             return c
         }
         let share = work * Double(max(1, rate)) / 1000
-        let disk = BannerTiles.all([.disk], status: StatusSnapshot(), telemetry: t).first
         let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
         let dropped = t.droppedFramesTotal ?? 0
         var c = TopBarCell(.engine, "Engine", ["busy \(Int((share * 100).rounded()))% of each frame",
@@ -608,10 +617,13 @@ public enum TopBar {
                      .init(name: "Dropped", value: dropped == 0 ? "none" : "\(dropped) since it started", lamp: dropped == 0 ? nil : .red),
                      .init(name: "Last two minutes", value: frames.words ?? "every frame on time", lamp: frames.words == nil ? nil : .amber)]
         if let free { c.details.append(.init(name: "Disk", value: free)) }
-        if let role = disk?.role, role == .fault || role == .warning {
-            c.alert = role
-            c.line = .on(role == .fault ? .red : .amber)
-            c.words = "nearly out of room to record: \(disk?.value ?? "")"
+        if let cpu = t.engineCpuPercent, cpu >= 0 { c.details.append(.init(name: "Processor", value: "\(Int(cpu.rounded()))% of one core")) }
+        // Which of the Mac's two graphics chips draws the show.
+        if let gpu = t.gpu, gpu.adapter != "none" { c.details.append(.init(name: "Graphics", value: gpu.adapter)) }
+        if let low = BoardSignals.lowDisk(t) {
+            c.alert = low.role
+            c.line = .on(low.role == .fault ? .red : .amber)
+            c.words = "nearly out of room to record: \(low.words)"
         } else if share >= 1 {
             c.alert = .warning
         }
@@ -621,7 +633,7 @@ public enum TopBar {
     /// Where the stream goes. Set is not the same as proven: the words say so.
     static func destination(_ s: StatusSnapshot, _ t: Telemetry) -> TopBarCell {
         let state = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
-        let out = BannerTiles.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
+        let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
         var c = TopBarCell(.destination, "Destination", "none until a show is loaded")
         c.here = .details
         switch out.0 {
@@ -638,7 +650,7 @@ public enum TopBar {
             c.line = .bead(.red)
             c.alert = .fault
         default:
-            if out.1 == BannerTiles.configured {
+            if out.1 == BoardSignals.configured {
                 c.words = "set, and tried when the stream starts"
                 c.line = .bead(.cyan)
             } else {

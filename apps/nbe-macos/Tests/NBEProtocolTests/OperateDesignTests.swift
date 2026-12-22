@@ -125,7 +125,7 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(next(nil), .click(item("A1", "DONE")), "nothing on air: the first scene")
         XCTAssertEqual(next("B2"), .nothing("The last scene is on air"))
         XCTAssertEqual(KeyAction.of(.next, show: nil, viewItem: nil, previewItem: nil, previewOn: false, transition: mix) { _ in true },
-                       .nothing("No scenes: load a show"))
+                       .nothing("No scenes: open a show"))
     }
 
     // MARK: A scene's own way on air (v0.4.46 row 10)
@@ -395,13 +395,11 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(pads.map(\.leftSeconds), [0, 0])
     }
 
-    func testTheTopStripsHostMicSaysTalkWhileTheMicTalks() throws {
+    func testTheMicrophoneIsNotOnAirWhileItTalksToAGuest() throws {
         let talking: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}, "talkback": {"guestId": "g1"}}"#)
-        let tile = BannerTiles.compute([.hostMic], status: talking, telemetry: Telemetry()).first
-        XCTAssertEqual(tile?.role, .warning, "not red: the mic is off the air")
-        XCTAssertEqual(tile?.caption, "TALK")
+        XCTAssertEqual(Inputs.rows(status: talking, telemetry: Telemetry(), show: nil).first?.role, .warning, "not red: the mic is off the air")
         let open: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}}"#)
-        XCTAssertEqual(BannerTiles.compute([.hostMic], status: open, telemetry: Telemetry()).first?.role, .onAir)
+        XCTAssertEqual(Inputs.rows(status: open, telemetry: Telemetry(), show: nil).first?.role, .onAir)
     }
 
     func testTheTalkbackCommandNamesAGuestOnlyWhenItHasOne() {
@@ -589,16 +587,6 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertNil(InputNames.renamed(names, id: "mic", to: "Microphone", defaultName: "Microphone")["mic"], "the default's own words store nothing")
         XCTAssertEqual(InputNames.renamed([:], id: "mic", to: String(repeating: "x", count: 99), defaultName: nil)["mic"]?.count, 40)
         XCTAssertEqual(InputNames.decode("not json"), [:], "a damaged store reads as no names")
-
-        // The top strip calls them the same (principle 10). The engine lists
-        // its live inputs by source (`live.rs` `lines`), as IN numbers them.
-        let engineOrder: Telemetry = try decode("""
-            {"liveInputs": [{"source": "camera:main", "ageMs": 40}, {"source": "camera:side", "ageMs": 40}]}
-            """)
-        let tiles = InputNames.relabel(BannerTiles.compute([.cameras, .guests, .hostMic], status: status, telemetry: engineOrder), rows: named)
-        XCTAssertEqual(tiles.map(\.caption), ["CAMERA 1", "WIDE SHOT", "DR. ANA RUIZ", "HOST"],
-                       "cameras and guests as the IN column calls them; other items unchanged")
-        XCTAssertEqual(tiles[1].label, "Wide shot")
     }
 
     /// An arming button looks different only while it counts: at rest it has

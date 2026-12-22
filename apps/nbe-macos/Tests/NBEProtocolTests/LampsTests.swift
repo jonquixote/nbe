@@ -196,6 +196,24 @@ final class LampsTests: XCTestCase {
         XCTAssertEqual(failed[.record]?.words, "the disk is full")
     }
 
+    /// The control plane refuses a stream or a recording of a show that does
+    /// not run, so their marks wait, dark, and say for what.
+    func testRecordAndStreamWaitForTheShow() throws {
+        for show in ["UNLOADED", "LOADED", "STOPPED"] {
+            let all = try cells(status: #"{"showState": "\#(show)"}"#)
+            for cell in [all[.record], all[.stream]] {
+                XCTAssertEqual(cell?.press, [], show)
+                XCTAssertEqual(cell?.pressWords, "Start the show first")
+                XCTAssertEqual(cell?.present, false, "dark")
+            }
+        }
+        let failed = try cells(telemetry: #"{"showState": "STOPPED", "recordState": "failed", "recordFailure": "the disk is full"}"#)
+        XCTAssertEqual(failed[.record]?.present, true, "what went wrong stays lit")
+        let ending = try cells(telemetry: #"{"showState": "STOPPED", "recordState": "recording", "streamState": "live"}"#)
+        XCTAssertEqual(ending[.record]?.press, [.recordStop], "what is on can always be stopped")
+        XCTAssertEqual(ending[.stream]?.press, [.streamStop])
+    }
+
     func testTheEnginesPiece() throws {
         let busy = try XCTUnwrap(cells(telemetry: #"{"engineConnected": true, "frameWorkMsMax": 16.67, "droppedFramesTotal": 0}"#)[.engine])
         XCTAssertEqual(busy.gauge ?? 0, 0.5, accuracy: 0.01)
@@ -209,6 +227,20 @@ final class LampsTests: XCTestCase {
     }
 
     /// Principle 4: the Preview showing is the safety; the shield says which.
+    /// Which of the Mac's two graphics chips draws the show, and the engine's
+    /// share of the processor: said when the engine says it.
+    func testTheGearNamesTheGraphicsChipAndTheProcessor() throws {
+        func details(_ json: String) throws -> [String: String] {
+            Dictionary(uniqueKeysWithValues: try XCTUnwrap(cells(telemetry: json)[.engine]).details.map { ($0.name, $0.value) })
+        }
+        let said = try details(#"{"engineConnected": true, "frameWorkMsMax": 9, "engineCpuPercent": 62.4, "gpu": {"setting": "discrete", "source": "default", "adapter": "AMD Radeon Pro 5500M", "kind": "discrete"}}"#)
+        XCTAssertEqual(said["Processor"], "62% of one core")
+        XCTAssertEqual(said["Graphics"], "AMD Radeon Pro 5500M")
+        let unsaid = try details(#"{"engineConnected": true, "frameWorkMsMax": 9, "engineCpuPercent": -1, "gpu": {"setting": "discrete", "source": "default", "adapter": "none", "kind": "none"}}"#)
+        XCTAssertNil(unsaid["Processor"])
+        XCTAssertNil(unsaid["Graphics"])
+    }
+
     func testTheShieldIsThePreviewsSwitch() throws {
         let on = try XCTUnwrap(cells(previewOn: true)[.safety]), off = try XCTUnwrap(cells(previewOn: false)[.safety])
         XCTAssertEqual(on.here, .previewSwitch)

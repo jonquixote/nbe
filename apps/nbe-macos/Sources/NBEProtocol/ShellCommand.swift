@@ -5,7 +5,9 @@ import Foundation
 /// breaks a binding fails at test time, never at showtime (Prompt 13 step 3).
 public enum ShellCommand: Equatable, Sendable {
     // 16.1 show
-    case showLoad(packagePath: String)
+    /// `reload`: in place of the show already loaded, which the control plane
+    /// otherwise refuses to replace.
+    case showLoad(packagePath: String, reload: Bool = false)
     case showPreflight
     case showStart
     case showStop(force: Bool)
@@ -209,7 +211,8 @@ public enum ShellCommand: Equatable, Sendable {
 
     public var payload: [String: JSONValue] {
         switch self {
-        case .showLoad(let path): ["packagePath": .string(path)]
+        case .showLoad(let path, let reload):
+            reload ? ["packagePath": .string(path), "mode": .string("reload")] : ["packagePath": .string(path)]
         case .showPreflight, .showStart, .getState, .breakingHide, .soundboardStopAll, .recordStop, .streamStop, .streamDump, .status,
              .tickerClearOverride: [:]
         case .overlayShow(let id), .overlayHide(let id): ["overlayId": .string(id)]
@@ -281,7 +284,7 @@ public enum ShellCommand: Equatable, Sendable {
 
     /// One instance of every case, for the parity tests.
     public static let samples: [ShellCommand] = [
-        .showLoad(packagePath: "/shows/dress"), .showPreflight, .showStart, .showStop(force: false), .getState,
+        .showLoad(packagePath: "/shows/dress"), .showLoad(packagePath: "/shows/dress", reload: true), .showPreflight, .showStart, .showStop(force: false), .getState,
         .showLength(frames: 54000), .showLength(frames: nil),
         .previewSet(itemRef: "B2"), .previewPlay(playing: true), .previewPlay(playing: false),
         .viewTbar(position: 0.25, transition: .wipe, durationFrames: 20), .viewTbar(position: 1, transition: nil, durationFrames: nil),

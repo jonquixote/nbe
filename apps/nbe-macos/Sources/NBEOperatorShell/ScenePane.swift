@@ -98,7 +98,7 @@ struct ElementRowView: View {
 
     var body: some View {
         let eye = ElementInspector.eye(row, in: scene, everyScene: everyScene)
-        let may = !model.readOnly && model.may(eye)
+        let may = model.may(eye)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Button { model.setElement(eye) } label: {

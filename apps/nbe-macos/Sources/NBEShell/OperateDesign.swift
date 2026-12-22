@@ -254,7 +254,7 @@ public enum KeyAction: Equatable, Sendable {
             let at = viewItem.flatMap { v in items.firstIndex { $0.id == v } }
             let next = at.map { $0 + 1 } ?? 0
             guard items.indices.contains(next) else {
-                return .nothing(items.isEmpty ? "No scenes: load a show" : "The last scene is on air")
+                return .nothing(items.isEmpty ? "No scenes: open a show" : "The last scene is on air")
             }
             return .click(items[next])
         }
@@ -613,20 +613,6 @@ public enum InputNames {
         return (try? e.encode(names)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
-    /// The top strip's items for cameras and guests, called what the IN
-    /// column calls them (principle 10: one thing, one name): the caption
-    /// is the name in capitals, the tooltip the name as written.
-    public static func relabel(_ tiles: [BannerTile], rows: [InputRow]) -> [BannerTile] {
-        let byId = Dictionary(rows.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        return tiles.map { t in
-            let source: String? = t.id.hasPrefix("cam.") ? String(t.id.dropFirst("cam.".count))
-                : t.id.hasPrefix("guest.") ? "guest:\(t.id.dropFirst("guest.".count))" : nil
-            guard let source, let name = byId[source] else { return t }
-            return BannerTile(id: t.id, kind: t.kind, symbol: t.symbol, label: name, value: t.value, role: t.role,
-                              caption: name.uppercased(), lit: t.lit, meter: t.meter, meterMark: t.meterMark)
-        }
-    }
-
     /// `names` with `id` called `name`; an empty name (or the default's own
     /// words) drops the operator's name, so the default shows again.
     public static func renamed(_ names: [String: String], id: String, to name: String, defaultName: String?) -> [String: String] {
@@ -660,7 +646,7 @@ public enum Inputs {
         let cameras = (t.liveInputs ?? []).filter { $0.source.hasPrefix("camera:") }.sorted { $0.source < $1.source }
         for (n, input) in cameras.enumerated() {
             let fresh = (input.ageMs ?? .infinity) < 1000
-            let (role, word) = BannerTiles.sourceRole(input.source, fresh: fresh, muted: false, status: status)
+            let (role, word) = BoardSignals.sourceRole(input.source, fresh: fresh, muted: false, status: status)
             let plain = "Camera \(n + 1)"
             rows.append(InputRow(id: input.source, kind: .camera, name: names[input.source] ?? plain, detail: word, role: role,
                                  level: nil, muted: false, defaultName: plain))
@@ -674,7 +660,7 @@ public enum Inputs {
             let plain = state?.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Guest \(n + 1)"
             let (role, word): (BoardRole, String) = state == nil
                 ? (.done, "not connected")
-                : fresh ? BannerTiles.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
+                : fresh ? BoardSignals.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
             rows.append(InputRow(id: source, kind: .guest, name: names[source] ?? plain, detail: word, role: role,
                                  level: peak[source] ?? nil, muted: muted, defaultName: plain,
                                  fader: state == nil ? nil : source))

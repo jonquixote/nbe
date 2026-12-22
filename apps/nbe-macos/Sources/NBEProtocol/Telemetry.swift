@@ -166,26 +166,6 @@ public enum SpectrumBands {
     public static let floorDb = -120.0
 }
 
-/// The compressor's static curve, the engine's `gain_reduction_db` (the
-/// quadratic soft knee of Giannoulis, Massberg and Reiss, JAES 2012): the
-/// gain reduction in dB for a detector level in dBFS. The board draws it.
-public enum CompressorCurve {
-    public static func reductionDb(level: Double, thresholdDbfs: Double, ratio: Double, kneeDb: Double) -> Double {
-        let slope = 1.0 - 1.0 / max(ratio, 1.0)
-        let over = level - thresholdDbfs
-        if kneeDb > 0, 2.0 * abs(over) <= kneeDb {
-            let x = over + kneeDb / 2.0
-            return slope * x * x / (2.0 * kneeDb)
-        }
-        return over > 0 ? slope * over : 0
-    }
-
-    /// Output level for an input level, for the transfer graph.
-    public static func output(level: Double, thresholdDbfs: Double, ratio: Double, kneeDb: Double) -> Double {
-        level - reductionDb(level: level, thresholdDbfs: thresholdDbfs, ratio: ratio, kneeDb: kneeDb)
-    }
-}
-
 /// The master auto-level's line (SPEC v0.4.30 row 1).
 public struct AutoLevelLine: Decodable, Equatable, Sendable {
     public var enabled: Bool

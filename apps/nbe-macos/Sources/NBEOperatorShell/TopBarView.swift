@@ -249,7 +249,7 @@ struct TopBarKey: View {
                 Mark("speaker.wave.2.fill", size: 19, strength: strength, light: light)
                 LiveBars(tick: cell.bars).frame(width: 36, height: 25)
             case .chat: Mark("text.bubble.fill", size: 20, strength: strength, light: light); dots
-            case .record: RecordMark(lamp: armedLeft != nil ? .amber : cell.lamp)
+            case .record: RecordMark(lamp: armedLeft != nil ? .amber : cell.lamp, strength: strength)
             case .stream: WavesMark(lamp: armedLeft != nil ? .amber : cell.lamp, strength: strength)
             case .engine: EngineMark(gauge: cell.gauge, strength: strength)
             case .destination: ShareMark(strength: strength).frame(width: 23, height: 23)
@@ -379,12 +379,13 @@ struct BusBars: View {
 
 struct RecordMark: View {
     let lamp: Lamp?
+    let strength: Double
 
     var body: some View {
         ZStack {
             if let lamp { Halo(lamp: lamp, strength: 0.6).frame(width: 70, height: 56) }
-            Circle().stroke(lamp.map { Color.body($0).opacity(0.72) } ?? Color(BoardRGB(0x858C90)), lineWidth: 1.8).frame(width: 27, height: 27)
-            Circle().fill(lamp.map { AnyShapeStyle(LinearGradient(colors: [.body($0), .core($0)], startPoint: .top, endPoint: .bottom)) } ?? AnyShapeStyle(Etch.metal(0.95, nil)))
+            Circle().stroke(lamp.map { Color.body($0).opacity(0.72) } ?? Color(BoardRGB(0x858C90)).opacity(strength), lineWidth: 1.8).frame(width: 27, height: 27)
+            Circle().fill(lamp.map { AnyShapeStyle(LinearGradient(colors: [.body($0), .core($0)], startPoint: .top, endPoint: .bottom)) } ?? AnyShapeStyle(Etch.metal(0.95 * strength, nil)))
                 .frame(width: 14, height: 14)
         }
         .frame(width: 30, height: 30)

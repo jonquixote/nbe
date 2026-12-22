@@ -306,7 +306,7 @@ struct FaderView: View {
         let reported = LibraryLevel.heard(everyScene: model.status.audioBuses?[bus]?.gainDb ?? 0,
                                           viewItem: sceneItem, levels: model.status.libraryLevels)
         let db = held ?? reported
-        let enabled = !model.readOnly && model.may(.level(bus, gainDb: 0))
+        let enabled = model.may(.level(bus, gainDb: 0))
             && (ownItem == nil || model.may(.audioSceneLevel(itemId: ownItem ?? "", gainDb: nil)))
         HStack(spacing: 8) {
             GeometryReader { g in
@@ -472,7 +472,7 @@ struct SceneScopeKey: View {
         }
         // Latched (THIS SCENE): its white lamp lit.
         .buttonStyle(LatchKeyStyle(latched: own))
-        .disabled(command.map { model.readOnly || !model.may($0) } ?? true)
+        .disabled(command.map { !model.may($0) } ?? true)
         .help(view == nil ? "Nothing is on the air"
               : own ? "This scene has its own sound level. Press to put it back on every scene's level"
               : "The sound level is every scene's. Press to give this scene its own")
@@ -639,6 +639,7 @@ struct OutColumn: View {
         let t = model.telemetry, s = model.status
         let show = OperatorView.pick(telemetry: t.showState, status: s.showState)
         let running = show == "RUNNING"
+        let outputsMayStart = ShowStep.outputsMayStart(show)
         let stream = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
         let rec = OperatorView.pick(telemetry: t.recordState, status: s.recordState)
         let streamOn = ["live", "starting", "reconnecting"].contains(stream ?? "")
@@ -650,15 +651,25 @@ struct OutColumn: View {
                 ZonePanel(title: "SHOW", line: running ? .on(.red) : st.role == .ready ? .on(.green) : .dark) {
                     OutLine(role: st.role, word: st.word, detail: "\(t.droppedFramesTotal ?? 0) dropped frames")
                 }
-                ArmedButton(model: model, armed: $armed, title: running ? "STOP SHOW" : "START SHOW",
-                            command: running ? .showStop(force: false) : .showStart, role: running ? .onAir : .next)
+                // One key, always what can be done next.
+                let step = ShowStep.of(show)
+                if step == .open {
+                    Button { OpenShow.choose(model) } label: { WideKeyWord(text: step.title) }
+                        .buttonStyle(BoardButtonStyle(role: .next, lit: false, foot: .panel))
+                        .disabled(!model.mayOpenShow)
+                        .help("Choose the folder of a show to load")
+                } else {
+                    ArmedButton(model: model, armed: $armed, title: step.title,
+                                command: running ? .showStop(force: false) : .showStart, role: running ? .onAir : .next,
+                                enabled: !ShowStep.isWaiting(show))
+                }
             }
             VStack(spacing: 0) {
                 let o = OutputRole.of(stream)
                 let behind = streamOn ? (s.streamDelaySeconds ?? 0) : 0
                 ZonePanel(title: "STREAM", line: streamLine(stream, finishing: t.streamDrainLeftMs)) {
                     TimelineView(.beat(1)) { c in
-                        let up = BannerTiles.liveFor(t.streamLiveSince, now: c.date)
+                        let up = BoardSignals.liveFor(t.streamLiveSince, now: c.date)
                         let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
                         OutLine(role: o.role, word: o.word,
                                 detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil,
@@ -688,14 +699,15 @@ struct OutColumn: View {
                 let finishing = !streamOn && StreamDelay.finishing(t.streamDrainLeftMs) != nil
                 ArmedButton(model: model, armed: $armed, title: streamOn ? "END STREAM" : "START STREAM",
                             command: streamOn ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: .onAir,
-                            enabled: !finishing)
-                    .help(StreamDelay.endHelp(behind) ?? (finishing ? "Ready once the audience has seen the end of the last stream." : ""))
+                            enabled: streamOn || (outputsMayStart && !finishing))
+                    .help(StreamDelay.endHelp(behind) ?? (finishing ? "Ready once the audience has seen the end of the last stream."
+                                                          : streamOn || outputsMayStart ? "" : ShowStep.outputsWait))
             }
             VStack(spacing: 0) {
                 let o = OutputRole.of(rec)
                 ZonePanel(title: "RECORDING", line: recordLine(rec, minutesLeft: t.recordMinutesLeft)) {
                     TimelineView(.beat(1)) { c in
-                        let time = BannerTiles.liveFor(t.recordLiveSince, now: c.date)
+                        let time = BoardSignals.liveFor(t.recordLiveSince, now: c.date)
                         let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
                         let left = t.recordMinutesLeft.map { "\($0) min left" }
                         OutLine(role: o.role, word: o.word, detail: [recOn ? time : nil, free, recOn ? left : nil].compactMap { $0 }.joined(separator: " · "))
@@ -705,7 +717,9 @@ struct OutColumn: View {
                     }
                 }
                 ArmedButton(model: model, armed: $armed, title: recOn ? "STOP REC" : "START REC",
-                            command: recOn ? .recordStop : .recordStart(outputId: nil), role: .onAir)
+                            command: recOn ? .recordStop : .recordStart(outputId: nil), role: .onAir,
+                            enabled: recOn || outputsMayStart)
+                    .help(recOn || outputsMayStart ? "" : ShowStep.outputsWait)
             }
             // Its line is the peak, split where a level starts to matter.
             let out = t.busPeakDbfs?["master"] ?? nil
@@ -725,9 +739,76 @@ struct OutColumn: View {
                     Text("Level").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 56, alignment: .leading)
                     FaderView(model: model, bus: "master", title: "The program", readoutWidth: 66)
                 }
+                SoundHoldRows(model: model)
             }
             NoticeList(notices: notices) { model.lastProblem = nil }.background(GlassTile(line: nil))
         }
+    }
+}
+
+/// How the program's sound is held together (`SoundHold`), under its level:
+/// one press each, what each is doing now at the right.
+struct SoundHoldRows: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let t = model.telemetry
+        let comp = t.audioCompressor, level = t.audioAutoLevel
+        let now = SoundHold.inForce(comp)
+        VStack(alignment: .leading, spacing: 4) {
+            row("Even out", reading: SoundHold.holding(comp, reductionDb: t.masterCompressorGrDb)) {
+                ForEach(SoundHold.choices(comp)) { c in
+                    let sends = SoundHold.picking(c.id, comp)
+                    ChoiceKey(title: c.title, lit: c.id == now) {
+                        if sends.count == 1 { model.run(sends[0]) } else { Task { await model.runSequence(sends) } }
+                    }
+                    .disabled(!SoundHold.known(comp) || !sends.allSatisfy { model.may($0) })
+                }
+            }
+            .help("Draws loud and quiet together, so no one is too loud or lost. Off keeps the setting for later")
+            row("Auto level", reading: SoundHold.riding(level)) {
+                ForEach([false, true], id: \.self) { on in
+                    let send: ShellCommand = .dynamicsSet(processor: .autoLevel, active: on)
+                    let lit = SoundHold.known(level) && level?.enabled == on
+                    ChoiceKey(title: on ? "On" : "Off", lit: lit) { if !lit { model.run(send) } }
+                        .disabled(!SoundHold.known(level) || !model.may(send))
+                }
+            }
+            .help("Keeps the whole program near its loudness target by itself, slowly")
+        }
+    }
+
+    /// The reading is the first thing to go where the column is narrow.
+    private func row<Keys: View>(_ title: String, reading: String?, @ViewBuilder keys: () -> Keys) -> some View {
+        let name = Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).lineLimit(1)
+            .frame(width: 56, alignment: .leading)
+        let row = HStack(spacing: 0) { keys() }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                name
+                row.fixedSize()
+                Spacer(minLength: 0)
+                Text(reading ?? "").font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.etched).lineLimit(1)
+                    .frame(width: 58, alignment: .trailing)
+            }
+            HStack(spacing: 8) { name; row; Spacer(minLength: 0) }
+        }
+        .frame(height: 27)
+    }
+}
+
+/// One of a few choices in a row, lit while it is the one in force.
+struct ChoiceKey: View {
+    let title: String
+    let lit: Bool
+    let press: () -> Void
+
+    var body: some View {
+        Button(action: press) {
+            Text(title).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                .padding(.bottom, 5).frame(minWidth: 26, idealWidth: 46, maxWidth: 46, minHeight: 27).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: .neutral, lit: lit, inset: 3))
     }
 }
 

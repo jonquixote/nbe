@@ -24,7 +24,7 @@ scripts/nbe up
 
 This rebuilds the engine if its sources are newer, then starts MediaMTX, the
 control plane, the engine and the Companion bridge. It loads
-`shows/live_show` and opens the board window (title: **nbe — operating**).
+`shows/live_show` and opens the board window (title: **nbe**).
 
 The first time, macOS asks your terminal app for the **camera** and the
 **microphone**. Allow both. If the View shows the fallback slate where your
@@ -38,7 +38,6 @@ Options you may want:
 | `--audio null` | No sound on this Mac (the recording and stream still carry it). |
 | `--no-mic` | The camera has no mic. |
 | `--no-deck` | No Stream Deck bridge. |
-| `--read-only-board` | Open the monitor's window instead: it sends nothing. |
 | `--show DIR` | Run another show package. |
 
 ## The board
@@ -184,11 +183,27 @@ View's clock counts a scene down to its planned length, then up past it
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
 REC** take two presses: the first press arms the button (amber, counting
 down from 3) and the second press acts. There is no dialog. **SOUND OUT**
-shows the loudness against its target, the peak, and the program's level. A refusal from the
-control plane appears at the foot in red; click it to clear it.
+shows the loudness against its target, the peak, and the program's level. Under them are the
+two things that hold the sound together for you:
+- **Even out** brings loud moments down so quiet ones are heard: **Off**,
+  **Gentle**, **Medium** or **Strong**, and the show's own setting when it has
+  one. The number beside it is how much it is holding back right now. **Off**
+  keeps the setting; press it again and it is back as it was.
+- **Auto level** rides the whole program toward its loudness target.
+
+Both go back to the show's own settings when a show is loaded.
+
+A refusal from the control plane appears at the foot in red; click it to clear
+it.
 
 The Stream Deck still works beside the board. The deck's keys and the board
 send the same commands.
+
+## Another show
+
+**File > Open Show…** (**⌘O**) opens another show package: pick its folder.
+With no show loaded, the View and **SHOW** carry **OPEN SHOW**, which does the
+same. While a show runs, it can't be swapped: stop it first.
 
 ## A suggested first run
 
