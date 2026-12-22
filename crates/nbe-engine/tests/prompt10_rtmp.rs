@@ -38,7 +38,7 @@ use nbe_engine::record::rtmp::{
     spawn_publisher_with_tls, video_sequence_header, PublisherHandle, PublisherState,
     ENVELOPE_BITRATE_BPS,
 };
-use nbe_engine::record::stream::{audio_ts_ms, StreamParams, StreamSession};
+use nbe_engine::record::stream::{audio_ts_ms, StreamParams, StreamSession, TeardownMark};
 use nbe_engine::render::RenderLoop;
 use nbe_engine::state::{EngineState, OutgoingQueue, RecordState, StreamState};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, EngineFrame, PROTOCOL_VERSION};
@@ -3367,12 +3367,13 @@ async fn end_stream_on_a_delayed_stream_sends_the_audience_the_end_first() {
     end_stream_sends_the_end(Duration::ZERO).await;
 }
 
-/// The same, on a Mac that stops for longer than the delay just after the
-/// press (main's push run at 2235042: 12 pictures seen at the press, 13 at
+/// The same, on a Mac that stops for longer than the delay as END STREAM is
+/// pressed (main's push run at 2235042: 12 pictures seen at the press, 13 at
 /// the end). Everything held comes due together, more than the publisher's
 /// queue takes, and past the drain's bound. It still goes out whole.
 /// Falsified by: a held payload shed when the queue is full; the stream
-/// closed with the queue unsent; the drain ended at its bound while it sends.
+/// closed with the queue unsent; the drain ended at its bound while it sends;
+/// what waited in the thread's queues held as of the stall's end, not the press.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stall_at_the_end_stream_press_costs_the_audience_nothing() {
     end_stream_sends_the_end(Duration::from_millis(3500)).await;
@@ -3433,23 +3434,20 @@ async fn end_stream_writes_what_the_publisher_still_queues() {
     );
 }
 
-/// Releases the drain stall however the test ends.
-struct DrainStall;
-impl DrainStall {
-    fn of(stall: Duration) -> Self {
-        nbe_engine::record::stream::set_drain_stall(stall);
-        Self
-    }
-}
-impl Drop for DrainStall {
+/// Releases the stall however the test ends.
+struct ThreadStall;
+impl Drop for ThreadStall {
     fn drop(&mut self) {
-        nbe_engine::record::stream::set_drain_stall(Duration::ZERO);
+        nbe_engine::record::stream::set_thread_stall(Duration::ZERO);
     }
 }
 
+/// As many as the stream thread's queue takes.
+const LAST_PICTURES: usize = nbe_engine::record::stream::STREAM_CHANNEL_BOUND;
+
 async fn end_stream_sends_the_end(stall: Duration) {
     let _serial = SERIAL.lock().await;
-    let _stall = DrainStall::of(stall);
+    let _stall = ThreadStall;
     let (state, handler, _) = harness();
     let Some(mut render) = live_rig_or_skip(&state).await else {
         return;
@@ -3466,7 +3464,11 @@ async fn end_stream_sends_the_end(stall: Duration) {
         ))
         .await
         .expect("a delayed stream.start opens");
-    let before = run_frames(&mut render, &state, 30, 75).await;
+    // The stall takes the thread just before the last pictures: they, and the
+    // sound beside them, wait in its queues when END STREAM is pressed.
+    let mut before = run_frames(&mut render, &state, 30, 75 - LAST_PICTURES).await;
+    nbe_engine::record::stream::set_thread_stall(stall);
+    before.extend(run_frames(&mut render, &state, 30, LAST_PICTURES).await);
     let base = tick_stream_base_frame(&state).expect("the stream has its first frame");
     let last = before
         .iter()
@@ -3570,6 +3572,12 @@ async fn end_stream_sends_the_end(stall: Duration) {
         );
         assert_eq!(r.connections, 1, "over the one connection");
     });
+    // The sound too: a drain cut off at its bound loses the last of it.
+    assert!(
+        stats.teardown.at_us(TeardownMark::DoneReceived).is_some(),
+        "the drain ended by itself, everything sent: {}",
+        stats.capture()
+    );
     handler
         .apply(&directive("stream.start", 6, serde_json::json!({})))
         .await

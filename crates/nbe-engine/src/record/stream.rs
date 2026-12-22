@@ -218,13 +218,13 @@ const AAC_PRIMING_TRIM_PACKETS: u64 = crate::record::writer::AAC_PRIMING_TRIM_PA
 /// reports no chain without touching the GPU.
 static FORCE_NO_CHAIN: AtomicBool = AtomicBool::new(false);
 
-/// How long a draining stream thread stalls first, ms. Test seam only.
-static DRAIN_STALL_MS: AtomicU64 = AtomicU64::new(0);
+/// How long the stream thread stops at its next turn, once, ms. Test seam only.
+static THREAD_STALL_MS: AtomicU64 = AtomicU64::new(0);
 
-/// Stall the next drains at their start, as a Mac that stops for a moment
-/// does; zero releases it. Test seam only.
-pub fn set_drain_stall(stall: Duration) {
-    DRAIN_STALL_MS.store(stall.as_millis() as u64, Ordering::SeqCst);
+/// Stop the stream thread once, at its next turn, as a Mac that stops for a
+/// moment does. Test seam only.
+pub fn set_thread_stall(stall: Duration) {
+    THREAD_STALL_MS.store(stall.as_millis() as u64, Ordering::SeqCst);
 }
 
 /// Force (or release) the chain-less path. Test seam only.
@@ -377,9 +377,10 @@ enum StreamControl {
     Stop,
     /// DUMP (spec v0.4.46 row 14): drop what the delay holds.
     Dump,
-    /// END STREAM on a delayed stream (spec v0.4.46 row 15): encode what is
-    /// queued, send every held payload when it comes due, then exit.
-    Drain,
+    /// END STREAM on a delayed stream (spec v0.4.46 row 15), and when it was
+    /// pressed: encode what is queued, send every held payload when it comes
+    /// due, then exit.
+    Drain(Instant),
 }
 
 /// A boundary on the stream session's teardown path — R11's exit-path
@@ -814,7 +815,7 @@ impl StreamSession {
         let first = if self.delay().is_zero() {
             StreamControl::Stop
         } else {
-            StreamControl::Drain
+            StreamControl::Drain(Instant::now())
         };
         self.close_with(first, bound).await
     }
@@ -910,7 +911,7 @@ impl StreamSession {
         let Some(mut rx) = self.done_rx.take() else {
             return Ok(());
         };
-        let drains = matches!(first, StreamControl::Drain);
+        let drains = matches!(first, StreamControl::Drain(_));
         if let Some(c) = &control {
             let _ = c.send(first);
         }
@@ -1257,6 +1258,9 @@ impl StreamThread {
         // frame at END STREAM.
         let mut frames_ended = false;
         loop {
+            std::thread::sleep(Duration::from_millis(
+                THREAD_STALL_MS.swap(0, Ordering::SeqCst),
+            ));
             let word = if frames_ended {
                 a.control_rx.recv_timeout(AUDIO_POLL).map_err(|e| match e {
                     RecvTimeoutError::Timeout => TryRecvError::Empty,
@@ -1268,8 +1272,8 @@ impl StreamThread {
             match word {
                 Ok(StreamControl::Stop) | Err(TryRecvError::Disconnected) => return,
                 Ok(StreamControl::Dump) => self.dump(a),
-                Ok(StreamControl::Drain) => {
-                    self.drain_out(a);
+                Ok(StreamControl::Drain(pressed)) => {
+                    self.drain_out(a, pressed);
                     return;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -1280,12 +1284,12 @@ impl StreamThread {
                         surface,
                         drawn,
                         frame,
-                    }) => self.encode_video(a, surface, &drawn, frame),
+                    }) => self.encode_video(a, surface, &drawn, frame, None),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => frames_ended = true,
                 }
             }
-            self.drain_audio(a);
+            self.drain_audio(a, None);
             self.flush(a);
         }
     }
@@ -1298,16 +1302,20 @@ impl StreamThread {
     /// publisher has written it all (its close drops what it still queues).
     /// A `Stop`, or the session closing the control channel at its bound,
     /// ends it at once.
-    fn drain_out(&mut self, a: &StreamThreadArgs) {
-        let pressed = Instant::now();
-        std::thread::sleep(Duration::from_millis(DRAIN_STALL_MS.load(Ordering::SeqCst)));
+    ///
+    /// All of it is held as of the press, however late this thread comes to
+    /// it. Held as of now, what a stalled Mac left in the queues came due a
+    /// delay after the stall: past the bound, behind a silence the session
+    /// read as a hung thread, and the last pictures and sound were lost
+    /// (2026-12-22, a CI runner that stopped at the press).
+    fn drain_out(&mut self, a: &StreamThreadArgs, pressed: Instant) {
         while let Ok(StreamMsg::Surface {
             surface,
             drawn,
             frame,
         }) = a.frame_rx.try_recv()
         {
-            self.encode_video(a, surface, &drawn, frame);
+            self.encode_video(a, surface, &drawn, frame, Some(pressed));
         }
         // The encoder hands a picture back some frames after it was given
         // (four on the reference Mac), and only when asked: those it still
@@ -1320,7 +1328,7 @@ impl StreamThread {
                 }
             }
         }
-        self.drain_audio(a);
+        self.drain_audio(a, Some(pressed));
         loop {
             self.flush(a);
             // A publisher that lost its peer drops what it queued when it
@@ -1334,7 +1342,7 @@ impl StreamThread {
             match a.control_rx.recv_timeout(DRAIN_POLL) {
                 Ok(StreamControl::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(StreamControl::Dump) => self.dump(a),
-                Ok(StreamControl::Drain) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(StreamControl::Drain(_)) | Err(RecvTimeoutError::Timeout) => {}
             }
         }
     }
@@ -1343,12 +1351,14 @@ impl StreamThread {
         a.skipped.count(path, n);
     }
 
+    /// `made`: when the picture counts as made, `None` being now.
     fn encode_video(
         &mut self,
         a: &StreamThreadArgs,
         surface: Arc<SharedSurface>,
         drawn: &dyn AwaitDraw,
         frame: u64,
+        made: Option<Instant>,
     ) {
         let Some(enc) = self.encoder.as_mut() else {
             Self::drop_frame(a, SkipPath::NoEncoder, 1);
@@ -1391,7 +1401,7 @@ impl StreamThread {
             }
         };
         a.stats.video_frames_encoded.fetch_add(1, Ordering::SeqCst);
-        self.hold(a, &units, Instant::now());
+        self.hold(a, &units, made.unwrap_or_else(Instant::now));
         self.flush(a);
     }
 
@@ -1437,7 +1447,8 @@ impl StreamThread {
         }
     }
 
-    fn drain_audio(&mut self, a: &StreamThreadArgs) {
+    /// `made`: when the sound counts as made, `None` being now.
+    fn drain_audio(&mut self, a: &StreamThreadArgs, made: Option<Instant>) {
         // Whole stereo frames, starting on a left sample, by the tap's
         // contract. ~~A carry re-paired odd drains~~ — PR #30's first version
         // held an odd trailing sample for the next drain; after an odd drain
@@ -1461,7 +1472,8 @@ impl StreamThread {
                     let mut tag = Vec::with_capacity(2 + f.data.len());
                     tag.extend_from_slice(&[0xAF, 0x01]);
                     tag.extend_from_slice(&f.data);
-                    self.line.push(DelayKind::Audio, tag, ts, Instant::now());
+                    let made = made.unwrap_or_else(Instant::now);
+                    self.line.push(DelayKind::Audio, tag, ts, made);
                 }
             }
             Err(e) => {
