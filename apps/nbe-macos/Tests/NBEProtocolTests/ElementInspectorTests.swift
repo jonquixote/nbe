@@ -105,7 +105,7 @@ final class ElementInspectorTests: XCTestCase {
         """
         let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))
         let gfx = try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)
-        XCTAssertEqual(ElementInspector.asPlanned(gfx, in: InspectedScene(place: .onAir, id: "S", name: "S", live: true)),
+        XCTAssertEqual(ElementInspector.asPlanned(gfx, in: InspectedScene(place: .onAir, id: "S", item: "A", name: "S", live: true)),
                        .elementSet(elementId: "gfx", scope: "S", visible: true, opacity: 1, box: nil))
     }
 

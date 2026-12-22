@@ -71,7 +71,9 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       };
       // v0.4.43 row 2: behind a sting the item goes on air at the cut point.
       const airDelay = transition.transition === "sting" ? Number(transition.cutPointFrame) : 0;
-      const next = state.take(preview, airDelay);
+      // A sting hides the one it takes off at that point; a cut has no after.
+      const over = TIMED.has(String(transition.transition)) ? Number(transition.durationFrames ?? 600) : 0;
+      const next = state.take(preview, airDelay, over);
       const data: Record<string, unknown> = { item: preview, state: next };
       if (note.notBuilt) {
         data.transition = {
@@ -100,7 +102,7 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (held !== null) {
         // One way: a move back, or to where it is, changes nothing.
         if (position <= held.position) return { data: { tbar: held } };
-        state.tbar = position >= 1 ? null : { item: held.item, position };
+        state.moveTbar(position >= 1 ? null : { item: held.item, position });
         return {
           data: { tbar: state.tbar, item: held.item, position },
           extraDirectives: [{ command: "view.tbar", target: {}, payload: { position } }],

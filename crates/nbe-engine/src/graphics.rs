@@ -23,6 +23,13 @@
 //! overlays, low z to high z, on the View only. A fallback slate covers it as
 //! it covers every overlay.
 //!
+//! A graphic *given to an item* (v0.4.46 row 34) is one of that item's pictures
+//! instead: `PackageIndex.item_graphics` holds it and `resolve` draws it over
+//! the item's scene, so it comes and goes with the item, on the Preview too.
+//!
+//! **How long.** Until it is hidden, or for a given time, whichever comes
+//! first ([`still_up`]).
+//!
 //! **Shaping.** Every string here is shaped and uploaded off the render thread
 //! before the command is acknowledged ([`crate::text_prep`]); the layers this
 //! module hands the render loop are `prepared_only`.
@@ -34,8 +41,38 @@ use std::collections::BTreeMap;
 /// element id (§16.5), and there is one banner.
 pub const BREAKING_ID: &str = "breaking";
 
+/// Where a graphic given to an item is drawn: over every element of its scene.
+pub const GIVEN_Z: i64 = 1_000_000;
+
 /// Between ticker override items: wide enough to read as a break at 120 px/s.
 pub const TICKER_ITEM_SEPARATOR: &str = "   \u{2022}   ";
+
+/// A graphic that goes by itself fades over its last this many frames.
+pub const OUT_FADE_FRAMES: u64 = 8;
+
+/// How much of a graphic is still up at `frame`, 1 to 0, one that is gone
+/// `out_after` frames past `t0`: 0 from that frame on. `None` stays.
+pub fn still_up(frame: u64, t0: u64, out_after: Option<u64>) -> f32 {
+    let Some(n) = out_after else { return 1.0 };
+    let left = t0.saturating_add(n).saturating_sub(frame);
+    (left as f32 / OUT_FADE_FRAMES as f32).min(1.0)
+}
+
+/// A graphic given to an item, as the control plane sends it (`rundown.items`,
+/// a load and a resync; v0.4.46 row 34).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GivenGraphic {
+    pub item_id: String,
+    pub template_id: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    pub seconds: Option<f64>,
+}
+
+/// `seconds` in frames of `rate`, one at the least.
+pub fn frames_of(seconds: f64, rate: u32) -> u64 {
+    ((seconds.max(0.0) * f64::from(rate)).round() as u64).max(1)
+}
 
 /// One graphic a command put on air.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +91,9 @@ pub struct RuntimeGraphic {
     /// command's own overrides it.
     pub backing_padding_px: Option<f32>,
     pub font_asset_ids: Vec<String>,
+    /// The frame it is gone again: of the master clock for one over every
+    /// scene, of its item's own time for one given to an item.
+    pub out_after: Option<u64>,
 }
 
 impl RuntimeGraphic {
@@ -111,6 +151,7 @@ impl RuntimeGraphic {
             rect: self.rect,
             opacity: 1.0,
             z: self.z,
+            out_after: self.out_after,
         })
     }
 }
@@ -172,13 +213,24 @@ impl GraphicsRuntime {
         out
     }
 
-    /// Element ids on air, for the telemetry line.
-    pub fn on_air_ids(&self) -> Vec<String> {
-        self.graphics
-            .keys()
-            .filter(|k| k.as_str() != BREAKING_ID)
-            .cloned()
+    /// Element ids on air at `frame`, for the telemetry line.
+    pub fn on_air_ids(&self, frame: u64) -> Vec<String> {
+        self.up_at(frame)
+            .filter(|id| *id != BREAKING_ID)
+            .map(str::to_string)
             .collect()
+    }
+
+    /// Whether the breaking banner is on air at `frame`.
+    pub fn breaking_at(&self, frame: u64) -> bool {
+        self.up_at(frame).any(|id| id == BREAKING_ID)
+    }
+
+    fn up_at(&self, frame: u64) -> impl Iterator<Item = &str> {
+        self.graphics
+            .iter()
+            .filter(move |(_, g)| still_up(frame, 0, g.out_after) > 0.0)
+            .map(|(id, _)| id.as_str())
     }
 }
 
@@ -229,7 +281,32 @@ pub fn build_graphic(
         backing: host.and_then(|h| h.backing),
         backing_padding_px: host.and_then(|h| h.backing_padding_px),
         font_asset_ids,
+        out_after: None,
     }
+}
+
+/// Build the graphics given to items, each item's in the order given. One
+/// from a template this package lacks is left out and logged: the control
+/// plane checks it against the same package.
+pub fn build_given(
+    index: &PackageIndex,
+    given: Vec<GivenGraphic>,
+    house_rate: u32,
+) -> std::collections::HashMap<String, Vec<RuntimeGraphic>> {
+    let mut out: std::collections::HashMap<String, Vec<RuntimeGraphic>> = Default::default();
+    for g in given {
+        if !index.template_kind.contains_key(&g.template_id) {
+            tracing::warn!(item = %g.item_id, template = %g.template_id, "a scene's graphic names no template of this package; left out");
+            continue;
+        }
+        // Each item's its own: two items' names are two pictures, and in a
+        // transition both are drawn.
+        let id = format!("{}@{}", g.template_id, g.item_id);
+        let mut built = build_graphic(index, &g.template_id, &id, g.fields, Some(GIVEN_Z));
+        built.out_after = g.seconds.map(|s| frames_of(s, house_rate));
+        out.entry(g.item_id).or_default().push(built);
+    }
+    out
 }
 
 /// Merge a `clock.configure` payload over a clock's current configuration.
@@ -454,5 +531,20 @@ mod tests {
         let out = merge_clock(&base, &serde_json::json!({ "format": "HH:mm" }));
         assert_eq!(out.format, "HH:mm");
         assert!(out.show_elapsed && out.blink_colon);
+    }
+
+    #[test]
+    fn a_time_ends_on_its_frame_after_a_short_fade() {
+        let up = |frame| still_up(frame, 100, Some(60));
+        assert_eq!([up(0), up(100), up(152)], [1.0, 1.0, 1.0]);
+        assert_eq!(
+            [up(156), up(159), up(160), up(9_999)],
+            [0.5, 0.125, 0.0, 0.0]
+        );
+        assert_eq!(still_up(9_999, 100, None), 1.0, "with no time it stays");
+        assert_eq!(
+            [frames_of(2.0, 30), frames_of(0.5, 25), frames_of(0.0, 30)],
+            [60, 13, 1]
+        );
     }
 }

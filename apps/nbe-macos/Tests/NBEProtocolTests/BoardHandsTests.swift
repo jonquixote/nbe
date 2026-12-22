@@ -73,10 +73,14 @@ final class BoardHandsTests: XCTestCase {
         }
     }
 
-    private func key(_ characters: String) {
-        NSApp.sendEvent(NSEvent.keyEvent(
+    private func event(_ characters: String) -> NSEvent {
+        NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0)!)
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0)!
+    }
+
+    private func key(_ characters: String) {
+        NSApp.sendEvent(event(characters))
         turn(0.02)
     }
 
@@ -289,5 +293,128 @@ final class BoardHandsTests: XCTestCase {
         mouse(.leftMouseDragged, on(layout.viewFrame, 0.5, 0.5))
         mouse(.leftMouseUp, on(layout.viewFrame, 0.5, 0.5))
         XCTAssertEqual(model.fixtureSent.count, sent, "and the rest of the drag means nothing")
+    }
+
+    // MARK: Graphics (row 34) and breaking news (row 35)
+
+    /// The library on its Graphics, with three kept.
+    private func keptGraphics() -> (ana: CGPoint, cy: CGPoint) {
+        UserDefaults.standard.set("graphics", forKey: "operate.library")
+        model.loadFixture(state: .kept)
+        turn(0.3)
+        return (CGPoint(x: 150, y: 503), CGPoint(x: 150, y: 567))
+    }
+
+    func testAKeptGraphicIsPressedOffTheAirAndDraggedOntoTheSceneItComesWith() {
+        defer { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        let at = keptGraphics()
+        mouse(.leftMouseDown, at.ana)
+        mouse(.leftMouseUp, at.ana)
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.graphicHide(templateId: "tpl_name")], "Ana is up: a press takes her down")
+
+        let cy = ["name": "Cy Laurent", "role": "Live from the harbour"]
+        drag(from: at.cy, to: middle(layout.previewFrame), letGo: false)
+        picture("graphic-preview")
+        XCTAssertEqual(model.fixtureSent.count, 1, "nothing until the hand lets go")
+        mouse(.leftMouseUp, middle(layout.previewFrame))
+        turn()
+        drag(from: at.cy, to: tile("C1"), letGo: false)
+        picture("graphic-tile")
+        mouse(.leftMouseUp, tile("C1"))
+        turn()
+        drag(from: at.cy, to: middle(layout.viewFrame), letGo: false)
+        picture("graphic-view")
+        mouse(.leftMouseUp, middle(layout.viewFrame))
+        turn()
+        XCTAssertEqual(Array(model.fixtureSent.dropFirst()), [
+            .rundownGraphic(itemId: "B3", templateId: "tpl_name", fields: cy),
+            .rundownGraphic(itemId: "C1", templateId: "tpl_name", fields: cy),
+            .graphicShow(templateId: "tpl_name", fields: cy),
+        ])
+
+        drag(from: at.cy, to: middle(layout.viewFrame), letGo: false)
+        key("\u{1b}")
+        mouse(.leftMouseUp, middle(layout.viewFrame))
+        turn()
+        XCTAssertEqual(model.fixtureSent.count, 4, "Escape puts it back")
+
+        // Breaking news is being typed where the scenes are: picking a graphic
+        // up shows them again, so it never lands on one out of sight.
+        key("b")
+        turn(0.3)
+        XCTAssertTrue(window.firstResponder is NSText)
+        drag(from: at.cy, to: tile("C1"), letGo: false)
+        turn(0.2)
+        picture("graphic-breaking")
+        XCTAssertFalse(window.firstResponder is NSText, "the scenes are back")
+        mouse(.leftMouseUp, tile("C1"))
+        turn()
+        XCTAssertEqual(model.fixtureSent.last, .rundownGraphic(itemId: "C1", templateId: "tpl_name", fields: cy))
+    }
+
+    /// Into the field in use, past the app: it hands a key to the window in
+    /// front, and this one never is.
+    private func type(_ words: String) {
+        for c in words {
+            NSApp.sendEvent(event(String(c)))
+            XCTAssertTrue(window.firstResponder is NSText, "typed into a field")
+            window.firstResponder?.keyDown(with: event(String(c)))
+            turn(0.02)
+        }
+    }
+
+    func testBreakingNewsIsAKeyAHeadlineAndReturn() throws {
+        key("b")
+        turn(0.3)
+        XCTAssertTrue(window.firstResponder is NSText, "ready to type")
+        type("Storm 2 b")
+        picture("breaking")
+        XCTAssertEqual(model.fixtureSent, [], "what is typed is the headline's, not the board's keys")
+        type("\r")
+        turn(0.3)
+        XCTAssertEqual(model.fixtureSent, [
+            .rundownAdd(.scene("SCN_TWO_SHOT"), before: "B3", graphic: .init(templateId: "tpl_banner", fields: ["headline": "Storm 2 b"])),
+            .previewSet(itemRef: "SCN_TWO_SHOT-2"),
+        ], "next in the show, and in the Preview")
+        // The scenes are back, one more of them, and so are the board's keys.
+        key("6")
+        turn()
+        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: "C1"))
+    }
+
+    func testWithThePreviewOffBreakingNewsGoesStraightToTheAir() throws {
+        turnThePreviewOff()
+        key("b")
+        turn(0.3)
+        type("Storm\r")
+        turn(0.3)
+        XCTAssertEqual(model.fixtureSent.map(\.name), ["rundown.add", "preview.set", "view.take"], "as a click on its tile does")
+        XCTAssertEqual(model.fixtureSent[1], .previewSet(itemRef: "SCN_TWO_SHOT-2"))
+    }
+
+    func testEscapePutsTheScenesBackAndKeepsTheWords() throws {
+        key("b")
+        turn(0.3)
+        type("Storm")
+        type("\u{1b}")
+        turn(0.2)
+        XCTAssertFalse(window.firstResponder is NSText)
+        // The same with the hand elsewhere and nothing being typed.
+        key("b")
+        turn(0.3)
+        window.makeFirstResponder(nil)
+        key("\u{1b}")
+        turn(0.2)
+        mouse(.leftMouseDown, tile("C1"))
+        mouse(.leftMouseUp, tile("C1"))
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.previewSet(itemRef: "C1")], "the scenes are where they were")
+        key("b")
+        turn(0.3)
+        type("\r")
+        turn(0.3)
+        guard case .rundownAdd(_, _, let banner)? = model.fixtureSent.dropLast().last else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertEqual(banner?.fields, ["headline": "Storm"])
     }
 }

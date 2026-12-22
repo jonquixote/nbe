@@ -267,6 +267,7 @@ pub mod command {
         "rundown.skip",
         "rundown.add",
         "rundown.remove",
+        "rundown.graphic",
         "rundown.restore",
         "edit.undo",
         "edit.redo",
@@ -1366,6 +1367,20 @@ pub struct ShowStateItem {
     /// Defaulted on read.
     #[serde(default)]
     pub added: bool,
+    /// The graphics that come in with it and go with it (v0.4.46 row 34).
+    /// Defaulted on read.
+    #[serde(default)]
+    pub graphics: Vec<ShowStateItemGraphic>,
+}
+
+/// A graphic of one item's own (v0.4.46 row 34): the words in a template's
+/// fields, and the seconds it stays; `null` for as long as the item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShowStateItemGraphic {
+    pub template_id: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    pub seconds: Option<f64>,
 }
 
 /// Item lifecycle events only the engine can observe (SPEC 5.9.3). Without

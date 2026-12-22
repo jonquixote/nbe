@@ -15,6 +15,8 @@ import SwiftUI
 struct InColumn: View {
     @ObservedObject var model: ShellModel
     let hands: ElementHands
+    let holding: GraphicDragFeed
+    let drop: (GraphicDrag) -> Void
     @State private var links: [String: GuestLinkInfo] = [:]
     @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
     /// Principle 7: the operator's names for devices and guests, by source.
@@ -49,7 +51,7 @@ struct InColumn: View {
                     })
                 }
             }
-            LibraryPanel(model: model, hands: hands, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
+            LibraryPanel(model: model, hands: hands, holding: holding, drop: drop, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
                 .frame(maxHeight: .infinity, alignment: .top)
         }
     }
@@ -391,6 +393,8 @@ enum LibraryTab: String, CaseIterable {
 struct LibraryPanel: View {
     @ObservedObject var model: ShellModel
     let hands: ElementHands
+    let holding: GraphicDragFeed
+    let drop: (GraphicDrag) -> Void
     let inputs: [InputRow]
     @Binding var tab: LibraryTab
 
@@ -411,7 +415,7 @@ struct LibraryPanel: View {
                 // It counts the rows that fit, so it is given all the room.
                 case .scene: ScenePane(model: model, hands: hands, inputs: inputs).layoutPriority(1)
                 case .sounds: SoundsPane(model: model)
-                case .graphics: GraphicsPane(model: model)
+                case .graphics: GraphicsPane(model: model, holding: holding, drop: drop)
                 case .overlays: OverlaysPane(model: model)
                 }
                 Spacer(minLength: 0)
@@ -489,12 +493,21 @@ struct SceneScopeKey: View {
     }
 }
 
-/// One template at a time: its name picked on top, its fields, SHOW and
-/// HIDE.
+/// One template at a time: its name picked on top and its fields; SHOW puts
+/// it up over every scene, the key under it gives it to the scene in the
+/// Preview, to come in with it and go with it (v0.4.46 row 34).
 struct GraphicsPane: View {
     @ObservedObject var model: ShellModel
+    let holding: GraphicDragFeed
+    let drop: (GraphicDrag) -> Void
     @State private var text: [String: String] = [:]
     @State private var chosen: String?
+    @AppStorage("operate.previewOn") private var previewOn = true
+    @AppStorage(GraphicsPane.timedKey) private var timed = false
+
+    static let timedKey = "operate.graphicTimed"
+    /// Long enough to read a name and a role twice.
+    static let time = 8.0
 
     private var templates: [ShowStateView.Template] { (model.show?.templates ?? []).filter { $0.kind != "ticker" } }
 
@@ -504,8 +517,13 @@ struct GraphicsPane: View {
         } else {
             let t = templates.first { $0.id == chosen } ?? templates[0]
             let onAir = GraphicControl.onAir(t, show: model.show)
+            let seconds = timed ? Self.time : nil
+            let viewItem = OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
+            let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
+            let home = GraphicHome.of(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
             VStack(alignment: .leading, spacing: 7) {
-                KeptGraphics(model: model, templates: templates)
+                KeptGraphics(model: model, holding: holding, drop: drop, templates: templates, viewItem: viewItem, previewItem: previewItem,
+                             home: home, seconds: seconds)
                 HStack(spacing: 0) {
                     ForEach(templates) { x in
                         let live = GraphicControl.onAir(x, show: model.show)
@@ -520,17 +538,17 @@ struct GraphicsPane: View {
                     TextField(f.label ?? f.name, text: Binding(get: { text["\(t.id).\(f.name)"] ?? "" }, set: { text["\(t.id).\(f.name)"] = $0 }))
                         .glassField().font(.system(size: 13))
                 }
+                let values = Dictionary(uniqueKeysWithValues: GraphicControl.fields(t).map { ($0.name, text["\(t.id).\($0.name)"] ?? "") })
+                let page = GraphicPage.keep(t, values: values)
                 HStack(spacing: 6) {
-                    let values = Dictionary(uniqueKeysWithValues: GraphicControl.fields(t).map { ($0.name, text["\(t.id).\($0.name)"] ?? "") })
-                    if let show = GraphicControl.show(t, values: values) {
-                        RowButton(model: model, title: "SHOW", command: show, role: .onAir, lit: onAir)
-                    } else {
-                        RowButton(model: model, title: "SHOW", command: GraphicControl.hide(t), role: .onAir, enabled: false)
+                    HStack(spacing: 0) {
+                        RowButton(model: model, title: "SHOW", command: GraphicControl.show(t, values: values, seconds: seconds) ?? GraphicControl.hide(t),
+                                  role: .onAir, lit: onAir, enabled: page != nil,
+                                  tip: "On the air now, over every scene" + (timed ? ", for \(Int(Self.time)) seconds" : ""))
+                        RowButton(model: model, title: "HIDE", command: GraphicControl.hide(t), enabled: onAir, tip: "Off the air")
                     }
-                    RowButton(model: model, title: "HIDE", command: GraphicControl.hide(t), enabled: onAir)
                     Spacer(minLength: 0)
                     // v0.4.46 row 13: keep these words to put up again with one press.
-                    let page = GraphicPage.keep(t, values: values)
                     let kept = page.map { p in model.graphicPages.contains { $0.id == p.id } } ?? false
                     Button { if let page { model.keepPage(page) } } label: {
                         KeyWord(kept ? "KEPT" : "KEEP")
@@ -539,25 +557,74 @@ struct GraphicsPane: View {
                     .disabled(page == nil || kept)
                     .help(kept ? "These words are kept above" : "Keep these words above, to put up again with one press")
                 }
+                HStack(spacing: 6) {
+                    WithSceneKey(model: model, page: page, home: home, seconds: seconds)
+                    Button { timed.toggle() } label: {
+                        HStack(spacing: 0) {
+                            Mark("timer", size: 10).padding(.leading, 6).padding(.bottom, 5)
+                            KeyWord("\(Int(Self.time)) S").padding(.leading, -8)
+                        }
+                    }
+                        .buttonStyle(LatchKeyStyle(latched: timed))
+                        .help(timed ? "What you put up goes by itself after \(Int(Self.time)) seconds. Press to have it stay"
+                              : "What you put up stays until you take it down. Press to have it go by itself after \(Int(Self.time)) seconds")
+                }
             }
         }
     }
 }
 
+/// Gives the typed words to the scene in the Preview (with the Preview off, to
+/// the one on the air), and takes them off it again. It wears the colour of
+/// where that scene is.
+private struct WithSceneKey: View {
+    @ObservedObject var model: ShellModel
+    let page: GraphicPage?
+    let home: GraphicHome?
+    let seconds: Double?
+
+    var body: some View {
+        let there = home.flatMap { h in page.map { $0.isWith(h.item, model.show) } } ?? false
+        let command: ShellCommand? = home.flatMap { h in
+            page.map { there ? .rundownGraphic(itemId: h.item, templateId: $0.templateId, fields: nil) : $0.give(to: h.item, seconds: seconds) }
+        }
+        Button { if let command { model.run(command) } } label: {
+            Text(home.map { "WITH \($0.name.uppercased())" } ?? "WITH A SCENE")
+                .font(.system(size: 9.5, weight: .bold)).fontWidth(.expanded).tracking(0.3).lineLimit(1).minimumScaleFactor(0.7)
+                .padding(.bottom, 5).frame(maxWidth: .infinity, minHeight: 27).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: home?.live == true ? .onAir : .next, lit: there))
+        .disabled(command.map { !model.may($0) } ?? true)
+        .help(home.map { h in
+            there ? "These words come with \(h.name). Press to take them off it"
+                : "Give these words to \(h.name): they come in with it and go with it" + (h.live ? ". It is on the air: they are seen at once" : "")
+        } ?? "Press a scene first: the words can then come in with it")
+    }
+}
+
 /// The kept graphics (v0.4.46 row 13; sheet 3 B9, quick recall): each one
 /// a button with the words it puts up. One press puts it up; a press on the
-/// one up takes it down. Remove one from its right-click menu.
+/// one up takes it down. Dragged onto the Preview or a scene's tile it is
+/// given to that scene (row 34), and is green while that scene waits. The rest
+/// is on its right-click menu.
 struct KeptGraphics: View {
     @ObservedObject var model: ShellModel
+    let holding: GraphicDragFeed
+    let drop: (GraphicDrag) -> Void
     let templates: [ShowStateView.Template]
+    let viewItem: String?
+    let previewItem: String?
+    let home: GraphicHome?
+    let seconds: Double?
 
     var body: some View {
         let pages = model.graphicPages.compactMap { p in templates.first { $0.id == p.templateId }.map { (p, $0) } }
+        let since = model.onAirSeconds(rate: boardRate)
         if !pages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(pages, id: \.0.id) { page, t in
-                    let lit = page.isOnAir(show: model.show, shown: model.shownPages)
-                    let press = page.press(show: model.show, shown: model.shownPages)
+                    let role = page.role(show: model.show, viewItem: viewItem, previewItem: previewItem, onAirSeconds: since)
+                    let press = page.press(show: model.show, viewItem: viewItem, onAirSeconds: since, seconds: seconds)
                     let title = page.title(t)
                     Button { if let press { model.run(press) } } label: {
                         HStack(spacing: 6) {
@@ -567,14 +634,26 @@ struct KeptGraphics: View {
                         }
                         .padding(.horizontal, 4).padding(.bottom, 5).frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
                     }
-                    .buttonStyle(BoardButtonStyle(role: lit ? .onAir : .neutral, lit: lit))
+                    .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral))
                     .disabled(press.map { !model.may($0) } ?? true)
-                    .help(lit ? "Take \(title) down" : "Put \(title) up")
-                    .contextMenu { Button("Remove \(title)") { model.removePage(page.id) } }
+                    .help(role == .onAir ? "Take \(title) down" : "Put \(title) up. Drag it onto a scene to have it come in with that scene")
+                    .contextMenu { menu(page, title) }
+                    .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) }, drop: drop))
                 }
             }
             .padding(.bottom, 2)
         }
+    }
+
+    @ViewBuilder private func menu(_ page: GraphicPage, _ title: String) -> some View {
+        if let home {
+            let there = page.isWith(home.item, model.show)
+            let command: ShellCommand = there ? .rundownGraphic(itemId: home.item, templateId: page.templateId, fields: nil)
+                : page.give(to: home.item, seconds: seconds)
+            Button(there ? "Take Off \(home.name)" : "Bring In with \(home.name)") { model.run(command) }.disabled(!model.may(command))
+            Divider()
+        }
+        Button("Remove \(title)") { model.removePage(page.id) }
     }
 }
 

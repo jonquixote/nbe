@@ -176,6 +176,7 @@ final class RunningOrderTests: XCTestCase {
         let title = { (did: String, id: String?) in RunningOrder.title("Undo", .init(did: did, itemId: id), show: s) }
         XCTAssertEqual([title("move", "A"), title("skip", "A"), title("unskip", "A"), title("add", "A"), title("remove", "gone"), title("restore", nil)],
                        ["Undo Move SCN A", "Undo Skip SCN A", "Undo Put Back SCN A", "Undo Add SCN A", "Undo Remove", "Undo Put the Show Back"])
+        XCTAssertEqual([title("graphic", "A"), title("graphicOff", "A")], ["Undo Graphic on SCN A", "Undo Graphic off SCN A"])
         XCTAssertEqual(RunningOrder.title("Redo", nil, show: s), "Redo")
     }
 

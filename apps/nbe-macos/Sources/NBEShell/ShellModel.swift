@@ -252,7 +252,8 @@ public final class ShellModel: ObservableObject {
             let ana = GraphicPage(templateId: "tpl_name", values: ["name": "Ana Ruiz", "role": "Reporter, Lisbon"])
             graphicPages = [ana, GraphicPage(templateId: "tpl_name", values: ["name": "Ben Ode", "role": "Economist"]),
                             GraphicPage(templateId: "tpl_name", values: ["name": "Cy Laurent", "role": "Live from the harbour"])]
-            shownPages = ["tpl_name": ana.id]
+            // One over every scene, one that comes in with the guest.
+            show = Fixture.graphics
         case .delayed:
             loadFixture()
             status.streamDelaySeconds = 7
@@ -298,30 +299,6 @@ public final class ShellModel: ObservableObject {
         GraphicPages.save(graphicPages, packagePath: status.package?.path, to: pageDefaults)
     }
 
-    /// Which page this board last put up on each template (v0.4.46 row 13):
-    /// template id to `GraphicPage.id`, from each accepted `graphic.show` and
-    /// `breaking.show`, whichever control sent it. The control plane reports
-    /// the template on air, not its words.
-    @Published public var shownPages: [String: String] = [:]
-
-    /// Notes the words of a graphic put up (an accepted command).
-    public func recordShown(_ command: ShellCommand) {
-        switch command {
-        case .graphicShow(let templateId, let fields):
-            shownPages[templateId] = GraphicPage(templateId: templateId, values: fields).id
-        case .breakingShow(let headline, let subhead):
-            guard let t = show?.templates?.first(where: { $0.kind == "breakingBanner" }) else { return }
-            // Keyed as the template's fields are (GraphicControl.show reads
-            // the headline from `headline`, else the first field).
-            let names = GraphicControl.fields(t).map(\.name)
-            var values = [names.contains("headline") ? "headline" : (names.first ?? "headline"): headline]
-            if let subhead { values["subhead"] = subhead }
-            shownPages[t.id] = GraphicPage(templateId: t.id, values: values).id
-        default:
-            break
-        }
-    }
-
     public func run(_ command: ShellCommand) {
         note("→ \(command.name) \(command.payload.isEmpty ? "" : String(describing: command.payload))")
         if case .fixture = connection {
@@ -340,7 +317,6 @@ public final class ShellModel: ObservableObject {
                 let r = try await session.send(command)
                 if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
                 note("← \(command.name) \(r.status) sv \(r.stateVersion)")
-                if r.ok { recordShown(command) }
                 // What the panels draw from show.getState (the rundown's
                 // states, the graphics on air) follows every accepted command.
                 if r.ok, command != .getState { await refreshShow() }
@@ -460,6 +436,32 @@ public final class ShellModel: ObservableObject {
             guard let r = await request(c), r.ok else { return false }
         }
         return true
+    }
+
+    /// Add a scene to the running order: whether it was taken, and the new
+    /// item as the show has it now.
+    public func addScene(_ command: ShellCommand) async -> (ok: Bool, item: ShowStateView.Item?) {
+        if case .fixture = connection {
+            fixtureSent.append(command)
+            guard case .rundownAdd(.scene(let scene), let before, _) = command else { return (true, nil) }
+            return (true, show?.add(scene: scene, before: before))
+        }
+        struct Added: Decodable { let itemId: String }
+        guard let r = await request(command), r.ok else { return (false, nil) }
+        let id = try? r.data?.decode(Added.self).itemId
+        return (true, show?.rundown?.items.first { $0.id == id })
+    }
+
+    /// How long the item on the View has been on it, by the show's clock.
+    public func onAirSeconds(rate: Int) -> Double? {
+        guard let start = status.viewItemStartFrame, let now = telemetry.masterClockFrame else { return nil }
+        return Double(max(0, now - start)) / Double(max(1, rate))
+    }
+
+    /// The scene breaking news went on with last, by show package on this Mac.
+    public var breakingScene: String? {
+        get { status.package.flatMap { pageDefaults.string(forKey: "nbe.breakingScene." + $0.path) } }
+        set { if let path = status.package?.path { pageDefaults.set(newValue, forKey: "nbe.breakingScene." + path) } }
     }
 
     /// Ask `show.getState` again (after connect, and when a stateChange names
@@ -603,6 +605,18 @@ public enum Fixture {
         from: Data(#"{"state":"lost","name":"MacBook Pro Speakers","rateHz":null,"reason":"the device stopped calling back for over 1s"}"#.utf8))
 
     public static let show = decode(showJSON)
+
+    /// Ana over every scene; Ben comes in with the guest, who waits, and with
+    /// the field report, there for eight seconds.
+    public static let graphics: ShowStateView = {
+        var show = decode(showJSON.replacingOccurrences(
+            of: "\"templateId\":\"tpl_name\"}],\"breakingVisible\"",
+            with: "\"templateId\":\"tpl_name\",\"fields\":{\"name\":\"Ana Ruiz\",\"role\":\"Reporter, Lisbon\"}}],\"breakingVisible\""))
+        let ben = { (seconds: Double?) in [ShowStateView.Item.ItemGraphic(templateId: "tpl_name", fields: ["name": "Ben Ode", "role": "Economist"], seconds: seconds)] }
+        show.give(ben(nil), to: "B3")
+        show.give(ben(8), to: "C1")
+        return show
+    }()
 
     public static let reordered: ShowStateView = {
         var lines = showJSON.components(separatedBy: "\n")

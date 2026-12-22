@@ -101,6 +101,9 @@ async function run(command: string, payload: Report = {}): Promise<boolean> {
 /** The Preview's clip, running or waiting, at each step of the B2 check. */
 const cue: Array<[string, boolean]> = [];
 
+/** The item `rundown.add` made for the breaking news. */
+let breakingItem = "";
+
 const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
 };
@@ -277,6 +280,22 @@ before(async () => {
   mark("clean2");
   await sleep(1200);
 
+  // v0.4.46 rows 34 and 35: breaking news. The holding loop again, next, with
+  // the banner its own for two seconds: it comes in with the scene and goes.
+  const added = await send("rundown.add", {
+    itemId: "B3",
+    beforeItemId: "C1",
+    graphic: { templateId: "tpl_banner", fields: { headline: "Breaking: a scene of its own" }, seconds: 2 },
+  });
+  assert.equal(added["status"], "ok", `rundown.add: ${JSON.stringify(added)}`);
+  breakingItem = String((added["data"] as { itemId: string }).itemId);
+  await take(breakingItem);
+  await sleep(400);
+  mark("withScene");
+  await sleep(2600);
+  mark("sceneAlone");
+  await sleep(1200);
+
   for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) await run("soundboard.play", { assetId: sound });
   await run("soundboard.stopAll");
   await take("C1");
@@ -372,7 +391,7 @@ test("a clip staged on the Preview waits until played, and the engine applies th
 
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.equal(takes.length, 8, `eight takes: ${JSON.stringify(takes)}`);
+  assert.equal(takes.length, 9, `nine takes: ${JSON.stringify(takes)}`);
   assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
 });
 
@@ -410,6 +429,17 @@ for (const name of ["name", "headline", "breaking"]) {
     assert.ok(n > 4000, `${name}: ${n} pixels changed between frame ${shown} (shown) and frame ${clean} (clean, same loop phase)`);
   });
 }
+
+test("a scene added with a breaking banner airs next with the banner on it, and the banner goes by itself (v0.4.46 rows 34, 35)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(state.rundownPlan()?.order.slice(-3), [breakingItem, "C1", "C2"], "straight after the scene it broke into");
+  // The same loop from its own start, so compared within the one airing.
+  const alone = at("sceneAlone");
+  const n = changed(frame(at("withScene", alone)), frame(alone));
+  assert.ok(n > 4000, `${n} pixels differ between the scene with its banner and the same scene two seconds later`);
+  const still = changed(frame(alone + LOOP), frame(alone));
+  assert.ok(still < 2000, `once it has gone it stays gone: ${still} pixels differ a loop later`);
+});
 
 test("with every graphic hidden the picture is back to the clean loop", (t) => {
   if (skipReason) return t.skip(skipReason);

@@ -114,6 +114,9 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     },
   });
 
+  // v0.4.46 row 34: when a graphic shown for so many seconds is down again.
+  const until = (payload: Record<string, unknown>) => (payload.seconds === undefined ? {} : { untilMs: Date.now() + (payload.seconds as number) * 1000 });
+
   reg.set("graphic.show", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {
@@ -124,6 +127,8 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       ctx.state.graphics.set(elementId, {
         templateId,
         fields: (payload.fields as Record<string, unknown>) ?? {},
+        ...(payload.z === undefined ? {} : { z: payload.z as number }),
+        ...until(payload),
       });
       return { data: { elementId } };
     },
@@ -166,9 +171,11 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
         throw new CpError("E_NOT_FOUND", "no breaking template declared in this package");
       }
       ctx.state.breakingVisible = true;
-      ctx.state.breakingFields = payload.subhead !== undefined
-        ? { headline: String(payload.headline), subhead: String(payload.subhead) }
-        : { headline: String(payload.headline) };
+      ctx.state.breakingFields = {
+        headline: String(payload.headline),
+        ...(payload.subhead === undefined ? {} : { subhead: String(payload.subhead) }),
+        ...until(payload),
+      };
       return {};
     },
   });

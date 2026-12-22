@@ -137,6 +137,9 @@ pub struct Layer {
     pub rect: [f32; 4],
     pub opacity: f32,
     pub z: i64,
+    /// The frame it is gone again on the View, counted from its clock's `t0`
+    /// (v0.4.46 row 34, [`crate::graphics::still_up`]); `None`: it stays.
+    pub out_after: Option<u64>,
 }
 
 /// The resolved contents of one bus at one master-clock frame.
@@ -179,6 +182,9 @@ pub struct PackageIndex {
     /// The items above that the operator added to the show (v0.4.46 row 30),
     /// by id: the rest are the package's own.
     added_items: std::collections::HashSet<String>,
+    /// item id → the graphics the operator gave it (v0.4.46 row 34), drawn
+    /// over its scene, in the order given.
+    pub item_graphics: HashMap<String, Vec<crate::graphics::RuntimeGraphic>>,
     /// scene id → elements, already sorted low-z to high-z.
     pub scenes: HashMap<String, Vec<ElementSpec>>,
     /// overlay id → elements, already sorted low-z to high-z (§7.10). Same
@@ -929,22 +935,36 @@ impl PackageIndex {
         let Some(item) = item_ref else {
             return Vec::new();
         };
-        if self.item_kind.get(item).map(String::as_str) == Some("slate") {
-            return vec![(
-                None,
-                Layer {
-                    source: LayerSource::Solid(SLATE_COLOR),
-                    rect: FULL_RECT,
-                    opacity: 1.0,
-                    z: 0,
-                },
-            )];
-        }
-        let scene = self.scene_of(item);
-        self.drawn_elements(item)
-            .into_iter()
-            .filter_map(|e| self.layer_for(e, scene).map(|l| (Some(e.id.clone()), l)))
-            .collect()
+        let mut layers: IdentifiedLayers =
+            if self.item_kind.get(item).map(String::as_str) == Some("slate") {
+                vec![(
+                    None,
+                    Layer {
+                        source: LayerSource::Solid(SLATE_COLOR),
+                        rect: FULL_RECT,
+                        opacity: 1.0,
+                        z: 0,
+                        out_after: None,
+                    },
+                )]
+            } else {
+                let scene = self.scene_of(item);
+                self.drawn_elements(item)
+                    .into_iter()
+                    .filter_map(|e| self.layer_for(e, scene).map(|l| (Some(e.id.clone()), l)))
+                    .collect()
+            };
+        // v0.4.46 row 34: the item's own graphics, one of its pictures like
+        // any other, so whatever shows the item shows them: the Preview, the
+        // View, and every transition between two items.
+        layers.extend(
+            self.item_graphics
+                .get(item)
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g.layer().map(|l| (Some(g.element_id.clone()), l))),
+        );
+        layers
     }
 
     /// The elements this item actually puts on screen, in draw order.
@@ -1265,6 +1285,7 @@ impl PackageIndex {
             rect: patch.rect.unwrap_or(e.rect),
             opacity: patch.opacity.unwrap_or(e.opacity),
             z: e.z,
+            out_after: None,
         })
     }
 }
@@ -1726,6 +1747,7 @@ pub fn move_between(
                     ],
                     opacity: lerp(f.opacity, l.opacity),
                     z: l.z,
+                    out_after: l.out_after,
                 }
             }
             None => Layer {
@@ -1909,6 +1931,7 @@ pub fn solid_scene(color: [f32; 4]) -> ResolvedScene {
             rect: FULL_RECT,
             opacity: 1.0,
             z: 0,
+            out_after: None,
         }],
     }
 }
@@ -2105,6 +2128,7 @@ mod move_tests {
             rect,
             opacity: 1.0,
             z,
+            out_after: None,
         }
     }
     fn image(id: &str, rect: [f32; 4], z: i64) -> Layer {
@@ -2113,6 +2137,7 @@ mod move_tests {
             rect,
             opacity: 1.0,
             z,
+            out_after: None,
         }
     }
     /// Each layer its own element id, `e0`, `e1`, … unless given.
@@ -2265,6 +2290,7 @@ mod move_tests {
             rect,
             opacity: 1.0,
             z: 0,
+            out_after: None,
         };
         let a = ided(vec![("bg", fill(0.0, FULL))]);
         let b = ided(vec![("bg", fill(1.0, LEFT_HALF))]);

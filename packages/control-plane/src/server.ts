@@ -418,7 +418,16 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       });
     },
   });
-  const signalTimer = setInterval(() => signals.evaluate(), 250);
+  const signalTimer = setInterval(() => {
+    signals.evaluate();
+    // v0.4.46 row 34: a graphic whose time is up is down on the render node's
+    // own frame; the boards hear of it here.
+    const gone = state.expireGraphics(Date.now());
+    if (gone.length === 0) return;
+    state.bump();
+    opts.persistence.onDirty();
+    broadcastStateChange(state.stateVersion, gone);
+  }, 250);
   signalTimer.unref?.();
   // Review4 step 2: ticker TTLs, enforced here once a second. An expiry is a
   // detection transaction (like a belief correction: a version, an audit

@@ -288,10 +288,15 @@ impl DirectiveHandler {
             "browser.control" => self.on_browser_control(d)?,
             "browser.close" => self.on_browser_close(d)?,
             nbe_protocol::command::RUNDOWN_ITEMS => {
-                let added = read_added_items(d, "added")?.ok_or_else(|| {
-                    DirectiveError::Invalid("E_BAD_PAYLOAD: rundown.items names no `added`".into())
-                })?;
+                let missing = |key| {
+                    DirectiveError::Invalid(format!(
+                        "E_BAD_PAYLOAD: rundown.items names no `{key}`"
+                    ))
+                };
+                let added = read_given(d, "added")?.ok_or_else(|| missing("added"))?;
+                let graphics = read_given(d, "graphics")?.ok_or_else(|| missing("graphics"))?;
                 self.set_added_items(added)?;
+                self.set_item_graphics(graphics).await;
             }
             nbe_protocol::command::ELEMENT_PATCHES => self.on_element_patches(d)?,
             nbe_protocol::command::RESYNC => self.on_resync(d).await?,
@@ -327,7 +332,8 @@ impl DirectiveHandler {
             .ok_or_else(|| DirectiveError::Invalid("show.load missing packagePath".into()))?;
         // v0.4.46 row 30: what the operator added to this show, read before
         // anything is let go of for the new one.
-        let added = read_added_items(d, "addedItems")?;
+        let added = read_given(d, "addedItems")?;
+        let graphics = read_given(d, "sceneGraphics")?;
         let result = self.load_package(path);
         // SPEC v0.4.8 row 5: the load's identity is this directive's
         // stateVersion, the control plane's load generation for the package.
@@ -337,6 +343,9 @@ impl DirectiveHandler {
             self.record_load(path, d.state_version);
             if let Some(added) = added {
                 self.set_added_items(added)?;
+            }
+            if let Some(graphics) = graphics {
+                self.put_item_graphics(graphics);
             }
         }
         result
@@ -370,6 +379,41 @@ impl DirectiveHandler {
         self.refresh_item_audio(audio);
         info!(count, "the operator's added items are in the show");
         Ok(())
+    }
+
+    /// The graphics given to items are now exactly these (v0.4.46 row 34). The
+    /// words that are new are shaped first, so what is on the View goes from
+    /// the old to the new with no frame between. Blocking: off the runtime.
+    fn put_item_graphics(&self, given: Vec<crate::graphics::GivenGraphic>) {
+        let count = given.len();
+        let rate = self.state.house_rate();
+        let (built, jobs) = {
+            let pkg = self.state.package.locked();
+            let Some(index) = pkg.as_ref() else { return };
+            let built = crate::graphics::build_given(index, given, rate);
+            let held: Vec<&crate::graphics::RuntimeGraphic> =
+                index.item_graphics.values().flatten().collect();
+            let jobs: Vec<TextJob> = built
+                .values()
+                .flatten()
+                .filter(|g| !held.contains(g))
+                .filter_map(text_job)
+                .collect();
+            (built, jobs)
+        };
+        // A box's raster is at most the View, so a refusal is the worker's
+        // own failure, which it logs; the layer then draws nothing.
+        let _ = self.prepare_text_here(&jobs);
+        if let Some(index) = self.state.package.locked().as_mut() {
+            index.item_graphics = built;
+        }
+        info!(count, "the scenes' own graphics are in the show");
+    }
+
+    /// [`Self::put_item_graphics`], from the runtime.
+    async fn set_item_graphics(&self, given: Vec<crate::graphics::GivenGraphic>) {
+        let handler = self.clone();
+        let _ = tokio::task::spawn_blocking(move || handler.put_item_graphics(given)).await;
     }
 
     /// The package load: `show.load`'s body, shared with a resync that
@@ -2232,7 +2276,12 @@ impl DirectiveHandler {
             Some(v) => Some(read_element_patches(&d.command, v)?),
         };
         // v0.4.46 row 30: and the items the operator added.
-        let added_items = read_added_items(d, "addedItems")?;
+        let added_items = read_given(d, "addedItems")?;
+        // v0.4.46 row 34: the graphics given to items, and the ones up over
+        // every scene.
+        let scene_graphics = read_given(d, "sceneGraphics")?;
+        let held_graphics = read_given::<Vec<HeldGraphic>>(d, "graphics")?;
+        let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
         // SPEC v0.4.8 row 5: the package identity, also read before anything
         // applies. A load generation with no path refuses the resync.
         let package = nbe_protocol::ResyncPackage::read(serde_json::json!({
@@ -2274,6 +2323,9 @@ impl DirectiveHandler {
         // the Preview name one of them.
         if let Some(added) = added_items.filter(|_| self.holds_a_package()) {
             self.set_added_items(added)?;
+        }
+        if let Some(given) = scene_graphics.filter(|_| self.holds_a_package()) {
+            self.set_item_graphics(given).await;
         }
         let show_state = snapshot
             .get("showState")
@@ -2413,6 +2465,18 @@ impl DirectiveHandler {
             };
             if let Some(audio) = audio {
                 self.refresh_item_audio(audio);
+            }
+        }
+        // v0.4.46 row 34: what is up over every scene, the whole set. Before,
+        // a restarted engine had none of it while every board showed it up.
+        if self.holds_a_package() {
+            if let Some(held) = held_graphics {
+                self.replace_held_graphics(held).await;
+            }
+            match breaking {
+                Some(Some(words)) => self.show_breaking(words).await?,
+                Some(None) => self.on_breaking_hide(),
+                None => {}
             }
         }
         // v0.4.46 row 28: the open web pages, the whole set, once the package
@@ -2737,6 +2801,17 @@ impl DirectiveHandler {
     /// for a texture, or one the GPU or the worker failed on): it will never
     /// be ready, and a caller that can refuse its command does.
     async fn prepare_text(&self, jobs: Vec<TextJob>) -> Result<bool, String> {
+        if jobs.is_empty() {
+            return Ok(true);
+        }
+        let handler = self.clone();
+        tokio::task::spawn_blocking(move || handler.prepare_text_here(&jobs))
+            .await
+            .unwrap_or(Ok(false))
+    }
+
+    /// [`Self::prepare_text`] on a thread that may wait.
+    fn prepare_text_here(&self, jobs: &[TextJob]) -> Result<bool, String> {
         let Some(prep) = self.state.text_prep() else {
             return Ok(true);
         };
@@ -2745,9 +2820,9 @@ impl DirectiveHandler {
         }
         let started = std::time::Instant::now();
         let n = jobs.len();
-        let outcome = tokio::task::spawn_blocking(move || {
+        let outcome = (|| {
             let mut all_ready = true;
-            for (id, content, color, scroll, rect, inset_px) in &jobs {
+            for (id, content, color, scroll, rect, inset_px) in jobs {
                 match prep.prepare_checked(
                     id,
                     content,
@@ -2767,9 +2842,7 @@ impl DirectiveHandler {
                 }
             }
             Ok(all_ready)
-        })
-        .await
-        .unwrap_or(Ok(false));
+        })();
         let ok = matches!(outcome, Ok(true));
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         if let Err(why) = &outcome {
@@ -2786,37 +2859,43 @@ impl DirectiveHandler {
         outcome
     }
 
-    /// Publish a runtime graphic once its text exists.
-    async fn publish_graphic(&self, g: crate::graphics::RuntimeGraphic) {
-        let mut jobs = Vec::new();
-        if let Some(crate::scene::Layer {
-            source: crate::scene::LayerSource::Text(t),
-            rect,
-            ..
-        }) = g.layer()
-        {
-            if let crate::scene::TextContent::Static(text) = &t.content {
-                jobs.push((
-                    t.element_id.clone(),
-                    text.clone(),
-                    t.color,
-                    false,
-                    rect,
-                    t.text_inset_px,
-                ));
-            }
-        }
+    /// Publish a runtime graphic once its text exists, up for `seconds` from
+    /// then when it has a time.
+    async fn publish_graphic(&self, mut g: crate::graphics::RuntimeGraphic, seconds: Option<f64>) {
         // A graphic's raster is its box (at most the View), so a size refusal
         // cannot happen here; a GPU or worker failure is logged by
         // `prepare_text`, and the graphic is published as before: the layer
         // draws nothing rather than the command failing.
-        let _ = self.prepare_text(jobs).await;
-        info!(element = %g.element_id, template = %g.template_id, "graphic on air");
+        let _ = self.prepare_text(text_job(&g).into_iter().collect()).await;
+        info!(element = %g.element_id, template = %g.template_id, seconds, "graphic on air");
+        let now = self.state.master_frame().unwrap_or(0);
+        if let Some(s) = seconds {
+            g.out_after = Some(now + 1 + crate::graphics::frames_of(s, self.state.house_rate()));
+        }
+        let mut rt = self.state.graphics.locked();
+        // One whose time is up draws nothing; it is let go of here.
+        rt.graphics
+            .retain(|_, old| crate::graphics::still_up(now, 0, old.out_after) > 0.0);
+        rt.graphics.insert(g.element_id.clone(), g);
+    }
+
+    /// Up over every scene are exactly these graphics, beside the breaking
+    /// banner (a resync's `graphics`, v0.4.46 row 34).
+    async fn replace_held_graphics(&self, held: Vec<HeldGraphic>) {
+        let ids: Vec<String> = held.iter().map(|g| g.element_id.clone()).collect();
+        for g in held {
+            let built = {
+                let pkg = self.state.package.locked();
+                let Some(index) = pkg.as_ref() else { return };
+                crate::graphics::build_graphic(index, &g.template_id, &g.element_id, g.fields, g.z)
+            };
+            self.publish_graphic(built, g.seconds).await;
+        }
         self.state
             .graphics
             .locked()
             .graphics
-            .insert(g.element_id.clone(), g);
+            .retain(|id, _| id == crate::graphics::BREAKING_ID || ids.contains(id));
     }
 
     /// `graphic.show` (SPEC §16.5): a template's graphic on air, its text
@@ -2849,7 +2928,7 @@ impl DirectiveHandler {
                 .ok_or_else(|| DirectiveError::NoPackage("graphic.show".into()))?;
             crate::graphics::build_graphic(idx, &template_id, &element_id, fields, z)
         };
-        self.publish_graphic(g).await;
+        self.publish_graphic(g, seconds_of(d)?).await;
         Ok(())
     }
 
@@ -2878,7 +2957,7 @@ impl DirectiveHandler {
                 g.fields.insert(k.clone(), v.clone());
             }
         }
-        self.publish_graphic(g).await;
+        self.publish_graphic(g, None).await;
         Ok(())
     }
 
@@ -2897,11 +2976,22 @@ impl DirectiveHandler {
     /// `breaking.show` (SPEC §16.5): the package's breaking-banner template
     /// on air with the headline (and subhead).
     async fn on_breaking_show(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let word = |key: &str| d.payload.get(key).and_then(|v| v.as_str());
+        self.show_breaking(BreakingWords {
+            headline: word("headline").unwrap_or_default().to_string(),
+            subhead: word("subhead").map(str::to_string),
+            seconds: seconds_of(d)?,
+        })
+        .await
+    }
+
+    async fn show_breaking(&self, words: BreakingWords) -> Result<(), DirectiveError> {
         let mut fields = serde_json::Map::new();
-        for key in ["headline", "subhead"] {
-            if let Some(v) = d.payload.get(key).and_then(|v| v.as_str()) {
-                fields.insert(key.into(), serde_json::Value::String(v.to_string()));
-            }
+        if !words.headline.is_empty() {
+            fields.insert("headline".into(), words.headline.into());
+        }
+        if let Some(subhead) = words.subhead {
+            fields.insert("subhead".into(), subhead.into());
         }
         let g = {
             let pkg = self.state.package.locked();
@@ -2920,7 +3010,7 @@ impl DirectiveHandler {
                 None,
             )
         };
-        self.publish_graphic(g).await;
+        self.publish_graphic(g, words.seconds).await;
         Ok(())
     }
 
@@ -3633,12 +3723,13 @@ fn load_fallback_asset(package_path: &str) -> Result<FallbackSlate, DirectiveErr
     Ok(FallbackSlate { path, bytes })
 }
 
-/// The added items a directive carries under `key` (v0.4.46 row 30); `None`
-/// when it says nothing about them.
-fn read_added_items(
+/// What a directive carries under `key`, `None` when it says nothing: the
+/// operator's added items and the graphics given to items (`rundown.items`, a
+/// load, a resync; v0.4.46 rows 30, 34), and the graphics up over every scene.
+fn read_given<T: serde::de::DeserializeOwned>(
     d: &DirectiveFrame,
     key: &str,
-) -> Result<Option<Vec<crate::scene::AddedItem>>, DirectiveError> {
+) -> Result<Option<T>, DirectiveError> {
     let Some(v) = d.payload.get(key) else {
         return Ok(None);
     };
@@ -3648,6 +3739,51 @@ fn read_added_items(
             d.command
         ))
     })
+}
+
+/// How long a `graphic.show` or a `breaking.show` is for (v0.4.46 row 34).
+fn seconds_of(d: &DirectiveFrame) -> Result<Option<f64>, DirectiveError> {
+    read_given::<Option<f64>>(d, "seconds").map(Option::flatten)
+}
+
+/// A graphic up over every scene, as a resync carries it: `seconds` is what
+/// is left of its time.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct HeldGraphic {
+    element_id: String,
+    template_id: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+    z: Option<i64>,
+    seconds: Option<f64>,
+}
+
+/// The breaking banner's words, and how long it is for.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreakingWords {
+    headline: String,
+    subhead: Option<String>,
+    seconds: Option<f64>,
+}
+
+/// The text a graphic needs shaped, when it draws any.
+fn text_job(g: &crate::graphics::RuntimeGraphic) -> Option<TextJob> {
+    let layer = g.layer()?;
+    let crate::scene::LayerSource::Text(t) = layer.source else {
+        return None;
+    };
+    let crate::scene::TextContent::Static(text) = t.content else {
+        return None;
+    };
+    Some((
+        t.element_id,
+        text,
+        t.color,
+        false,
+        layer.rect,
+        t.text_inset_px,
+    ))
 }
 
 /// Every element's changes, the whole set (`show.resync`'s `elementPatches`,

@@ -1851,6 +1851,7 @@ impl RenderLoop {
                     rect: [0.0, 0.0, 1.0, 1.0],
                     opacity: 1.0,
                     z: 0,
+                    out_after: None,
                 }],
             },
             alpha: 1.0,
@@ -2502,6 +2503,18 @@ impl RenderLoop {
         t0: u64,
         draws: &mut Vec<(wgpu::Texture, LayerUniform)>,
     ) {
+        // v0.4.46 row 34: a graphic with a time goes by itself, on the View. On
+        // the Preview nothing has begun, so it is there to be seen.
+        let alpha = match layer.out_after {
+            Some(_) if bus == Bus::View => {
+                let up = crate::graphics::still_up(frame, t0, layer.out_after);
+                if up <= 0.0 {
+                    return;
+                }
+                alpha * up
+            }
+            _ => alpha,
+        };
         let Some(d) = self.draw_for(bus, layer, alpha, frame, t0) else {
             return;
         };

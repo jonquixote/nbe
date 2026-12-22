@@ -426,6 +426,17 @@
             "value": {
               "type": "string"
             }
+          },
+          "seconds": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": 1,
+              "max": 600
+            }
           }
         },
         "strict": true
@@ -1007,7 +1018,20 @@
             "nullable": false,
             "value": {
               "type": "number",
-              "integer": true
+              "integer": true,
+              "min": -100000,
+              "max": 100000
+            }
+          },
+          "seconds": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": 1,
+              "max": 600
             }
           }
         },
@@ -1726,6 +1750,99 @@
             "nullable": true,
             "value": {
               "type": "string"
+            }
+          },
+          "graphic": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "object",
+              "keys": {
+                "templateId": {
+                  "required": true,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "fields": {
+                  "required": true,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "record",
+                    "values": {
+                      "type": "unknown"
+                    }
+                  }
+                },
+                "seconds": {
+                  "required": false,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "number",
+                    "integer": false,
+                    "min": 1,
+                    "max": 600
+                  }
+                }
+              },
+              "strict": true
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "rundown.graphic",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "itemId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "templateId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "fields": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": true,
+            "value": {
+              "type": "record",
+              "values": {
+                "type": "unknown"
+              }
+            }
+          },
+          "seconds": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": false,
+              "min": 1,
+              "max": 600
             }
           }
         },

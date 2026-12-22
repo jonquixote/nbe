@@ -13,13 +13,20 @@ final class GraphicPagesTests: XCTestCase {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
 
-    private func show(onAir: [String] = [], breaking: Bool = false) throws -> ShowStateView {
-        let graphics = onAir.map { #"{"elementId": "rt_\#($0)", "templateId": "\#($0)"}"# }.joined(separator: ",")
+    /// `up`: the words over every scene from the name template.
+    private func show(up: [String: String]? = nil, breaking: String? = nil) throws -> ShowStateView {
+        let words = try up.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        let graphics = words.map { #"{"elementId": "tpl_name-graphic", "templateId": "tpl_name", "fields": \#($0)}"# } ?? ""
         return try decode("""
             {"templates": [{"id": "tpl_name", "kind": "lowerThirdName", "fields": [{"name": "name", "label": "Name"}, {"name": "role", "label": "Role"}]},
                            {"id": "tpl_banner", "kind": "breakingBanner", "fields": [{"name": "headline", "label": "Headline"}, {"name": "subhead", "label": "Subhead"}]}],
-             "graphics": [\(graphics)], "breakingVisible": \(breaking)}
+             "graphics": [\(graphics)], "breakingVisible": \(breaking != nil), "breakingFields": \(breaking ?? "null")}
             """)
+    }
+
+    private func press(_ page: GraphicPage, _ show: ShowStateView?) -> ShellCommand? { page.press(show: show, viewItem: nil, onAirSeconds: nil) }
+    private func lit(_ page: GraphicPage, _ show: ShowStateView?) -> Bool {
+        page.role(show: show, viewItem: nil, previewItem: nil, onAirSeconds: nil) == .onAir
     }
 
     private func template(_ id: String, in show: ShowStateView) -> ShowStateView.Template {
@@ -50,48 +57,32 @@ final class GraphicPagesTests: XCTestCase {
         let ana = GraphicPage(templateId: "tpl_name", values: ["name": "Ana", "role": "Reporter"])
         let ben = GraphicPage(templateId: "tpl_name", values: ["name": "Ben"])
         let off = try show()
-        XCTAssertEqual(ana.press(show: off, shown: [:]), .graphicShow(templateId: "tpl_name", fields: ["name": "Ana", "role": "Reporter"]))
-        XCTAssertFalse(ana.isOnAir(show: off, shown: ["tpl_name": ana.id]), "not up: the template is off the air")
-        let up = try show(onAir: ["tpl_name"])
-        XCTAssertTrue(ana.isOnAir(show: up, shown: ["tpl_name": ana.id]))
-        XCTAssertEqual(ana.press(show: up, shown: ["tpl_name": ana.id]), .graphicHide(templateId: "tpl_name"), "the page up comes down")
-        XCTAssertFalse(ben.isOnAir(show: up, shown: ["tpl_name": ana.id]), "another page of the template is not claimed")
-        XCTAssertEqual(ben.press(show: up, shown: ["tpl_name": ana.id]), .graphicShow(templateId: "tpl_name", fields: ["name": "Ben"]),
+        XCTAssertEqual(press(ana, off), .graphicShow(templateId: "tpl_name", fields: ["name": "Ana", "role": "Reporter"]))
+        XCTAssertFalse(lit(ana, off))
+        // Whoever put it up: the control plane says the words.
+        let up = try show(up: ["name": "Ana", "role": "Reporter"])
+        XCTAssertTrue(lit(ana, up))
+        XCTAssertEqual(press(ana, up), .graphicHide(templateId: "tpl_name"), "the page up comes down")
+        XCTAssertFalse(lit(ben, up), "another page of the template is not claimed")
+        XCTAssertEqual(press(ben, up), .graphicShow(templateId: "tpl_name", fields: ["name": "Ben"]),
                        "a press on another page puts it up in place of the one up")
-        XCTAssertFalse(ana.isOnAir(show: up, shown: [:]), "up from elsewhere, with words this board did not send: not claimed")
+        XCTAssertFalse(lit(ana, try show(up: ["name": "Ana"])), "her name with another role is not this page")
     }
 
     func testAPageWhoseTemplateLeftTheShowDoesNothing() throws {
         let gone = GraphicPage(templateId: "tpl_gone", values: ["text": "x"])
-        XCTAssertNil(gone.press(show: try show(), shown: [:]))
-        XCTAssertFalse(gone.isOnAir(show: try show(onAir: ["tpl_gone"]), shown: ["tpl_gone": gone.id]))
+        XCTAssertNil(press(gone, try show()))
+        XCTAssertFalse(lit(gone, try show(up: ["text": "x"])))
     }
 
-    func testABreakingPageGoesUpAsTheBreakingBannerAndLightsWhenAccepted() throws {
-        let model = ShellModel()
-        model.show = try show()
-        let t = template("tpl_banner", in: model.show!)
+    func testABreakingPageGoesUpAsTheBreakingBannerAndLightsByItsWords() throws {
+        let t = template("tpl_banner", in: try show())
         let page = try XCTUnwrap(GraphicPage.keep(t, values: ["headline": "Storm warning", "subhead": "Coast closed"]))
-        let press = page.press(show: model.show, shown: model.shownPages)
-        XCTAssertEqual(press, .breakingShow(headline: "Storm warning", subhead: "Coast closed"))
-        model.recordShown(try XCTUnwrap(press))
-        model.show = try show(breaking: true)
-        XCTAssertTrue(page.isOnAir(show: model.show, shown: model.shownPages), "the accepted breaking.show is this page's words")
-        XCTAssertEqual(page.press(show: model.show, shown: model.shownPages), .breakingHide)
-    }
-
-    func testWordsTypedAndShownLightTheKeptPageWithTheSameWords() throws {
-        let model = ShellModel()
-        model.show = try show(onAir: ["tpl_name"])
-        let t = template("tpl_name", in: model.show!)
-        let typed = ["name": "Ana ", "role": "Reporter"]
-        let page = try XCTUnwrap(GraphicPage.keep(t, values: typed))
-        model.recordShown(try XCTUnwrap(GraphicControl.show(t, values: typed)))
-        XCTAssertTrue(page.isOnAir(show: model.show, shown: model.shownPages), "SHOW with the same words is the same page up")
-        model.recordShown(.graphicShow(templateId: "tpl_name", fields: ["name": "Ben"]))
-        XCTAssertFalse(page.isOnAir(show: model.show, shown: model.shownPages), "other words up: no longer this page")
-        model.recordShown(.graphicHide(templateId: "tpl_name"))
-        XCTAssertNotNil(model.shownPages["tpl_name"], "a hide leaves the record; the template off the air unlights the page")
+        XCTAssertEqual(press(page, try show()), .breakingShow(headline: "Storm warning", subhead: "Coast closed"))
+        let up = try show(breaking: #"{"headline": "Storm warning", "subhead": "Coast closed"}"#)
+        XCTAssertTrue(lit(page, up))
+        XCTAssertEqual(press(page, up), .breakingHide)
+        XCTAssertFalse(lit(page, try show(breaking: #"{"headline": "Storm warning"}"#)), "another banner")
     }
 
     func testAShowsKeptGraphicsAreSavedWithItsPackageAndComeBackWithIt() throws {

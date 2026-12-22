@@ -32,7 +32,7 @@ import {
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
 import { BOX_FIXED_KINDS } from "./package.js";
-import { asWritten, fitPlan, itemsOf, samePlan, type AddedItem, type RundownPlan } from "./rundown.js";
+import { asWritten, fitPlan, itemsOf, samePlan, type AddedItem, type RundownPlan, type SceneGraphic } from "./rundown.js";
 
 export type ItemState = "READY" | "ARMED" | "LIVE" | "PLAYING" | "DONE" | "MISSING" | "ERROR";
 export type SceneState = "IDLE" | "ARMED" | "VIEW" | "TRANSITIONING";
@@ -287,7 +287,7 @@ type EditSide = { plan: RundownPlan } | { patches: ReadonlyArray<readonly [strin
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "place" | "opacity" | "show" | "hide" | "element";
+  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "opacity" | "show" | "hide" | "element";
   /** The item it was about; null for the whole order and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it was changed in (null: every scene). */
@@ -301,6 +301,14 @@ export interface Edit {
 const EDITS_MAX = 100;
 /** A drag is one change: the same thing moved again within this long goes on with it. */
 const EDIT_GOES_ON_MS = 1000;
+
+/** A graphic up over every scene (`graphic.show`), until it is taken down or its time is up (v0.4.46 row 34). */
+export interface HeldGraphic {
+  templateId: string;
+  fields: Record<string, unknown>;
+  z?: number;
+  untilMs?: number;
+}
 
 /**
  * SPEC v0.4.44 row 7: the state an on-air command changes and a refusal
@@ -337,7 +345,7 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   graphics: {
     keyed: true,
     get: (s) => [...s.graphics],
-    set: (s, v: Array<[string, { templateId: string; fields: Record<string, unknown> }]>) => void (s.graphics = new Map(v)),
+    set: (s, v: Array<[string, HeldGraphic]>) => void (s.graphics = new Map(v)),
   },
   breakingVisible: { get: (s) => s.breakingVisible, set: (s, v: boolean) => void (s.breakingVisible = v) },
   breakingFields: { get: (s) => s.breakingFields, set: (s, v: ControlPlaneState["breakingFields"]) => void (s.breakingFields = v) },
@@ -651,6 +659,8 @@ export class ControlPlaneState {
    * a resync (the engine then shows the View's item whole).
    */
   tbar: { item: string; position: number } | null = null;
+  /** The items takes have taken off the View, and when no transition can show each any more: a take may come in on the one before. */
+  private leaving = new Map<string, number>();
   /**
    * v0.4.46 row 11: talkback. The operator's microphone talks to `guestId`,
    * or to every guest when null, off the air. `by` is the connection that
@@ -675,9 +685,9 @@ export class ControlPlaneState {
    * control plane air the same picture.
    */
   elementPatches = new Map<string, ElementPatch>();
-  graphics = new Map<string, { templateId: string; fields: Record<string, unknown> }>();
+  graphics = new Map<string, HeldGraphic>();
   breakingVisible = false;
-  breakingFields: { headline: string; subhead?: string } | null = null;
+  breakingFields: { headline: string; subhead?: string; untilMs?: number } | null = null;
   visibleOverlays = new Set<string>();
   /** overlay id → the animation phase of its most recent show/hide command. It
    *  is command-moment state, not a live clock: a shown overlay reports "enter"
@@ -1000,6 +1010,8 @@ export class ControlPlaneState {
               // pressed for it: its pairs (by the on-air item), else its own.
               transitionIn: i.transitionIn ?? null,
               transitionFrom: i.transitionFrom ?? null,
+              // v0.4.46 row 34: the graphics that come in with it.
+              graphics: (plan?.graphics ?? []).filter((g) => g.itemId === i.id).map(({ templateId, fields, seconds }) => ({ templateId, fields, seconds })),
             })),
           }
         : null,
@@ -1013,8 +1025,9 @@ export class ControlPlaneState {
             fields: pkg.templateFields?.get(id) ?? [],
           }))
         : null,
-      graphics: [...this.graphics].map(([elementId, g]) => ({ elementId, templateId: g.templateId })),
+      graphics: [...this.graphics].map(([elementId, g]) => ({ elementId, templateId: g.templateId, fields: g.fields })),
       breakingVisible: this.breakingVisible,
+      breakingFields: this.breakingFields && { headline: this.breakingFields.headline, ...(this.breakingFields.subhead === undefined ? {} : { subhead: this.breakingFields.subhead }) },
       ftbActive: this.ftbActive,
       overlays: pkg ? [...pkg.overlays] : null,
       visibleOverlays: Array.from(this.visibleOverlays),
@@ -1072,8 +1085,9 @@ export class ControlPlaneState {
   /** ARMED -> LIVE (untimed) or PLAYING (timed). Previous live item -> READY.
    *  `airDelayFrames`: a sting puts the item on air at its cut point, that
    *  many frames after the take (v0.4.43 row 2); its start and its airing
-   *  are stamped there, as the engine stamps them. */
-  take(itemRef: string, airDelayFrames = 0): ItemState {
+   *  are stamped there, as the engine stamps them. `overFrames`: how long the
+   *  transition shows the one it takes off after that. */
+  take(itemRef: string, airDelayFrames = 0, overFrames = 0): ItemState {
     this.requireItem(itemRef);
     const cur = this.itemStateOf(itemRef);
     if (cur !== "ARMED") throw new CpError("E_FORBIDDEN_STATE", `item ${itemRef} is ${cur}, cannot take`);
@@ -1082,6 +1096,9 @@ export class ControlPlaneState {
     if (this.viewItem && this.viewItem !== itemRef) {
       const prev = this.itemStateOf(this.viewItem);
       if (prev === "LIVE" || prev === "PLAYING") this.itemStates.set(this.viewItem, "READY");
+      // A second for the render node to have begun.
+      const untilMs = Date.now() + 1_000 + ((airDelayFrames + overFrames) * 1_000) / (this.pkg?.houseRate ?? 30);
+      this.leaving = new Map(this.itemsOnAir().map((item) => [item, Math.max(untilMs, this.leaving.get(item) ?? 0)]));
     }
     this.itemStates.set(itemRef, next);
     this.viewItem = itemRef;
@@ -1094,6 +1111,18 @@ export class ControlPlaneState {
     // it again after this).
     this.tbar = null;
     return next;
+  }
+
+  /** The take in the hand goes on, or (null) is through: what it took off is seen a moment longer. */
+  moveTbar(to: ControlPlaneState["tbar"]): void {
+    this.tbar = to;
+    if (to === null) for (const item of this.leaving.keys()) this.leaving.set(item, Date.now() + 1_000);
+  }
+
+  /** The items the viewers can see: the View's, and any a transition is taking off it. */
+  itemsOnAir(nowMs: number = Date.now()): string[] {
+    const still = [...this.leaving].filter(([, untilMs]) => this.tbar !== null || nowMs < untilMs).map(([item]) => item);
+    return [...new Set([...(this.viewItem === null ? [] : [this.viewItem]), ...still])];
   }
 
   /** v0.4.46 row 4: the Preview's clip runs (`preview.play`), else it waits. */
@@ -1250,6 +1279,11 @@ export class ControlPlaneState {
       elementPatches: Object.fromEntries(this.elementPatches),
       // v0.4.46 row 30: the items the operator added, the whole set.
       addedItems: this.addedItems(),
+      // v0.4.46 row 34: the graphics that come with an item, and the ones up
+      // over every scene, each the whole set. A restarted engine had none of
+      // them, while the board said they were up.
+      sceneGraphics: this.sceneGraphics(),
+      ...this.heldGraphics(nowMs),
       // v0.4.46 row 28: the open web pages, the whole set. The engine leaves
       // one it has where it is, opens one it lacks, and closes any other.
       browserPages: Object.fromEntries(this.pages),
@@ -1435,6 +1469,35 @@ export class ControlPlaneState {
     return this.rundownPlan()?.added ?? [];
   }
 
+  /** The graphics the operator gave to items (v0.4.46 row 34), as the render node is sent them: the whole set. */
+  sceneGraphics(): SceneGraphic[] {
+    return this.rundownPlan()?.graphics ?? [];
+  }
+
+  /**
+   * Let go of the graphics whose time is up (v0.4.46 row 34); the state's keys
+   * that changed. The render node takes each one down itself, on its frame.
+   */
+  expireGraphics(nowMs: number): string[] {
+    const gone = [...this.graphics].filter(([, g]) => g.untilMs !== undefined && g.untilMs <= nowMs);
+    for (const [id] of gone) this.graphics.delete(id);
+    const breaking = this.breakingFields?.untilMs !== undefined && this.breakingFields.untilMs <= nowMs;
+    if (breaking) {
+      this.breakingVisible = false;
+      this.breakingFields = null;
+    }
+    return [...(gone.length > 0 ? ["graphics"] : []), ...(breaking ? ["breakingVisible", "breakingFields"] : [])];
+  }
+
+  /** The graphics up over every scene, as a resync carries them: what is left of each one's time, not when it ends. */
+  private heldGraphics(nowMs: number): Record<string, unknown> {
+    const left = (untilMs: number | undefined) => (untilMs === undefined ? {} : { seconds: Math.max(0, (untilMs - nowMs) / 1000) });
+    return {
+      graphics: [...this.graphics].map(([elementId, { templateId, fields, z, untilMs }]) => ({ elementId, templateId, fields, ...(z === undefined ? {} : { z }), ...left(untilMs) })),
+      breaking: this.breakingVisible && this.breakingFields ? { headline: this.breakingFields.headline, ...(this.breakingFields.subhead === undefined ? {} : { subhead: this.breakingFields.subhead }), ...left(this.breakingFields.untilMs) } : null,
+    };
+  }
+
   /**
    * What plays after `itemRef` when it ends or the next scene is asked for: the
    * first item after it that is neither skipped nor known to be broken.
@@ -1566,7 +1629,7 @@ export class ControlPlaneState {
     this.undoList = [];
     this.redoList = [];
     const kept = this.rundownPlans.get(pkg.showId);
-    if (kept) this.setRundownPlan(fitPlan(kept, pkg.items, pkg.scenes));
+    if (kept) this.setRundownPlan(fitPlan(kept, pkg.items, pkg));
     this.showState = "LOADED";
     this.preflightPassed = false;
     this.viewItem = null;
@@ -1577,6 +1640,7 @@ export class ControlPlaneState {
     this.itemStates.clear();
     this.sceneStates.clear();
     this.elementPatches.clear();
+    this.takeGraphicsDown();
     this.libraryLevels.clear();
     this.showLength = null;
     this.fallbackActive = false;
@@ -1699,6 +1763,13 @@ export class ControlPlaneState {
     return { correctedToDone, recordMismatch: journalRecording !== hello.recording };
   }
 
+  /** A load and an unload leave the render node with no graphic up. */
+  private takeGraphicsDown(): void {
+    this.graphics.clear();
+    this.breakingVisible = false;
+    this.breakingFields = null;
+  }
+
   unloadPackage(): void {
     this.pkg = null;
     this.writtenItems = new Map();
@@ -1719,7 +1790,7 @@ export class ControlPlaneState {
     this.libraryLevels.clear();
     this.showLength = null;
     this.pages.clear();
-    this.graphics.clear();
+    this.takeGraphicsDown();
     this.visibleOverlays.clear();
     this.overlayAnimation.clear();
     this.automationRules.clear();
