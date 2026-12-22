@@ -100,8 +100,9 @@ final class MediaFilesTests: XCTestCase {
         XCTAssertTrue(name.hasPrefix("img-1-") && name.hasSuffix(".png"), name)
         let (size, top) = try read(name, x: 0.5, y: 0.25)
         XCTAssertEqual(size, CGSize(width: 810, height: 1080))
-        // P3's (204, 51, 51) is a stronger red in the show's own colours.
-        for (a, b) in zip(top, [221, 32, 41]) { XCTAssertEqual(Double(a), Double(b), accuracy: 8, "\(top)") }
+        // P3's (204, 51, 51) is a stronger red in the show's own colours: by the
+        // two spaces' own numbers, (222, 24, 41).
+        for (a, b) in zip(top, [222, 24, 41]) { XCTAssertEqual(Double(a), Double(b), accuracy: 8, "\(top)") }
         XCTAssertGreaterThan(try read(name, x: 0.5, y: 0.75).1[2], 200, "and the other half is under it")
         let wide = try await MediaFiles.bring(try picture("wide.png", 5000, 1000, type: .png), into: folder)
         XCTAssertEqual(try read(wide, x: 0, y: 0).0, CGSize(width: 1920, height: 384))

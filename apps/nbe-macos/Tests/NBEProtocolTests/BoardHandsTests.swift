@@ -124,7 +124,7 @@ final class BoardHandsTests: XCTestCase {
         let gap = SceneGrid.frame(1, count: 6, in: layout.tilesFrame)
         let end = CGPoint(x: gap.minX + 9, y: gap.midY)
         let seam = CGRect(x: gap.minX - 2, y: gap.minY + 20, width: 4, height: 20)
-        XCTAssertLessThan(light(in: seam).g, 0.5, "no light in the gap before")
+        XCTAssertLessThan(light(in: seam).g, 0.7, "no light in the gap before")
         pickUp("C1", to: end)
         picture("gap")
         XCTAssertGreaterThan(light(in: seam).g, 0.9, "the gap it would go into is lit")
@@ -132,7 +132,7 @@ final class BoardHandsTests: XCTestCase {
         mouse(.leftMouseUp, end)
         turn()
         XCTAssertEqual(model.fixtureSent, [.rundownMove(itemId: "C1", before: "A2")], "moved, and not clicked as well")
-        XCTAssertLessThan(light(in: seam).g, 0.5, "and the light is out")
+        XCTAssertLessThan(light(in: seam).g, 0.7, "and the light is out")
     }
 
     func testATileDroppedOnThePreviewIsStagedAndOnTheViewGoesOnAir() {
@@ -505,7 +505,9 @@ final class BoardHandsTests: XCTestCase {
         let files = try someFiles()
         let gap = SceneGrid.frame(1, count: 6, in: layout.tilesFrame)
         let seam = CGRect(x: gap.minX - 2, y: gap.minY + 20, width: 4, height: 20)
-        XCTAssertLessThan(light(in: seam).g, 0.5)
+        // The tiles beside it are about 0.5 at their edges, a little more or
+        // less by the Mac that draws them.
+        XCTAssertLessThan(light(in: seam).g, 0.7)
         let (drag, does) = carry([files.clip, files.picture], to: CGPoint(x: gap.minX + 9, y: gap.midY))
         XCTAssertEqual(does, .copy)
         picture("file-gap")
@@ -514,7 +516,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.5)
         XCTAssertEqual(sent, ["Storm surge as storm before A2", "Map as map before A2"])
         XCTAssertEqual(model.show!.rundown!.items.map { $0.media?.name ?? $0.id }.prefix(4), ["A1", "Storm surge", "Map", "A2"])
-        XCTAssertLessThan(light(in: seam).g, 0.5, "and the light is out")
+        XCTAssertLessThan(light(in: seam).g, 0.7, "and the light is out")
         picture("file-in")
     }
 
