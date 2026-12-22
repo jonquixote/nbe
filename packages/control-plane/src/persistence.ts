@@ -108,6 +108,8 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     // v0.4.46 row 21: the show's planned length the operator set, or null.
     showLength: state.showLength,
     guests: obj(state.guests),
+    // v0.4.46 row 28: where each open web page is, so a restart opens it again.
+    pages: obj(state.pages),
     automationHold: state.automationHold,
     automationRules: obj(state.automationRules),
     snapshots: obj(state.snapshots),

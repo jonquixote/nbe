@@ -649,6 +649,7 @@ public enum Fixture {
          "liveInputs":[{"source":"camera:main","framesIn":900,"skips":0,"ageMs":20,"mic":false,"micUnderrunFrames":0},
                        {"source":"guest:g1","framesIn":880,"skips":2,"ageMs":40,"mic":true,"micUnderrunFrames":0},
                        {"source":"guest:g2","framesIn":120,"skips":40,"ageMs":3200,"mic":true,"micUnderrunFrames":480}],
+         "browsers":[{"browserId":"web","state":"open","url":"https://apnews.com/hub/politics","title":"Politics: AP News","loading":false,"canGoBack":true,"canGoForward":false,"filled":false,"controlsShown":true,"restarts":0}],
          "alerts":\(alerts)}
         """
         return (try? JSONDecoder().decode(Telemetry.self, from: Data(json.utf8))) ?? Telemetry()
@@ -688,7 +689,7 @@ public enum Fixture {
                       {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
                       {"id":"tpl_ticker","kind":"ticker","fields":[{"name":"text","label":"Item text"}]}],
          "graphics":[{"elementId":"rt_tpl_name","templateId":"tpl_name"}],"breakingVisible":false,"ftbActive":false,
-         "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"]}
+         "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"browsers":[{"browserId":"web","url":null}]}
         """
         return (try? JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))) ?? ShowStateView()
     }()

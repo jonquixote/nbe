@@ -1997,6 +1997,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // and the engine owns the only one. Recording it here keeps the
           // field at worst one tick stale rather than an outage's length.
           state.noteMasterFrame(frame.masterClockFrame, Date.now());
+          if (state.notePages(frame.browsers ?? [])) opts.persistence.onDirty();
         } else if (frame.kind === "directiveRefused") {
           // 2026-12-02: the engine's refusal, with its reason. Logged (audit)
           // and kept for the operator's views; no version bump (the engine's

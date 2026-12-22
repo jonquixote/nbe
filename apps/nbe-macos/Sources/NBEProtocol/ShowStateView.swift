@@ -116,6 +116,17 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     public var sounds: [String]?
     /// Every guest the package's scenes and overlays name.
     public var guestIds: [String]?
+    /// v0.4.46 row 28: every web page the package's scenes and overlays name,
+    /// and the address the show gives each to start from.
+    public var browsers: [Browser]?
+    public struct Browser: Decodable, Equatable, Sendable {
+        public let browserId: String
+        public let url: String?
+        public init(browserId: String, url: String?) {
+            self.browserId = browserId
+            self.url = url
+        }
+    }
     public var ftbActive: Bool?
     /// Board v3 (2026-12-19): each scene by its own name, in manifest order;
     /// nil from an older control plane.

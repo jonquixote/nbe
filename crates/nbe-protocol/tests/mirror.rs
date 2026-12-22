@@ -254,6 +254,20 @@ fn render_channel_frames_round_trip() {
                 mic_underrun_frames: 960,
                 mic_trimmed_frames: 0,
             }],
+            // v0.4.46 row 28: an open web page, sampled with values.
+            browsers: vec![nbe_protocol::BrowserLine {
+                browser_id: "web".into(),
+                state: "open".into(),
+                url: "https://example.com/story".into(),
+                title: "A story".into(),
+                loading: true,
+                can_go_back: true,
+                can_go_forward: false,
+                filled: true,
+                controls_shown: true,
+                error: Some("No site has that address.".into()),
+                restarts: 1,
+            }],
             // GUI PR 4: a voice playing, sampled with values.
             soundboard_voices: vec![nbe_protocol::SoundboardVoiceLine {
                 playback_id: 4,
@@ -604,6 +618,7 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         },
         overlay_state: nbe_protocol::OverlayStateLine::default(),
         live_inputs: Vec::new(),
+        browsers: Vec::new(),
         // GUI PR 4: a second voice, sampled with values.
         soundboard_voices: vec![nbe_protocol::SoundboardVoiceLine {
             playback_id: 5,

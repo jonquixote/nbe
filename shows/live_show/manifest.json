@@ -330,6 +330,18 @@
       ]
     },
     {
+      "id": "SCN_WEB",
+      "name": "Web page",
+      "elements": [
+        {
+          "id": "page",
+          "kind": "browser",
+          "z": 1,
+          "browserId": "web"
+        }
+      ]
+    },
+    {
       "id": "SCN_CLOSE",
       "name": "Close",
       "elements": [
@@ -530,6 +542,11 @@
         "id": "B3",
         "kind": "sceneRef",
         "sceneRef": "SCN_HOLD"
+      },
+      {
+        "id": "B4",
+        "kind": "sceneRef",
+        "sceneRef": "SCN_WEB"
       },
       {
         "id": "C1",

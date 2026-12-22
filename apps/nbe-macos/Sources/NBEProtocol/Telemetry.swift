@@ -37,6 +37,26 @@ public struct LiveInput: Decodable, Equatable, Sendable {
     public let micUnderrunFrames: Int?
 }
 
+/// One open web page (`browsers`, v0.4.46 row 28): where it is and what it is
+/// doing, as the engine reports it.
+public struct BrowserLine: Decodable, Equatable, Sendable {
+    public let browserId: String
+    /// "opening" until its helper first answers, "open", "restarting".
+    public let state: String?
+    public let url: String?
+    public let title: String?
+    public let loading: Bool?
+    public let canGoBack: Bool?
+    public let canGoForward: Bool?
+    /// A clip in the page fills the whole picture.
+    public let filled: Bool?
+    /// The operator's window onto the page is showing.
+    public let controlsShown: Bool?
+    /// Why it did not open, in plain words.
+    public let error: String?
+    public let restarts: Int?
+}
+
 /// The §10.1 telemetry tick. Every field is optional: the shell shows what
 /// arrives and says what did not, and a field added to the tick never breaks
 /// it (unknown keys are ignored).
@@ -92,6 +112,8 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     public var soundboardVoices: [SoundboardVoice]?
     /// The live inputs (cameras, guests), one line each.
     public var liveInputs: [LiveInput]?
+    /// The open web pages, one line each (v0.4.46 row 28).
+    public var browsers: [BrowserLine]?
     /// When REC and STREAM went live as the operator sees them, ms since the
     /// epoch; nil while not (SPEC v0.4.25 row 1).
     public var recordLiveSince: Double?

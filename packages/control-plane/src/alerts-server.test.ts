@@ -263,8 +263,14 @@ test("an unacknowledged stream.start raises after the window, not before, on eve
 });
 
 test("held: a show.stop the engine never acknowledges raises outputs.held with its audit row; the explicit stops clear it", { skip: NO_PREFLIGHT }, async (t) => {
-  let transport = "live";
-  await engine(t, () => transport, new Set(["show.stop"]));
+  // On the air from the moment it takes `stream.start`, as the render node is.
+  // ~~"live" from the start~~: on a busy machine such a report came before the
+  // start, and an engine streaming unasked is a true divergence (2026-12-22).
+  let transport = "none";
+  const { ws } = await engine(t, () => transport, new Set(["show.stop"]));
+  ws.on("message", (buf: Buffer) => {
+    if ((JSON.parse(buf.toString("utf8")) as Record<string, unknown>)["command"] === "stream.start") transport = "live";
+  });
   const admin = conn("admin", ADMIN);
   t.after(() => admin.close());
   await connect(admin);

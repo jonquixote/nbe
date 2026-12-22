@@ -299,6 +299,10 @@ pub mod command {
         "guest.getTurn",
         "guest.link",
         "guest.revokeLink",
+        // 16.9a web pages (v0.4.46 row 28)
+        "browser.open",
+        "browser.control",
+        "browser.close",
         // 16.10 automation
         "automation.enable",
         "automation.disable",
@@ -921,6 +925,43 @@ pub struct LiveInputLine {
     pub mic_trimmed_frames: u64,
 }
 
+/// One open web page (v0.4.46 row 28), as its helper last told it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserLine {
+    pub browser_id: String,
+    /// `"opening"` until the helper first answers, `"open"`, or
+    /// `"restarting"` while a helper that ended is started again (the layer
+    /// holds the last picture meanwhile).
+    pub state: String,
+    /// Where the page is now: its links move it. Empty before the first page.
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// A clip in the page fills the picture.
+    pub filled: bool,
+    /// The operator's window onto the page is showing.
+    pub controls_shown: bool,
+    /// Why the page did not open, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// How many times its helper has been started again.
+    pub restarts: u64,
+}
+
+impl BrowserLine {
+    pub fn opening(browser_id: &str) -> Self {
+        Self {
+            browser_id: browser_id.to_string(),
+            state: "opening".into(),
+            loading: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// The Section 10.1 fields the render node owns (SPEC 10.1.1).
 /// The master clock's state as the engine reports it (SPEC §11.4; on the
 /// tick from v0.4.15 row 1). v1 implements STOPPED and RUNNING.
@@ -1075,6 +1116,10 @@ pub struct EngineTelemetry {
     /// Live inputs (cameras), one line each; empty when none run.
     #[serde(default)]
     pub live_inputs: Vec<LiveInputLine>,
+    /// The open web pages (v0.4.46 row 28), one line each; empty with none.
+    /// Defaulted on read, so an older engine's tick still parses.
+    #[serde(default)]
+    pub browsers: Vec<BrowserLine>,
     /// The soundboard voices playing now, oldest first; empty when none
     /// play (SPEC §10.1, the user's ruling of 2026-12-04: "sound playing"
     /// state for the board). Always emitted (§10.1.1); an empty list is the

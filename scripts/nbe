@@ -40,7 +40,7 @@
 # binaries. Fix what they name, or pass --force. Tokens are made fresh for each
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
-#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
+#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_PAGE_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
 #   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST, NBE_GUEST_PORT,
 #   NBE_DRY_RUN=1 (print what `up` would start; start nothing).
 # A guest anywhere (SPEC v0.4.46 row 19): point an https tunnel at the guest
@@ -130,6 +130,8 @@ alive() { ours "$1"; }
 mediamtx_ports() { [ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT $RTSP_PORT $WEBRTC_PORT"; }
 
 engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}"; }
+# The helper that keeps a web page for the engine (SPEC v0.4.46 row 28).
+page_bin() { printf '%s' "${NBE_PAGE_BIN:-$REPO/apps/nbe-macos/.build/debug/nbe-page}"; }
 mediamtx_bin() {
   if [ -n "${NBE_MEDIAMTX_BIN:-}" ]; then printf '%s' "$NBE_MEDIAMTX_BIN"; return; fi
   local onpath; onpath=$(command -v mediamtx 2>/dev/null)
@@ -322,6 +324,12 @@ up() {
     if [ "$DRY" = 1 ]; then echo "  would build: cargo build --release -p nbe-engine"
     else echo "building the engine (cargo build --release -p nbe-engine)"; (cd "$REPO" && cargo build --release -p nbe-engine) || die "engine build failed"; fi
   fi
+  # A show runs without web pages: a helper that does not build stops nothing.
+  if [ "$BUILD" = 1 ] && [ -z "${NBE_PAGE_BIN:-}" ]; then
+    if [ "$DRY" = 1 ]; then echo "  would build: swift build --product nbe-page"
+    else (cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-page) \
+      || echo "  the web page helper did not build; the show runs without web pages"; fi
+  fi
   [ "$DRY" = 1 ] || mkdir -p "$RUN" || die "cannot make $RUN"
   make_tokens
   local rec; rec=$(record_dir)
@@ -378,6 +386,7 @@ up() {
       [ -n "$VIEWTHUMBS" ] && export NBE_VIEW_THUMBS="$VIEWTHUMBS"
       # --lan (SPEC v0.4.42 row 6): the Preview, video only, to MediaMTX on loopback.
       [ "$LAN" = 1 ] && export NBE_PREVIEW_PUBLISH="rtmp://127.0.0.1:$RTMP_PORT/$PREVIEW_PATH"
+      if [ -x "$(page_bin)" ]; then export NBE_PAGE_BIN="$(page_bin)"; else unset NBE_PAGE_BIN; fi
       [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
       start engine 'show.resync applied' "$(engine_bin)" )
   }

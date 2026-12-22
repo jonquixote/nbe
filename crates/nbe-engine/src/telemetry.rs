@@ -436,6 +436,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         audio_limiter_ceiling,
         overlay_state: overlay_state(state),
         live_inputs: state.live.lines(),
+        browsers: state.live.page_lines(),
         soundboard_voices,
         engine_cpu_percent: engine_cpu_percent(
             state,

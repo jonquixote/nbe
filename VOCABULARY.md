@@ -37,6 +37,7 @@ The canonical, expandable vocabulary of the News Broadcasting Engine. Every term
 | Effect | normative | v0.1 | A stateless visual transform applied to an Element (chroma key, luma key, color correction, blur, mask, border, shadow, crop, custom WGSL). | |
 | Transition | normative | v0.1 | An interpolation between two element-state maps. v0.1: cut/mix. v0.3: the state-diff engine (move, wipe, sting, DVE as parameterizations). | |
 | Overlay (DSK) | planned | v0.3 | A compositing level applied after the transition; its elements persist across scene changes. `View = overlay(transition(A, B))`. | downstream key |
+| Web page | normative | v0.4.46 | A real web page as an Element's source: a `browser` element, by its `browserId` (SPEC §7.3, §16.9a). Opened at an address by the operator, and an input on the board like a camera. | `browser` in the manifest and the commands |
 | Template | normative | v0.1 | A parameterized graphic (lower third, banner, ticker) with typed fields. | |
 | Ticker | normative | v0.1 | The scrolling text element; scrolls by texture offset, never re-layout per frame. | |
 

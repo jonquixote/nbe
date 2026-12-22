@@ -69,6 +69,7 @@ struct InputRowView: View {
         case .microphone: row.muted ? "mic.slash.fill" : "mic.fill"
         case .camera: "video.fill"
         case .guest: row.muted ? "person.crop.circle.badge.xmark" : "person.crop.circle"
+        case .page: "globe"
         case .sound: "speaker.wave.2.fill"
         }
     }
@@ -98,6 +99,9 @@ struct InputRowView: View {
             }
             if row.kind == .guest, let link {
                 GuestLinkLine(guestId: String(row.id.dropFirst("guest:".count)), link: link)
+            }
+            if row.kind == .page {
+                WebAddressLine(model: model, row: row)
             }
         }
         .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 14)
@@ -183,6 +187,10 @@ struct InputRowView: View {
                                   role: .warning, lit: row.muted)
                     }
                 }
+            }
+        case .page:
+            if let line = model.telemetry.browsers?.first(where: { $0.browserId == WebPages.id(of: row) }) {
+                WebPageKeys(model: model, line: line)
             }
         case .sound:
             if let asset = row.asset {

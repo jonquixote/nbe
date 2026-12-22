@@ -686,6 +686,12 @@ pub struct Element {
     pub camera_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_id: Option<String>,
+    /// Which web page a `browser` element shows, and the address the show
+    /// gives it to start from (v0.4.46 row 28).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -721,6 +727,7 @@ pub enum ElementKind {
     Clip,
     Camera,
     Guest,
+    Browser,
     Graphic,
     Ticker,
     Clock,

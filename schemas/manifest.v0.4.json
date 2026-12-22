@@ -948,6 +948,7 @@
             "clip",
             "camera",
             "guest",
+            "browser",
             "graphic",
             "ticker",
             "clock",
@@ -976,6 +977,14 @@
         },
         "guestId": {
           "type": "string"
+        },
+        "browserId": {
+          "$ref": "#/$defs/Id"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#]",
+          "maxLength": 2048
         },
         "templateId": {
           "$ref": "#/$defs/Id"
@@ -1078,6 +1087,20 @@
           "then": {
             "required": [
               "guestId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "browser"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "browserId"
             ]
           }
         },

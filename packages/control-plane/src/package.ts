@@ -573,6 +573,14 @@ export function indexPackage(packagePath: string): PackageInfo {
     for (const el of o.elements) indexElement(el);
   }
 
+  // v0.4.46 row 28: every web page a scene or an overlay shows, and the
+  // address the show gives it to start from: the first one declared.
+  const browsers = new Map<string, string | null>();
+  for (const el of [...(manifest.scenes as Scene[]), ...(manifest.overlays ?? [])].flatMap((s) => s.elements as PackageElement[])) {
+    if (el.kind !== "browser" || el.browserId === undefined) continue;
+    browsers.set(el.browserId, browsers.get(el.browserId) ?? el.url ?? null);
+  }
+
   const allElements = [...elements.values()];
   const templates = (manifest.templates ?? []).map((t) => t.id);
   const breakingTemplates = new Set(
@@ -595,6 +603,7 @@ export function indexPackage(packagePath: string): PackageInfo {
     scenes,
     elements,
     overlays,
+    browsers,
     templates: new Set(templates),
     templateKinds: new Map((manifest.templates ?? []).map((t) => [t.id, t.kind])),
     templateFields: new Map(

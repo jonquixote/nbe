@@ -92,9 +92,10 @@ View's clock counts a scene down to its planned length, then up past it
 (**+0:12 over**).
 
 **In (left).**
-- **IN** lists the microphone, each camera, each guest and every sound that
-  is playing. Each one has its own controls: **MUTE** for the microphone;
+- **IN** lists the microphone, each camera, each guest, each web page and
+  every sound that is playing. Each one has its own controls: **MUTE** for the microphone;
   **CONNECT**, **MUTE** and a link button for a guest; **STOP** for a sound.
+  A web page has a place for its address (see **A web page** below).
   Cameras are numbered (**Camera 1**, **Camera 2**) and a guest goes by the
   name they gave. Double-click a name to call it what you like; press
   Return to keep it. Clear it and it goes back to the plain name. Names stay
@@ -269,6 +270,30 @@ For now the guest is on **this Mac**: the invite's address is
 pointed at `127.0.0.1:8464` (set `NBE_GUEST_ORIGIN` to its address and
 `NBE_GUEST_TRUST_PROXY=1`) and a TURN relay (`NBE_TURN_SECRET`,
 `NBE_TURN_URIS`). Neither is set up yet.
+
+## A web page
+
+A news site, a streamed clip, or a page a guest asks you to show, over the
+whole picture.
+
+1. In **IN**, click the web page's address, type or paste one (a site's name
+   is enough: `apnews.com`), and press Return or **GO**. Words that are no
+   address are searched for. You can drop a link on it too. Nothing is on the
+   air yet: the row turns green when the page is up.
+2. Click **Web page** (B4): it goes to the Preview. Take it like any scene.
+3. The three keys on its row, as on a browser's window:
+   - **The window** opens the page on this Mac, where you scroll, click and
+     type in it. Viewers see the page move, never your pointer or the window
+     itself. The two letters in its bar make the page's words smaller or
+     bigger.
+   - **The arrows** put the page's clip over the whole picture; press again
+     for the whole page.
+   - **The cross** closes the page. Its scene is empty until you open another.
+
+While the page is on the air, **GO** is red: the viewers would see the page
+change. Viewers do not hear a page yet; the struck speaker on its row says so.
+What you sign in to and the cookie choices you make are kept on this Mac from
+show to show, apart from Safari's.
 
 ## Did the show drop frames?
 

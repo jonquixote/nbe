@@ -862,18 +862,29 @@ extension ZonePanel where Trailing == EmptyView {
 struct RowButton: View {
     @ObservedObject var model: ShellModel
     let title: String
+    /// Its mark, in place of its word, where every browser and player
+    /// already draws one.
+    var symbol: String? = nil
     let command: ShellCommand
     var role: BoardRole = .neutral
     var lit = false
     var enabled = true
+    /// What it does, in the operator's words; else the command and who may
+    /// send it.
+    var tip: String? = nil
 
     var body: some View {
         Button { model.run(command) } label: {
-            KeyWord(title)
+            if let symbol {
+                Mark(symbol, size: 11).padding(.bottom, 5).frame(width: 20, height: 27).contentShape(Rectangle())
+            } else {
+                KeyWord(title)
+            }
         }
+        .accessibilityLabel(title)
         .buttonStyle(BoardButtonStyle(role: role, lit: lit))
         .disabled(!enabled || !model.may(command))
-        .help(model.why(command))
+        .help(tip ?? model.why(command))
     }
 }
 

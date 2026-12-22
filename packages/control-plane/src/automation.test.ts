@@ -1198,6 +1198,10 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     // An unknown jti: refused E_NOT_FOUND, which raises nothing (its row is empty).
     ["guest.revokeLink", { jti: "6f1c1b62-3f5a-4c55-9a7e-2a5bb7a1c0d4" }],
     ["guest.disconnect", { guestId: "g1" }],
+    // v0.4.46 row 28: a web page opened, steered and closed (this show has none: refused).
+    ["browser.open", { browserId: "w", url: "https://page.invalid/" }],
+    ["browser.control", { browserId: "w", action: "reload" }],
+    ["browser.close", { browserId: "w" }],
     ["automation.disable", { ruleId: "idle" }],
     ["automation.enable", { ruleId: "idle" }],
     ["snapshot.save", { name: "plain" }],

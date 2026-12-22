@@ -1307,7 +1307,9 @@ impl RenderLoop {
                             clip.copying[s] = None;
                         }
                         let stage_started = Instant::now();
-                        let staging = self.uploads.begin(&self.gpu, clip.width, clip.height);
+                        let staging = self
+                            .uploads
+                            .begin(&self.gpu.device, clip.width, clip.height);
                         let one_stage = stage_started.elapsed();
                         detail.stage += one_stage;
                         let Some(staging) = staging else {
@@ -2553,6 +2555,7 @@ impl RenderLoop {
             // The newest uploaded frame: an atomic read of the ring, never a
             // wait or a copy (`live.rs`).
             LayerSource::Live { source_id } => {
+                self.state.live.note_drawn(source_id);
                 (self.live_now.get(source_id)?.clone(), [1.0, 1.0, 1.0, 1.0])
             }
             // SPEC §12.1: which frame shows is a pure function of the master

@@ -47,15 +47,20 @@ async function sandbox() {
   const engine = path.join(home, "fake-engine.sh");
   writeFileSync(
     engine,
-    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho \"NBE_PREVIEW_PUBLISH=${NBE_PREVIEW_PUBLISH:-}\"\necho \"NBE_MICS=${NBE_MICS-unset}\"\necho \"NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}\"\necho \"NBE_VIEW_THUMBS=${NBE_VIEW_THUMBS:-}\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
+    "#!/bin/bash\necho \"NBE_MEDIA_RTSP_PORT=$NBE_MEDIA_RTSP_PORT\"\necho \"NBE_PREVIEW_PUBLISH=${NBE_PREVIEW_PUBLISH:-}\"\necho \"NBE_MICS=${NBE_MICS-unset}\"\necho \"NBE_PREVIEW_THUMBS=${NBE_PREVIEW_THUMBS:-}\"\necho \"NBE_VIEW_THUMBS=${NBE_VIEW_THUMBS:-}\"\necho \"NBE_PAGE_BIN=${NBE_PAGE_BIN-unset}\"\necho 'show.resync applied (stand-in engine)'\nexec sleep 600\n",
   );
   chmodSync(engine, 0o755);
   const mediamtx = path.join(home, "fake-mediamtx.sh");
   writeFileSync(mediamtx, "#!/bin/bash\nenv | grep '^MTX_' | sort\necho \"config $1\"\necho '[RTMP] started (stand-in)'\nexec sleep 600\n");
   chmodSync(mediamtx, 0o755);
+  // The web page helper: named, so nothing here builds the real one.
+  const page = path.join(home, "fake-page.sh");
+  writeFileSync(page, "#!/bin/bash\nexec sleep 600\n");
+  chmodSync(page, 0o755);
   const env = {
     NBE_HOME: path.join(home, "nbe"),
     NBE_ENGINE_BIN: engine,
+    NBE_PAGE_BIN: page,
     NBE_MEDIAMTX_BIN: mediamtx,
     NBE_CP_PORT: String(await freePort()),
     NBE_BRIDGE_PORT: String(await freePort()),
@@ -763,5 +768,25 @@ test("up hands the control plane the stream key file and never shows its content
     assert.ok(!readFileSync(path.join(env.NBE_HOME, "run", "cp.log"), "utf8").includes(key), "nor the control plane's log");
   } finally {
     nbe(["down"], env);
+  }
+});
+
+test("up builds the web page helper and gives it to the engine; without one the show still comes up", async () => {
+  const { env } = await sandbox();
+  const { NBE_PAGE_BIN: _named, ...unnamed } = env;
+  const plan = nbe(["up", "--no-board"], { ...unnamed, NBE_DRY_RUN: "1" });
+  assert.match(plan.out, /would build: swift build --product nbe-page/);
+  assert.doesNotMatch(nbe(["up", "--no-board"], { ...env, NBE_DRY_RUN: "1" }).out, /nbe-page/, "a helper named is a helper built");
+
+  const cases: [string, string][] = [[env.NBE_PAGE_BIN, env.NBE_PAGE_BIN], [path.join(env.NBE_HOME, "nowhere"), "unset"]];
+  for (const [bin, given] of cases) {
+    const up = nbe(["up", "--no-deck", "--no-board", "--no-load", "--no-build"], { ...env, NBE_PAGE_BIN: bin });
+    try {
+      assert.equal(up.code, 0, up.out);
+      const log = readFileSync(path.join(env.NBE_HOME, "run", "engine.log"), "utf8");
+      assert.ok(log.includes(`NBE_PAGE_BIN=${given}\n`), log);
+    } finally {
+      nbe(["down"], env);
+    }
   }
 });

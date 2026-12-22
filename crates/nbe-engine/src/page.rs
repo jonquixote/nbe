@@ -1,0 +1,501 @@
+//! A web page as a live source (SPEC §7.3 `browser` elements; v0.4.46 row 28).
+//!
+//! The page itself runs in a helper process, `nbe-page` (the operator shell's
+//! package, `apps/nbe-macos`): a WebKit page in a window parked off the
+//! screen. This side starts it, tells it what to open, and takes its pictures
+//! as it takes a camera's: newest first, through the source's mailbox, never
+//! waited on by the render loop.
+//!
+//! - **Orders** go to the helper's standard input and **news** comes from its
+//!   standard output, one JSON object a line. The other end's words are in
+//!   `apps/nbe-macos/Sources/NBEPageKit/PageWire.swift`.
+//! - **Pictures** are written by the helper into four shared surfaces, opened
+//!   here by id; a line names the one just finished.
+//! - **A helper that ends or stops answering is started again** and opens the
+//!   page it had. The layer holds its last picture meanwhile: a page on air
+//!   stands still for a moment and the slate never goes up for it
+//!   ([`crate::live::loss_takes_the_slate`]).
+//! - **Nobody watching**: when the page is on neither bus the helper sends
+//!   two pictures a second, so an open page costs next to nothing.
+//!
+//! An address may hold a private link: the log names a page's site alone.
+
+use crate::live::{CaptureHandle, FrameMailbox, FramePixels, LiveFrame};
+use crate::lock::LockExt;
+use nbe_decode::surface::SharedPicture;
+use nbe_protocol::BrowserLine;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A helper says it runs twice a second. Silent for this long but for its
+/// pictures, it is stuck, and is replaced.
+const SILENT_IS_STUCK: Duration = Duration::from_secs(5);
+/// How long a helper whose orders have closed gets to end by itself.
+const END_DEADLINE: Duration = Duration::from_secs(2);
+/// The wait before a helper that ended is started again: doubled each time it
+/// ends soon after it started, up to the second figure.
+const RESTART_WAIT: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(8));
+/// A helper that ran this long had started well.
+const RAN_WELL: Duration = Duration::from_secs(20);
+/// A page whose layer was drawn this recently is being watched. Longer than
+/// any gap between two frames, so a slow frame does not slow the page.
+const WATCHED_FOR: Duration = Duration::from_millis(400);
+/// The most of a page's title that travels.
+const TITLE_MAX: usize = 200;
+
+/// The helper program, `NBE_PAGE_BIN`; the launcher (`scripts/nbe`) builds it
+/// and names it.
+pub fn helper_program() -> Option<PathBuf> {
+    std::env::var_os("NBE_PAGE_BIN")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+}
+
+/// What an operator may tell an open page to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAct {
+    Back,
+    Forward,
+    Reload,
+    Fill(bool),
+    Bigger,
+    Smaller,
+    Controls(bool),
+}
+
+impl PageAct {
+    /// `browser.control`'s `action`.
+    pub fn named(action: &str) -> Option<Self> {
+        Some(match action {
+            "back" => Self::Back,
+            "forward" => Self::Forward,
+            "reload" => Self::Reload,
+            "fill" => Self::Fill(true),
+            "unfill" => Self::Fill(false),
+            "bigger" => Self::Bigger,
+            "smaller" => Self::Smaller,
+            "showControls" => Self::Controls(true),
+            "hideControls" => Self::Controls(false),
+            _ => return None,
+        })
+    }
+
+    fn line(self) -> String {
+        let (what, on) = match self {
+            Self::Back => ("back", None),
+            Self::Forward => ("forward", None),
+            Self::Reload => ("reload", None),
+            Self::Fill(on) => ("fill", Some(on)),
+            Self::Bigger => ("bigger", None),
+            Self::Smaller => ("smaller", None),
+            Self::Controls(on) => ("controls", Some(on)),
+        };
+        match on {
+            Some(on) => serde_json::json!({ "do": what, "on": on }),
+            None => serde_json::json!({ "do": what }),
+        }
+        .to_string()
+    }
+}
+
+/// Whether an address is on the web: http or https, with a host. The control
+/// plane checks it first; nothing else reaches a helper from here either.
+pub fn is_web_address(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    rest.is_some_and(|r| {
+        let host = r.split(['/', '?', '#']).next().unwrap_or("");
+        !host.is_empty() && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+    })
+}
+
+/// An address's site, without its user, path or query: what a log line says.
+pub fn site(url: &str) -> &str {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit('@').next().unwrap_or("")
+}
+
+/// One page, shared by its session's threads and by the commands.
+#[derive(Debug)]
+pub struct Page {
+    id: String,
+    program: PathBuf,
+    rate: u32,
+    mailbox: Arc<FrameMailbox>,
+    stop: AtomicBool,
+    /// When the render loop last drew the page's layer, in milliseconds since
+    /// `began`, plus one; 0 before the first time.
+    drawn_at: AtomicU64,
+    began: Instant,
+    child: Mutex<Option<Child>>,
+    orders: Mutex<Option<ChildStdin>>,
+    heard: Mutex<Instant>,
+    /// The page to open again when the helper is replaced: the one asked for,
+    /// then wherever its links have led.
+    want: Mutex<String>,
+    line: Mutex<BrowserLine>,
+    /// Pictures taken in, over every helper this page has had.
+    pictures: AtomicU64,
+}
+
+impl Page {
+    /// Open an address, in the page that is there.
+    pub fn open(&self, url: &str) {
+        *self.want.locked() = url.to_string();
+        tracing::info!(page = %self.id, site = %site(url), "a web page opens");
+        self.say(&open_line(url));
+    }
+
+    pub fn act(&self, act: PageAct) {
+        self.say(&act.line());
+    }
+
+    /// The render loop drew the page's layer, on the View or in the Preview.
+    pub fn note_drawn(&self) {
+        let now = self.began.elapsed().as_millis() as u64 + 1;
+        self.drawn_at.store(now, Ordering::SeqCst);
+    }
+
+    /// Whether anybody sees the page: it is on the View or in the Preview.
+    pub fn watched(&self) -> bool {
+        let drawn = self.drawn_at.load(Ordering::SeqCst);
+        let now = self.began.elapsed().as_millis() as u64 + 1;
+        drawn > 0 && now.saturating_sub(drawn) < WATCHED_FOR.as_millis() as u64
+    }
+
+    /// The telemetry line.
+    pub fn line(&self) -> BrowserLine {
+        self.line.locked().clone()
+    }
+
+    /// An order to the helper. One that is away takes the page's address and
+    /// its window when it is back; a key pressed meanwhile is not replayed.
+    fn say(&self, line: &str) {
+        let mut orders = self.orders.locked();
+        if let Some(to) = orders.as_mut() {
+            if writeln!(to, "{line}").and_then(|()| to.flush()).is_err() {
+                *orders = None;
+            }
+        }
+    }
+
+    fn start(&self) -> std::io::Result<std::process::ChildStdout> {
+        let mut child = Command::new(&self.program)
+            .arg(self.rate.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let out = child.stdout.take();
+        let orders = child.stdin.take();
+        *self.child.locked() = Some(child);
+        *self.heard.locked() = Instant::now();
+        *self.orders.locked() = orders;
+        out.ok_or_else(|| std::io::Error::other("the helper has no output"))
+    }
+
+    /// The helper has closed its output, or has to end: its orders close, it
+    /// gets a moment to end by itself, and then it is ended.
+    fn end(&self) {
+        drop(self.orders.locked().take());
+        let Some(mut child) = self.child.locked().take() else {
+            return;
+        };
+        let deadline = Instant::now() + END_DEADLINE;
+        while Instant::now() < deadline {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// One line of news. Unreadable lines are dropped: WebKit or a library in
+    /// the helper may print one.
+    fn hear(&self, line: &str, surfaces: &mut Vec<Arc<SharedPicture>>) {
+        let Ok(news) = serde_json::from_str::<serde_json::Value>(line) else {
+            return;
+        };
+        let on = news.get("on").and_then(|v| v.as_str());
+        // Pictures alone are not an answer: the capture goes on sending a page
+        // that moves while the thread that takes the orders is stuck.
+        if on != Some("frame") {
+            *self.heard.locked() = Instant::now();
+        }
+        match on {
+            Some("ready") => {
+                let ids = news.get("surfaces").and_then(|v| v.as_array());
+                *surfaces = ids
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| u32::try_from(v.as_u64()?).ok())
+                    .filter_map(SharedPicture::open)
+                    .map(Arc::new)
+                    .collect();
+                if surfaces.len() != ids.map(Vec::len).unwrap_or(0) || surfaces.is_empty() {
+                    tracing::warn!(page = %self.id, opened = surfaces.len(), "the web page helper's pictures did not all open");
+                }
+            }
+            Some("frame") => {
+                let slot = news
+                    .get("slot")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(u64::MAX);
+                let Some(picture) = usize::try_from(slot).ok().and_then(|s| surfaces.get(s)) else {
+                    return;
+                };
+                let (width, height) = picture.dimensions();
+                // This side's own count, so a new helper's pictures follow on.
+                let seq = self.pictures.fetch_add(1, Ordering::SeqCst) + 1;
+                self.mailbox.publish(LiveFrame {
+                    width,
+                    height,
+                    pixels: FramePixels::Shared(picture.clone()),
+                    seq,
+                });
+            }
+            Some("page") => {
+                if let Some(page) = news.get("page") {
+                    self.note(page);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn note(&self, page: &serde_json::Value) {
+        let text = |k: &str| {
+            page.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let on = |k: &str| page.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+        let url = text("url");
+        if is_web_address(&url) {
+            *self.want.locked() = url.clone();
+        }
+        let mut line = self.line.locked();
+        *line = BrowserLine {
+            browser_id: line.browser_id.clone(),
+            state: "open".into(),
+            url,
+            title: text("title").chars().take(TITLE_MAX).collect(),
+            loading: on("loading"),
+            can_go_back: on("back"),
+            can_go_forward: on("forward"),
+            filled: on("filled"),
+            controls_shown: on("controls"),
+            error: page
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            restarts: line.restarts,
+        };
+    }
+
+    /// The session's thread: a helper, its news until it ends, and the next.
+    fn run(&self) {
+        let mut wait = RESTART_WAIT.0;
+        while !self.stop.load(Ordering::SeqCst) {
+            let began = Instant::now();
+            match self.start() {
+                Ok(out) => {
+                    let (want, controls) = (
+                        self.want.locked().clone(),
+                        self.line.locked().controls_shown,
+                    );
+                    if !want.is_empty() {
+                        self.say(&open_line(&want));
+                    }
+                    if controls {
+                        self.act(PageAct::Controls(true));
+                    }
+                    self.say(&watched_line(self.watched()));
+                    let mut surfaces = Vec::new();
+                    for line in BufReader::new(out).lines() {
+                        let Ok(line) = line else { break };
+                        self.hear(&line, &mut surfaces);
+                    }
+                    self.end();
+                }
+                Err(e) => {
+                    tracing::warn!(page = %self.id, error = %e, "the web page helper did not start");
+                }
+            }
+            if self.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if began.elapsed() >= RAN_WELL {
+                wait = RESTART_WAIT.0;
+            }
+            {
+                let mut line = self.line.locked();
+                line.state = "restarting".into();
+                line.restarts += 1;
+            }
+            tracing::warn!(page = %self.id, ran_ms = began.elapsed().as_millis() as u64, wait_ms = wait.as_millis() as u64, "the web page helper ended; starting it again");
+            let until = Instant::now() + wait;
+            while Instant::now() < until && !self.stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            wait = (wait * 2).min(RESTART_WAIT.1);
+        }
+    }
+
+    /// The second thread: tells the helper when the page goes on or off a
+    /// bus, and ends a helper that has gone silent.
+    fn mind(&self) {
+        let mut told = self.watched();
+        while !self.stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(40));
+            let watched = self.watched();
+            if watched != told {
+                told = watched;
+                self.say(&watched_line(watched));
+            }
+            let silent = self.heard.locked().elapsed() > SILENT_IS_STUCK;
+            if silent {
+                if let Some(child) = self.child.locked().as_mut() {
+                    tracing::warn!(page = %self.id, "the web page helper stopped answering; ending it");
+                    let _ = child.kill();
+                }
+                *self.heard.locked() = Instant::now();
+            }
+        }
+    }
+}
+
+fn open_line(url: &str) -> String {
+    serde_json::json!({ "do": "open", "url": url }).to_string()
+}
+
+fn watched_line(on: bool) -> String {
+    serde_json::json!({ "do": "watched", "on": on }).to_string()
+}
+
+/// A page's helper and the two threads that keep it. Dropping it closes the
+/// page.
+#[derive(Debug)]
+pub struct PageSession {
+    page: Arc<Page>,
+}
+
+impl CaptureHandle for PageSession {}
+
+impl PageSession {
+    /// Start a helper on `url`. Its pictures go to `mailbox`.
+    pub fn start(
+        browser_id: &str,
+        program: PathBuf,
+        rate: u32,
+        url: &str,
+        mailbox: Arc<FrameMailbox>,
+    ) -> (Self, Arc<Page>) {
+        let page = Arc::new(Page {
+            id: browser_id.to_string(),
+            program,
+            rate,
+            mailbox,
+            stop: AtomicBool::new(false),
+            drawn_at: AtomicU64::new(0),
+            began: Instant::now(),
+            child: Mutex::new(None),
+            orders: Mutex::new(None),
+            heard: Mutex::new(Instant::now()),
+            want: Mutex::new(url.to_string()),
+            line: Mutex::new(BrowserLine::opening(browser_id)),
+            pictures: AtomicU64::new(0),
+        });
+        tracing::info!(page = %browser_id, site = %site(url), "a web page opens in a new helper");
+        for (name, body) in [
+            ("nbe-page", Page::run as fn(&Page)),
+            ("nbe-page-mind", Page::mind as fn(&Page)),
+        ] {
+            let p = page.clone();
+            std::thread::Builder::new()
+                .name(format!("{name}-{browser_id}"))
+                .spawn(move || body(&p))
+                .expect("spawn a web page thread");
+        }
+        (Self { page: page.clone() }, page)
+    }
+}
+
+impl Drop for PageSession {
+    /// Closes the page without waiting for it: with its orders closed the
+    /// helper ends by itself, and the session's thread sees it out.
+    fn drop(&mut self) {
+        self.page.stop.store(true, Ordering::SeqCst);
+        drop(self.page.orders.locked().take());
+        tracing::info!(page = %self.page.id, "the web page closes");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_web_is_an_address() {
+        for ok in [
+            "https://example.com",
+            "http://localhost:8080/x",
+            "HTTPS://Example.com/a?b#c",
+        ] {
+            assert!(is_web_address(ok), "{ok}");
+        }
+        for no in [
+            "",
+            "example.com",
+            "https://",
+            "https:///x",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://example.com/a b",
+            "https://example.com/\n{\"do\":\"open\"}",
+        ] {
+            assert!(!is_web_address(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_log_line_names_the_site_alone() {
+        assert_eq!(
+            site("https://me:secret@example.com:8443/room/k3y?token=t"),
+            "example.com:8443"
+        );
+        assert_eq!(site(""), "");
+    }
+
+    #[test]
+    fn every_action_the_command_names_has_its_line() {
+        for (name, line) in [
+            ("back", r#"{"do":"back"}"#),
+            ("forward", r#"{"do":"forward"}"#),
+            ("reload", r#"{"do":"reload"}"#),
+            ("fill", r#"{"do":"fill","on":true}"#),
+            ("unfill", r#"{"do":"fill","on":false}"#),
+            ("bigger", r#"{"do":"bigger"}"#),
+            ("smaller", r#"{"do":"smaller"}"#),
+            ("showControls", r#"{"do":"controls","on":true}"#),
+            ("hideControls", r#"{"do":"controls","on":false}"#),
+        ] {
+            assert_eq!(PageAct::named(name).expect(name).line(), line);
+        }
+        assert!(PageAct::named("format").is_none());
+        assert_eq!(
+            open_line("https://example.com/\"q\""),
+            r#"{"do":"open","url":"https://example.com/\"q\""}"#
+        );
+    }
+}
