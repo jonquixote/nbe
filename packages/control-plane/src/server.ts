@@ -103,6 +103,15 @@ export function authenticate(
 // Rate limiting (addendum §2.7): per-connection, per-family token bucket.
 // ---------------------------------------------------------------------------
 
+/**
+ * What a hand holds and moves: a fader, the T-bar, an element. While it moves
+ * the board sends a value each frame, 30 a second (v0.4.46 row 32). Each is a
+ * family of its own, with room for twice that, so a drag is never refused and
+ * never uses up what a CUT or SLATE after it needs.
+ */
+const HAND_HELD: ReadonlySet<string> = new Set(["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set"]);
+const HAND_PER_SEC = 60;
+
 export class RateLimiter {
   private buckets = new Map<string, { tokens: number; lastRefill: number }>();
   constructor(
@@ -111,15 +120,18 @@ export class RateLimiter {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  allow(connectionId: string, family: string): boolean {
+  allow(connectionId: string, command: string): boolean {
+    const held = HAND_HELD.has(command);
+    const family = held ? command : (command.split(".")[0] ?? command);
     const key = `${connectionId}:${family}`;
+    const [capacity, refillPerSec] = held ? [HAND_PER_SEC, HAND_PER_SEC] : [this.capacity, this.refillPerSec];
     const t = this.now();
     let b = this.buckets.get(key);
     if (!b) {
-      b = { tokens: this.capacity, lastRefill: t };
+      b = { tokens: capacity, lastRefill: t };
       this.buckets.set(key, b);
     }
-    b.tokens = Math.min(this.capacity, b.tokens + ((t - b.lastRefill) / 1000) * this.refillPerSec);
+    b.tokens = Math.min(capacity, b.tokens + ((t - b.lastRefill) / 1000) * refillPerSec);
     b.lastRefill = t;
     if (b.tokens < 1) return false;
     b.tokens -= 1;

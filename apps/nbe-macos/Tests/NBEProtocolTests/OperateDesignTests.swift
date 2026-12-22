@@ -237,7 +237,7 @@ final class OperateDesignTests: XCTestCase {
     }
 
     func testOneLevelInFlightPerBusAndTheLastOneAlwaysLands() {
-        var q = LevelQueue()
+        var q = LatestQueue<Double>()
         XCTAssertEqual(q.want("mic", -3), -3, "nothing on its way: send now")
         XCTAssertNil(q.want("mic", -4), "one on its way: kept")
         XCTAssertNil(q.want("mic", -5), "the newer replaces the kept one")

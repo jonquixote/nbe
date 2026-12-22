@@ -306,38 +306,57 @@ public enum Fader {
     }
 }
 
-/// The levels on their way to the control plane, one bus at a time: one
-/// send in flight per bus, and the latest value the fader reached waits for
-/// its answer, then goes. A drag never floods the control plane, and the
-/// value a drag ends on always lands.
-public typealias LevelQueue = LatestQueue<Double>
-
-/// One send in flight per key, the latest value waiting (`LevelQueue`; the
-/// library's level in a scene, where nil puts the scene back on every
-/// scene's level, v0.4.46 row 17).
+/// What a hand moves, on its way to the control plane: one send in flight per
+/// key, the latest value waiting.
 public struct LatestQueue<Value: Equatable & Sendable>: Equatable, Sendable {
     private var waiting: [String: Value] = [:]
     private var sending: Set<String> = []
 
     public init() {}
 
-    /// The fader on `bus` moved to `dB`: the value to send now, or nil while
-    /// one is on its way (this one is kept, replacing any kept before).
-    public mutating func want(_ bus: String, _ dB: Value) -> Value? {
-        if sending.contains(bus) {
-            waiting[bus] = dB
+    /// The control `key` moved to `value`: what to send now, or nil while one
+    /// is on its way (this one is kept, replacing any kept before).
+    public mutating func want(_ key: String, _ value: Value) -> Value? {
+        if sending.contains(key) {
+            waiting[key] = value
             return nil
         }
-        sending.insert(bus)
-        return dB
+        sending.insert(key)
+        return value
     }
 
-    /// The send on `bus` was answered: the value to send next, if the fader
-    /// moved meanwhile, else nil and the bus is free.
-    public mutating func answered(_ bus: String) -> Value? {
-        if let next = waiting.removeValue(forKey: bus) { return next }
-        sending.remove(bus)
+    /// The send on `key` was answered: what to send next, if the hand moved
+    /// meanwhile, else nil and the key is free.
+    public mutating func answered(_ key: String) -> Value? {
+        if let next = waiting.removeValue(forKey: key) { return next }
+        sending.remove(key)
         return nil
+    }
+}
+
+/// Sends what a hand holds and moves: a fader, the T-bar, an element. A drag
+/// asks far more often than a picture is drawn, so each control sends at most
+/// one value a frame, the latest, and never one while another is unanswered.
+/// The value the hand stops on always goes (v0.4.46 row 32).
+@MainActor
+final class HandSender {
+    /// A frame at 30 a second, the house rate; the control plane takes twice
+    /// that from a control before it refuses one (`HAND_HELD`).
+    static let pace: Duration = .milliseconds(33)
+    private var queue = LatestQueue<ShellCommand>()
+
+    /// `send` returns when the command is answered.
+    func move(_ key: String, _ command: ShellCommand, by send: @escaping @MainActor (ShellCommand) async -> Void) {
+        guard let first = queue.want(key, command) else { return }
+        Task {
+            var next: ShellCommand? = first
+            while let command = next {
+                let began = ContinuousClock.now
+                await send(command)
+                try? await Task.sleep(until: began + Self.pace, clock: .continuous)
+                next = queue.answered(key)
+            }
+        }
     }
 }
 
@@ -450,9 +469,6 @@ public struct TalkQueue: Equatable, Sendable {
 /// air as a take the hand holds; it moves one way, and the bottom completes
 /// it. 0 is the top, 1 the bottom.
 public enum TBar {
-    /// The key its sends queue under (`LevelQueue`; no fader is called this).
-    public static let queueKey = "tbar"
-
     /// Where a drag puts the bar: `start` (where the hand took hold) moved
     /// by `dy` points down a track `height` points tall, 0 to 1, and never
     /// above `held` (once the incoming item shows, it is on air).

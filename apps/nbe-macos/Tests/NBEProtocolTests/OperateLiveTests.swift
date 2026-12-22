@@ -65,6 +65,28 @@ final class OperateLiveTests: XCTestCase {
         return r
     }
 
+    /// The T-bar pulled from the top to the bottom in three seconds, as the
+    /// board sends it: how many moves went out, and what was refused.
+    @MainActor
+    private func dragTheTbar(_ c: ControlPlaneClient) async throws -> (moves: Int, refusals: [String]) {
+        let hand = HandSender()
+        var moves = 0
+        var refusals: [String] = []
+        for i in 1...180 {
+            hand.move("tbar", .viewTbar(position: Double(i) / 180, transition: .mix, durationFrames: nil)) { command in
+                moves += 1
+                do {
+                    if let e = try await c.send(command).error { refusals.append("\(e.code) \(e.message)") }
+                } catch {
+                    refusals.append("\(error)")
+                }
+            }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        return (moves, refusals)
+    }
+
     private func overlays(_ t: Telemetry) -> [String] { t.engineOverlayState?.overlays ?? [] }
 
     /// A scene tile's click as the board sends it: `SceneClick`'s commands,
@@ -196,6 +218,17 @@ final class OperateLiveTests: XCTestCase {
         try await ok(c, try XCTUnwrap(ElementInspector.asPlanned(rows[0], in: held)), "AS PLANNED")
         (held, rows, view) = try await inspected()
         XCTAssertFalse(rows.contains(where: \.changed), "back as the show has it")
+
+        // The T-bar, three seconds under a hand (row 32): every move is
+        // taken, the bottom puts the two-shot on air, and so is the CUT the
+        // moment after. Refused moves were a jerky bar and a red line.
+        let before = try XCTUnwrap(view.viewItem, "a scene on air")
+        let (moves, refusals) = try await dragTheTbar(c)
+        try await wait("the two-shot on air by the T-bar", ticks) { $0.viewItem == twoShot.id }
+        XCTAssertEqual(refusals, [], "of \(moves) moves")
+        XCTAssertGreaterThan(moves, 30, "the picture follows the hand")
+        try await ok(c, .cut(itemRef: before), "a CUT right after the T-bar")
+        try await wait("back to what was on air", ticks) { $0.viewItem == before }
 
         // TO BLACK and FROM BLACK.
         try await ok(c, .viewFtb(on: true), "TO BLACK")

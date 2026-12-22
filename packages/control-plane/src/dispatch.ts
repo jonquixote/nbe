@@ -189,8 +189,8 @@ export interface DispatchResult {
 }
 
 export interface RateLimiter {
-  /** returns false when the (connection, family) bucket is exhausted */
-  allow(connectionId: string, family: string): boolean;
+  /** returns false when the bucket `command` is counted in is empty for this connection */
+  allow(connectionId: string, command: string): boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -485,8 +485,7 @@ export async function dispatch(
   }
 
   // 5. rate limiting (Section 10.7: ticker flood protection)
-  const family = command.split(".")[0] ?? command;
-  if (deps.rateLimiter && !deps.rateLimiter.allow(opts.connectionId, family)) {
+  if (deps.rateLimiter && !deps.rateLimiter.allow(opts.connectionId, command)) {
     // SPEC §16 registry: E_RATE_LIMITED is distinct from E_FORBIDDEN_STATE.
     // The command was well-formed and permitted, merely too frequent, and
     // this rejection mutates nothing and bumps nothing.

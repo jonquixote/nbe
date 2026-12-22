@@ -16,7 +16,7 @@ import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
 import { ControlPlaneState } from "./state.js";
-import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
+import { createControlPlaneServer, RateLimiter, type ControlPlaneServer } from "./server.js";
 import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
 import { MockRenderBridge } from "./render-bridge.js";
 import { CpError, RESYNC_COMMAND } from "./protocol.js";
@@ -901,6 +901,24 @@ test("rate limiting returns E_RATE_LIMITED and does not bump stateVersion", asyn
     (e: unknown) => e instanceof CpError && e.code === "E_RATE_LIMITED",
   );
   assert.equal(state.stateVersion, before, "a rate-limited command mutates nothing");
+});
+
+test("a drag is never refused and never costs the next CUT; a flood still is refused (v0.4.46 row 32)", () => {
+  for (const held of ["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set"]) {
+    let now = 0;
+    const limiter = new RateLimiter(undefined, undefined, () => now);
+    // Ten seconds under the hand, a value a frame, as the board sends it.
+    for (let frame = 0; frame < 300; frame++, now += 1000 / 30) assert.ok(limiter.allow("board", held), `${held}, frame ${frame}`);
+    for (const next of ["view.cut", "view.fallback", "audio.duck", "element.toggle"]) assert.ok(limiter.allow("board", next), `${next} after ${held}`);
+    let taken = 0;
+    for (let i = 0; i < 1000; i++) if (limiter.allow("flood", held)) taken++;
+    assert.equal(taken, 60, `${held}: at once, a second's worth and no more`);
+  }
+  // Every other command keeps its family's burst of 10.
+  const limiter = new RateLimiter(undefined, undefined, () => 0);
+  let taken = 0;
+  for (let i = 0; i < 30; i++) if (limiter.allow("board", i % 2 ? "ticker.override" : "ticker.setSource")) taken++;
+  assert.equal(taken, 10);
 });
 
 test("item.reset clears DONE/MISSING/ERROR and refuses anything else", { skip: NO_PREFLIGHT }, async () => {
