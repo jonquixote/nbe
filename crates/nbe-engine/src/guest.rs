@@ -28,7 +28,7 @@
 //! audio thread.
 
 use crate::audio_ring::{RingConsumer, RingProducer};
-use crate::live::{FrameMailbox, LiveAudio, LiveFrame};
+use crate::live::{FrameMailbox, FramePixels, LiveAudio, LiveFrame};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -189,7 +189,10 @@ impl GuestSession {
                         mailbox.publish(LiveFrame {
                             width: GUEST_W,
                             height: GUEST_H,
-                            bgra: std::mem::replace(&mut buf, vec![0u8; frame_bytes]),
+                            pixels: FramePixels::Packed(std::mem::replace(
+                                &mut buf,
+                                vec![0u8; frame_bytes],
+                            )),
                             seq,
                         });
                     }

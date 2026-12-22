@@ -1,0 +1,257 @@
+//! SPEC v0.4.46 row 28: a web page in the show.
+//!
+//! `browser.open` puts an address in a `browser` element's page, and the
+//! render node keeps the page. The control plane keeps where it is, so a
+//! render node that restarts opens it again (`show.resync`'s `browserPages`,
+//! the whole set), a restarted control plane still knows it (the journal), and
+//! a load keeps the pages the new show has. The engine's half is
+//! `crates/nbe-engine/tests/web_page.rs`.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { buildRegistry, dispatch, roleAllowed, type DispatchDeps } from "./dispatch.js";
+import { ControlPlaneState, type PackageInfo } from "./state.js";
+import { MockRenderBridge } from "./render-bridge.js";
+import { indexPackage } from "./package.js";
+import { journalOf } from "./persistence.js";
+import { buildTick, ingestEngineFrame, newWorldTelemetry, ENGINE_TELEMETRY_TTL_MS } from "./telemetry.js";
+import { EngineTelemetryFrameSchema, PROTOCOL_VERSION, isWebAddress } from "./protocol.js";
+
+const noPersist = { onDirty: () => {}, flushNow: () => {} };
+
+/** A show whose scenes have the web pages `ids`; the first starts from an address. */
+function showWith(...ids: string[]): PackageInfo {
+  return {
+    packagePath: "/tmp/none",
+    showId: "show-1",
+    houseRate: 30,
+    manifestVersion: "0.4",
+    qualityProfile: undefined,
+    items: new Map([["W", { id: "W", kind: "sceneRef", sceneRef: "S0" }]]),
+    sequences: new Set(["R"]),
+    scenes: new Map(
+      ids.map((browserId, i) => [
+        `S${i}`,
+        { elements: [{ id: `page${i}`, kind: "browser", browserId, ...(i === 0 ? { url: "https://start.example/" } : {}) }] },
+      ]),
+    ),
+    elements: new Map(ids.map((_, i) => [`page${i}`, { id: `page${i}`, kind: "browser" }])),
+    overlays: new Set(),
+    browsers: new Map(ids.map((id, i) => [id, i === 0 ? "https://start.example/" : null])),
+    templates: new Set(),
+    breakingTemplates: new Set(),
+    tickerExists: false,
+    clockElements: new Set(),
+    plugins: new Set(),
+    automationRules: new Set(),
+    automation: [],
+    bindings: new Map(),
+    assets: new Map(),
+    videoClips: new Set(),
+    transitionPresets: new Map(),
+    fallbackAssetId: undefined,
+  } as unknown as PackageInfo;
+}
+
+function makeDeps(...ids: string[]): { deps: DispatchDeps; bridge: MockRenderBridge; state: ControlPlaneState } {
+  const state = new ControlPlaneState();
+  state.loadPackage(showWith(...ids));
+  const bridge = new MockRenderBridge();
+  return { deps: { state, bridge, persistence: noPersist }, bridge, state };
+}
+
+async function run(d: DispatchDeps, command: string, payload: Record<string, unknown>) {
+  return dispatch(d, buildRegistry(d), {
+    connectionId: "c1",
+    role: "operator" as never,
+    envelope: { v: "0.3", id: "00000000-0000-0000-0000-000000000000", command, payload },
+  });
+}
+
+const sent = (bridge: MockRenderBridge) => bridge.drain().map((d) => ({ command: d.command, payload: d.payload }));
+const NEWS = "https://news.example/story?id=4";
+
+test("open, steer and close a page: each reaches the engine as it was asked", async () => {
+  const { deps, bridge, state } = makeDeps("WEB");
+  await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  await run(deps, "browser.control", { browserId: "WEB", action: "fill" });
+  assert.deepEqual(sent(bridge), [
+    { command: "browser.open", payload: { browserId: "WEB", url: NEWS } },
+    { command: "browser.control", payload: { browserId: "WEB", action: "fill" } },
+  ]);
+  assert.deepEqual([...state.pages], [["WEB", NEWS]]);
+  await run(deps, "browser.close", { browserId: "WEB" });
+  assert.deepEqual([...state.pages], []);
+  // Closing it twice is no error, and the engine is told each time.
+  await run(deps, "browser.close", { browserId: "WEB" });
+  assert.equal(sent(bridge).length, 2);
+});
+
+test("what is not in the show, not open or not the web is refused, and changes nothing", async () => {
+  const { deps, bridge, state } = makeDeps("WEB");
+  const before = state.stateVersion;
+  for (const [command, payload, code] of [
+    ["browser.open", { browserId: "OTHER", url: NEWS }, "E_NOT_FOUND"],
+    ["browser.control", { browserId: "OTHER", action: "back" }, "E_NOT_FOUND"],
+    ["browser.close", { browserId: "OTHER" }, "E_NOT_FOUND"],
+    ["browser.control", { browserId: "WEB", action: "back" }, "E_FORBIDDEN_STATE"],
+    ["browser.open", { browserId: "WEB", url: "file:///etc/passwd" }, "E_BAD_PAYLOAD"],
+  ] as const) {
+    await assert.rejects(run(deps, command, payload), (e: { code?: string }) => e.code === code, `${command} ${JSON.stringify(payload)}`);
+  }
+  assert.deepEqual(sent(bridge), []);
+  assert.deepEqual([...state.pages], []);
+  assert.equal(state.stateVersion, before);
+});
+
+test("an address is http or https with a host, and nothing else", () => {
+  for (const ok of [NEWS, "http://localhost:8080/", "HTTPS://Example.com", "https://example.com/a%20b#c"]) assert.ok(isWebAddress(ok), ok);
+  for (const no of ["", "example.com", "https://", "https:///x", "javascript:alert(1)", "data:text/html,x", "https://e.com/a b", 'https://e.com/\n{"do":"open"}']) {
+    assert.ok(!isWebAddress(no), JSON.stringify(no));
+  }
+});
+
+test("a page is the operator's: a producer or a monitor cannot touch one that may be on air", () => {
+  for (const command of ["browser.open", "browser.control", "browser.close"] as const) {
+    assert.ok(roleAllowed("operator", command), command);
+    assert.ok(!roleAllowed("producer", command), command);
+    assert.ok(!roleAllowed("monitor", command), command);
+  }
+});
+
+test("a resync carries every open page, where its links have led", async () => {
+  const { deps, state } = makeDeps("WEB", "WEB2");
+  assert.deepEqual(state.resyncSnapshot().browserPages, {}, "present and empty: the engine closes any it has");
+  await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  assert.ok(state.notePages([{ browserId: "WEB", url: "https://news.example/next" }]), "it moved");
+  assert.ok(!state.notePages([{ browserId: "WEB", url: "https://news.example/next" }]), "and stayed");
+  // Not where a page is: none yet, not the web, or not one opened here.
+  assert.ok(!state.notePages([{ browserId: "WEB", url: "" }, { browserId: "WEB", url: "about:blank" }, { browserId: "WEB2", url: NEWS }]));
+  assert.deepEqual(state.resyncSnapshot().browserPages, { WEB: "https://news.example/next" });
+});
+
+test("a load keeps the pages the new show has, as the engine does; an unload closes them all", async () => {
+  const { deps, state } = makeDeps("WEB", "WEB2");
+  await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  await run(deps, "browser.open", { browserId: "WEB2", url: NEWS });
+  state.loadPackage(showWith("WEB2", "WEB3"));
+  assert.deepEqual([...state.pages.keys()], ["WEB2"]);
+  state.unloadPackage();
+  assert.deepEqual([...state.pages.keys()], []);
+});
+
+test("the journal keeps the open pages for a control plane that takes over", async () => {
+  const { deps, state } = makeDeps("WEB", "WEB2");
+  await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  const journal = JSON.parse(JSON.stringify(journalOf(state))) as Record<string, unknown>;
+  assert.deepEqual(journal.pages, { WEB: NEWS });
+  const adopted = new ControlPlaneState();
+  const hello = {
+    v: PROTOCOL_VERSION,
+    kind: "engineHello",
+    engineInstanceId: "engine-1",
+    startedAtMs: Date.now() - 60_000,
+    showRunning: true,
+    masterFrame: 400,
+    lastAppliedStateVersion: 44,
+    package: { path: "/tmp/none", loadStateVersion: 5 },
+    viewItem: null,
+    viewItemStartFrame: null,
+    previewItem: null,
+    visibleOverlays: [],
+    fallbackActive: false,
+    recording: false,
+    streamTransportState: "none",
+  };
+  adopted.adopt(
+    showWith("WEB", "WEB2"),
+    hello as never,
+    { ...journal, pages: { WEB: NEWS, GONE: NEWS, WEB2: "file:///etc/passwd" } },
+    Date.now(),
+  );
+  assert.deepEqual(adopted.resyncSnapshot().browserPages, { WEB: NEWS });
+});
+
+test("the board is told the show's pages, what each starts from, and which are on a bus", () => {
+  const { state } = makeDeps("WEB", "WEB2");
+  assert.deepEqual((state.showStateView() as { browsers: unknown }).browsers, [
+    { browserId: "WEB", url: "https://start.example/" },
+    { browserId: "WEB2", url: null },
+  ]);
+  assert.deepEqual(state.sourcesOf("W"), ["browser:WEB"]);
+  assert.deepEqual(state.sceneElementsView("S1")[0]?.source, { kind: "browser", id: "WEB2" });
+});
+
+test("the tick carries the engine's word on each page while it is fresh; a malformed line is refused", () => {
+  const { state } = makeDeps("WEB");
+  const line = {
+    browserId: "WEB",
+    state: "open",
+    url: NEWS,
+    title: "A story",
+    loading: false,
+    canGoBack: true,
+    canGoForward: false,
+    filled: false,
+    controlsShown: false,
+    restarts: 0,
+  };
+  const frame = (browsers: unknown) => ({
+    v: PROTOCOL_VERSION,
+    kind: "engineTelemetry",
+    ts: 1,
+    masterClockFrame: 54000,
+    droppedFramesTotal: 0,
+    renderGpuTimeMs: 4.7,
+    decodeSessions: 4,
+    vramUsedMib: 1830,
+    textureCacheUsedMib: 512,
+    streamBufferMs: -1,
+    recordSpaceMib: 512000,
+    masterClockDriftMs: 0.2,
+    fallbackActive: false,
+    degradationRung: 0,
+    ...(browsers === undefined ? {} : { browsers }),
+  });
+  const parsed = EngineTelemetryFrameSchema.safeParse(frame([line, { ...line, browserId: "B", error: "No site has that address." }]));
+  assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+  const world = newWorldTelemetry();
+  const now = Date.now();
+  ingestEngineFrame(world, parsed.data, now);
+  assert.equal(buildTick(state, world, now).browsers.length, 2);
+  assert.deepEqual(buildTick(state, world, now + ENGINE_TELEMETRY_TTL_MS + 1).browsers, [], "stale: not claimed");
+  assert.ok(!EngineTelemetryFrameSchema.safeParse(frame([{ ...line, restarts: -1 }])).success);
+  assert.ok(!EngineTelemetryFrameSchema.safeParse(frame([{ ...line, extra: 1 }])).success);
+});
+
+test("the index finds a page in a scene or an overlay once, with the first address the show gives it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nbe-browser-pkg-"));
+  const page = (id: string, browserId: string, url?: string) => ({ id, kind: "browser", z: 1, browserId, ...(url === undefined ? {} : { url }) });
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({
+      manifestVersion: "0.4",
+      network: { id: "n", name: "T" },
+      show: {
+        id: "s",
+        title: "T",
+        video: { width: 640, height: 360, frameRate: 30, colorSpace: "rec709" },
+        audio: { sampleRate: 48000, loudnessTargetLufs: -16, truePeakDbtp: -1.5 },
+        fallbackAssetId: "slate",
+      },
+      assets: [{ id: "slate", kind: "image", source: "media/slate.png", format: "png" }],
+      scenes: [
+        { id: "S1", elements: [page("p", "WEB")] },
+        { id: "S2", elements: [page("p", "WEB", NEWS), page("q", "WEB", "https://later.example/")] },
+      ],
+      overlays: [{ id: "o", elements: [page("corner", "CHAT")] }],
+      rundown: { id: "R", items: [{ id: "A", kind: "sceneRef", sceneRef: "S1" }] },
+      control: { bindings: [] },
+    }),
+  );
+  assert.deepEqual([...(indexPackage(dir).browsers ?? [])], [["WEB", NEWS], ["CHAT", null]]);
+});

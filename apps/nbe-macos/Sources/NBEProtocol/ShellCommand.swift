@@ -66,6 +66,16 @@ public enum ShellCommand: Equatable, Sendable {
     /// v0.4.46 row 11: the mic talks to `guestId`, or to every guest when
     /// nil, off the air; `on: false` ends the talk.
     case audioTalkback(on: Bool, guestId: String?)
+    // 16.9a (v0.4.46 row 28): a web page of the show opened at an address,
+    // steered, and closed.
+    case browserOpen(browserId: String, url: String)
+    case browserControl(browserId: String, action: PageAction)
+    case browserClose(browserId: String)
+
+    /// What `browser.control` asks of a page.
+    public enum PageAction: String, CaseIterable, Equatable, Sendable {
+        case back, forward, reload, fill, unfill, bigger, smaller, showControls, hideControls
+    }
 
     /// The uses a board-minted guest link carries (`LINK_USES_MAX`).
     public static let browserLinkUses = 20
@@ -178,6 +188,9 @@ public enum ShellCommand: Equatable, Sendable {
         case .guestMute: "guest.mute"
         case .audioTalkback: "audio.talkback"
         case .guestLink: "guest.link"
+        case .browserOpen: "browser.open"
+        case .browserControl: "browser.control"
+        case .browserClose: "browser.close"
         case .viewFtb: "view.ftb"
         case .soundboardPlay: "soundboard.play"
         case .soundboardStopAll: "soundboard.stopAll"
@@ -220,6 +233,9 @@ public enum ShellCommand: Equatable, Sendable {
             ["items": .array(items.map { .object(["text": .string($0)]) }), "mode": .string("replace")]
         case .guestConnect(let id, let url): ["guestId": .string(id), "whipUrl": .string(url)]
         case .guestDisconnect(let id): ["guestId": .string(id)]
+        case .browserOpen(let id, let url): ["browserId": .string(id), "url": .string(url)]
+        case .browserControl(let id, let action): ["browserId": .string(id), "action": .string(action.rawValue)]
+        case .browserClose(let id): ["browserId": .string(id)]
         // The guest portal (row 19) spends a use on each join and each
         // reconnect, never on a page load; the most §9.6.1 allows sees a
         // guest through a flaky evening, still for this guest's path only
@@ -305,7 +321,8 @@ public enum ShellCommand: Equatable, Sendable {
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
-        .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true), .viewFtb(on: true), .viewFtb(on: false),
+        .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
+        .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"), .viewFtb(on: true), .viewFtb(on: false),
         .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),

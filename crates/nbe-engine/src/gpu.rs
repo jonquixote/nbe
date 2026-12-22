@@ -369,13 +369,28 @@ pub fn copy_rows(
     if delay > 0 {
         std::thread::sleep(std::time::Duration::from_micros(delay));
     }
+    copy_rows_apart(view, rgba, width * 4, width, height, stride);
+}
+
+/// Copy one 32-bit picture whose rows start `apart` bytes from each other into
+/// a mapped staging view whose rows are `stride` bytes apart.
+pub fn copy_rows_apart(
+    view: &mut wgpu::BufferViewMut,
+    pixels: &[u8],
+    apart: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+) {
     let row = (width * 4) as usize;
-    if stride as usize == row {
-        view.copy_from_slice(&rgba[..row * height as usize]);
+    if stride == apart {
+        let whole = stride as usize * (height as usize - 1) + row;
+        view.slice(..whole).copy_from_slice(&pixels[..whole]);
     } else {
-        for (y, src) in rgba.chunks_exact(row).take(height as usize).enumerate() {
+        let rows = pixels.chunks(apart as usize).take(height as usize);
+        for (y, src) in rows.enumerate() {
             let at = y * stride as usize;
-            view.slice(at..at + row).copy_from_slice(src);
+            view.slice(at..at + row).copy_from_slice(&src[..row]);
         }
     }
 }
@@ -426,7 +441,7 @@ impl UploadPool {
             return;
         }
         let _ = gpu.device.poll(wgpu::PollType::Poll);
-        self.drain_returned();
+        self.take_returned();
     }
 
     /// Wait for the GPU, then take back what it finished with. The load
@@ -436,10 +451,12 @@ impl UploadPool {
             submission_index: None,
             timeout: Some(std::time::Duration::from_secs(5)),
         });
-        self.drain_returned();
+        self.take_returned();
     }
 
-    fn drain_returned(&mut self) {
+    /// Take back every buffer already handed back by a submission or a poll of
+    /// any thread's. Touches neither the device nor its lock.
+    pub fn take_returned(&mut self) {
         while let Ok(back) = self.back_rx.try_recv() {
             match back {
                 Some(b) => self.free.push(b),
@@ -453,7 +470,7 @@ impl UploadPool {
     /// `Send`). `None` when every buffer is in flight. The caller copies the
     /// frame into the view ([`copy_rows`]), drops the view, then calls
     /// [`finish`](Self::finish), or [`recycle`](Self::recycle) to abandon it.
-    pub fn begin(&mut self, gpu: &Gpu, width: u32, height: u32) -> Option<Staging> {
+    pub fn begin(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<Staging> {
         let mut split = StageSplit::default();
         let stride = aligned_bytes_per_row(width * 4);
         let size = stride as u64 * height as u64;
@@ -470,7 +487,7 @@ impl UploadPool {
                 }
                 self.live += 1;
                 let created = std::time::Instant::now();
-                let b = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                let b = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("upload staging"),
                     size,
                     usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
@@ -564,7 +581,7 @@ impl UploadPool {
             mut view,
             stride,
             mut split,
-        } = self.begin(gpu, width, height)?;
+        } = self.begin(&gpu.device, width, height)?;
         let copied = std::time::Instant::now();
         copy_rows(&mut view, rgba, width, height, stride);
         split.copy = copied.elapsed();

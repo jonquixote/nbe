@@ -471,6 +471,8 @@ pub struct ElementSpec {
     pub camera_id: Option<String>,
     /// `guestId`, on a `guest` element (SPEC §7.4; PR D).
     pub guest_id: Option<String>,
+    /// `browserId`, on a `browser` element (SPEC §7.4; v0.4.46 row 28).
+    pub browser_id: Option<String>,
 }
 
 impl ElementSpec {
@@ -1136,6 +1138,15 @@ impl PackageIndex {
         ids
     }
 
+    /// Whether any element of the package shows the web page `browser_id`.
+    pub fn has_browser(&self, browser_id: &str) -> bool {
+        self.overlays
+            .values()
+            .flatten()
+            .chain(self.scenes.values().flatten())
+            .any(|e| e.kind == "browser" && e.browser_id.as_deref() == Some(browser_id))
+    }
+
     /// Every declared ticker element, overlays and scenes: the elements a
     /// `ticker.override` re-points at its items.
     pub fn declared_tickers(&self) -> Vec<&ElementSpec> {
@@ -1164,6 +1175,11 @@ impl PackageIndex {
             // by the guest's session (`guest.rs`) once `guest.connect` runs.
             "guest" => LayerSource::Live {
                 source_id: crate::live::guest_source_id(e.guest_id.as_deref()?),
+            },
+            // A web page's picture (v0.4.46 row 28), once `browser.open` has
+            // opened one: until then the layer draws nothing.
+            "browser" => LayerSource::Live {
+                source_id: crate::live::browser_source_id(e.browser_id.as_deref()?),
             },
             "clip" | "videoLoop" => {
                 let asset = e.asset_id.as_deref()?;
@@ -1330,6 +1346,10 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
             .map(str::to_string),
         guest_id: e
             .get("guestId")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        browser_id: e
+            .get("browserId")
             .and_then(|v| v.as_str())
             .map(str::to_string),
     })

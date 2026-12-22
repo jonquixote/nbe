@@ -131,6 +131,17 @@ export const DipColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const id = z.string().min(1);
 
 /**
+ * Whether `url` is a page on the web (v0.4.46 row 28): http or https, with a
+ * host, and nothing a line-based protocol could trip on. Nothing else reaches
+ * the web page helper: no file of this Mac's, no script. The render node
+ * checks the same (`page::is_web_address`).
+ */
+export function isWebAddress(url: string): boolean {
+  return /^https?:\/\/[^/?#\s]/i.test(url) && !/[\s\u0000-\u001f\u007f-\u009f]/.test(url) && URL.canParse(url);
+}
+const webAddress = z.string().max(2048).refine(isWebAddress, { message: "a web page opens http and https addresses" });
+
+/**
  * A caption cue's text (SPEC §16.11 `caption.cue`, v0.4.42 row 2): one or two
  * lines split at "\n", each of 1 to 42 characters once trimmed (42 is the
  * broadcast caption line), and no control character but that "\n". The
@@ -447,6 +458,16 @@ export const CommandPayloadSchemas = {
     .strict(),
   "guest.revokeLink": z.object({ jti: z.string().uuid() }).strict(),
 
+  // 16.9a web pages (v0.4.46 row 28)
+  "browser.open": z.object({ browserId: id, url: webAddress }).strict(),
+  "browser.control": z
+    .object({
+      browserId: id,
+      action: z.enum(["back", "forward", "reload", "fill", "unfill", "bigger", "smaller", "showControls", "hideControls"]),
+    })
+    .strict(),
+  "browser.close": z.object({ browserId: id }).strict(),
+
   // 16.10 automation
   "automation.enable": z.object({ ruleId: id }).strict(),
   "automation.disable": z.object({ ruleId: id }).strict(),
@@ -588,6 +609,25 @@ export const RecordTakeLineSchema = z
 
 // The board's "sound playing" state (the user's ruling of 2026-12-04, GUI
 // PR 4): one soundboard voice playing now.
+/** v0.4.46 row 28: one open web page, as the render node's helper last told it. */
+export const BrowserLineSchema = z
+  .object({
+    browserId: z.string(),
+    /** "opening", "open" or "restarting". */
+    state: z.string(),
+    url: z.string(),
+    title: z.string(),
+    loading: z.boolean(),
+    canGoBack: z.boolean(),
+    canGoForward: z.boolean(),
+    filled: z.boolean(),
+    controlsShown: z.boolean(),
+    error: z.string().optional(),
+    restarts: z.number().int().nonnegative(),
+  })
+  .strict();
+export type BrowserLine = z.infer<typeof BrowserLineSchema>;
+
 export const SoundboardVoiceLineSchema = z
   .object({
     playbackId: z.number().int().nonnegative(),
@@ -785,6 +825,9 @@ export const EngineTelemetryFrameSchema = z
     // PR C: the live inputs (cameras), one line each. Optional for the same
     // tolerance of an older engine build.
     liveInputs: z.array(LiveInputLineSchema).optional(),
+    // v0.4.46 row 28: the open web pages, one line each. Optional for the
+    // same tolerance.
+    browsers: z.array(BrowserLineSchema).optional(),
     // GUI PR 4 (2026-12-04): the soundboard voices playing now, oldest
     // first; empty when none play. Optional for the same tolerance.
     soundboardVoices: z.array(SoundboardVoiceLineSchema).optional(),

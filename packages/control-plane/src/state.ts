@@ -24,6 +24,7 @@ import {
   ElementPatchSchema,
   ResyncPackageSchema,
   ResyncViewItemEndSchema,
+  isWebAddress,
   type ElementPatch,
   type EngineHelloFrame,
   type ErrorCode,
@@ -132,6 +133,9 @@ export interface PackageElement {
   cameraId?: string | undefined;
   /** A guest element's live source (`guest:<id>`). */
   guestId?: string | undefined;
+  /** A web page element's live source (`browser:<id>`; v0.4.46 row 28), and the address the show gives it to start from. */
+  browserId?: string | undefined;
+  url?: string | undefined;
   /**
    * As a scene declares it (the manifest's own element, which a scene's
    * entry is; v0.4.46 row 23, the inspector): its z, opacity, box and source.
@@ -163,8 +167,8 @@ export function boxOf(t: { x?: number | undefined; y?: number | undefined; w?: n
 export interface SceneElementView {
   id: string;
   kind: string;
-  /** Where it comes from (principle 7): an asset, a camera, a guest, a template; null for none. */
-  source: { kind: "asset" | "camera" | "guest" | "template"; id: string } | null;
+  /** Where it comes from (principle 7): an asset, a camera, a guest, a web page, a template; null for none. */
+  source: { kind: "asset" | "camera" | "guest" | "browser" | "template"; id: string } | null;
   visible: boolean;
   opacity: number;
   box: ElementBox;
@@ -193,6 +197,8 @@ export interface PackageInfo {
   scenes: Map<string, { elements: PackageElement[]; name?: string }>;
   elements: Map<string, PackageElement>;
   overlays: Set<string>;
+  /** v0.4.46 row 28: each web page the show has, in manifest order, and the address it starts from, if the show gives one. */
+  browsers?: Map<string, string | null>;
   templates: Set<string>;
   /** template id → its §6.5 class, for an operator surface's graphics buttons. */
   templateKinds?: Map<string, string>;
@@ -329,6 +335,7 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   ducking: { get: (s) => s.ducking, set: (s, v: ControlPlaneState["ducking"]) => void (s.ducking = v) },
   soundboardPings: { get: (s) => s.soundboardPings, set: (s, v: ControlPlaneState["soundboardPings"]) => void (s.soundboardPings = v) },
   guests: { keyed: true, get: (s) => [...s.guests], set: (s, v: Array<[string, GuestState]>) => void (s.guests = new Map(v)) },
+  pages: { keyed: true, get: (s) => [...s.pages], set: (s, v: Array<[string, string]>) => void (s.pages = new Map(v)) },
   automationHold: { get: (s) => s.automationHold, set: (s, v: boolean) => void (s.automationHold = v) },
   markers: { get: (s) => s.markers, set: (s, v: ControlPlaneState["markers"]) => void (s.markers = v) },
   liveCaptions: { get: (s) => s.liveCaptions, set: (s, v: LiveCue[]) => void (s.liveCaptions = v) },
@@ -667,6 +674,12 @@ export class ControlPlaneState {
   soundboardPings: Array<{ playbackId: string; assetId: string; gainDb?: number | undefined }> = [];
   guests = new Map<string, GuestState>();
   /**
+   * v0.4.46 row 28: the open web pages, `browserId` to where the page is: the
+   * address opened, then wherever its links have led (`notePages`). A page
+   * stays open across a load of a show that has it, as the engine keeps it.
+   */
+  pages = new Map<string, string>();
+  /**
    * Guest links (SPEC §9.6.1, §10.7 item 1; `guest-links.ts`): the signing
    * secret and the ledger. Never persisted or snapshotted: links die with
    * the run.
@@ -816,6 +829,26 @@ export class ControlPlaneState {
   }
 
   /**
+   * The engine's word on where the open pages are now: their links move them.
+   * Only a page this control plane has open; whether anything changed. No
+   * version bump, as `noteMasterFrame`'s.
+   */
+  notePages(lines: readonly { browserId: string; url: string }[]): boolean {
+    let changed = false;
+    for (const { browserId, url } of lines) {
+      if (!this.pages.has(browserId) || !isWebAddress(url) || this.pages.get(browserId) === url) continue;
+      this.pages.set(browserId, url);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** A load keeps the pages the new show has and forgets the rest, as the engine does. */
+  private keepPagesInShow(): void {
+    for (const id of [...this.pages.keys()]) if (!this.pkg?.browsers?.has(id)) this.pages.delete(id);
+  }
+
+  /**
    * SPEC v0.4.46 row 23: scene `sceneId`'s elements as they air in it, top
    * first (z high to low; at the same z, the later declared, which draws
    * over). Empty for a scene the show does not have.
@@ -834,11 +867,13 @@ export class ControlPlaneState {
           ? { kind: "camera", id: e.cameraId }
           : e.guestId !== undefined
             ? { kind: "guest", id: e.guestId }
-            : e.assetId !== undefined
-              ? { kind: "asset", id: e.assetId }
-              : e.templateId !== undefined
-                ? { kind: "template", id: e.templateId }
-                : null;
+            : e.browserId !== undefined
+              ? { kind: "browser", id: e.browserId }
+              : e.assetId !== undefined
+                ? { kind: "asset", id: e.assetId }
+                : e.templateId !== undefined
+                  ? { kind: "template", id: e.templateId }
+                  : null;
         return {
           id: e.id,
           kind: e.kind,
@@ -962,6 +997,9 @@ export class ControlPlaneState {
             ),
           ]
         : null,
+      // v0.4.46 row 28: the web pages the show has, each with the address it
+      // is given to start from, if any.
+      browsers: pkg ? [...(pkg.browsers ?? [])].map(([browserId, url]) => ({ browserId, url })) : null,
     };
   }
 
@@ -1162,6 +1200,9 @@ export class ControlPlaneState {
       // SPEC v0.4.44 row 5: the elements' on-air changes, the whole set: a
       // present map (even an empty one) replaces what the engine holds.
       elementPatches: Object.fromEntries(this.elementPatches),
+      // v0.4.46 row 28: the open web pages, the whole set. The engine leaves
+      // one it has where it is, opens one it lacks, and closes any other.
+      browserPages: Object.fromEntries(this.pages),
       fallbackActive: this.fallbackActive,
       // SPEC §5.9.4, §7.16 (v0.4.20 row 1): a resynced render node lands at
       // the faded state at once, with no ramp.
@@ -1314,6 +1355,7 @@ export class ControlPlaneState {
     this.liveCaptions = [];
     this.airings = [];
     this.qualityProfile = pkg.qualityProfile ?? null;
+    this.keepPagesInShow();
     this.unrecoverableItems.clear();
     // `enabled` is honoured (Prompt 11 WU1). It used to be ignored: every
     // rule loaded enabled, whatever the manifest said.
@@ -1407,6 +1449,11 @@ export class ControlPlaneState {
     // v0.4.46 row 21: the operator's planned length, if it reads as one.
     if (typeof j.showLength === "number" && Number.isInteger(j.showLength) && j.showLength >= 1) this.showLength = j.showLength;
     this.guests = map(j.guests);
+    // v0.4.46 row 28: the pages the adopted engine has open.
+    for (const [id, url] of Object.entries((j.pages ?? {}) as Record<string, unknown>)) {
+      if (typeof url === "string" && isWebAddress(url)) this.pages.set(id, url);
+    }
+    this.keepPagesInShow();
     this.automationHold = j.automationHold === true;
     for (const [id, on] of Object.entries((j.automationRules ?? {}) as Record<string, boolean>)) {
       if (this.automationRules.has(id)) this.automationRules.set(id, on === true);
@@ -1439,6 +1486,7 @@ export class ControlPlaneState {
     this.elementPatches.clear();
     this.libraryLevels.clear();
     this.showLength = null;
+    this.pages.clear();
     this.graphics.clear();
     this.visibleOverlays.clear();
     this.overlayAnimation.clear();
@@ -1457,8 +1505,9 @@ export class ControlPlaneState {
    */
   /**
    * The live sources an item puts on air (board v2): a live item's own
-   * source, and every camera and guest element of its scene, as the engine
-   * names them on its `liveInputs` lines (`camera:<id>`, `guest:<id>`).
+   * source, and every camera, guest and web page element of its scene, as the
+   * engine names them on its `liveInputs` lines (`camera:<id>`, `guest:<id>`,
+   * `browser:<id>`).
    */
   sourcesOf(itemId: string | null): string[] {
     if (itemId === null || !this.pkg) return [];
@@ -1470,6 +1519,7 @@ export class ControlPlaneState {
     for (const el of scene?.elements ?? []) {
       if (el.cameraId) out.add(`camera:${el.cameraId}`);
       if (el.guestId) out.add(`guest:${el.guestId}`);
+      if (el.browserId) out.add(`browser:${el.browserId}`);
     }
     return [...out];
   }

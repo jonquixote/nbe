@@ -432,6 +432,96 @@
       }
     },
     {
+      "name": "browser.close",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "browserId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "browser.control",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "browserId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "action": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "back",
+                "forward",
+                "reload",
+                "fill",
+                "unfill",
+                "bigger",
+                "smaller",
+                "showControls",
+                "hideControls"
+              ]
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "browser.open",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "browserId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "caption.cue",
       "roles": [
         "operator",

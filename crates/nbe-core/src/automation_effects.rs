@@ -226,8 +226,8 @@ mod tests {
         let e = command_effects();
         assert_eq!(
             e.len(),
-            70,
-            "§16's 69 commands (show.adopt: v0.4.10 row 6; view.ftb: v0.4.20 row 1; audio.dynamics.set: v0.4.32 row 1; audio.compressor.set: v0.4.34 row 1; audio.analyzer.set: v0.4.35 row 1; guest.link, guest.revokeLink: v0.4.40 row 7; caption.cue: v0.4.42 row 2; preview.play: v0.4.46 row 4; view.tbar: v0.4.46 row 9; audio.talkback: v0.4.46 row 11; stream.dump: v0.4.46 row 14; audio.sceneLevel.set: v0.4.46 row 17; show.length.set: v0.4.46 row 21) and show.getState (approved 2026-11-12), each once"
+            73,
+            "§16's 72 commands (show.adopt: v0.4.10 row 6; view.ftb: v0.4.20 row 1; audio.dynamics.set: v0.4.32 row 1; audio.compressor.set: v0.4.34 row 1; audio.analyzer.set: v0.4.35 row 1; guest.link, guest.revokeLink: v0.4.40 row 7; caption.cue: v0.4.42 row 2; preview.play: v0.4.46 row 4; view.tbar: v0.4.46 row 9; audio.talkback: v0.4.46 row 11; stream.dump: v0.4.46 row 14; audio.sceneLevel.set: v0.4.46 row 17; show.length.set: v0.4.46 row 21; browser.open, browser.control, browser.close: v0.4.46 row 28) and show.getState (approved 2026-11-12), each once"
         );
         for (cmd, eff) in e {
             for f in &eff.state_change {

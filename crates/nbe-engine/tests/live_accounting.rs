@@ -28,7 +28,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use nbe_engine::live::{CaptureHandle, FrameMailbox, LiveFrame};
+use nbe_engine::live::{CaptureHandle, FrameMailbox, FramePixels, LiveFrame};
 use nbe_engine::render::RenderLoop;
 use nbe_engine::state::EngineState;
 use nbe_engine::tick::run_tick;
@@ -91,7 +91,7 @@ impl Lockstep {
         self.mailbox.publish(LiveFrame {
             width: 64,
             height: 36,
-            bgra: vec![0u8; 64 * 36 * 4],
+            pixels: FramePixels::Packed(vec![0u8; 64 * 36 * 4]),
             seq: self.published,
         });
     }

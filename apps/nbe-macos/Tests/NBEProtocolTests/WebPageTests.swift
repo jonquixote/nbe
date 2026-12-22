@@ -1,0 +1,314 @@
+import AppKit
+import Network
+import XCTest
+@testable import NBEPageKit
+@testable import NBEProtocol
+
+/// SPEC v0.4.46 row 28: what an operator types into the address field.
+final class WebAddressTests: XCTestCase {
+    private func opens(_ typed: String) -> String? { WebAddress.resolve(typed)?.absoluteString }
+
+    func testAnAddressIsItselfAndASiteNameIsItsSecureAddress() {
+        XCTAssertEqual(opens("https://apnews.com/article/x?y=1#z"), "https://apnews.com/article/x?y=1#z")
+        XCTAssertEqual(opens("  http://example.com \n"), "http://example.com")
+        XCTAssertEqual(opens("apnews.com"), "https://apnews.com")
+        XCTAssertEqual(opens("www.bbc.co.uk/news?a=b"), "https://www.bbc.co.uk/news?a=b")
+        XCTAssertEqual(opens("example.com:8443/x"), "https://example.com:8443/x")
+        XCTAssertEqual(opens("localhost:8080"), "http://localhost:8080")
+        XCTAssertEqual(opens("192.168.1.20/cam"), "http://192.168.1.20/cam")
+    }
+
+    func testWordsAreASearch() {
+        XCTAssertEqual(opens("winter solstice"), "https://www.google.com/search?q=winter%20solstice")
+        XCTAssertEqual(opens("solstice"), "https://www.google.com/search?q=solstice")
+        XCTAssertEqual(opens("what is 3.5"), "https://www.google.com/search?q=what%20is%203.5")
+        XCTAssertEqual(opens("3.5"), "https://www.google.com/search?q=3.5")
+    }
+
+    func testNothingButTheWebIsOpened() {
+        for typed in ["file:///etc/passwd", "file://localhost/etc/passwd", "javascript:alert(1)", "data:text/html,x", "ftp://example.com", "facetime:me", "x-apple.systempreferences:com.apple.preference", "http://", "https:///x", "", "   "] {
+            XCTAssertNil(opens(typed), typed)
+        }
+    }
+
+    func testASiteIsNamedWithoutWhatMayBePrivate() {
+        XCTAssertEqual(WebAddress.site("https://me:secret@www.example.com:8443/room/k3y?token=t"), "example.com")
+        XCTAssertEqual(WebAddress.site(""), "")
+    }
+}
+
+/// The lines between the render node and its page helper.
+final class PageWireTests: XCTestCase {
+    func testOrders() {
+        XCTAssertEqual(PageOrder(line: #"{"do":"open","url":"https://example.com/a"}"#), .open(URL(string: "https://example.com/a")!))
+        XCTAssertEqual(PageOrder(line: #"{"do":"fill","on":false}"#), .fill(false))
+        XCTAssertEqual(PageOrder(line: #"{"do":"fill"}"#), .fill(true))
+        XCTAssertEqual(PageOrder(line: #"{"do":"controls","on":true}"#), .controls(true))
+        XCTAssertEqual(PageOrder(line: #"{"do":"watched","on":false}"#), .watched(false))
+        for (word, order) in [("back", PageOrder.back), ("forward", .forward), ("reload", .reload), ("bigger", .bigger), ("smaller", .smaller)] {
+            XCTAssertEqual(PageOrder(line: "{\"do\":\"\(word)\"}"), order)
+        }
+    }
+
+    func testALineThatIsNoOrderIsNothing() {
+        for line in ["", "open", "{}", #"{"do":"format"}"#, #"{"do":"open"}"#, #"{"do":"open","url":"file://localhost/etc/passwd"}"#, #"{"do":"open","url":"javascript:1"}"#] {
+            XCTAssertNil(PageOrder(line: line), line)
+        }
+    }
+
+    func testWhatTheHelperSays() throws {
+        XCTAssertEqual(PageSays.ready(width: 1920, height: 1080, surfaces: [4, 5]).line, #"{"on":"ready","width":1920,"height":1080,"surfaces":[4,5]}"#)
+        XCTAssertEqual(PageSays.frame(slot: 3, seq: 91).line, #"{"on":"frame","slot":3,"seq":91}"#)
+        XCTAssertEqual(PageSays.alive.line, #"{"on":"alive"}"#)
+        var r = PageReport()
+        r.url = "https://example.com/a"
+        r.title = "Line one\nline two \"quoted\""
+        r.back = true
+        let line = PageSays.page(r).line
+        XCTAssertFalse(line.contains("\n"), "one line, whatever a page is called")
+        let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let page = try XCTUnwrap(o["page"] as? [String: Any])
+        XCTAssertEqual(page["title"] as? String, r.title)
+        XCTAssertEqual(page["back"] as? Bool, true)
+        XCTAssertNil(page["error"])
+    }
+
+    func testAPictureNeverGoesInASurfaceSomeoneHolds() {
+        var turn = SurfaceTurn(count: 4)
+        XCTAssertEqual(turn.next { _ in false }, 0)
+        XCTAssertEqual(turn.next { _ in false }, 1)
+        XCTAssertEqual(turn.next { $0 == 2 }, 3, "the held one is stepped over")
+        XCTAssertNil(turn.next { $0 != 3 }, "the newest is never written over, though it is free")
+        XCTAssertEqual(turn.next { _ in false }, 0)
+    }
+
+    func testBiggerAndSmallerStepAndStopAtTheEnds() {
+        XCTAssertEqual(PageZoom.bigger(than: PageZoom.start), 1.75)
+        XCTAssertEqual(PageZoom.smaller(than: PageZoom.start), 1.25)
+        XCTAssertEqual(PageZoom.bigger(than: 3), 3)
+        XCTAssertEqual(PageZoom.smaller(than: 0.75), 0.75)
+    }
+
+    func testAPlaceInTheWindowIsTheSamePlaceOnThePage() throws {
+        let page = CGSize(width: 1920, height: 1080)
+        // A window wider than the picture: black at the sides.
+        let wide = CGSize(width: 1160, height: 540)
+        XCTAssertEqual(PagePoint.picture(in: wide, page: page), CGRect(x: 100, y: 0, width: 960, height: 540))
+        XCTAssertEqual(PagePoint.onPage(CGPoint(x: 100, y: 0), view: wide, page: page), CGPoint(x: 0, y: 0))
+        XCTAssertEqual(PagePoint.onPage(CGPoint(x: 580, y: 270), view: wide, page: page), CGPoint(x: 960, y: 540))
+        XCTAssertNil(PagePoint.onPage(CGPoint(x: 99, y: 270), view: wide, page: page), "beside the picture is not on the page")
+    }
+
+    func testAFailureIsInPlainWords() {
+        let e = { (code: Int) in PageTrouble.words(NSError(domain: NSURLErrorDomain, code: code)) }
+        XCTAssertEqual(e(NSURLErrorCannotFindHost), "No site has that address.")
+        XCTAssertEqual(e(NSURLErrorNotConnectedToInternet), "This Mac is not on the internet.")
+        XCTAssertEqual(e(NSURLErrorServerCertificateUntrusted), "The site's security certificate is not trusted, so it was not opened.")
+        XCTAssertNil(e(NSURLErrorCancelled), "a load replaced by another is not a failure")
+        XCTAssertEqual(PageTrouble.words(NSError(domain: "Other", code: 7)), "That page did not open.")
+    }
+}
+
+/// A real page in a real parked window, driven through the control window as
+/// the operator's hand does it. Needs a screen.
+@available(macOS 14.4, *)
+@MainActor
+final class PageHandTests: XCTestCase {
+    private var host: PageHost!
+    private var siteKey: URL!
+    private let said = Said()
+
+    final class Said: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [PageSays] = []
+        func add(_ s: PageSays) { lock.lock(); lines.append(s); lock.unlock() }
+        var alive: Int { lock.lock(); defer { lock.unlock() }; return lines.filter { $0 == .alive }.count }
+        var frames: Int { lock.lock(); defer { lock.unlock() }; return lines.filter { if case .frame = $0 { true } else { false } }.count }
+        var report: PageReport? {
+            lock.lock()
+            defer { lock.unlock() }
+            return lines.compactMap { if case let .page(r) = $0 { r } else { nil } }.last
+        }
+    }
+
+    override func setUp() async throws {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "no screen")
+        _ = NSApplication.shared
+        siteKey = FileManager.default.temporaryDirectory.appending(path: "nbe-page-\(UUID().uuidString)/page.key")
+        host = try XCTUnwrap(PageHost(rate: 30, siteKey: PageKey(file: siteKey), say: { [said] in said.add($0) }))
+        host.start()
+    }
+
+    override func tearDown() async throws {
+        host?.controls.window.orderOut(nil)
+        host?.parked.orderOut(nil)
+        host = nil
+        try? FileManager.default.removeItem(at: siteKey.deletingLastPathComponent())
+    }
+
+    private func js(_ s: String) async -> Any? { try? await host.web.evaluateJavaScript(s) }
+
+    private func until(_ what: String, _ seconds: Double = 8, _ met: () async -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if await met() { return }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        XCTFail("waited \(seconds) s for: \(what)")
+    }
+
+    private func show(_ html: String) async {
+        host.web.loadHTMLString(html, baseURL: URL(string: "https://example.com/"))
+        await until("the page") { await js("document.readyState === 'complete' && !!document.getElementById('here')") as? Bool == true }
+    }
+
+    /// An event in the control window at a page place (in page pixels from the top left).
+    private func event(_ type: NSEvent.EventType, _ x: Double, _ y: Double) -> NSEvent {
+        let v = host.controls.picture
+        let r = PagePoint.picture(in: v.bounds.size, page: v.pageSize)!
+        let inView = NSPoint(x: r.minX + x / 1920 * r.width, y: r.minY + (1080 - y) / 1080 * r.height)
+        return NSEvent.mouseEvent(with: type, location: v.convert(inView, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                  windowNumber: host.controls.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    }
+
+    private func key(_ c: String) {
+        for t in [NSEvent.EventType.keyDown, .keyUp] {
+            let e = NSEvent.keyEvent(with: t, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.controls.window.windowNumber,
+                                     context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: 0)!
+            if t == .keyDown { host.controls.picture.keyDown(with: e) } else { host.controls.picture.keyUp(with: e) }
+        }
+    }
+
+    func testAClickAKeyAndAScrollInTheWindowHappenOnThePage() async throws {
+        host.order(.controls(true))
+        XCTAssertEqual(said.report?.controls, true)
+        await show("""
+        <body id=here style="margin:0;height:5000px;zoom:1"><button style="position:absolute;left:400px;top:200px;width:200px;height:100px" onclick="window.pressed=(window.pressed||0)+1">x</button>
+        <input id=i style="position:absolute;left:400px;top:400px;width:300px;height:60px"></body>
+        """)
+        // The page is drawn at one and a half times its size: its (500, 250) is the picture's (750, 375).
+        let v = host.controls.picture
+        v.mouseDown(with: event(.leftMouseDown, 750, 375))
+        v.mouseUp(with: event(.leftMouseUp, 750, 375))
+        await until("the button pressed once") { await js("window.pressed") as? Int == 1 }
+        v.mouseDown(with: event(.leftMouseDown, 750, 645))
+        v.mouseUp(with: event(.leftMouseUp, 750, 645))
+        await until("the field in hand") { await js("document.activeElement.id") as? String == "i" }
+        for c in ["n", "b", "e"] { key(c) }
+        await until("the typing") { await js("document.getElementById('i').value") as? String == "nbe" }
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -300, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:)))
+        // Turned as a hand turns it, again and again: one turn alone went
+        // unanswered once in about a hundred runs (2026-12-21, cause not
+        // found). A page that does not answer the wheel at all still fails.
+        var turns = 0
+        await until("the page moved down") {
+            if turns % 10 == 0 { host.wheel(wheel, at: CGPoint(x: 960, y: 540)) }
+            turns += 1
+            return (await js("scrollY") as? Double ?? 0) > 100
+        }
+        if turns > 10 { print("the page answered the wheel after \(turns / 10 + 1) turns") }
+        XCTAssertEqual(host.controls.windowShouldClose(host.controls.window), false)
+        XCTAssertFalse(host.controls.window.isVisible, "closing puts the window away")
+        XCTAssertEqual(said.report?.controls, false)
+        let y = await js("scrollY") as? Double ?? 0
+        XCTAssertGreaterThan(y, 100, "and leaves the page as it is")
+    }
+
+    func testThePageIsCapturedWhileParkedAndFillsWithItsBiggestClip() async throws {
+        await show("""
+        <body id=here style="margin:0"><video id=small width=100 height=60></video>
+        <div style="transform:translateX(5px);overflow:hidden;width:300px;height:200px"><video id=big width=640 height=360 style="border:3px solid red"></video></div>
+        <div id=t>0</div><script>let n=0;(function f(){t.textContent=++n;requestAnimationFrame(f)})()</script></body>
+        """)
+        XCTAssertTrue(NSScreen.screens.allSatisfy { !$0.frame.intersects(host.parked.frame) }, "the page's own window is on no screen")
+        let before = said.frames
+        await until("ten pictures of a moving page") { said.frames > before + 10 }
+        host.order(.fill(true))
+        await until("the fill") { said.report?.filled == true }
+        let box = await js("(()=>{const r=big.getBoundingClientRect();return [r.x,r.y,r.width/innerWidth,r.height/innerHeight].map(Math.round).join()})()") as? String
+        XCTAssertEqual(box, "0,0,1,1")
+        host.order(.fill(false))
+        await until("the page back") { said.report?.filled == false }
+        let style = await js("big.getAttribute('style') + '|' + big.getAttribute('popover')") as? String
+        XCTAssertEqual(style, "border:3px solid red|null", "the page is left as it was")
+    }
+
+    /// A site may make a key and keep it (apnews.com does at once). WebKit
+    /// would ask this Mac's keychain, which asks the operator, unseen, and the
+    /// page stops there. It asks the helper instead, which keeps one key.
+    func testASitesKeyNeverAsksTheKeychain() async throws {
+        await show("<p id=here>a site with a key</p>")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: siteKey.path), "no key until a site needs one")
+        let kept = """
+        const k = await crypto.subtle.generateKey({name: 'AES-GCM', length: 128}, false, ['encrypt']);
+        const got = new Promise(done => { window.onmessage = e => done(e.data); });
+        window.postMessage(k, '*');
+        return (await got) instanceof CryptoKey;
+        """
+        let answer = try await host.web.callAsyncJavaScript(kept, contentWorld: .page)
+        XCTAssertEqual(answer as? Bool, true, "the page has its key back")
+        let key = try Data(contentsOf: siteKey)
+        XCTAssertEqual(key.count, 16)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: siteKey.path)[.posixPermissions] as? Int, 0o600, "for this user only")
+        XCTAssertEqual(PageKey(file: siteKey).key, key, "the next page has the same key")
+        // Either road is enough on this macOS; which one WebKit takes is its own.
+        XCTAssertEqual(host.webCryptoMasterKey(for: host.web) as Data, key, "asked of the page")
+        let store = host.web.configuration.websiteDataStore
+        XCTAssertTrue(store.perform(NSSelectorFromString("_delegate"))?.takeUnretainedValue() is PageKey, "asked of the sites' store")
+    }
+
+    /// A page is ready when it can be seen, not when its last script or
+    /// advertisement is in: a front page takes many seconds, or never finishes.
+    func testAPageThatNeverFinishesLoadingIsReady() async throws {
+        // A server that takes the question and never answers it.
+        let mute = try NWListener(using: .tcp, on: .any)
+        mute.newConnectionHandler = { $0.start(queue: .main) }
+        mute.start(queue: .main)
+        defer { mute.cancel() }
+        await until("the mute server") { (mute.port?.rawValue ?? 0) != 0 }
+        let ad = "http://127.0.0.1:\(mute.port!.rawValue)/ad.png"
+        host.web.loadHTMLString("<title>Late edition</title><p id=here>news</p><img src='\(ad)'>", baseURL: URL(string: "http://127.0.0.1/"))
+        await until("it is ready") { said.report?.title == "Late edition" && said.report?.loading == false }
+        XCTAssertTrue(host.web.isLoading, "the advertisement is still on its way")
+        // A script the page waits for, as a news site's do: there is something
+        // to see long before the document is in.
+        let story = String(repeating: "The council met this evening. ", count: 40)
+        host.web.loadHTMLString("<title>Front page</title><p id=here>\(story)</p><script src='\(ad)'></script><p>the rest</p>", baseURL: URL(string: "http://127.0.0.1/"))
+        await until("it can be seen") { said.report?.title == "Front page" && said.report?.loading == false }
+        let state = try? await host.web.evaluateJavaScript("document.readyState") as? String
+        XCTAssertEqual(state, "loading", "its document is not in")
+        // The next address, which does not answer: its news is not the last page's.
+        host.order(.open(URL(string: "http://127.0.0.1:\(mute.port!.rawValue)/next")!))
+        await until("it is loading") { said.report?.loading == true && said.report?.url.hasSuffix("/next") == true }
+        XCTAssertEqual(said.report?.title, "", "not the title of the page before")
+    }
+
+    /// "Alive" comes from the thread the page and its orders run on: stopped,
+    /// that thread says nothing, and the render node replaces the helper.
+    func testAStoppedPageDoesNotSayItRuns() async {
+        await until("it says it runs") { said.alive > 0 }
+        let before = said.alive
+        Thread.sleep(forTimeInterval: 1.6)
+        XCTAssertLessThanOrEqual(said.alive - before, 1, "nothing while its thread was stopped")
+        await until("it runs again") { said.alive > before }
+        // A menu held open, or a window being dragged, is not a stop.
+        let menu = said.alive, end = Date().addingTimeInterval(1.3)
+        while Date() < end { _ = RunLoop.main.run(mode: .eventTracking, before: end) }
+        XCTAssertGreaterThan(said.alive, menu, "it runs with a menu open")
+    }
+
+    func testFillWithNoClipSaysSo() async {
+        await show("<body id=here>words</body>")
+        host.order(.fill(true))
+        await until("the words") { said.report?.error == "There is no clip on this page to fill with." }
+        XCTAssertEqual(said.report?.filled, false)
+    }
+
+    func testAPageCannotOpenThisMacsFilesOrStopTheShowWithAQuestion() async {
+        await show("<body id=here><script>window.asked=confirm('sure?');alert('hi');window.after=true</script><a id=f href='file:///etc/hosts'>f</a></body>")
+        await until("the page ran past its questions") { await js("window.after === true && window.asked === false") as? Bool == true }
+        _ = await js("f.click()")
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(host.web.url?.scheme, "https")
+    }
+}

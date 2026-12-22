@@ -2,9 +2,9 @@
 """Build shows/live_show: the show package the operator runs (2026-12-18).
 
 The first package that carries every MVP element of SPEC section 20 at once:
-the camera, a WHIP guest, three clips, a background loop, an alpha logo loop
-as the bug, a lower third (headline and name), a breaking banner, a manual
-ticker, a clock, and the soundboard. It reuses shows/first_show's synthesised
+the camera, a WHIP guest, a web page, three clips, a background loop, an alpha
+logo loop as the bug, a lower third (headline and name), a breaking banner, a
+manual ticker, a clock, and the soundboard. It reuses shows/first_show's synthesised
 media (clips, loop, sounds, slate: nothing recorded, nothing copyrighted) and
 tests/fixtures/overlay_show's Amiri font (SIL OFL, its licence copied
 alongside), and synthesises one new asset here: the logo loop, a ProRes 4444
@@ -106,6 +106,9 @@ def manifest(loudness):
         {"id": "SCN_GUEST", "name": "Guest", "elements": [{"id": "guest", "kind": "guest", "z": 1, "guestId": "g1"}]},
         {"id": "SCN_FIELD", "name": "Field report", "elements": [{"id": "field", "kind": "clip", "z": 1, "assetId": "field_clip"}]},
         {"id": "SCN_HOLD", "name": "Holding loop", "elements": [bg]},
+        # v0.4.46 row 28: a news site, a streamed clip, a page a guest asks
+        # to show, over the whole frame. Its address is typed on the board.
+        {"id": "SCN_WEB", "name": "Web page", "elements": [{"id": "page", "kind": "browser", "z": 1, "browserId": "web"}]},
         {"id": "SCN_CLOSE", "name": "Close", "elements": [{"id": "close", "kind": "clip", "z": 1, "assetId": "close_clip"}]},
         # Not in the rundown: where each runtime graphic sits and how it looks.
         # A `graphic.show` or `breaking.show` names a template and its text;
@@ -152,6 +155,7 @@ def manifest(loudness):
     items = [
         ("A1", "SCN_OPEN", 150), ("A2", "SCN_HOST", None), ("A3", "SCN_TWO_SHOT", None),
         ("B1", "SCN_GUEST", None), ("B2", "SCN_FIELD", 300), ("B3", "SCN_HOLD", None),
+        ("B4", "SCN_WEB", None),
         ("C1", "SCN_HOST", None), ("C2", "SCN_CLOSE", 150),
     ]
     rundown = {"id": "R", "title": "Live show rundown", "items": [

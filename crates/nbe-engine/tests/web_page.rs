@@ -1,0 +1,388 @@
+//! SPEC v0.4.46 row 28 — a web page in the show, the engine's half.
+//!
+//! The page runs in a helper process (`nbe-page`, the operator shell's
+//! package, which has its own tests). Here a stand-in takes its place: a
+//! shell script that speaks the helper's lines and names pictures this test
+//! made, so what is checked is the engine's side of the wire: what it asks,
+//! what it takes in, and what it does when a helper ends or goes silent.
+//!
+//! No GPU: the pictures are read from the mailbox. That a page airs as it was
+//! drawn is `web_page_air.rs`'s.
+
+#[path = "common/page_helper.rs"]
+mod page_helper;
+
+use nbe_engine::directive::DirectiveHandler;
+use nbe_engine::live::{browser_source_id, loss_takes_the_slate};
+use nbe_engine::page::PageAct;
+use nbe_engine::state::{EngineState, OutgoingQueue};
+use nbe_protocol::{command::RESYNC, BrowserLine, DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
+use page_helper::{until, Helper};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const NEWS: &str = "https://news.example/story?id=4";
+
+fn open(state: &EngineState, helper: &Helper, id: &str, url: &str) {
+    state.live.open_page(id, url, helper.program(), 30);
+}
+
+fn line(state: &EngineState, id: &str) -> Option<BrowserLine> {
+    state
+        .live
+        .page_lines()
+        .into_iter()
+        .find(|l| l.browser_id == id)
+}
+
+/// The newest picture the engine has of the page: its number and first byte.
+fn picture(state: &EngineState, id: &str) -> Option<(u64, u8)> {
+    let mailbox = state.live.mailbox(&browser_source_id(id))?;
+    let f = mailbox.take(Duration::from_millis(1))?;
+    let byte = f.pixels.read(f.width, f.height, |b, _| b[0])?;
+    Some((f.seq, byte))
+}
+
+#[test]
+fn a_page_opens_shows_its_pictures_and_does_as_it_is_told() {
+    let helper = Helper::new(
+        r#"ready
+page https://news.example/story
+say 'a library printed this'
+say '{"on":"frame","slot":0,"seq":7}'
+say '{"on":"frame","slot":9,"seq":8}'
+while read -r line; do echo "$line" >> "$LOG"; say '{"on":"alive"}'; done
+echo end >> "$LOG""#,
+    );
+    let state = EngineState::new(30);
+    open(&state, &helper, "WEB", NEWS);
+    assert_eq!(line(&state, "WEB").unwrap().state, "opening");
+
+    let (seq, byte) = until("a picture", || picture(&state, "WEB"));
+    assert_eq!((seq, byte), (1, 10), "slot 0's picture, the first taken in");
+    let l = until("news of the page", || {
+        line(&state, "WEB").filter(|l| l.state == "open")
+    });
+    assert_eq!(
+        (l.url.as_str(), l.title.as_str(), l.can_go_back, l.restarts),
+        ("https://news.example/story", "T", true, 0)
+    );
+
+    let page = state.live.page("WEB").expect("the page");
+    page.act(PageAct::Fill(true));
+    page.open("https://example.com/next");
+    helper.wait_for(r#"{"do":"open","url":"https://example.com/next"}"#);
+    assert_eq!(
+        helper.log(),
+        [
+            "start 30",
+            r#"{"do":"open","url":"https://news.example/story?id=4"}"#,
+            r#"{"do":"watched","on":false}"#,
+            r#"{"do":"fill","on":true}"#,
+            r#"{"do":"open","url":"https://example.com/next"}"#,
+        ],
+        "one helper, told each thing once and in order"
+    );
+
+    // Closed, its helper ends by itself and nothing of the page is left.
+    state.live.close_pages(|_| false);
+    helper.wait_for("end");
+    assert!(state.live.page_lines().is_empty());
+    assert!(state.live.mailbox(&browser_source_id("WEB")).is_none());
+}
+
+#[test]
+fn a_helper_that_ends_is_started_again_where_the_page_was() {
+    // The first helper shows a picture, follows a link and ends; the next
+    // one stays.
+    let helper = Helper::new(
+        r#"ready
+if [ "$(grep -c start "$LOG")" = 1 ]; then
+  say '{"on":"frame","slot":0,"seq":1}'
+  page https://news.example/next
+  exit 1
+fi
+say '{"on":"frame","slot":1,"seq":1}'
+while read -r line; do echo "$line" >> "$LOG"; say '{"on":"alive"}'; done"#,
+    );
+    let state = EngineState::new(30);
+    open(&state, &helper, "WEB", NEWS);
+    helper.wait_for(r#"{"do":"open","url":"https://news.example/next"}"#);
+    // Its pictures follow on: the layer never sees a number twice.
+    until("the new helper's picture", || {
+        picture(&state, "WEB").filter(|p| *p == (2, 20))
+    });
+    assert_eq!(line(&state, "WEB").unwrap().restarts, 1);
+}
+
+#[test]
+fn a_helper_that_goes_silent_is_replaced() {
+    replaced_when_stuck("exec sleep 600");
+}
+
+/// The page still moves, and its pictures still come, while the helper takes
+/// no orders (2026-12-22: stuck behind a question nobody could see).
+#[test]
+fn a_helper_that_sends_only_pictures_is_replaced() {
+    replaced_when_stuck(r#"while :; do say '{"on":"frame","slot":0,"seq":1}'; sleep 0.2; done"#);
+}
+
+/// The first helper gets stuck, `stuck`; the next one answers.
+fn replaced_when_stuck(stuck: &str) {
+    let helper = Helper::new(&format!(
+        r#"ready
+if [ "$(grep -c start "$LOG")" = 1 ]; then {stuck}; fi
+while :; do say '{{"on":"alive"}}'; sleep 0.2; done"#
+    ));
+    let state = EngineState::new(30);
+    let began = Instant::now();
+    open(&state, &helper, "WEB", NEWS);
+    until("a second start", || {
+        (helper.log().iter().filter(|l| *l == "start 30").count() == 2).then_some(())
+    });
+    assert!(
+        began.elapsed() >= Duration::from_secs(4),
+        "a page that is only slow is given time: {:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn a_page_nobody_draws_is_told_so() {
+    let helper = Helper::plain();
+    let state = EngineState::new(30);
+    open(&state, &helper, "WEB", NEWS);
+    helper.wait_for(r#"{"do":"watched","on":false}"#);
+    let source = browser_source_id("WEB");
+    until("the helper told it is watched", || {
+        state.live.note_drawn(&source);
+        state.live.note_drawn("camera:WEB");
+        helper
+            .log()
+            .contains(&r#"{"do":"watched","on":true}"#.to_string())
+            .then_some(())
+    });
+    until("the helper told it is not", || {
+        (helper.log().last().unwrap() == r#"{"do":"watched","on":false}"#).then_some(())
+    });
+    assert_eq!(
+        line(&state, "WEB").unwrap().restarts,
+        0,
+        "told as it ran: a new helper is told too"
+    );
+}
+
+#[test]
+fn a_page_with_no_new_picture_never_takes_the_slate() {
+    assert!(!loss_takes_the_slate(
+        &browser_source_id("WEB"),
+        &[[0.0, 0.0, 1.0, 1.0]]
+    ));
+}
+
+// -- the commands --------------------------------------------------------------
+
+/// A show with the web page WEB in a scene and CHAT in an overlay, or, `other`,
+/// with CHAT alone.
+fn package(dir: &Path, other: bool) {
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([1, 2, 3, 255]))
+        .save(dir.join("media/slate.png"))
+        .unwrap();
+    let browser = if other { "CHAT" } else { "WEB" };
+    std::fs::write(
+        dir.join("manifest.json"),
+        serde_json::json!({
+            "manifestVersion": "0.4",
+            "network": { "id": "nbe", "name": "T" },
+            "show": {
+                "id": "s", "title": "T",
+                "video": {"width":1920,"height":1080,"frameRate":30,"colorSpace":"rec709"},
+                "audio": {"sampleRate":48000,"loudnessTargetLufs":-16,"truePeakDbtp":-1.5},
+                "fallbackAssetId": "slate"
+            },
+            "qualityProfile": "potato",
+            "assets": [ { "id": "slate", "kind": "image", "source": "media/slate.png" } ],
+            "scenes": [ { "id": "S", "elements": [
+                { "id": "page", "kind": "browser", "z": 1, "browserId": browser,
+                  "url": "https://start.example/" } ] } ],
+            "overlays": [ { "id": "o", "elements": [
+                { "id": "chat", "kind": "browser", "z": 9, "browserId": "CHAT" } ] } ],
+            "rundown": { "id": "R", "items": [
+                { "id": "A", "kind": "sceneRef", "sceneRef": "S" } ] },
+            "control": { "bindings": [] }
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+struct Show {
+    state: Arc<EngineState>,
+    handler: DirectiveHandler,
+    dir: tempfile::TempDir,
+    sv: u64,
+}
+
+impl Show {
+    async fn loaded() -> Self {
+        let state = Arc::new(EngineState::new(30));
+        let handler = DirectiveHandler::new(state.clone(), Arc::new(OutgoingQueue::default()));
+        let dir = tempfile::tempdir().unwrap();
+        package(dir.path(), false);
+        let mut show = Self {
+            state,
+            handler,
+            dir,
+            sv: 0,
+        };
+        show.load().await;
+        show
+    }
+
+    async fn load(&mut self) {
+        let path = self.dir.path().to_string_lossy().to_string();
+        self.send("show.load", serde_json::json!({ "packagePath": path }))
+            .await
+            .expect("the show loads");
+    }
+
+    async fn send(&mut self, command: &str, payload: serde_json::Value) -> Result<(), String> {
+        self.sv += 1;
+        self.handler
+            .apply(&DirectiveFrame {
+                v: PROTOCOL_VERSION.into(),
+                kind: DirectiveKind::Directive,
+                seq: self.sv,
+                state_version: self.sv,
+                command: command.into(),
+                target: serde_json::json!({}),
+                payload,
+            })
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    fn open_pages(&self) -> Vec<String> {
+        self.state
+            .live
+            .page_lines()
+            .into_iter()
+            .map(|l| l.browser_id)
+            .collect()
+    }
+}
+
+/// `NBE_PAGE_BIN` belongs to the process, so what reads it is one test.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_commands_open_steer_and_close_the_shows_pages() {
+    let mut show = Show::loaded().await;
+    let open = |id: &str, url: &str| serde_json::json!({ "browserId": id, "url": url });
+
+    // No helper on this Mac: refused, in words that say what to do.
+    std::env::remove_var("NBE_PAGE_BIN");
+    let e = show.send("browser.open", open("WEB", NEWS)).await;
+    let e = e.expect_err("no helper");
+    assert!(
+        e.starts_with("E_UNSUPPORTED") && e.contains("nbe up"),
+        "{e}"
+    );
+
+    let helper = Helper::plain();
+    std::env::set_var("NBE_PAGE_BIN", helper.program());
+    for (command, payload, code) in [
+        ("browser.open", open("OTHER", NEWS), "E_NOT_FOUND"),
+        (
+            "browser.open",
+            open("WEB", "file:///etc/passwd"),
+            "E_BAD_PAYLOAD",
+        ),
+        (
+            "browser.control",
+            serde_json::json!({ "browserId": "WEB", "action": "print" }),
+            "E_BAD_PAYLOAD",
+        ),
+        (
+            "browser.control",
+            serde_json::json!({ "browserId": "WEB", "action": "back" }),
+            "E_FORBIDDEN_STATE",
+        ),
+    ] {
+        let e = show.send(command, payload).await.expect_err(command);
+        assert!(e.contains(code), "{command}: {e}");
+        assert!(!e.contains("passwd"), "an address is not repeated: {e}");
+    }
+    assert!(show.open_pages().is_empty(), "nothing opened");
+
+    show.send("browser.open", open("WEB", NEWS)).await.unwrap();
+    show.send(
+        "browser.control",
+        serde_json::json!({ "browserId": "WEB", "action": "reload" }),
+    )
+    .await
+    .unwrap();
+    helper.wait_for(r#"{"do":"open","url":"https://news.example/story?id=4"}"#);
+    // A page in an overlay is a page of the show too.
+    show.send("browser.open", open("CHAT", NEWS)).await.unwrap();
+    assert_eq!(show.open_pages(), ["CHAT", "WEB"]);
+    show.send("browser.close", serde_json::json!({ "browserId": "CHAT" }))
+        .await
+        .unwrap();
+    assert_eq!(show.open_pages(), ["WEB"]);
+
+    // A resync is the whole set: what is open stays as it is, what is
+    // missing opens, and what is not in it closes.
+    let starts = |h: &Helper| h.log().iter().filter(|l| *l == "start 30").count();
+    let before = until("both helpers' starts", || {
+        (starts(&helper) == 2).then_some(2)
+    });
+    let resync = |show: &Show, pages: Option<serde_json::Value>| {
+        let mut s = serde_json::json!({
+            "showState": "LOADED",
+            "packagePath": show.dir.path().to_string_lossy(),
+            "packageLoadStateVersion": 1,
+            "viewItem": null, "viewItemStartFrame": null, "previewItem": null,
+            "visibleOverlays": [], "fallbackActive": false,
+        });
+        if let Some(p) = pages {
+            s["browserPages"] = p;
+        }
+        s
+    };
+    let s = resync(
+        &show,
+        Some(
+            serde_json::json!({ "WEB": "https://elsewhere.example/", "CHAT": NEWS, "GONE": NEWS }),
+        ),
+    );
+    show.send(RESYNC, s).await.unwrap();
+    assert_eq!(show.open_pages(), ["CHAT", "WEB"]);
+    until("CHAT's helper", || {
+        (starts(&helper) == before + 1).then_some(())
+    });
+    assert!(
+        !helper.log().iter().any(|l| l.contains("elsewhere")),
+        "an open page stays where its links have led"
+    );
+    let s = resync(&show, None);
+    show.send(RESYNC, s).await.unwrap();
+    assert_eq!(show.open_pages(), ["CHAT", "WEB"], "absent: no word on it");
+    let s = resync(&show, Some(serde_json::json!({ "WEB": NEWS })));
+    show.send(RESYNC, s).await.unwrap();
+    assert_eq!(show.open_pages(), ["WEB"]);
+
+    // A load of a show that has the page keeps it; one that has not closes it.
+    show.load().await;
+    assert_eq!(show.open_pages(), ["WEB"]);
+    package(show.dir.path(), true);
+    show.load().await;
+    assert!(show.open_pages().is_empty());
+
+    // An unload closes every page.
+    show.send("browser.open", open("CHAT", NEWS)).await.unwrap();
+    show.send("show.unload", serde_json::json!({}))
+        .await
+        .unwrap();
+    assert!(show.open_pages().is_empty());
+}

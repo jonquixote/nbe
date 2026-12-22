@@ -12,8 +12,8 @@
 //! 2. **Upload** ([`LiveUploader`], one thread per source, started by the
 //!    render loop with clones of its device and queue): takes the newest
 //!    frame and writes it into one of three textures, then publishes which.
-//!    The `write_texture` staging copy is this thread's, not the render
-//!    thread's.
+//!    The staging copy is this thread's, not the render thread's, and holds
+//!    no lock the render thread takes ([`LiveStaging`]).
 //! 3. **Draw** (the render loop): reads the published texture index — an
 //!    atomic load — and samples it. No lock is waited on and no copy is made
 //!    on the frame path. A source with nothing published yet draws nothing.
@@ -30,6 +30,7 @@
 //! or `main=synthetic` for the test source). An unmapped id opens the
 //! system's default camera.
 
+use crate::gpu::{copy_rows_apart, Staging, UploadPool};
 use crate::lock::LockExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,12 +42,44 @@ pub const LIVE_LOSS_MS: u64 = 500;
 /// Fresh frames for this long take it down again.
 pub const LIVE_RECOVER_MS: u64 = 250;
 
-/// One captured frame, BGRA8, tightly packed (`width * 4` bytes a row).
+/// One frame's pixels, BGRA8.
+#[derive(Debug)]
+pub enum FramePixels {
+    /// The frame's own bytes, tightly packed (`width * 4` bytes a row).
+    Packed(Vec<u8>),
+    /// A surface shared with the process that drew it (a web page's helper,
+    /// v0.4.46 row 28), read in place by the upload thread.
+    Shared(Arc<nbe_decode::surface::SharedPicture>),
+}
+
+impl FramePixels {
+    /// Whether these are a `width` by `height` picture.
+    fn are(&self, width: u32, height: u32) -> bool {
+        match self {
+            Self::Packed(bytes) => bytes.len() == width as usize * height as usize * 4,
+            Self::Shared(picture) => picture.dimensions() == (width, height),
+        }
+    }
+
+    /// The bytes and the length of one row, for the length of `f`; `None`
+    /// when they are not a `width` by `height` picture, or cannot be read.
+    pub fn read<R>(&self, width: u32, height: u32, f: impl FnOnce(&[u8], u32) -> R) -> Option<R> {
+        if !self.are(width, height) {
+            return None;
+        }
+        match self {
+            Self::Packed(bytes) => Some(f(bytes, width * 4)),
+            Self::Shared(picture) => picture.read(f),
+        }
+    }
+}
+
+/// One captured frame.
 #[derive(Debug)]
 pub struct LiveFrame {
     pub width: u32,
     pub height: u32,
-    pub bgra: Vec<u8>,
+    pub pixels: FramePixels,
     /// The source's own count of frames it has produced, from 1.
     pub seq: u64,
 }
@@ -487,6 +520,12 @@ pub struct LiveInputs {
     /// Connected guests' audio inputs, keyed by source id (`guest:<id>`),
     /// for the telemetry line (PR D).
     pub guest_audio: Mutex<HashMap<String, Arc<LiveAudio>>>,
+    /// Open web pages, keyed by `browserId` (v0.4.46 row 28): what a command
+    /// reaches and what the telemetry line says. The session is the source's
+    /// handle in `sources`.
+    pages: Mutex<std::collections::BTreeMap<String, Arc<crate::page::Page>>>,
+    /// How many are open, so the render loop asks nothing when none are.
+    pages_open: AtomicU64,
     /// The render loop's frame synchronisers, published once a frame for
     /// telemetry: source id → (sync, its upload ring). The ring, not a copy
     /// of its count: telemetry reads the ring's live upload count beside the
@@ -513,6 +552,11 @@ pub fn camera_source_id(camera_id: &str) -> String {
     format!("camera:{camera_id}")
 }
 
+/// The layer id a web page element's pictures are drawn from.
+pub fn browser_source_id(browser_id: &str) -> String {
+    format!("browser:{browser_id}")
+}
+
 /// The layer id a guest element's frames are drawn from.
 pub fn guest_source_id(guest_id: &str) -> String {
     format!("guest:{guest_id}")
@@ -529,7 +573,13 @@ pub fn guest_source_id(guest_id: &str) -> String {
 ///   draws nothing until frames arrive, and the rest of the program — the
 ///   host's camera, the background, the overlays — stays on air. A guest who
 ///   has not joined yet, or who drops, never takes the whole show down.
+/// - A web page never does (v0.4.46 row 28): a page nothing moves on sends no
+///   pictures and is as good as ever, and one whose helper has ended holds
+///   its last picture while the helper starts again.
 pub fn loss_takes_the_slate(source_id: &str, rects: &[[f32; 4]]) -> bool {
+    if source_id.starts_with("browser:") {
+        return false;
+    }
     if !source_id.starts_with("guest:") {
         return true;
     }
@@ -651,8 +701,71 @@ impl LiveInputs {
         ran
     }
 
+    /// Open an address in the page `browser_id`: the one that is there, or a
+    /// new one in `program`.
+    pub fn open_page(&self, browser_id: &str, url: &str, program: std::path::PathBuf, rate: u32) {
+        if let Some(page) = self.page(browser_id) {
+            page.open(url);
+            return;
+        }
+        let mailbox = Arc::new(FrameMailbox::default());
+        let (session, page) =
+            crate::page::PageSession::start(browser_id, program, rate, url, mailbox.clone());
+        let open = {
+            let mut pages = self.pages.locked();
+            pages.insert(browser_id.to_string(), page);
+            pages.len() as u64
+        };
+        self.pages_open.store(open, Ordering::SeqCst);
+        self.add_video_source(browser_source_id(browser_id), mailbox, Box::new(session));
+    }
+
+    /// The open page `browser_id`, if it is open.
+    pub fn page(&self, browser_id: &str) -> Option<Arc<crate::page::Page>> {
+        self.pages.locked().get(browser_id).cloned()
+    }
+
+    /// Close every open page `keep` does not want.
+    pub fn close_pages(&self, keep: impl Fn(&str) -> bool) {
+        let gone: Vec<String> = {
+            let mut pages = self.pages.locked();
+            let gone: Vec<String> = pages.keys().filter(|id| !keep(id)).cloned().collect();
+            for id in &gone {
+                pages.remove(id);
+            }
+            self.pages_open.store(pages.len() as u64, Ordering::SeqCst);
+            gone
+        };
+        for id in gone {
+            self.remove_video_source(&browser_source_id(&id));
+        }
+    }
+
+    /// The render loop drew this source's layer, on either bus. A web page
+    /// nobody draws sends its pictures slowly. One atomic load when no page
+    /// is open, and never a wait.
+    pub fn note_drawn(&self, source_id: &str) {
+        if self.pages_open.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let Some(id) = source_id.strip_prefix("browser:") else {
+            return;
+        };
+        if let Ok(pages) = self.pages.try_lock() {
+            if let Some(page) = pages.get(id) {
+                page.note_drawn();
+            }
+        }
+    }
+
+    /// The telemetry lines of the open pages, by id.
+    pub fn page_lines(&self) -> Vec<nbe_protocol::BrowserLine> {
+        self.pages.locked().values().map(|p| p.line()).collect()
+    }
+
     /// Stop every source (the package was forgotten).
     pub fn stop_all(&self) {
+        self.close_pages(|_| false);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.sources.locked().clear();
         self.mics.locked().clear();
@@ -751,7 +864,7 @@ fn open_device_camera(
             mailbox.publish(LiveFrame {
                 width,
                 height,
-                bgra,
+                pixels: FramePixels::Packed(bgra),
                 seq,
             });
         }),
@@ -853,7 +966,7 @@ impl SyntheticCamera {
                     mailbox.publish(LiveFrame {
                         width: cfg.width,
                         height: cfg.height,
-                        bgra: synthetic_frame(cfg.width, cfg.height, seq),
+                        pixels: FramePixels::Packed(synthetic_frame(cfg.width, cfg.height, seq)),
                         seq,
                     });
                     // Paced against the start, so the rate does not drift; the
@@ -1016,6 +1129,89 @@ impl FrameSync {
     }
 }
 
+/// A live picture's way into its texture (v0.4.46 row 29): a staging buffer
+/// that already exists, filled with nothing locked, and one short copy command.
+///
+/// ~~`queue.write_texture`~~: it keeps the queue's lock while it makes a new
+/// staging buffer and copies the picture into it, and every queue call the
+/// render thread makes waits on that lock. With pictures coming one after
+/// another the render thread spent 98 % of its time there
+/// (`tests/live_upload_lock.rs`, 2026-12-22, the reference Mac).
+///
+/// Nothing here polls the device. A buffer comes back when any thread's
+/// submission finds the GPU done with it, and the render thread submits every
+/// frame.
+pub struct LiveStaging {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pool: UploadPool,
+}
+
+impl LiveStaging {
+    /// One being filled while the GPU still reads the two before it.
+    const BUFFERS: usize = 3;
+
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self {
+            device,
+            queue,
+            pool: UploadPool::new(Self::BUFFERS),
+        }
+    }
+
+    /// Put `frame` in `tex`, a texture of its size: the copy is submitted when
+    /// this returns, so a draw submitted later sees it. `false`, with `tex` as
+    /// it was, when the picture cannot be read or `stop` was set first.
+    pub fn put(&mut self, tex: &wgpu::Texture, frame: &LiveFrame, stop: &AtomicBool) -> bool {
+        let (width, height) = (frame.width, frame.height);
+        let Some(Staging {
+            buffer,
+            mut view,
+            stride,
+            ..
+        }) = self.free_buffer(width, height, stop)
+        else {
+            return false;
+        };
+        let copied = frame.pixels.read(width, height, |bytes, row| {
+            copy_rows_apart(&mut view, bytes, row, width, height, stride)
+        });
+        drop(view);
+        if copied.is_some() {
+            let mut enc = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("live upload"),
+                });
+            self.pool
+                .finish(&mut enc, buffer, tex, width, height, stride);
+            self.queue.submit([enc.finish()]);
+        } else {
+            self.pool.recycle(buffer);
+        }
+        self.pool.submitted();
+        copied.is_some()
+    }
+
+    /// A free buffer, waited for: the newest picture may be the last for a
+    /// while (a page that stops moving), so it is not dropped.
+    fn free_buffer(&mut self, width: u32, height: u32, stop: &AtomicBool) -> Option<Staging> {
+        loop {
+            self.pool.take_returned();
+            if let Some(staging) = self.pool.begin(&self.device, width, height) {
+                return Some(staging);
+            }
+            if stop.load(Ordering::SeqCst) {
+                return None;
+            }
+            // All with the GPU. An empty submission takes back what it has
+            // finished with, as the render thread's own would.
+            self.queue.submit(std::iter::empty());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 /// The upload thread for one source.
 pub struct LiveUploader {
     pub ring: Arc<LiveTextureRing>,
@@ -1044,6 +1240,7 @@ impl LiveUploader {
                 let mut dims = (0u32, 0u32);
                 let mut slot = 0usize;
                 let mut timing = UploadTiming::new(&source_id);
+                let mut staging = LiveStaging::new(device.clone(), queue);
                 while !r.stop.load(Ordering::SeqCst) {
                     let take_started = Instant::now();
                     let Some(frame) = mailbox.take(Duration::from_millis(50)) else {
@@ -1053,7 +1250,7 @@ impl LiveUploader {
                     let take_wait = take_started.elapsed();
                     let step_started = Instant::now();
                     let step_cpu = nbe_decode::thread_time::thread_cpu_time();
-                    if frame.bgra.len() != (frame.width * frame.height * 4) as usize {
+                    if !frame.pixels.are(frame.width, frame.height) {
                         continue;
                     }
                     if dims != (frame.width, frame.height) {
@@ -1084,25 +1281,11 @@ impl LiveUploader {
                     }
                     let tex = r.textures.locked()[slot].clone();
                     let write_started = Instant::now();
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &tex,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        &frame.bgra,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(frame.width * 4),
-                            rows_per_image: Some(frame.height),
-                        },
-                        wgpu::Extent3d {
-                            width: frame.width,
-                            height: frame.height,
-                            depth_or_array_layers: 1,
-                        },
-                    );
+                    let wrote = staging.put(&tex, &frame, &r.stop);
+                    if !wrote {
+                        // The slot stays empty; the frames in the others stand.
+                        continue;
+                    }
                     let write = write_started.elapsed();
                     let seq = frame.seq.max(1);
                     r.slot_seq[slot].store(seq, Ordering::SeqCst);
@@ -1149,10 +1332,10 @@ struct UploadStep {
     /// Blocked in the mailbox for this frame.
     take_wait: Duration,
     /// From the frame taken to its upload published: the slot choice, the
-    /// texture lock and `write_texture`.
+    /// texture lock and the write.
     step: Duration,
     step_cpu: Duration,
-    /// `queue.write_texture` alone.
+    /// [`LiveStaging::put`] alone: a buffer waited for, the copy, the submit.
     write: Duration,
     /// The mailbox's overwritten count after this upload.
     overwritten: u64,
@@ -1170,7 +1353,7 @@ struct UploadStep {
 /// every pass had at most 73 overwritten. The upload thread fell behind, and
 /// nothing said where its time went. A gap between uploads past
 /// `GAP_LINE` is logged with what the last upload spent: waiting for a
-/// frame, the step's wall and CPU, and `write_texture`'s own wall. CPU far
+/// frame, the step's wall and CPU, and the write's own wall. CPU far
 /// below wall: the thread waited (a lock in wgpu, or descheduled).
 struct UploadTiming {
     source: String,
@@ -1183,7 +1366,7 @@ struct UploadTiming {
 impl UploadTiming {
     /// A gap between two uploads this long is a line: 6 frames at 30 fps.
     const GAP_LINE: Duration = Duration::from_millis(200);
-    /// One `write_texture` this long is a line on its own.
+    /// One write this long is a line on its own.
     const WRITE_LINE: Duration = Duration::from_millis(33);
     /// Lines per source, so a starved runner cannot bury the log.
     const MAX_LINES: u32 = 60;
@@ -1224,7 +1407,7 @@ impl UploadTiming {
                 take_wait_ms = ms(u.take_wait),
                 step_ms = ms(u.step),
                 step_cpu_ms = ms(u.step_cpu),
-                write_texture_ms = ms(u.write),
+                write_ms = ms(u.write),
                 seq = u.seq,
                 width = u.width,
                 height = u.height,
@@ -1380,7 +1563,7 @@ mod tests {
             m.publish(LiveFrame {
                 width: 1,
                 height: 1,
-                bgra: vec![0; 4],
+                pixels: FramePixels::Packed(vec![0; 4]),
                 seq,
             });
         }

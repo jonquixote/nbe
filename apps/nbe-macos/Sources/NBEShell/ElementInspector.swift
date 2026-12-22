@@ -137,6 +137,8 @@ public enum ElementInspector {
             return (inputs.first { $0.id == "camera:\(id)" }?.name ?? "Camera", "camera", "video.fill")
         case ("guest", let id?):
             return (inputs.first { $0.id == "guest:\(id)" }?.name ?? "Guest", "guest", "person.crop.circle.fill")
+        case ("browser", let id?):
+            return (inputs.first { $0.id == "browser:\(id)" }?.name ?? "Web page", "web page", "globe")
         case ("asset", let id?):
             return (SoundName.of(id), e.kind == "videoLoop" ? "video, looping" : "clip", "film.fill")
         case ("template", _):

@@ -284,6 +284,9 @@ impl DirectiveHandler {
             "view.tbar" => self.on_tbar(d)?,
             "guest.connect" => self.on_guest_connect(d)?,
             "guest.disconnect" => self.on_guest_disconnect(d),
+            "browser.open" => self.on_browser_open(d)?,
+            "browser.control" => self.on_browser_control(d)?,
+            "browser.close" => self.on_browser_close(d)?,
             nbe_protocol::command::RESYNC => self.on_resync(d).await?,
             other => {
                 // SPEC v0.4.44 row 1: a directive with no engine route is
@@ -659,6 +662,9 @@ impl DirectiveHandler {
         // The package's cameras run from the load on (PR C), so a take of a
         // camera item finds frames already arriving.
         self.state.live.ensure_cameras(&index.camera_ids());
+        // v0.4.46 row 28: an open web page stays open across a load of a
+        // show that has it, and closes when the new show does not.
+        self.state.live.close_pages(|id| index.has_browser(id));
         let faces: Vec<Vec<u8>> = index
             .font_order
             .iter()
@@ -2359,6 +2365,11 @@ impl DirectiveHandler {
                 self.refresh_item_audio(audio);
             }
         }
+        // v0.4.46 row 28: the open web pages, the whole set, once the package
+        // that has them is there.
+        if let Some(pages) = snapshot.get("browserPages").and_then(|v| v.as_object()) {
+            self.reconcile_pages(pages);
+        }
         // SPEC v0.4.8 row 5: the package the snapshot names is not loaded, so
         // the on-air item cannot render. Say so through the surface the
         // protocol already has: `itemEvent missing`, which the control plane
@@ -3249,6 +3260,110 @@ impl DirectiveHandler {
                 )))),
             });
         Ok(())
+    }
+
+    /// The `browserId` a web page command names, which the package must have.
+    fn browser_id<'d>(&self, d: &'d DirectiveFrame) -> Result<&'d str, DirectiveError> {
+        let id = d
+            .payload
+            .get("browserId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| DirectiveError::Invalid(format!("{} missing browserId", d.command)))?;
+        let known = self
+            .state
+            .package
+            .locked()
+            .as_ref()
+            .is_some_and(|p| p.has_browser(id));
+        if !known {
+            return Err(DirectiveError::Invalid(format!(
+                "E_NOT_FOUND: no web page {id} in the loaded show"
+            )));
+        }
+        Ok(id)
+    }
+
+    /// Open `url` in the web page `id` (v0.4.46 row 28). Never blocks: the
+    /// helper starts and the page loads on their own time, and the telemetry
+    /// line says how it goes.
+    fn open_page(&self, id: &str, url: &str) -> Result<(), DirectiveError> {
+        if !crate::page::is_web_address(url) {
+            // The address is not repeated: it may hold a private link.
+            return Err(DirectiveError::Invalid(
+                "E_BAD_PAYLOAD: a web page opens http and https addresses".into(),
+            ));
+        }
+        let program = crate::page::helper_program().ok_or_else(|| {
+            DirectiveError::Unsupported(
+                "this Mac has no web page helper: start the show with `nbe up`, which builds it"
+                    .into(),
+            )
+        })?;
+        self.state
+            .live
+            .open_page(id, url, program, self.state.house_rate());
+        Ok(())
+    }
+
+    /// `browser.open` (SPEC §16.9a, v0.4.46 row 28).
+    fn on_browser_open(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let id = self.browser_id(d)?;
+        let url = d
+            .payload
+            .get("url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| DirectiveError::Invalid("browser.open missing url".into()))?;
+        self.open_page(id, url)
+    }
+
+    /// `browser.control`: back, forward, fill and the rest, in the page that
+    /// is open.
+    fn on_browser_control(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let id = self.browser_id(d)?;
+        let act = d
+            .payload
+            .get("action")
+            .and_then(|v| v.as_str())
+            .and_then(crate::page::PageAct::named)
+            .ok_or_else(|| {
+                DirectiveError::Invalid(
+                    "E_BAD_PAYLOAD: browser.control names no action a web page has".into(),
+                )
+            })?;
+        let page = self.state.live.page(id).ok_or_else(|| {
+            DirectiveError::ForbiddenState(format!("the web page {id} is not open"))
+        })?;
+        page.act(act);
+        Ok(())
+    }
+
+    /// `browser.close`: the page and its helper end; its layer draws nothing.
+    fn on_browser_close(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let id = self.browser_id(d)?;
+        self.state.live.close_pages(|open| open != id);
+        Ok(())
+    }
+
+    /// A resync's `browserPages` (v0.4.46 row 28): the whole set of open
+    /// pages, id to address. A page this engine has stays where its links
+    /// have led; one it lacks opens; one the snapshot lacks closes. A page
+    /// that cannot open is logged and does not refuse the resync.
+    fn reconcile_pages(&self, pages: &serde_json::Map<String, serde_json::Value>) {
+        self.state.live.close_pages(|id| pages.contains_key(id));
+        for (id, url) in pages {
+            let known = self
+                .state
+                .package
+                .locked()
+                .as_ref()
+                .is_some_and(|p| p.has_browser(id));
+            if !known || self.state.live.page(id).is_some() {
+                continue;
+            }
+            if let Err(e) = self.open_page(id, url.as_str().unwrap_or_default()) {
+                tracing::warn!(page = %id, error = %e, "show.resync: a web page did not open again");
+            }
+        }
     }
 
     /// `guest.disconnect` (SPEC §16.9): stop the guest's session and remove

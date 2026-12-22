@@ -322,7 +322,7 @@ test("a wedged preflight fails show.load by name instead of never answering", as
 
   // A binary that exists, starts, and never answers.
   const bin = join(tempDir("nbe-wedge-"), "wedged-preflight");
-  writeFileSync(bin, "#!/bin/sh\nsleep 100000\n", { mode: 0o755 });
+  writeFileSync(bin, "#!/bin/sh\nexec sleep 100000\n", { mode: 0o755 });
 
   const dir = tempDir("nbe-wedge-pkg-");
   mkdirSync(join(dir, "media"), { recursive: true });

@@ -81,13 +81,26 @@ export type Item = {
 };
 export type Element = {
   id: Id;
-  kind: "videoLoop" | "clip" | "camera" | "guest" | "graphic" | "ticker" | "clock" | "sceneRef" | "group" | "plugin";
+  kind:
+    | "videoLoop"
+    | "clip"
+    | "camera"
+    | "guest"
+    | "browser"
+    | "graphic"
+    | "ticker"
+    | "clock"
+    | "sceneRef"
+    | "group"
+    | "plugin";
   z: number;
   visible?: boolean;
   assetId?: Id;
   feedAssetId?: Id;
   cameraId?: string;
   guestId?: string;
+  browserId?: Id;
+  url?: string;
   templateId?: Id;
   fields?: {
     [k: string]: unknown;

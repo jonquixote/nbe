@@ -23,6 +23,9 @@
 #[cfg(feature = "gpu-tap")]
 pub mod zerocopy;
 
+#[cfg(feature = "gpu-tap")]
+pub mod surface;
+
 pub mod encode;
 
 #[cfg(feature = "capture")]

@@ -243,6 +243,10 @@ const OPERATOR_COMMANDS = new Set([
   "guest.configureReturn",
   "guest.getTurn",
   "guest.revokeLink",
+  // v0.4.46 row 28: a web page. The operator's alone: it may be on air.
+  "browser.open",
+  "browser.control",
+  "browser.close",
   "snapshot.save",
   "snapshot.recall",
   "marker.add",
@@ -388,6 +392,7 @@ export const NODE_OPTIONAL: ReadonlySet<string> = new Set([
   "record.stop",
   "stream.stop",
   "guest.disconnect",
+  "browser.close",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -402,6 +407,7 @@ import { elementHandlers } from "./commands/element.js";
 import { tickerHandlers } from "./commands/ticker.js";
 import { audioHandlers } from "./commands/audio.js";
 import { guestHandlers } from "./commands/guest.js";
+import { browserHandlers } from "./commands/browser.js";
 import { outputHandlers } from "./commands/output.js";
 import { stateHandlers } from "./commands/state.js";
 import { systemHandlers } from "./commands/system.js";
@@ -419,6 +425,7 @@ export function buildRegistry(deps: DispatchDeps): CommandRegistry {
     tickerHandlers,
     audioHandlers,
     guestHandlers,
+    browserHandlers,
     outputHandlers,
     stateHandlers,
     systemHandlers,

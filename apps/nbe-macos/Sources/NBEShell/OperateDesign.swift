@@ -556,7 +556,7 @@ public struct ArmedStops: Equatable, Sendable {
 /// show (principle 7: physical devices are elements; the operator names
 /// them). Its colour says where it is: red on air, green in the Preview.
 public struct InputRow: Equatable, Sendable, Identifiable {
-    public enum Kind: Equatable, Sendable { case microphone, camera, guest, sound }
+    public enum Kind: Equatable, Sendable { case microphone, camera, guest, page, sound }
     public let id: String
     public let kind: Kind
     public let name: String
@@ -581,12 +581,12 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     public var fader: String? = nil
 
     /// Its line: a voice's level as it moves, a playing sound's progress (as
-    /// a scene's tile shows its own), a camera's tally.
+    /// a scene's tile shows its own), a camera's or a page's tally.
     public var line: LampLine {
         if muted { return .dark }
         switch kind {
         case .microphone, .guest: return .sound(bus: id, dbfs: level)
-        case .camera:
+        case .camera, .page:
             let quiet = role == .neutral || role == .preparing
             return .each([quiet ? nil : Lamp.of(role)])
         case .sound: return played.map { .along(.red, $0, of: 1) } ?? .dark
@@ -628,8 +628,8 @@ public enum InputNames {
 }
 
 public enum Inputs {
-    /// The microphone, each camera, each guest the show names, and each
-    /// sound playing (a temporary element while it plays, principle 9).
+    /// The microphone, each camera, each guest and web page the show names,
+    /// and each sound playing (a temporary element while it plays, principle 9).
     public static func rows(status: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?,
                             names: [String: String] = [:]) -> [InputRow] {
         var rows: [InputRow] = []
@@ -665,6 +665,7 @@ public enum Inputs {
                                  level: peak[source] ?? nil, muted: muted, defaultName: plain,
                                  fader: state == nil ? nil : source))
         }
+        rows += WebPages.rows(status: status, telemetry: t, show: show, names: names)
         // v0.4.46 row 11: talking, the mic is off the air and says to whom.
         if let talk = status.talkback, let i = rows.firstIndex(where: { $0.id == "mic" }) {
             let m = rows[i]

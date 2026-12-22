@@ -83,6 +83,9 @@
     "guest.getTurn": {},
     "guest.link": {},
     "guest.revokeLink": {},
+    "browser.open": {},
+    "browser.control": {},
+    "browser.close": {},
     "system.status": {},
     "system.telemetry.subscribe": {},
     "system.telemetry.unsubscribe": {}
