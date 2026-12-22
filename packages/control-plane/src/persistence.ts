@@ -105,6 +105,8 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     tickerItems: state.tickerItems,
     audioBuses: obj(state.audioBuses),
     libraryLevels: obj(state.libraryLevels),
+    // v0.4.46 row 21: the show's planned length the operator set, or null.
+    showLength: state.showLength,
     guests: obj(state.guests),
     automationHold: state.automationHold,
     automationRules: obj(state.automationRules),

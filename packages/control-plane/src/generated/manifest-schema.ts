@@ -27,6 +27,10 @@ export type Item = {
   assetId?: Id;
   sourceId?: string;
   durationFrames?: number;
+  /**
+   * An item's planned length when it has no durationFrames (a live segment), in frames at the house rate (SPEC v0.4.46 row 21): the timing lane counts it. It never ends the item.
+   */
+  plannedFrames?: number;
   autoFollow?: boolean;
   audioPolicy?: "clip" | "bed" | "mute";
   /**
@@ -52,6 +56,10 @@ export type Item = {
   assetId?: Id;
   sourceId?: string;
   durationFrames?: number;
+  /**
+   * An item's planned length when it has no durationFrames (a live segment), in frames at the house rate (SPEC v0.4.46 row 21): the timing lane counts it. It never ends the item.
+   */
+  plannedFrames?: number;
   autoFollow?: boolean;
   audioPolicy?: "clip" | "bed" | "mute";
   /**
@@ -257,6 +265,10 @@ export interface Sequence {
   id: Id;
   title?: string;
   label?: string;
+  /**
+   * The show's planned length, in frames at the house rate (SPEC v0.4.46 row 21): the board's timing lane counts back to it and says how heavy or light the rundown runs. The operator can set it live (show.length.set).
+   */
+  lengthFrames?: number;
   /**
    * @minItems 1
    */

@@ -84,6 +84,81 @@ final class BoardDesignTests: XCTestCase {
         XCTAssertEqual(BoardTime.onAir(masterFrame: 1400, startFrame: 1000, durationFrames: 300, rate: 30), "0:00 left")
         XCTAssertNil(BoardTime.onAir(masterFrame: 10, startFrame: 20, durationFrames: nil, rate: 30), "a start after now is no clock")
         XCTAssertNil(BoardTime.onAir(masterFrame: 10, startFrame: nil, durationFrames: nil, rate: 30))
+        // v0.4.46 row 21: a live item planned at 30 s counts down to it,
+        // then up past it; a clip's own length wins over a plan.
+        XCTAssertEqual(BoardTime.onAir(masterFrame: 1600, startFrame: 1000, durationFrames: nil, plannedFrames: 900, rate: 30), "0:10 left")
+        XCTAssertEqual(BoardTime.onAir(masterFrame: 1900, startFrame: 1000, durationFrames: nil, plannedFrames: 900, rate: 30), "+0:00 over")
+        XCTAssertEqual(BoardTime.onAir(masterFrame: 2260, startFrame: 1000, durationFrames: nil, plannedFrames: 900, rate: 30), "+0:12 over")
+        XCTAssertEqual(BoardTime.onAir(masterFrame: 1180, startFrame: 1000, durationFrames: 300, plannedFrames: 900, rate: 30), "0:04 left")
+    }
+
+    /// The fixture's rundown at 30 fps: A1 a played 5 s clip, A2 planned
+    /// 20 s, B2 on air since 53640 and planned 30 s, B3 planned 60 s, C1 a
+    /// 10 s clip, C2 a missing clip.
+    private func laneItems(b3Planned: Int? = 1800) -> [ShowStateView.Item] {
+        [
+            .init(id: "A1", kind: "clip", durationFrames: 150, state: "DONE"),
+            .init(id: "A2", state: "READY", plannedFrames: 600),
+            .init(id: "B2", state: "LIVE", plannedFrames: 900),
+            .init(id: "B3", state: "ARMED", plannedFrames: b3Planned),
+            .init(id: "C1", kind: "clip", durationFrames: 300, state: "READY"),
+            .init(id: "C2", kind: "clip", durationFrames: 90, state: "MISSING"),
+        ]
+    }
+
+    private func lane(_ items: [ShowStateView.Item], view: String? = "B2", master: Int? = 54000, length: Int?,
+                      running: Bool = true) -> TimingLane {
+        TimingLane.of(items: items, viewItem: view, viewStartFrame: view == nil ? nil : 53640, masterFrame: master,
+                      lengthFrames: length, running: running, rate: 30)
+    }
+
+    /// v0.4.46 row 21 (sheet 4 C3, sheet 3 A6): what is to come is what the
+    /// scene on air has left plus every planned scene after it that can
+    /// still play; against the length it runs long or short; the end counts
+    /// down, warns in its last minute, and counts up past it.
+    func testTheTimingLaneCountsBackFromTheShowsLength() {
+        // B2 has 18 s left (540), then B3 1800 and C1 300; A2 is behind the
+        // View and C2 is missing, so neither counts: 2640 frames, 1:28.
+        // On air 54000 (30:00) + 2640 against 63000 (35:00): 212 s short.
+        var l = lane(laneItems(), length: 63000)
+        XCTAssertEqual(l.onAir, .init(label: "ON AIR", value: "30:00", role: .onAir))
+        XCTAssertEqual(l.toGo, .init(label: "TO GO", value: "1:28", role: .neutral))
+        XCTAssertEqual(l.runs, .init(label: "RUNS", value: "3:32 SHORT", role: .neutral))
+        XCTAssertEqual(l.end, .init(label: "OFF AIR IN", value: "5:00", role: .neutral))
+        XCTAssertEqual(l.untimed, 0)
+
+        // Against 55000: 1640 frames long, 55 s (rounded up); 1000 frames
+        // (34 s) to the end is in its last minute.
+        l = lane(laneItems(), length: 55000)
+        XCTAssertEqual(l.runs, .init(label: "RUNS", value: "0:55 LONG", role: .warning))
+        XCTAssertEqual(l.end, .init(label: "OFF AIR IN", value: "0:34", role: .warning))
+
+        // Within a second of the length is on time.
+        l = lane(laneItems(), length: 56640 + 29)
+        XCTAssertEqual(l.runs, .init(label: "RUNS", value: "ON TIME", role: .ready))
+
+        // Past the end it counts up: 4000 frames, 2:13.
+        l = lane(laneItems(), length: 50000)
+        XCTAssertEqual(l.end, .init(label: "PAST THE END", value: "+2:13", role: .fault))
+
+        // A scene with no plan is not guessed: the lane says how many.
+        l = lane(laneItems(b3Planned: nil), length: 63000)
+        XCTAssertEqual(l.toGo, .init(label: "TO GO (1 UNTIMED)", value: "0:28", role: .neutral))
+        XCTAssertEqual(l.untimed, 1)
+
+        // Before the start: everything that can play is to come, the end is
+        // the length, and the clock is not on air.
+        l = lane(laneItems(), view: nil, master: 0, length: 63000, running: false)
+        XCTAssertEqual(l.onAir, .init(label: "ON AIR", value: "0:00", role: .neutral))
+        XCTAssertEqual(l.toGo.value, "2:00", "A2 600 + B2 900 + B3 1800 + C1 300; A1 played, C2 missing")
+        XCTAssertEqual(l.runs, .init(label: "RUNS", value: "33:00 SHORT", role: .neutral))
+        XCTAssertEqual(l.end, .init(label: "LENGTH", value: "35:00", role: .neutral))
+
+        // Without a length there is nothing to run against.
+        l = lane(laneItems(), length: nil)
+        XCTAssertNil(l.runs)
+        XCTAssertNil(l.end)
+        XCTAssertEqual(l.toGo.value, "1:28")
     }
 
     private func alert(_ id: String, _ severity: String) -> String {

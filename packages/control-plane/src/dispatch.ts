@@ -198,6 +198,8 @@ export interface RateLimiter {
 // ---------------------------------------------------------------------------
 
 const OPERATOR_COMMANDS = new Set([
+  // v0.4.46 row 21: the show's planned length, set as the show runs.
+  "show.length.set",
   "preview.set",
   "preview.play",
   // v0.4.46 row 9: the T-bar.
@@ -261,6 +263,8 @@ const OPERATOR_COMMANDS = new Set([
 
 const PRODUCER_COMMANDS = new Set([
   "show.load",
+  // v0.4.46 row 21: the show's planned length, part of preparing it too.
+  "show.length.set",
   "show.preflight",
   "show.unload",
   "guest.connect",

@@ -285,6 +285,20 @@ test("B: a matching running engine is adopted; its resync changes nothing on air
   assert.ok(await until(() => !r.state.alerts.some((a) => a.id === "controlPlane.restarted")), "show.stop clears the banner");
 });
 
+test("v0.4.46 row 21: an adopted show keeps the operator's length from the journal; one that does not read as a length is dropped", async (t) => {
+  const r = await rig(t, { journalOver: { showLength: 63000 } });
+  const e = await r.engine(hello(r.pkgPath));
+  assert.ok(await until(() => resyncs(e.directives).length === 1), "adopted");
+  assert.equal(r.state.showLength, 63000, "the timing lane counts back to the same length after the restart");
+
+  for (const bad of [0, 1.5, "63000", -1]) {
+    const b = await rig(t, { journalOver: { showLength: bad } });
+    const be = await b.engine(hello(b.pkgPath));
+    assert.ok(await until(() => resyncs(be.directives).length === 1), "adopted");
+    assert.equal(b.state.showLength, null, `${JSON.stringify(bad)} is no length`);
+  }
+});
+
 test("while the journal says a show was running, commands wait for the hello; reads do not", async (t) => {
   const r = await rig(t);
   const admin = await r.admin();

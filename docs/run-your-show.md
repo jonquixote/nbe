@@ -48,9 +48,26 @@ in the middle, and the outputs go out at the right. **Red** means on air and
 **green** means next, everywhere on the board. A glow around the window's
 edge shows the same.
 
-**Top strip.** NBE, the show's state and clock, then a quiet row of icons:
-the stream, the recording, the mics, the guests, the cameras, the sounds, the
-loudness. Each icon is underlined in its state's colour.
+**Top strip.** NBE, the show's state and its timing lane, then a quiet row
+of icons: the stream, the recording, the mics, the guests, the cameras, the
+sounds, the loudness. Each icon is underlined in its state's colour.
+
+**The timing lane** reads left to right:
+- **ON AIR**: how long the show has run.
+- **TO GO**: what is left of the scene on air and of every scene after it.
+  It counts each scene's planned length, and a clip's own length. A scene
+  with no planned length is not guessed: the lane says how many there are,
+  for example **TO GO (2 UNTIMED)**.
+- **RUNS**: where the show will end against its length if everything to
+  come keeps to plan: **1:20 LONG** (cut something), **0:45 SHORT** (fill),
+  or **ON TIME**.
+- **OFF AIR IN**: the time to the end. It turns amber in the last minute,
+  and past the end it reads **PAST THE END** and counts up.
+
+Click the end to set the show's length: 15 to 120 minutes, a minute longer
+or shorter, or the show's own. You can change it while the show runs. The
+View's clock counts a scene down to its planned length, then up past it
+(**+0:12 over**).
 
 **In (left).**
 - **IN** lists the microphone, each camera, each guest and every sound that

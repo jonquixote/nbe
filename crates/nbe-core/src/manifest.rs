@@ -893,6 +893,10 @@ pub struct Sequence {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// SPEC v0.4.46 row 21: the show's planned length in house frames. The
+    /// board's timing lane counts back to it; nothing ends at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_frames: Option<u32>,
     pub items: Vec<Item>,
 }
 
@@ -911,6 +915,10 @@ pub struct Item {
     pub source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_frames: Option<u32>,
+    /// SPEC v0.4.46 row 21: a live item's planned length in house frames,
+    /// for the timing lane. Unlike `duration_frames` it never ends the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_frames: Option<u32>,
     #[serde(default)]
     pub auto_follow: bool,
     #[serde(default)]

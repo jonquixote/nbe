@@ -628,11 +628,11 @@ public enum Fixture {
 
     public static let show: ShowStateView = {
         let json = """
-        {"stateVersion":413,"showState":"RUNNING","rundown":{"id":"rundown","items":[
+        {"stateVersion":413,"showState":"RUNNING","rundown":{"id":"rundown","lengthFrames":63000,"items":[
           {"id":"A1","kind":"clip","durationFrames":150,"autoFollow":true,"state":"DONE","sceneRef":"SCN_OPEN","clip":true},
-          {"id":"A2","kind":"scene","durationFrames":null,"autoFollow":false,"state":"READY","sceneRef":"SCN_HOST"},
-          {"id":"B2","kind":"scene","durationFrames":null,"autoFollow":false,"state":"LIVE","sceneRef":"SCN_TWO_SHOT"},
-          {"id":"B3","kind":"scene","durationFrames":null,"autoFollow":false,"state":"ARMED","sceneRef":"SCN_GUEST","transitionIn":"wipe"},
+          {"id":"A2","kind":"scene","durationFrames":null,"plannedFrames":600,"autoFollow":false,"state":"READY","sceneRef":"SCN_HOST"},
+          {"id":"B2","kind":"scene","durationFrames":null,"plannedFrames":900,"autoFollow":false,"state":"LIVE","sceneRef":"SCN_TWO_SHOT"},
+          {"id":"B3","kind":"scene","durationFrames":null,"plannedFrames":1800,"autoFollow":false,"state":"ARMED","sceneRef":"SCN_GUEST","transitionIn":"wipe"},
           {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY","sceneRef":"SCN_FIELD","clip":true,"transitionFrom":{"B2":"wipe"}},
           {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING","sceneRef":"SCN_CLOSE","clip":true}]},
          "viewItem":"B2","previewItem":"B3",

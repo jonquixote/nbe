@@ -235,6 +235,10 @@ export const CommandPayloadSchemas = {
     .strict(),
   "show.stop": z.object({ quiesceOutputs: z.boolean().default(true), force: z.boolean().default(false) }).strict(),
   "show.unload": z.object({}).strict(),
+  // v0.4.46 row 21: the show's planned length, in house frames, which the
+  // board's timing lane counts back to (24 h at 120 fps at most); null
+  // returns to the manifest's. Nothing ends at it.
+  "show.length.set": z.object({ lengthFrames: z.number().int().min(1).max(10_368_000).nullable() }).strict(),
   // Review4 case C: take over a held render node's running show as it is.
   // `force` is the operator saying so: the control plane cannot check it.
   "show.adopt": z.object({ force: z.literal(true) }).strict(),

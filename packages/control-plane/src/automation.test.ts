@@ -1177,6 +1177,10 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     // v0.4.46 row 17: the library's level in one item, and back.
     ["audio.sceneLevel.set", { itemId: "A1", bus: "sfx", gainDb: -6 }],
     ["audio.sceneLevel.set", { itemId: "A1", bus: "sfx", gainDb: null }],
+    // v0.4.46 row 21: the show's length, and back to the manifest's; its row
+    // is a note (no field a rule names changes).
+    ["show.length.set", { lengthFrames: 54000 }],
+    ["show.length.set", { lengthFrames: null }],
     ["audio.duck", { bus: "music", enabled: true }],
     ["audio.dynamics.set", { processor: "autoLevel", active: true }],
     ["audio.compressor.set", { thresholdDbfs: -22 }],
