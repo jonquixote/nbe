@@ -113,9 +113,7 @@ public enum TransitionSwitches {
         if previewOn {
             target = previewItem.flatMap { p in items.first { $0.id == p } }
         } else {
-            let at = viewItem.flatMap { v in items.firstIndex { $0.id == v } }
-            let next = at.map { $0 + 1 } ?? 0
-            target = items.indices.contains(next) ? items[next] : nil
+            target = RunningOrder.next(after: viewItem, in: items).item
         }
         return pair(to: target, from: viewItem, show: show)
     }
@@ -191,7 +189,8 @@ public enum SceneClick: Equatable, Sendable {
 /// - 1 to 9, then 0: the scene on that tile (the first ten), as a click;
 /// - Space: the next thing goes on air. With the Preview on, the Preview
 ///   goes with the transition in force, as its switch would; with the View
-///   alone, the scene after the one on air goes, as a click on its tile;
+///   alone, the next scene that can play goes, as a click on its tile (a
+///   skipped or a broken one is passed over, v0.4.46 row 30);
 /// - Escape: an armed stop stands down.
 /// Stops have no key: they arm and fire by hand. A key held down does not
 /// repeat, keys with Command, Control or Option belong to the menus, and
@@ -226,8 +225,9 @@ public enum BoardKey: Equatable, Sendable {
 
 /// What a key does, on the board as it stands.
 public enum KeyAction: Equatable, Sendable {
-    /// A click on this scene's tile (`SceneClick` decides what it sends).
-    case click(ShowStateView.Item)
+    /// A click on this scene's tile (`SceneClick` decides what it sends), and
+    /// what was passed over to get to it, for the board to say.
+    case click(ShowStateView.Item, note: String? = nil)
     case send(ShellCommand)
     case disarm
     /// Nothing, and why, for the board to say.
@@ -251,12 +251,12 @@ public enum KeyAction: Equatable, Sendable {
                 guard may(go.take) else { return .nothing("The Preview cannot go on air now") }
                 return .send(go.take)
             }
-            let at = viewItem.flatMap { v in items.firstIndex { $0.id == v } }
-            let next = at.map { $0 + 1 } ?? 0
-            guard items.indices.contains(next) else {
-                return .nothing(items.isEmpty ? "No scenes: open a show" : "The last scene is on air")
+            let next = RunningOrder.next(after: viewItem, in: items)
+            let note = RunningOrder.note(passed: next.passed, show: show)
+            guard let item = next.item else {
+                return .nothing(items.isEmpty ? "No scenes: open a show" : note.map { "Nothing left to play. \($0)" } ?? "The last scene is on air")
             }
-            return .click(items[next])
+            return .click(item, note: note)
         }
     }
 }
@@ -306,38 +306,57 @@ public enum Fader {
     }
 }
 
-/// The levels on their way to the control plane, one bus at a time: one
-/// send in flight per bus, and the latest value the fader reached waits for
-/// its answer, then goes. A drag never floods the control plane, and the
-/// value a drag ends on always lands.
-public typealias LevelQueue = LatestQueue<Double>
-
-/// One send in flight per key, the latest value waiting (`LevelQueue`; the
-/// library's level in a scene, where nil puts the scene back on every
-/// scene's level, v0.4.46 row 17).
+/// What a hand moves, on its way to the control plane: one send in flight per
+/// key, the latest value waiting.
 public struct LatestQueue<Value: Equatable & Sendable>: Equatable, Sendable {
     private var waiting: [String: Value] = [:]
     private var sending: Set<String> = []
 
     public init() {}
 
-    /// The fader on `bus` moved to `dB`: the value to send now, or nil while
-    /// one is on its way (this one is kept, replacing any kept before).
-    public mutating func want(_ bus: String, _ dB: Value) -> Value? {
-        if sending.contains(bus) {
-            waiting[bus] = dB
+    /// The control `key` moved to `value`: what to send now, or nil while one
+    /// is on its way (this one is kept, replacing any kept before).
+    public mutating func want(_ key: String, _ value: Value) -> Value? {
+        if sending.contains(key) {
+            waiting[key] = value
             return nil
         }
-        sending.insert(bus)
-        return dB
+        sending.insert(key)
+        return value
     }
 
-    /// The send on `bus` was answered: the value to send next, if the fader
-    /// moved meanwhile, else nil and the bus is free.
-    public mutating func answered(_ bus: String) -> Value? {
-        if let next = waiting.removeValue(forKey: bus) { return next }
-        sending.remove(bus)
+    /// The send on `key` was answered: what to send next, if the hand moved
+    /// meanwhile, else nil and the key is free.
+    public mutating func answered(_ key: String) -> Value? {
+        if let next = waiting.removeValue(forKey: key) { return next }
+        sending.remove(key)
         return nil
+    }
+}
+
+/// Sends what a hand holds and moves: a fader, the T-bar, an element. A drag
+/// asks far more often than a picture is drawn, so each control sends at most
+/// one value a frame, the latest, and never one while another is unanswered.
+/// The value the hand stops on always goes (v0.4.46 row 32).
+@MainActor
+final class HandSender {
+    /// A frame at 30 a second, the house rate; the control plane takes twice
+    /// that from a control before it refuses one (`HAND_HELD`).
+    static let pace: Duration = .milliseconds(33)
+    private var queue = LatestQueue<ShellCommand>()
+
+    /// `send` returns when the command is answered.
+    func move(_ key: String, _ command: ShellCommand, by send: @escaping @MainActor (ShellCommand) async -> Void) {
+        guard let first = queue.want(key, command) else { return }
+        Task {
+            var next: ShellCommand? = first
+            while let command = next {
+                let began = ContinuousClock.now
+                await send(command)
+                try? await Task.sleep(until: began + Self.pace, clock: .continuous)
+                next = queue.answered(key)
+            }
+        }
     }
 }
 
@@ -450,9 +469,6 @@ public struct TalkQueue: Equatable, Sendable {
 /// air as a take the hand holds; it moves one way, and the bottom completes
 /// it. 0 is the top, 1 the bottom.
 public enum TBar {
-    /// The key its sends queue under (`LevelQueue`; no fader is called this).
-    public static let queueKey = "tbar"
-
     /// Where a drag puts the bar: `start` (where the hand took hold) moved
     /// by `dy` points down a track `height` points tall, 0 to 1, and never
     /// above `held` (once the incoming item shows, it is on air).
@@ -750,17 +766,24 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
     /// v0.4.46 row 10: the scene's own way on air from the item on air,
     /// e.g. "WIPE 0.7 s"; nil when the switch in force decides.
     public var comesIn: String? = nil
+    /// v0.4.46 row 30: left out of the show for now.
+    public var skipped = false
 
     public static func of(_ item: ShowStateView.Item, show: ShowStateView?, viewItem: String?, previewItem: String?,
                           fallback: Bool, rate: Int) -> SceneTile {
         let scene = item.sceneRef.flatMap { ref in show?.scenes?.first { $0.id == ref } }
         let name = scene?.name ?? item.sceneRef.map(SoundName.of) ?? item.id
         let length = item.durationFrames.map { " · " + BoardTime.clock(($0 + rate - 1) / max(1, rate)) } ?? ""
-        let (role, word) = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
+        var (role, word) = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
+        // A skipped scene can still be played by hand; until it is, that it
+        // will not come on by itself is what there is to know about it.
+        let skipped = item.skipped == true && ![.onAir, .next, .fallback].contains(role)
+        if skipped { (role, word) = (.done, "SKIPPED") }
         var tile = SceneTile(id: item.id, name: name, detail: item.id + length, role: role, word: word)
         if item.id != viewItem {
             tile.comesIn = TransitionSwitches.pair(to: item, from: viewItem, show: show)?.label(rate: rate)
         }
+        tile.skipped = skipped
         return tile
     }
 }
@@ -768,21 +791,28 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
 /// The scenes' row: as many tiles across as fit at a readable width, in up
 /// to three rows; past that the tiles narrow rather than scroll.
 public enum SceneGrid {
-    public static let minTile = 110.0
+    public static let minTile = 104.0
     /// The tiles touch: the gap between them is theirs.
     public static let spacing = 0.0
     public static let maxRows = 3
+    /// The key at the row's end that adds a scene.
+    public static let add = 32.0
 
     public static func shape(count: Int, width: Double) -> (columns: Int, rows: Int) {
         guard count > 0 else { return (0, 0) }
         let fit = max(1, Int((width + spacing) / (minTile + spacing)))
-        var columns = min(count, fit)
-        var rows = (count + columns - 1) / columns
-        if rows > maxRows {
-            rows = maxRows
-            columns = (count + rows - 1) / rows
-        }
-        return (columns, rows)
+        let rows = min(maxRows, (count + fit - 1) / fit)
+        // Shared evenly: seven are four and three, never six and one.
+        return ((count + rows - 1) / rows, rows)
+    }
+
+    /// Tile `i` of `count`, laid in `frame`.
+    public static func frame(_ i: Int, count: Int, in frame: CGRect) -> CGRect {
+        let (columns, rows) = shape(count: count, width: frame.width)
+        guard columns > 0 else { return .zero }
+        let w = (frame.width - Double(columns - 1) * spacing) / Double(columns)
+        let h = (frame.height - Double(rows - 1) * spacing) / Double(rows)
+        return CGRect(x: frame.minX + Double(i % columns) * (w + spacing), y: frame.minY + Double(i / columns) * (h + spacing), width: w, height: h)
     }
 }
 
@@ -874,6 +904,18 @@ public struct OperateLayout: Equatable, Sendable {
     public var body: Double { max(0, height - Self.strip) }
     /// The View, the Preview, their labels and the glass under each.
     public var picturesHeight: Double { viewHeight + previewHeight + 2 * (Self.label + Self.air) }
+
+    // Where the pieces a dragged scene can land on are, in the board's own
+    // coordinates: the pictures with their labels, and the scenes' tiles.
+    public var viewFrame: CGRect {
+        CGRect(x: side + (centre - viewWidth) / 2, y: Self.strip + Self.lane, width: viewWidth, height: Self.label + viewHeight)
+    }
+    public var previewFrame: CGRect {
+        CGRect(x: viewFrame.minX, y: viewFrame.maxY + Self.air, width: previewWidth, height: Self.label + previewHeight)
+    }
+    public var tilesFrame: CGRect {
+        CGRect(x: side, y: height - Self.scenes, width: max(0, centre - SceneGrid.add), height: Self.scenes)
+    }
 
     /// `switches`: how many transitions the show offers.
     public static func compute(width: Double, height: Double, switches: Int) -> OperateLayout {

@@ -1182,6 +1182,15 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["show.length.set", { lengthFrames: 54000 }],
     ["show.length.set", { lengthFrames: null }],
     ["audio.duck", { bus: "music", enabled: true }],
+    // v0.4.46 row 30: the running order, changed, taken back, done again and
+    // put back as written.
+    ["rundown.move", { itemId: "A2", beforeItemId: "A1" }],
+    ["rundown.skip", { itemId: "A2", skip: true }],
+    ["rundown.add", { itemId: "A2", beforeItemId: null }],
+    ["rundown.remove", { itemId: "A2-2" }],
+    ["edit.undo", {}],
+    ["edit.redo", {}],
+    ["rundown.restore", {}],
     ["audio.dynamics.set", { processor: "autoLevel", active: true }],
     ["audio.compressor.set", { thresholdDbfs: -22 }],
     ["audio.analyzer.set", { active: true }],

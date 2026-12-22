@@ -237,7 +237,7 @@ final class OperateDesignTests: XCTestCase {
     }
 
     func testOneLevelInFlightPerBusAndTheLastOneAlwaysLands() {
-        var q = LevelQueue()
+        var q = LatestQueue<Double>()
         XCTAssertEqual(q.want("mic", -3), -3, "nothing on its way: send now")
         XCTAssertNil(q.want("mic", -4), "one on its way: kept")
         XCTAssertNil(q.want("mic", -5), "the newer replaces the kept one")
@@ -623,9 +623,11 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).columns, 8, "room for all: one row")
         XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).rows, 1)
         let tight = SceneGrid.shape(count: 8, width: 572)
-        XCTAssertEqual(tight.columns, 5)
+        XCTAssertEqual(tight.columns, 4, "four and four")
         XCTAssertGreaterThanOrEqual(572 / Double(tight.columns), SceneGrid.minTile, "they touch, and none is narrower than its words")
         XCTAssertEqual(tight.rows, 2, "a narrow centre: two rows")
+        let seven = SceneGrid.shape(count: 7, width: 660)
+        XCTAssertEqual([seven.columns, seven.rows], [4, 2], "two even rows, not six and one")
         let many = SceneGrid.shape(count: 40, width: 572)
         XCTAssertEqual(many.rows, SceneGrid.maxRows, "never more than three rows")
         XCTAssertGreaterThanOrEqual(many.columns * many.rows, 40, "every scene has a tile")

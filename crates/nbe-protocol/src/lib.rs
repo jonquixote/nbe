@@ -262,6 +262,14 @@ pub mod command {
         "item.unarm",
         "item.stop",
         "item.reset",
+        // 16.4a the running order (v0.4.46 row 30)
+        "rundown.move",
+        "rundown.skip",
+        "rundown.add",
+        "rundown.remove",
+        "rundown.restore",
+        "edit.undo",
+        "edit.redo",
         // 16.5 element/graphic
         "element.toggle",
         "element.set",
@@ -331,6 +339,14 @@ pub mod command {
     /// SPEC §5.9.4: directive-only. No client may issue it, so it is
     /// deliberately absent from `ALL`.
     pub const RESYNC: &str = "show.resync";
+
+    /// v0.4.46 row 30: directive-only, as [`RESYNC`] is. The items the
+    /// operator added to the show, the whole set.
+    pub const RUNDOWN_ITEMS: &str = "rundown.items";
+
+    /// v0.4.46 row 33: directive-only, as [`RESYNC`] is. Every element's
+    /// changes, the whole set: what an undo or a redo leaves.
+    pub const ELEMENT_PATCHES: &str = "element.patches";
 
     /// True when `name` is a Section 16 command.
     pub fn is_known(name: &str) -> bool {
@@ -1342,6 +1358,14 @@ pub struct ShowStateItem {
     /// read.
     #[serde(default)]
     pub transition_from: Option<std::collections::BTreeMap<String, String>>,
+    /// Left out of the show for now by the operator: it keeps its place and
+    /// nothing goes on to it by itself (v0.4.46 row 30). Defaulted on read.
+    #[serde(default)]
+    pub skipped: bool,
+    /// Put in the show by the operator, not by the package (v0.4.46 row 30).
+    /// Defaulted on read.
+    #[serde(default)]
+    pub added: bool,
 }
 
 /// Item lifecycle events only the engine can observe (SPEC 5.9.3). Without

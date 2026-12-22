@@ -20,8 +20,8 @@ let package = Package(
             resources: [.copy("Resources/commands.v0.4.json")]
         ),
         .target(name: "NBEClient", dependencies: ["NBEProtocol"]),
-        // The operator shell's model and its pure logic, in a library so the
-        // tests can import it (the executable target cannot be imported).
+        // The operator shell's model and its pure logic: what the board means
+        // and does, apart from how it is drawn.
         .target(name: "NBEShell", dependencies: ["NBEProtocol", "NBEClient"]),
         .executableTarget(name: "NBEOperatorShell", dependencies: ["NBEProtocol", "NBEClient", "NBEShell"]),
         // The web page on air (SPEC v0.4.46 row 28): a child of the render node
@@ -39,7 +39,7 @@ let package = Package(
         ),
         .testTarget(
             name: "NBEProtocolTests",
-            dependencies: ["NBEProtocol", "NBEClient", "NBEShell", "NBEPageKit"],
+            dependencies: ["NBEProtocol", "NBEClient", "NBEShell", "NBEPageKit", "NBEOperatorShell"],
             resources: [.copy("Fixtures")]
         ),
     ]

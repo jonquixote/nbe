@@ -151,6 +151,17 @@ impl ResolvedScene {
     }
 }
 
+/// An item the operator added to the show (v0.4.46 row 30): its id, the
+/// package's item it is a copy of, and its scene.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddedItem {
+    pub id: String,
+    pub of: Option<String>,
+    #[serde(rename = "sceneRef")]
+    pub scene: Option<String>,
+}
+
 /// The slice of the manifest the renderer needs, indexed at `show.load`.
 #[derive(Debug, Default)]
 pub struct PackageIndex {
@@ -165,6 +176,9 @@ pub struct PackageIndex {
     /// item id → its captions (`Item.captions`, v0.4.42 row 4), for items
     /// that declare any.
     pub item_captions: HashMap<String, crate::record::captions::ItemCaptions>,
+    /// The items above that the operator added to the show (v0.4.46 row 30),
+    /// by id: the rest are the package's own.
+    added_items: std::collections::HashSet<String>,
     /// scene id → elements, already sorted low-z to high-z.
     pub scenes: HashMap<String, Vec<ElementSpec>>,
     /// overlay id → elements, already sorted low-z to high-z (§7.10). Same
@@ -965,6 +979,50 @@ impl PackageIndex {
             .iter()
             .filter(|e| self.shown(e, Some(scene_id)))
             .collect()
+    }
+
+    /// The items the operator added to the show are now exactly `added`
+    /// (v0.4.46 row 30), each a copy of the package's item it names, or a bare
+    /// item for its scene. The package's own items never change. One no
+    /// longer named goes, unless `showing` says it still draws (on the View, in
+    /// the Preview, or leaving in a transition): it goes with the next change.
+    pub fn set_added_items(&mut self, added: Vec<AddedItem>, showing: impl Fn(&str) -> bool) {
+        let gone: Vec<String> = self
+            .added_items
+            .iter()
+            .filter(|id| !added.iter().any(|a| a.id == **id) && !showing(id))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.added_items.remove(&id);
+            self.item_scene.remove(&id);
+            self.item_kind.remove(&id);
+            self.item_audio_policy.remove(&id);
+            self.item_captions.remove(&id);
+        }
+        for AddedItem { id, of, scene } in added {
+            if self.item_kind.contains_key(&id) {
+                continue; // the package's own, or added before
+            }
+            let of = of.filter(|of| self.item_kind.contains_key(of));
+            let copy =
+                |map: &HashMap<String, String>| of.as_ref().and_then(|of| map.get(of).cloned());
+            let kind = copy(&self.item_kind).unwrap_or_else(|| "sceneRef".to_string());
+            let policy = copy(&self.item_audio_policy).unwrap_or_else(|| "clip".to_string());
+            if let Some(scene) = copy(&self.item_scene).or(scene) {
+                self.item_scene.insert(id.clone(), scene);
+            }
+            if let Some(cues) = of
+                .as_ref()
+                .and_then(|of| self.item_captions.get(of))
+                .cloned()
+            {
+                self.item_captions.insert(id.clone(), cues);
+            }
+            self.item_kind.insert(id.clone(), kind);
+            self.item_audio_policy.insert(id.clone(), policy);
+            self.added_items.insert(id);
+        }
     }
 
     /// The scene an item shows, if it names one.

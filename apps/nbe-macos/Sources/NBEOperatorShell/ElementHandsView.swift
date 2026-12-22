@@ -1,0 +1,211 @@
+import AppKit
+import NBEProtocol
+import NBEShell
+import SwiftUI
+
+// A picture under the hand, on the monitor it is on (v0.4.46 row 33). Drag it
+// to move it, drag a corner to size it, click it for its row in the Scene
+// list, double-click it for the way the show has it, Escape puts back the one
+// in the hand. `NBEShell/ElementHands.swift` decides, this draws.
+
+/// What the Scene list and the monitors share: the element picked, and the
+/// one the pointer is on or the hand has.
+@MainActor
+final class ElementHands: ObservableObject {
+    @Published var place = InspectedScene.Place.next
+    @Published var picked: PickedElement?
+    /// The element whose row in the Scene list the pointer is on.
+    @Published var pointed: PickedElement?
+    @Published fileprivate(set) var drag: ElementDrag?
+    /// Where the hand put the picture, until the control plane says so too.
+    @Published fileprivate(set) var put: (element: String, box: ShowStateView.Box, guides: [ElementDrag.Guide])?
+    /// Escape was pressed, or the press was on no picture: the rest of this
+    /// press means nothing.
+    fileprivate var over = false
+    fileprivate var send: ((ShowStateView.Box) -> Void)?
+    fileprivate var clicked: (element: String, at: Date)?
+
+    init() {
+        // A snapshot opens it as asked: `-fixture.place onAir -fixture.open SCN_TWO_SHOT/cam`.
+        guard boardFixture else { return }
+        place = UserDefaults.standard.string(forKey: "fixture.place").flatMap(InspectedScene.Place.init) ?? .next
+        let open = UserDefaults.standard.string(forKey: "fixture.open")?.split(separator: "/").map(String.init) ?? []
+        if open.count == 2 { picked = PickedElement(scene: open[0], element: open[1]) }
+    }
+
+    /// Escape: the picture in the hand goes back to where it was. True when
+    /// there was one.
+    func cancel() -> Bool {
+        guard let drag else { return false }
+        self.drag = nil
+        over = true
+        if put != nil {
+            send?(drag.from)
+            put = (drag.grip.element, drag.from, [])
+            letGo()
+        }
+        return true
+    }
+
+    /// Show the place let go of for a moment, then the control plane's.
+    fileprivate func letGo() {
+        let box = put?.box
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if drag == nil, put?.box == box { put = nil }
+        }
+    }
+}
+
+struct ElementHandsView: View {
+    @ObservedObject var model: ShellModel
+    @ObservedObject var hands: ElementHands
+    let place: InspectedScene.Place
+    let scene: InspectedScene
+    let size: CGSize
+    @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
+    @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
+    @State private var hover: ElementGrip?
+
+    /// A corner counts from this near, and a line holds from this near.
+    private var corner: CGSize { CGSize(width: 11 / size.width, height: 11 / size.height) }
+    private var hold: CGSize { CGSize(width: 7 / size.width, height: 7 / size.height) }
+
+    var body: some View {
+        let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
+        let stated = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs)
+        let rows = stated.map { row in hands.put.flatMap { $0.element == row.id ? row.at($0.box) : nil } ?? row }
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if let id = shown, let row = rows.first(where: { $0.id == id }), row.movable { outline(row) }
+            if hands.drag != nil { ForEach(hands.put?.guides ?? [], id: \.self, content: line) }
+        }
+        .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { moved($0, rows) }.onEnded { ended($0, rows) })
+        .onContinuousHover { phase in
+            if case .active(let p) = phase {
+                hover = grip(at: p, rows)
+                if hands.drag == nil { cursor(hover).set() }
+            } else {
+                hover = nil
+                NSCursor.arrow.set()
+            }
+        }
+        .onChange(of: stated) { _, now in
+            // The control plane says so too: its word again from here.
+            if hands.drag == nil, let put = hands.put, now.first(where: { $0.id == put.element })?.box == put.box { hands.put = nil }
+        }
+        .onDisappear { hands.drag = nil }
+        .help(hover == nil ? "" : "Drag to move it, a corner to size it. Double-click puts it back the way the show has it")
+    }
+
+    // MARK: The hand
+
+    private func part(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / size.width, y: p.y / size.height) }
+
+    private func grip(at p: CGPoint, _ rows: [ElementRow]) -> ElementGrip? {
+        ElementGrip.at(part(p), rows: rows, picked: hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }, reach: corner)
+    }
+
+    private func moved(_ v: DragGesture.Value, _ rows: [ElementRow]) {
+        guard !hands.over else { return }
+        if hands.drag == nil {
+            guard let grip = grip(at: v.startLocation, rows), let row = rows.first(where: { $0.id == grip.element }),
+                  let drag = ElementDrag(grip: grip, rows: rows, start: part(v.startLocation)) else {
+                hands.over = true
+                return
+            }
+            hands.drag = drag
+            hands.put = nil
+            // On a monitor it is this scene's picture that moves, and no other's.
+            hands.send = { model.setElement(ElementInspector.put($0, row, in: scene, everyScene: false)) }
+        }
+        // A press that has not gone anywhere is a click.
+        guard let drag = hands.drag, hands.put != nil || hypot(v.translation.width, v.translation.height) >= 3 else { return }
+        if drag.grip.part == .body { NSCursor.closedHand.set() }
+        let (box, guides) = drag.box(at: part(v.location), reach: hold, free: NSEvent.modifierFlags.contains(.command))
+        let same = hands.put?.box == box
+        hands.put = (drag.grip.element, box, guides)
+        if !same { hands.send?(box) }
+    }
+
+    private func ended(_ v: DragGesture.Value, _ rows: [ElementRow]) {
+        defer {
+            hands.drag = nil
+            hands.over = false
+        }
+        guard let drag = hands.drag else { return }
+        let picked = PickedElement(scene: scene.id, element: drag.grip.element)
+        hands.place = place
+        hands.picked = picked
+        if hands.put != nil {
+            hands.letGo()
+        } else if let last = hands.clicked, last.element == picked.element, Date().timeIntervalSince(last.at) < NSEvent.doubleClickInterval {
+            hands.clicked = nil
+            if let back = rows.first(where: { $0.id == picked.element }).flatMap({ ElementInspector.asPlanned($0, in: scene) }) { model.setElement(back) }
+        } else {
+            hands.clicked = (picked.element, Date())
+            tab = LibraryTab.scene.rawValue
+        }
+    }
+
+    private func cursor(_ grip: ElementGrip?) -> NSCursor {
+        guard let grip else { return .arrow }
+        if grip.part == .body { return .openHand }
+        guard #available(macOS 15, *) else { return .crosshair }
+        return switch grip.part {
+        case .topLeft: .frameResize(position: .topLeft, directions: .all)
+        case .topRight: .frameResize(position: .topRight, directions: .all)
+        case .bottomLeft: .frameResize(position: .bottomLeft, directions: .all)
+        default: .frameResize(position: .bottomRight, directions: .all)
+        }
+    }
+
+    // MARK: The light round it
+
+    /// Only what is in the hand, under the pointer, or pointed at in the list:
+    /// the picture is otherwise as the viewers see it.
+    private var shown: String? {
+        hands.drag?.grip.element ?? hover?.element ?? hands.pointed.flatMap { $0.scene == scene.id ? $0.element : nil }
+    }
+
+    private func outline(_ row: ElementRow) -> some View {
+        let light = Color.core(scene.live ? Lamp.red : Lamp.green)
+        let w = row.box.w * size.width, h = row.box.h * size.height
+        let words = hands.put != nil && hands.drag.map { $0.grip.part != .body } == true ? "\(row.name) \(Int((row.box.w * 100).rounded()))%" : row.name
+        return ZStack(alignment: .topLeading) {
+            Rectangle().strokeBorder(.black.opacity(0.55), lineWidth: 3)
+            Rectangle().strokeBorder(light, lineWidth: 1.5)
+            ForEach(ElementGrip.Part.allCases.filter { $0 != .body }, id: \.self) { part in
+                Rectangle().fill(light).frame(width: 7, height: 7).frame(width: w, height: h, alignment: Self.alignment(part))
+            }
+            Text(words).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(.white).lineLimit(1).fixedSize()
+                .padding(.horizontal, 6).padding(.vertical, 3).background(.black.opacity(0.7)).padding(9)
+        }
+        .frame(width: w, height: h)
+        .offset(x: row.box.x * size.width, y: row.box.y * size.height)
+        .allowsHitTesting(false)
+    }
+
+    private func line(_ guide: ElementDrag.Guide) -> some View {
+        let (at, across): (Double, Bool) = switch guide {
+        case .x(let x): (x * size.width, false)
+        case .y(let y): (y * size.height, true)
+        }
+        return Rectangle().fill(.white.opacity(0.85))
+            .frame(width: across ? size.width : 1, height: across ? 1 : size.height)
+            .offset(x: across ? 0 : min(at, size.width - 1), y: across ? min(at, size.height - 1) : 0)
+            .allowsHitTesting(false)
+    }
+
+    private static func alignment(_ part: ElementGrip.Part) -> Alignment {
+        switch part {
+        case .body: .center
+        case .topLeft: .topLeading
+        case .topRight: .topTrailing
+        case .bottomLeft: .bottomLeading
+        case .bottomRight: .bottomTrailing
+        }
+    }
+}

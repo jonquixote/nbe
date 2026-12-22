@@ -70,6 +70,8 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
         afterBump: (sv) => {
           state.packageLoadStateVersion = sv;
         },
+        // v0.4.46 row 30: the show opens with what the operator added to it.
+        ...(state.addedItems().length > 0 ? { carries: { addedItems: state.addedItems() } } : {}),
         data: {
           packagePath: loaded.pkg.packagePath,
           showId: loaded.pkg.showId,

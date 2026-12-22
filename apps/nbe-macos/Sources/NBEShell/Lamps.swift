@@ -294,9 +294,11 @@ public enum RecordRoom {
 /// its plan. What has aired is dim, the scene on air is red as far as it has
 /// run, the one waiting in the Preview is green, the rest is dark.
 public enum RundownLine {
-    /// A scene with no plan still gets a segment, the average of the others.
-    public static func line(items: [ShowStateView.Item], viewItem: String?, previewItem: String?,
+    /// A scene with no plan still gets a segment, the average of the others; a
+    /// skipped one has none, unless it was put on air by hand.
+    public static func line(items all: [ShowStateView.Item], viewItem: String?, previewItem: String?,
                             startFrame: Int?, masterFrame: Int?, running: Bool) -> LampLine {
+        let items = all.filter { $0.skipped != true || $0.id == viewItem || $0.id == previewItem }
         guard running, !items.isEmpty else { return .dark }
         let plans = items.map { TimingLane.plan($0).map(Double.init) }
         let known = plans.compactMap { $0 }

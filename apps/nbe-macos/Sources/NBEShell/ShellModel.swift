@@ -66,6 +66,8 @@ public final class ShellModel: ObservableObject {
     @Published public var log: [String] = []
     /// The deck's armed stops in a fixture run (`FixtureState.armed`).
     @Published public var fixtureArmed: [ArmedKey] = []
+    /// What the sample show was asked to do, oldest first: nothing hears it.
+    public private(set) var fixtureSent: [ShellCommand] = []
     /// Commands sent and not yet answered, by name: each is pending, and is
     /// not sent again until its answer comes (the operator's double press).
     @Published public private(set) var inFlight: Set<String> = []
@@ -267,6 +269,10 @@ public final class ShellModel: ObservableObject {
             telemetry = Telemetry()
             telemetry.showState = "UNLOADED"
             telemetry.engineConnected = true
+        case .reordered:
+            loadFixture()
+            show = Fixture.reordered
+            status.previewItem = "C1"; telemetry.previewItem = "C1"
         case .sceneLevel:
             loadFixture()
             if let item = status.viewItem { status.libraryLevels = [item: -12] }
@@ -318,7 +324,10 @@ public final class ShellModel: ObservableObject {
 
     public func run(_ command: ShellCommand) {
         note("→ \(command.name) \(command.payload.isEmpty ? "" : String(describing: command.payload))")
-        if case .fixture = connection { return }
+        if case .fixture = connection {
+            fixtureSent.append(command)
+            return
+        }
         guard let session else { return }
         guard !inFlight.contains(command.name) else {
             note("\(command.name) already pending: not sent again")
@@ -341,79 +350,47 @@ public final class ShellModel: ObservableObject {
         }
     }
 
-    private var levels = LevelQueue()
+    private let hand = HandSender()
 
-    /// A fader's level (sheet 2 A1), by `LevelQueue`: the latest value per
-    /// bus wins, one send in flight per bus, and no show refresh after each
-    /// (the state change that follows carries the level back). `bus` is the
-    /// fader's key: `mic`, or `guest:g1` for a guest's own level.
-    public func setLevel(bus: String, gainDb: Double) {
-        let command = ShellCommand.level(bus, gainDb: gainDb)
+    /// A control under the hand moved: `HandSender` paces it, and there is no
+    /// show refresh after each move (the state change that follows carries
+    /// the value back). `key` is the control's own.
+    private func hold(_ key: String, _ command: ShellCommand) {
         note("→ \(command.name) \(String(describing: command.payload))")
-        if case .fixture = connection { return }
+        if case .fixture = connection {
+            fixtureSent.append(command)
+            return
+        }
         guard session != nil else { return }
-        if let now = levels.want(bus, gainDb) { sendLevel(bus, now) }
+        hand.move(key, command) { [weak self] in await self?.sendHeld($0) }
     }
 
-    private var sceneLevels = LatestQueue<Double?>()
+    private func sendHeld(_ command: ShellCommand) async {
+        guard let session else { return }
+        do {
+            let r = try await session.send(command)
+            if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+        } catch {
+            lastProblem = "\(command.name): \(error)"
+        }
+    }
+
+    /// A fader's level (sheet 2 A1). `bus` is the fader's key: `mic`, or
+    /// `guest:g1` for a guest's own level.
+    public func setLevel(bus: String, gainDb: Double) {
+        hold("level/\(bus)", .level(bus, gainDb: gainDb))
+    }
 
     /// The library's level in `itemId` (v0.4.46 row 17; nil: back to every
-    /// scene's), by the same queue as a fader: a drag never floods the
-    /// control plane, and the value it ends on, or a clear, always lands.
+    /// scene's).
     public func setSceneLevel(itemId: String, gainDb: Double?) {
-        let command = ShellCommand.audioSceneLevel(itemId: itemId, gainDb: gainDb)
-        note("→ \(command.name) \(String(describing: command.payload))")
-        if case .fixture = connection { return }
-        guard session != nil else { return }
-        if let now = sceneLevels.want(itemId, gainDb) { sendSceneLevel(itemId, now) }
+        hold("scene/\(itemId)", .audioSceneLevel(itemId: itemId, gainDb: gainDb))
     }
 
-    private func sendSceneLevel(_ itemId: String, _ gainDb: Double?) {
-        guard let session else {
-            sceneLevels = LatestQueue()
-            return
-        }
-        let command = ShellCommand.audioSceneLevel(itemId: itemId, gainDb: gainDb)
-        Task {
-            do {
-                let r = try await session.send(command)
-                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
-            } catch {
-                lastProblem = "\(command.name): \(error)"
-            }
-            if let next = sceneLevels.answered(itemId) { sendSceneLevel(itemId, next) }
-        }
-    }
-
-    private var opacities = LatestQueue<ShellCommand>()
-
-    /// An element's opacity under the hand (v0.4.46 row 23), by the same
-    /// queue as a fader, keyed by the element and its scope: one send in
-    /// flight, the latest waiting, and the value the hand ends on lands. The
-    /// state change that follows carries it back.
+    /// An element under the hand (v0.4.46 row 23), by itself and its scope.
     public func setElement(_ command: ShellCommand) {
         guard case .elementSet(let id, let scope, _, _, _) = command else { return run(command) }
-        note("→ \(command.name) \(String(describing: command.payload))")
-        if case .fixture = connection { return }
-        guard session != nil else { return }
-        let key = "\(scope ?? "")/\(id)"
-        if let now = opacities.want(key, command) { sendElement(key, now) }
-    }
-
-    private func sendElement(_ key: String, _ command: ShellCommand) {
-        guard let session else {
-            opacities = LatestQueue()
-            return
-        }
-        Task {
-            do {
-                let r = try await session.send(command)
-                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
-            } catch {
-                lastProblem = "\(command.name): \(error)"
-            }
-            if let next = opacities.answered(key) { sendElement(key, next) }
-        }
+        hold("element/\(scope ?? "")/\(id)", command)
     }
 
     private var talk = TalkQueue()
@@ -443,55 +420,10 @@ public final class ShellModel: ObservableObject {
         }
     }
 
-    private var tbarSwitch: TransitionChoice = .cut
-
     /// The T-bar moved to `position` (v0.4.46 row 9), with the switch in
-    /// force for its first move: queued as a fader's level is (one send in
-    /// flight, the latest waiting), and no show refresh after each (the
-    /// state change that follows carries `tbar` back).
+    /// force for its first move.
     public func setTbar(_ position: Double, inForce: TransitionChoice) {
-        tbarSwitch = inForce
-        let command = TBar.command(position: position, inForce: inForce)
-        note("→ \(command.name) \(String(describing: command.payload))")
-        if case .fixture = connection { return }
-        guard session != nil else { return }
-        if let now = levels.want(TBar.queueKey, position) { sendTbar(now) }
-    }
-
-    private func sendTbar(_ position: Double) {
-        guard let session else {
-            levels = LevelQueue()
-            sceneLevels = LatestQueue()
-            return
-        }
-        let command = TBar.command(position: position, inForce: tbarSwitch)
-        Task {
-            do {
-                let r = try await session.send(command)
-                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
-            } catch {
-                lastProblem = "\(command.name): \(error)"
-            }
-            if let next = levels.answered(TBar.queueKey) { sendTbar(next) }
-        }
-    }
-
-    private func sendLevel(_ bus: String, _ gainDb: Double) {
-        guard let session else {
-            levels = LevelQueue()
-            sceneLevels = LatestQueue()
-            return
-        }
-        let command = ShellCommand.level(bus, gainDb: gainDb)
-        Task {
-            do {
-                let r = try await session.send(command)
-                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
-            } catch {
-                lastProblem = "\(command.name): \(error)"
-            }
-            if let next = levels.answered(bus) { sendLevel(bus, next) }
-        }
+        hold("tbar", TBar.command(position: position, inForce: inForce))
     }
 
     /// Send `command` and hand back the control plane's answer (a guest link
@@ -522,6 +454,7 @@ public final class ShellModel: ObservableObject {
         for c in commands {
             if case .fixture = connection {
                 note("→ \(c.name)")
+                fixtureSent.append(c)
                 continue
             }
             guard let r = await request(c), r.ok else { return false }
@@ -542,13 +475,19 @@ public final class ShellModel: ObservableObject {
         }
     }
 
-    /// Whether a state change is one the show's own picture is drawn from:
-    /// the rundown's states, the package, the elements as they air (v0.4.46
-    /// row 23: the inspector follows a change made on the deck too). One that
-    /// does not say what changed counts.
+    /// Whether a state change is one the show's own picture is drawn from
+    /// (`show.getState`): the rundown's states and its order, the package, the
+    /// elements as they air, the graphics and the pages, whoever changed them:
+    /// this board, the deck or another board (v0.4.46 rows 23, 30 and 31).
+    /// One that does not say what changed counts.
     nonisolated static func showChanged(_ fields: [String]?) -> Bool {
-        fields?.contains { ["itemStates", "package", "showState", "elementPatches"].contains($0) } ?? true
+        fields?.contains { drawnFrom.contains($0) } ?? true
     }
+
+    private nonisolated static let drawnFrom: Set<String> = [
+        "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages",
+        "previewPlaying", "visibleOverlays", "engine:adopted",
+    ]
 
     func fold(_ frame: InboundFrame) {
         switch frame {
@@ -614,6 +553,9 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case sceneLevel
     /// The control plane up with no show loaded (v0.4.46 row 27): OPEN SHOW.
     case noShow
+    /// The running order changed as the show runs (v0.4.46 row 30): the field
+    /// report moved up, the guest skipped, the two-shot added again.
+    case reordered
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
@@ -660,8 +602,25 @@ public enum Fixture {
         AudioDevice.self,
         from: Data(#"{"state":"lost","name":"MacBook Pro Speakers","rateHz":null,"reason":"the device stopped calling back for over 1s"}"#.utf8))
 
-    public static let show: ShowStateView = {
-        let json = """
+    public static let show = decode(showJSON)
+
+    public static let reordered: ShowStateView = {
+        var lines = showJSON.components(separatedBy: "\n")
+        let at = { (id: String) in lines.firstIndex { $0.contains("{\"id\":\"\(id)\",\"kind\"") }! }
+        let report = lines.remove(at: at("C1"))
+        lines.insert(report.replacingOccurrences(of: "\"READY\"", with: "\"ARMED\""), at: at("B3"))
+        lines[at("B3")] = lines[at("B3")].replacingOccurrences(of: "\"ARMED\"", with: "\"READY\",\"skipped\":true")
+        lines.insert(lines[at("B2")].replacingOccurrences(of: "\"B2\"", with: "\"B2-2\",\"added\":true").replacingOccurrences(of: "LIVE", with: "READY"), at: at("C2"))
+        return decode(lines.joined(separator: "\n")
+            .replacingOccurrences(of: "\"previewItem\":\"B3\"", with: "\"previewItem\":\"C1\"")
+            .replacingOccurrences(of: "\"lengthFrames\":63000,", with: "\"lengthFrames\":63000,\"changed\":true,\"undo\":{\"did\":\"skip\",\"itemId\":\"B3\"},\"redo\":null,"))
+    }()
+
+    private static func decode(_ json: String) -> ShowStateView {
+        (try? JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))) ?? ShowStateView()
+    }
+
+    private static let showJSON = """
         {"stateVersion":413,"showState":"RUNNING","rundown":{"id":"rundown","lengthFrames":63000,"items":[
           {"id":"A1","kind":"clip","durationFrames":150,"autoFollow":true,"state":"DONE","sceneRef":"SCN_OPEN","clip":true},
           {"id":"A2","kind":"scene","durationFrames":null,"plannedFrames":600,"autoFollow":false,"state":"READY","sceneRef":"SCN_HOST"},
@@ -691,8 +650,6 @@ public enum Fixture {
          "graphics":[{"elementId":"rt_tpl_name","templateId":"tpl_name"}],"breakingVisible":false,"ftbActive":false,
          "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"browsers":[{"browserId":"web","url":null}]}
         """
-        return (try? JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))) ?? ShowStateView()
-    }()
 
     public static let status: StatusSnapshot = {
         let json = """

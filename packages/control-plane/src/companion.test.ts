@@ -184,7 +184,9 @@ test("AC-12 WS: companion button view.take -> ok + bump + stateChange, no plugin
     assert.equal(state.viewItem, "A1");
 
     const frame = await watch;
-    assert.deepEqual(frame.changed, ["view.take"]);
+    // The state's keys that a take moved, never the command's name (§5.4.1).
+    for (const key of ["viewItem", "previewItem", "itemStates"]) assert.ok((frame.changed as string[]).includes(key), `${key} in ${String(frame.changed)}`);
+    assert.ok(!(frame.changed as string[]).includes("view.take"));
 
     const row = auditRecords.find((a) => a.requestId === envelope.id);
     assert.ok(row, "command must be audited");

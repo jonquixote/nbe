@@ -32,6 +32,7 @@ import {
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
 import { BOX_FIXED_KINDS } from "./package.js";
+import { asWritten, fitPlan, itemsOf, samePlan, type AddedItem, type RundownPlan } from "./rundown.js";
 
 export type ItemState = "READY" | "ARMED" | "LIVE" | "PLAYING" | "DONE" | "MISSING" | "ERROR";
 export type SceneState = "IDLE" | "ARMED" | "VIEW" | "TRANSITIONING";
@@ -275,6 +276,32 @@ const START_FRAME_EXTRAPOLATION_MS = 2000;
 /** Field name → its canonical JSON (`ControlPlaneState.captureOnAir`). */
 export type OnAirCapture = Map<string, string>;
 
+/** The state by its top-level keys at one moment (`ControlPlaneState.captureKeys`). */
+export interface StateKeys {
+  keys: Map<string, string>;
+  pkg: PackageInfo | null;
+}
+
+/** What a change touched, as it stood on one side of it: the running order, or elements' patches by their keys (null: none). */
+type EditSide = { plan: RundownPlan } | { patches: ReadonlyArray<readonly [string, ElementPatch | null]> };
+
+/** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
+export interface Edit {
+  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "place" | "opacity" | "show" | "hide" | "element";
+  /** The item it was about; null for the whole order and for an element. */
+  itemId: string | null;
+  /** The element it was about, else null, and the scene it was changed in (null: every scene). */
+  elementId: string | null;
+  sceneId: string | null;
+  before: EditSide;
+  after: EditSide;
+  at: number;
+}
+/** How many changes can be taken back. */
+const EDITS_MAX = 100;
+/** A drag is one change: the same thing moved again within this long goes on with it. */
+const EDIT_GOES_ON_MS = 1000;
+
 /**
  * SPEC v0.4.44 row 7: the state an on-air command changes and a refusal
  * undoes, each field read as a plain JSON value and written back from one.
@@ -336,6 +363,7 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   soundboardPings: { get: (s) => s.soundboardPings, set: (s, v: ControlPlaneState["soundboardPings"]) => void (s.soundboardPings = v) },
   guests: { keyed: true, get: (s) => [...s.guests], set: (s, v: Array<[string, GuestState]>) => void (s.guests = new Map(v)) },
   pages: { keyed: true, get: (s) => [...s.pages], set: (s, v: Array<[string, string]>) => void (s.pages = new Map(v)) },
+  rundown: { get: (s) => s.rundownPlan(), set: (s, v: RundownPlan | null) => void (v && s.setRundownPlan(v)) },
   automationHold: { get: (s) => s.automationHold, set: (s, v: boolean) => void (s.automationHold = v) },
   markers: { get: (s) => s.markers, set: (s, v: ControlPlaneState["markers"]) => void (s.markers = v) },
   liveCaptions: { get: (s) => s.liveCaptions, set: (s, v: LiveCue[]) => void (s.liveCaptions = v) },
@@ -680,6 +708,17 @@ export class ControlPlaneState {
    */
   pages = new Map<string, string>();
   /**
+   * v0.4.46 row 30: the operator's running orders, by show id, for each show
+   * they changed. Journaled and read back at every start, so a show opens as
+   * it was left; the package itself is never written.
+   */
+  rundownPlans = new Map<string, RundownPlan>();
+  /** The loaded package's items as it has them; `pkg.items` holds them as the operator does. */
+  private writtenItems: Map<string, PackageItem> = new Map();
+  /** What can be undone and redone (`edit.undo`, `edit.redo`), the latest last. Of this run. */
+  private undoList: Edit[] = [];
+  private redoList: Edit[] = [];
+  /**
    * Guest links (SPEC §9.6.1, §10.7 item 1; `guest-links.ts`): the signing
    * secret and the ledger. Never persisted or snapshotted: links die with
    * the run.
@@ -915,6 +954,8 @@ export class ControlPlaneState {
    */
   showStateView(): Record<string, unknown> {
     const pkg = this.pkg;
+    const plan = this.rundownPlan();
+    const edit = (e: Edit | undefined) => (e ? { did: e.did, itemId: e.itemId, elementId: e.elementId, sceneId: e.sceneId } : null);
     return {
       stateVersion: this.stateVersion,
       showState: this.publicShowState(),
@@ -932,8 +973,15 @@ export class ControlPlaneState {
             // v0.4.46 row 21: the show's planned length, the operator's
             // (show.length.set) over the manifest's; null without either.
             lengthFrames: this.showLength ?? pkg.lengthFrames ?? null,
+            // v0.4.46 row 30: the running order differs from the show as
+            // written, and what `edit.undo` and `edit.redo` would do.
+            changed: this.rundownPlans.has(pkg.showId),
+            undo: edit(this.nextEdit("undo")),
+            redo: edit(this.nextEdit("redo")),
             items: [...pkg.items.values()].map((i) => ({
               id: i.id,
+              skipped: plan?.skipped.includes(i.id) ?? false,
+              added: plan?.added.some((a) => a.id === i.id) ?? false,
               kind: i.kind,
               durationFrames: i.durationFrames ?? null,
               // v0.4.46 row 21: a live item's planned length, for the lane.
@@ -1200,6 +1248,8 @@ export class ControlPlaneState {
       // SPEC v0.4.44 row 5: the elements' on-air changes, the whole set: a
       // present map (even an empty one) replaces what the engine holds.
       elementPatches: Object.fromEntries(this.elementPatches),
+      // v0.4.46 row 30: the items the operator added, the whole set.
+      addedItems: this.addedItems(),
       // v0.4.46 row 28: the open web pages, the whole set. The engine leaves
       // one it has where it is, opens one it lacks, and closes any other.
       browserPages: Object.fromEntries(this.pages),
@@ -1247,6 +1297,156 @@ export class ControlPlaneState {
     return snap;
   }
 
+  // -- the running order (v0.4.46 row 30, `rundown.ts`) --------------------------
+
+  /** The running order in force; null with no show loaded. */
+  rundownPlan(): RundownPlan | null {
+    if (!this.pkg) return null;
+    return this.rundownPlans.get(this.pkg.showId) ?? asWritten(this.writtenItems);
+  }
+
+  /** The loaded package's items as it was written. */
+  itemsAsWritten(): ReadonlyMap<string, PackageItem> {
+    return this.writtenItems;
+  }
+
+  /** Put a plan in force: kept for the show unless it is the show as written. */
+  setRundownPlan(plan: RundownPlan): void {
+    const pkg = this.requirePackage();
+    if (samePlan(plan, asWritten(this.writtenItems))) {
+      this.rundownPlans.delete(pkg.showId);
+      pkg.items = this.writtenItems;
+    } else {
+      this.rundownPlans.set(pkg.showId, plan);
+      pkg.items = itemsOf(plan, this.writtenItems);
+    }
+  }
+
+  /**
+   * One change of the running order, which `edit.undo` takes back. An item on
+   * the View or in the Preview cannot leave the show by it.
+   */
+  changeRundown(did: Edit["did"], itemId: string | null, next: RundownPlan): void {
+    const before = this.rundownPlan()!;
+    if (samePlan(before, next)) return;
+    this.setSide({ plan: next });
+    this.noteEdit({ did, itemId, elementId: null, sceneId: null, before: { plan: before }, after: { plan: next }, at: Date.now() });
+  }
+
+  /**
+   * An element changed by hand (v0.4.46 row 33): `patchElement`, as one change
+   * `edit.undo` takes back. A drag sends many values and is one change.
+   */
+  changeElement(elementId: string, patch: ElementPatch, sceneId?: string): void {
+    // A change to every element with the id also clears each scene's own.
+    const keys =
+      sceneId !== undefined
+        ? [scenePatchKey(sceneId, elementId)]
+        : [elementId, ...[...this.pkg!.scenes.keys()].map((id) => scenePatchKey(id, elementId))];
+    const before = this.patchesNow(keys);
+    this.patchElement(elementId, patch, sceneId);
+    const fields = Object.keys(patch);
+    const did = fields.length !== 1 ? "element" : patch.transform ? "place" : patch.opacity !== undefined ? "opacity" : patch.visible ? "show" : "hide";
+    this.noteEdit({ did, itemId: null, elementId, sceneId: sceneId ?? null, before, after: this.patchesNow(keys), at: Date.now() });
+  }
+
+  private patchesNow(keys: readonly string[]): { patches: Array<readonly [string, ElementPatch | null]> } {
+    return { patches: keys.map((k) => [k, this.elementPatches.get(k) ?? null] as const) };
+  }
+
+  /** Whether what `side` holds is what stands now. */
+  private stands(side: EditSide): boolean {
+    if ("plan" in side) return samePlan(side.plan, this.rundownPlan()!);
+    return JSON.stringify(this.patchesNow(side.patches.map(([k]) => k)).patches) === JSON.stringify(side.patches);
+  }
+
+  private setSide(side: EditSide): void {
+    if ("plan" in side) {
+      this.mustKeepOnAir(side.plan);
+      this.setRundownPlan(side.plan);
+      return;
+    }
+    for (const [key, patch] of side.patches) {
+      if (patch === null) this.elementPatches.delete(key);
+      else this.elementPatches.set(key, patch);
+    }
+  }
+
+  private noteEdit(edit: Edit): void {
+    if (JSON.stringify(edit.before) === JSON.stringify(edit.after)) return;
+    const last = this.undoList.at(-1);
+    // It begins where the last one ended. A side names its keys, so that is
+    // also the same element in the same scope.
+    const goesOn =
+      last !== undefined &&
+      this.redoList.length === 0 &&
+      (edit.did === "place" || edit.did === "opacity") &&
+      last.did === edit.did &&
+      edit.at - last.at < EDIT_GOES_ON_MS &&
+      JSON.stringify(last.after) === JSON.stringify(edit.before);
+    if (goesOn) {
+      last.after = edit.after;
+      last.at = edit.at;
+      return;
+    }
+    this.undoList.push(edit);
+    if (this.undoList.length > EDITS_MAX) this.undoList.shift();
+    this.redoList = [];
+  }
+
+  private mustKeepOnAir(next: RundownPlan): void {
+    for (const [id, where] of [[this.viewItem, "on air"], [this.previewItem, "in the Preview"]] as const) {
+      if (id !== null && this.pkg!.items.has(id) && !next.order.includes(id)) {
+        throw new CpError("E_FORBIDDEN_STATE", `${id} is ${where}: it cannot leave the show now`);
+      }
+    }
+  }
+
+  /**
+   * What `edit.undo` or `edit.redo` would do now. A change the render node
+   * refused was already put back, so stepping over it would do nothing: it is
+   * passed over.
+   */
+  nextEdit(which: "undo" | "redo"): Edit | undefined {
+    if (!this.pkg) return undefined;
+    const list = which === "undo" ? this.undoList : this.redoList;
+    return [...list].reverse().find((e) => !this.stands(which === "undo" ? e.before : e.after));
+  }
+
+  /** Take the latest change back, or do it again; what it was. */
+  stepEdit(which: "undo" | "redo"): Edit {
+    this.requirePackage();
+    const edit = this.nextEdit(which);
+    if (!edit) throw new CpError("E_FORBIDDEN_STATE", `nothing to ${which}`);
+    this.setSide(which === "undo" ? edit.before : edit.after);
+    const [from, to] = which === "undo" ? [this.undoList, this.redoList] : [this.redoList, this.undoList];
+    from.length = from.lastIndexOf(edit);
+    to.push(edit);
+    return edit;
+  }
+
+  /** Whether an item id is spoken for: it has aired or been made ready, or an undo could bring it back. */
+  itemIdTaken(id: string): boolean {
+    return this.itemStates.has(id) || [...this.undoList, ...this.redoList].some((e) => [e.before, e.after].some((s) => "plan" in s && s.plan.order.includes(id)));
+  }
+
+  /** The items the operator added, as the render node is sent them: the whole set. */
+  addedItems(): AddedItem[] {
+    return this.rundownPlan()?.added ?? [];
+  }
+
+  /**
+   * What plays after `itemRef` when it ends or the next scene is asked for: the
+   * first item after it that is neither skipped nor known to be broken.
+   */
+  itemAfter(itemRef: string): string | undefined {
+    const plan = this.rundownPlan();
+    if (!plan) return undefined;
+    const at = plan.order.indexOf(itemRef);
+    if (at < 0) return undefined;
+    return plan.order.slice(at + 1).find((id) => !plan.skipped.includes(id) && !["MISSING", "ERROR"].includes(this.itemStateOf(id)));
+  }
+
   recallSnapshot(name: string): void {
     const snap = this.requireSnapshot(name);
     // The engine applies a recall as a cut (`directive.rs` `on_recall`), so a
@@ -1283,6 +1483,29 @@ export class ControlPlaneState {
     const capture: OnAirCapture = new Map();
     for (const [field, io] of Object.entries(ON_AIR_FIELDS)) capture.set(field, JSON.stringify(io.get(this)));
     return capture;
+  }
+
+  /**
+   * The state by its top-level keys, to name what changed between two moments
+   * (§5.4.1's `changed`): the shared snapshot's keys, and the on-air fields
+   * only `show.getState` draws from (`itemStates`, `elementPatches`,
+   * `rundown`). What the render node reports is not a change of state.
+   */
+  captureKeys(): StateKeys {
+    const { stateVersion: _version, renderNode: _node, masterClockState: _clock, ...shared } = this.statusSnapshot();
+    const keys = this.captureOnAir();
+    for (const [key, value] of Object.entries(shared)) keys.set(key, JSON.stringify(value));
+    keys.set("rundown", JSON.stringify([this.rundownPlan(), this.showLength]));
+    return { keys, pkg: this.pkg };
+  }
+
+  /** The keys whose values are not what they were at `before`. */
+  keysChangedSince(before: StateKeys): string[] {
+    const now = this.captureKeys();
+    const changed = [...now.keys].filter(([key, value]) => before.keys.get(key) !== value).map(([key]) => key);
+    // A reload of the same folder is another package at the same path.
+    if (now.pkg !== before.pkg && !changed.includes("package")) changed.push("package");
+    return changed;
   }
 
   /**
@@ -1338,6 +1561,12 @@ export class ControlPlaneState {
 
   loadPackage(pkg: PackageInfo): void {
     this.pkg = pkg;
+    // v0.4.46 row 30: the running order as the operator left this show.
+    this.writtenItems = pkg.items;
+    this.undoList = [];
+    this.redoList = [];
+    const kept = this.rundownPlans.get(pkg.showId);
+    if (kept) this.setRundownPlan(fitPlan(kept, pkg.items, pkg.scenes));
     this.showState = "LOADED";
     this.preflightPassed = false;
     this.viewItem = null;
@@ -1472,6 +1701,9 @@ export class ControlPlaneState {
 
   unloadPackage(): void {
     this.pkg = null;
+    this.writtenItems = new Map();
+    this.undoList = [];
+    this.redoList = [];
     this.showState = "UNLOADED";
     this.liveCaptions = [];
     this.airings = [];

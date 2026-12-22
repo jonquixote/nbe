@@ -25,6 +25,9 @@ The canonical, expandable vocabulary of the News Broadcasting Engine. Every term
 | Subsegment | normative | v0.1 | Conventional second level of a Rundown (A1, A2…). | |
 | Item | normative | v0.3 | Leaf of a Sequence: clip reference, scene reference, live source, or generated slate (SPEC §16.4). Nesting was retired with `sequenceRef` in v0.4. | |
 | autoFollow | normative | v0.1 | Per-item flag to advance automatically when media ends. | subsumed by Automation in v0.3 |
+| Running order | normative | v0.4.46 | The Rundown's items as the operator has them now: the package's order with what was moved, skipped and added laid over it (SPEC §16.4a). Kept per show; the package is never changed. | `rundown.*`; "the plan" in code |
+| Skipped | normative | v0.4.46 | Of an Item: left out of the show for now. It keeps its place, nothing goes on to it by itself, and it can still be played by hand. | "float" in newsrooms |
+| Added item | normative | v0.4.46 | Another airing of an Item or a Scene, put in the running order by the operator, with its own id (`B1-2`) and state. | |
 
 ## Space axis — visual: what is on screen
 

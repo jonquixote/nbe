@@ -287,6 +287,13 @@ impl DirectiveHandler {
             "browser.open" => self.on_browser_open(d)?,
             "browser.control" => self.on_browser_control(d)?,
             "browser.close" => self.on_browser_close(d)?,
+            nbe_protocol::command::RUNDOWN_ITEMS => {
+                let added = read_added_items(d, "added")?.ok_or_else(|| {
+                    DirectiveError::Invalid("E_BAD_PAYLOAD: rundown.items names no `added`".into())
+                })?;
+                self.set_added_items(added)?;
+            }
+            nbe_protocol::command::ELEMENT_PATCHES => self.on_element_patches(d)?,
             nbe_protocol::command::RESYNC => self.on_resync(d).await?,
             other => {
                 // SPEC v0.4.44 row 1: a directive with no engine route is
@@ -318,6 +325,9 @@ impl DirectiveHandler {
             .get("packagePath")
             .and_then(|v| v.as_str())
             .ok_or_else(|| DirectiveError::Invalid("show.load missing packagePath".into()))?;
+        // v0.4.46 row 30: what the operator added to this show, read before
+        // anything is let go of for the new one.
+        let added = read_added_items(d, "addedItems")?;
         let result = self.load_package(path);
         // SPEC v0.4.8 row 5: the load's identity is this directive's
         // stateVersion, the control plane's load generation for the package.
@@ -325,8 +335,41 @@ impl DirectiveHandler {
         // not holding this identity, so a resync naming it retries the load.
         if result.is_ok() {
             self.record_load(path, d.state_version);
+            if let Some(added) = added {
+                self.set_added_items(added)?;
+            }
         }
         result
+    }
+
+    /// The operator's added items are now exactly these (v0.4.46 row 30): the
+    /// index a take resolves in, what each item plays, and its captions.
+    fn set_added_items(&self, added: Vec<crate::scene::AddedItem>) -> Result<(), DirectiveError> {
+        let count = added.len();
+        // What draws now, read before the package's lock is taken.
+        let mut showing: Vec<String> = Vec::new();
+        showing.extend(self.state.view_item.locked().clone());
+        showing.extend(self.state.preview_item.locked().clone());
+        let now = self.state.master_frame().unwrap_or(0);
+        if let Some(t) = self.state.transition.locked().as_ref() {
+            if !t.is_complete(now) {
+                showing.extend(t.from_item.clone());
+            }
+        }
+        let (audio, captions) = {
+            let mut pkg = self.state.package.locked();
+            let Some(index) = pkg.as_mut() else {
+                return Err(DirectiveError::ForbiddenState(
+                    "rundown.items: no show package loaded".into(),
+                ));
+            };
+            index.set_added_items(added, |id| showing.iter().any(|s| s == id));
+            (Self::item_audio_of(index), index.item_captions.clone())
+        };
+        crate::record::captions::set_items(captions);
+        self.refresh_item_audio(audio);
+        info!(count, "the operator's added items are in the show");
+        Ok(())
     }
 
     /// The package load: `show.load`'s body, shared with a resync that
@@ -2186,8 +2229,10 @@ impl DirectiveHandler {
         // anything applies. A patch that does not read refuses the resync.
         let element_patches = match snapshot.get("elementPatches") {
             None => None,
-            Some(v) => Some(read_element_patches(v)?),
+            Some(v) => Some(read_element_patches(&d.command, v)?),
         };
+        // v0.4.46 row 30: and the items the operator added.
+        let added_items = read_added_items(d, "addedItems")?;
         // SPEC v0.4.8 row 5: the package identity, also read before anything
         // applies. A load generation with no path refuses the resync.
         let package = nbe_protocol::ResyncPackage::read(serde_json::json!({
@@ -2225,6 +2270,11 @@ impl DirectiveHandler {
             self.reconcile_package(&package).await
         };
         self.await_package_sync("show.resync").await;
+        // v0.4.46 row 30: the added items, the whole set, before the View and
+        // the Preview name one of them.
+        if let Some(added) = added_items.filter(|_| self.holds_a_package()) {
+            self.set_added_items(added)?;
+        }
         let show_state = snapshot
             .get("showState")
             .and_then(|v| v.as_str())
@@ -3064,6 +3114,30 @@ impl DirectiveHandler {
         Ok(())
     }
 
+    /// `element.patches` (v0.4.46 row 33): every element's changes, the whole
+    /// set, as a resync carries them. What an undo or a redo leaves.
+    fn on_element_patches(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let patches = read_element_patches(
+            &d.command,
+            d.payload.get("patches").unwrap_or(&serde_json::Value::Null),
+        )?;
+        let count = patches.len();
+        let audio = {
+            let mut pkg = self.state.package.locked();
+            let Some(index) = pkg.as_mut() else {
+                return Err(DirectiveError::ForbiddenState(format!(
+                    "{}: no show package loaded",
+                    d.command
+                )));
+            };
+            index.replace_element_patches(patches);
+            Self::item_audio_of(index)
+        };
+        info!(count, "every element's changes replaced");
+        self.refresh_item_audio(audio);
+        Ok(())
+    }
+
     /// What each item plays, and which items have audio of their own, from
     /// the index as it stands.
     fn item_audio_of(
@@ -3559,15 +3633,34 @@ fn load_fallback_asset(package_path: &str) -> Result<FallbackSlate, DirectiveErr
     Ok(FallbackSlate { path, bytes })
 }
 
-/// A resync's `elementPatches` (v0.4.44 row 5): element id → patch, each read
-/// as `element.set` reads one.
+/// The added items a directive carries under `key` (v0.4.46 row 30); `None`
+/// when it says nothing about them.
+fn read_added_items(
+    d: &DirectiveFrame,
+    key: &str,
+) -> Result<Option<Vec<crate::scene::AddedItem>>, DirectiveError> {
+    let Some(v) = d.payload.get(key) else {
+        return Ok(None);
+    };
+    serde_json::from_value(v.clone()).map(Some).map_err(|e| {
+        DirectiveError::Invalid(format!(
+            "E_BAD_PAYLOAD: {}: {key} does not read: {e}",
+            d.command
+        ))
+    })
+}
+
+/// Every element's changes, the whole set (`show.resync`'s `elementPatches`,
+/// v0.4.44 row 5; `element.patches`): element id → patch, each read as
+/// `element.set` reads one.
 fn read_element_patches(
+    command: &str,
     v: &serde_json::Value,
 ) -> Result<std::collections::HashMap<String, crate::scene::ElementPatch>, DirectiveError> {
     let Some(patches) = v.as_object() else {
-        return Err(DirectiveError::Invalid(
-            "E_BAD_PAYLOAD: show.resync: elementPatches is not an object".into(),
-        ));
+        return Err(DirectiveError::Invalid(format!(
+            "E_BAD_PAYLOAD: {command}: the elements' patches are not an object"
+        )));
     };
     patches
         .iter()
@@ -3576,7 +3669,7 @@ fn read_element_patches(
                 .map(|patch| (id.clone(), patch))
                 .map_err(|r| {
                     DirectiveError::Invalid(format!(
-                        "{}: show.resync: elementPatches.{id}: {}",
+                        "{}: {command}: patch {id}: {}",
                         r.code, r.reason
                     ))
                 })

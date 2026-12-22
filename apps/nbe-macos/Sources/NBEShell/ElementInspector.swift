@@ -37,12 +37,20 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     public let symbol: String
     public let visible: Bool
     public let opacity: Double
-    public let box: ShowStateView.Box
+    public internal(set) var box: ShowStateView.Box
     /// Its box can be moved.
     public let movable: Bool
     /// It airs otherwise than the show's own plan for it in this scene.
     public let changed: Bool
     let declared: ShowStateView.SceneElement.Declared
+
+    /// The same element with its picture at `box`: where the hand put it,
+    /// until the control plane says so too.
+    public func at(_ box: ShowStateView.Box) -> ElementRow {
+        var row = self
+        row.box = box
+        return row
+    }
 }
 
 /// A place for a picture, one press each. Each keeps the frame's shape (its
@@ -164,7 +172,21 @@ public enum ElementInspector {
     }
 
     public static func place(_ preset: BoxPreset, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
-        .elementSet(elementId: row.id, scope: scope(scene, everyScene), box: preset.box)
+        put(preset.box, row, in: scene, everyScene: everyScene)
+    }
+
+    public static func put(_ box: ShowStateView.Box, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
+        .elementSet(elementId: row.id, scope: scope(scene, everyScene), box: box)
+    }
+
+    /// The scene a hand on a monitor's own picture changes (v0.4.46 row 33;
+    /// principle 4, the monitors set the safety level): the Preview's while
+    /// it is on, and the View's only with the Preview off, when every click
+    /// goes to air. A scene on both monitors is on the air: not to be had by
+    /// its picture in the Preview.
+    public static func underHand(_ place: InspectedScene.Place, show: ShowStateView?, viewItem: String?, previewItem: String?, previewOn: Bool) -> InspectedScene? {
+        guard previewOn == (place == .next) else { return nil }
+        return scenes(show: show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn).first { $0.place == place }
     }
 
     /// Back to the show's own plan for it, in this scene; nil when it is on

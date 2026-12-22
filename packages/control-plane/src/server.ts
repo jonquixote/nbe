@@ -103,6 +103,15 @@ export function authenticate(
 // Rate limiting (addendum §2.7): per-connection, per-family token bucket.
 // ---------------------------------------------------------------------------
 
+/**
+ * What a hand holds and moves: a fader, the T-bar, an element. While it moves
+ * the board sends a value each frame, 30 a second (v0.4.46 row 32). Each is a
+ * family of its own, with room for twice that, so a drag is never refused and
+ * never uses up what a CUT or SLATE after it needs.
+ */
+const HAND_HELD: ReadonlySet<string> = new Set(["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set"]);
+const HAND_PER_SEC = 60;
+
 export class RateLimiter {
   private buckets = new Map<string, { tokens: number; lastRefill: number }>();
   constructor(
@@ -111,15 +120,18 @@ export class RateLimiter {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  allow(connectionId: string, family: string): boolean {
+  allow(connectionId: string, command: string): boolean {
+    const held = HAND_HELD.has(command);
+    const family = held ? command : (command.split(".")[0] ?? command);
     const key = `${connectionId}:${family}`;
+    const [capacity, refillPerSec] = held ? [HAND_PER_SEC, HAND_PER_SEC] : [this.capacity, this.refillPerSec];
     const t = this.now();
     let b = this.buckets.get(key);
     if (!b) {
-      b = { tokens: this.capacity, lastRefill: t };
+      b = { tokens: capacity, lastRefill: t };
       this.buckets.set(key, b);
     }
-    b.tokens = Math.min(this.capacity, b.tokens + ((t - b.lastRefill) / 1000) * this.refillPerSec);
+    b.tokens = Math.min(capacity, b.tokens + ((t - b.lastRefill) / 1000) * refillPerSec);
     b.lastRefill = t;
     if (b.tokens < 1) return false;
     b.tokens -= 1;
@@ -934,11 +946,12 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     if (pending === undefined) return;
     unconfirmed.delete(version);
     const before = state.stateVersion;
+    const keys = state.captureKeys();
     const undo = state.restoreOnAir(pending.before, pending.after);
     if (undo.restored.length > 0) {
       state.bump();
       opts.persistence.onDirty();
-      broadcastStateChange(state.stateVersion, [pending.command]);
+      broadcastStateChange(state.stateVersion, state.keysChangedSince(keys));
     }
     if (undo.conflicted.length > 0) deps.onRefusalNotUndone?.(pending.command, pending.stateVersion, undo.conflicted);
     audit.tryRecord({
@@ -1189,6 +1202,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     }
     const before = state.stateVersion;
     const snapBefore = snapshot(state);
+    const keys = state.captureKeys();
     // Review4 step 5 (the user's ruling of 2026-11-16 23:45): an on-air
     // command's audit row cannot reject it. A failed write raises
     // `audit.sinkFailed` (the lane reads `sinkOk`) and the reply stands.
@@ -1221,6 +1235,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         connectionId: run.connectionId,
         role: run.role,
         envelope,
+        byRule: run.automation !== undefined,
         ...(run.systemHooks ? { systemHooks: run.systemHooks } : {}),
         beforeOutcome: () => {
           snapAfter = snapshot(state);
@@ -1249,8 +1264,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         }
       }
       // SPEC §5.4.1: exactly one stateChange per accepted command, carrying
-      // the response's stateVersion and observable no later than it.
-      broadcastStateChange(out.stateVersion, [command]);
+      // the response's stateVersion and observable no later than it. It names
+      // the state's keys that changed, never the command (v0.4.46 row 31): a
+      // client reads again only what it draws.
+      broadcastStateChange(out.stateVersion, state.keysChangedSince(keys));
       afterAccepted(command, snapBefore, snapAfter ?? snapshot(state), run.automation?.cause ?? NO_CAUSE);
       rememberOutputStart(command, envelope.payload);
       if (command === "show.load" || command === "show.unload" || command === "show.adopt") releaseHeldHandshakes(command);
@@ -1277,7 +1294,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       });
       // SPEC v0.4.44 row 7: a refusal by the render node undid the command's
       // change after its bump; subscribers are told the state moved.
-      if (state.stateVersion !== before) broadcastStateChange(state.stateVersion, [resolveCommand(envelope.command)?.command ?? envelope.command]);
+      if (state.stateVersion !== before) broadcastStateChange(state.stateVersion, state.keysChangedSince(keys));
       // The binding fired whether or not the command it carried was accepted.
       hotkeyFired(run.intentSource);
       return { ok: false, error: e };
@@ -2114,12 +2131,11 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
             automation.fire({ kind: "mediaEnd", itemRef: frame.itemRef }, NO_CAUSE, observedAt);
             // WU4: autoFollow — the item completed; advance to the next item
             // in the rundown (§3.1), through the evaluator's queue so hold
-            // governs it (§13.5 #2).
+            // governs it (§13.5 #2). v0.4.46 row 30: in the operator's order,
+            // past what they skip and what is known to be broken.
             const pkg = state.pkg;
             if (pkg?.items.get(frame.itemRef)?.autoFollow) {
-              const order = [...pkg.items.keys()];
-              const next = order[order.indexOf(frame.itemRef) + 1];
-              automation.autoFollow(frame.itemRef, next, NO_CAUSE, observedAt);
+              automation.autoFollow(frame.itemRef, state.itemAfter(frame.itemRef), NO_CAUSE, observedAt);
             }
           }
         }

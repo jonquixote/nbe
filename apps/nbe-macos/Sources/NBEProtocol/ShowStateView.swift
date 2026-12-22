@@ -32,6 +32,12 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// the timing lane; it never ends the item. Nil without one or from
         /// an older control plane.
         public var plannedFrames: Int?
+        /// v0.4.46 row 30: left out of the show for now: nothing goes on to
+        /// it by itself. Nil from an older control plane.
+        public var skipped: Bool?
+        /// v0.4.46 row 30: the operator added it; the show was not written
+        /// with it.
+        public var added: Bool?
 
         /// The state as the rundown draws it: a held failure carries its
         /// words, which begin "held:" (the engine's HELD_DETAIL_PREFIX).
@@ -57,7 +63,29 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// v0.4.46 row 21: the show's planned length in house frames, the
         /// operator's over the manifest's; nil without either.
         public var lengthFrames: Int?
+        /// v0.4.46 row 30: the running order is not the show's as written.
+        public var changed: Bool?
+        /// What `edit.undo` and `edit.redo` would do; nil for nothing.
+        public var undo: Edit?
+        public var redo: Edit?
         public let items: [Item]
+
+        /// A change by hand, and what it was about: an item of the running
+        /// order, or an element (v0.4.46 row 33).
+        public struct Edit: Decodable, Equatable, Sendable {
+            public let did: String
+            public let itemId: String?
+            public let elementId: String?
+            /// The scene the element was changed in; nil for every scene.
+            public let sceneId: String?
+
+            public init(did: String, itemId: String?, elementId: String? = nil, sceneId: String? = nil) {
+                self.did = did
+                self.itemId = itemId
+                self.elementId = elementId
+                self.sceneId = sceneId
+            }
+        }
 
         public init(id: String?, lengthFrames: Int? = nil, items: [Item]) {
             self.id = id

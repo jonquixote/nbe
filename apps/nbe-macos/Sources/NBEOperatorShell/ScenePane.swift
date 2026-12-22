@@ -7,11 +7,9 @@ import SwiftUI
 /// its name opens it in place. `ElementInspector` decides, this draws.
 struct ScenePane: View {
     @ObservedObject var model: ShellModel
+    @ObservedObject var hands: ElementHands
     let inputs: [InputRow]
     @AppStorage("operate.previewOn") private var previewOn = true
-    // A snapshot opens it as asked: `-fixture.place onAir -fixture.open cam`.
-    @State private var place = boardFixture ? InspectedScene.Place(rawValue: UserDefaults.standard.string(forKey: "fixture.place") ?? "") ?? .next : .next
-    @State private var open: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.open") : nil
     @State private var page = 0
     @State private var everyScene = false
 
@@ -19,7 +17,7 @@ struct ScenePane: View {
         let viewItem = OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
         let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
         let scenes = ElementInspector.scenes(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
-        if let scene = ElementInspector.held(scenes, picked: place) {
+        if let scene = ElementInspector.held(scenes, picked: hands.place) {
             let rows = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) { ForEach(scenes) { key($0, held: $0.id == scene.id) } }
@@ -29,10 +27,7 @@ struct ScenePane: View {
                     GeometryReader { g in stack(rows, scene: scene, height: g.size.height) }
                 }
             }
-            .onChange(of: scene.id) { _, _ in
-                open = nil
-                page = 0
-            }
+            .onChange(of: scene.id) { _, _ in page = 0 }
         } else {
             Text("No scene on a monitor. Press one below to set it up here.")
                 .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
@@ -42,7 +37,7 @@ struct ScenePane: View {
     /// Which monitor's scene is held: the key wears the monitor's colour, so
     /// a hand about to change what is on the air sees red.
     private func key(_ s: InspectedScene, held: Bool) -> some View {
-        Button { place = s.place } label: {
+        Button { hands.place = s.place } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Text(s.word).font(.system(size: 8, weight: .bold)).fontWidth(.expanded).tracking(0.5)
                 Text(s.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
@@ -54,11 +49,17 @@ struct ScenePane: View {
     }
 
     private func stack(_ rows: [ElementRow], scene: InspectedScene, height: Double) -> some View {
-        let p = ElementInspector.page(count: rows.count, capacity: ElementInspector.capacity(height: height, count: rows.count), asked: page)
+        let capacity = ElementInspector.capacity(height: height, count: rows.count)
+        let p = ElementInspector.page(count: rows.count, capacity: capacity, asked: page)
+        let open = hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }
         return VStack(alignment: .leading, spacing: ElementInspector.gap) {
             ForEach(rows[p.range]) { row in
                 ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id) {
-                    open = open == row.id ? nil : row.id
+                    hands.picked = open == row.id ? nil : PickedElement(scene: scene.id, element: row.id)
+                }
+                .onHover { on in
+                    let this = PickedElement(scene: scene.id, element: row.id)
+                    if on { hands.pointed = this } else if hands.pointed == this { hands.pointed = nil }
                 }
                 .id("\(scene.id)/\(row.id)")
             }
@@ -72,11 +73,16 @@ struct ScenePane: View {
                 .frame(height: ElementInspector.rowHeight)
             }
         }
+        // Picked by its picture on a monitor: its page comes up.
+        .onChange(of: open, initial: true) { _, id in
+            if let i = rows.firstIndex(where: { $0.id == id }) { page = i / max(1, capacity) }
+        }
+        .onDisappear { hands.pointed = nil }
     }
 
     private func turn(_ symbol: String, _ words: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {
         Button {
-            open = nil
+            hands.picked = nil
             go()
         } label: {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).padding(.bottom, 4).frame(width: 30, height: 26).contentShape(Rectangle())

@@ -1,0 +1,293 @@
+import AppKit
+import NBEProtocol
+import SwiftUI
+import XCTest
+@testable import NBEOperatorShell
+@testable import NBEShell
+
+/// The board under a hand (v0.4.46 row 30): real mouse and key events, sent to
+/// the board in a window that is never shown, and what the board then sends.
+@MainActor
+final class BoardHandsTests: XCTestCase {
+    /// The tests' app is not the active one: a first press would only wake it.
+    private final class Hosting<V: View>: NSHostingView<V> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    private let size = CGSize(width: 1440, height: 900)
+    private var model: ShellModel!
+    private var window: NSWindow!
+    private var before = false
+
+    override func setUp() async throws {
+        before = boardFixture
+        boardFixture = true
+        UserDefaults.standard.removeObject(forKey: "operate.previewOn")
+        UserDefaults.standard.removeObject(forKey: "operate.transition")
+        _ = NSApplication.shared
+        model = ShellModel()
+        model.loadFixture()
+        let hosting = Hosting(rootView: OperateBoard(model: model).frame(width: size.width, height: size.height))
+        hosting.frame = CGRect(origin: .zero, size: size)
+        window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        // Far off every screen: in the window list, and never seen.
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        window.orderBack(nil)
+        hosting.layoutSubtreeIfNeeded()
+        turn(0.3)
+    }
+
+    override func tearDown() async throws {
+        window.contentView = nil
+        window.close()
+        window = nil
+        UserDefaults.standard.removeObject(forKey: "operate.previewOn")
+        boardFixture = before
+    }
+
+    private var layout: OperateLayout { .compute(width: size.width, height: size.height, switches: TransitionSwitches.of(model.show).count) }
+
+    private func turn(_ seconds: Double = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    private func mouse(_ type: NSEvent.EventType, _ p: CGPoint) {
+        window.sendEvent(NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
+        turn(0.02)
+    }
+
+    private func tile(_ id: String) -> CGPoint {
+        let items = model.show!.rundown!.items
+        let f = SceneGrid.frame(items.firstIndex { $0.id == id }!, count: items.count, in: layout.tilesFrame)
+        return CGPoint(x: f.midX, y: f.midY)
+    }
+
+    private func pickUp(_ id: String, to end: CGPoint) {
+        let start = tile(id)
+        mouse(.leftMouseDown, start)
+        for i in 1...6 {
+            let t = Double(i) / 6
+            mouse(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
+        }
+    }
+
+    private func key(_ characters: String) {
+        NSApp.sendEvent(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0)!)
+        turn(0.02)
+    }
+
+    private func middle(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
+
+    /// The brightest red, green and blue in a part of the board as drawn.
+    private func light(in part: CGRect) -> (r: Double, g: Double, b: Double) {
+        turn(0.1)
+        let view = window.contentView!
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = Double(rep.pixelsWide) / size.width
+        var out = (r: 0.0, g: 0.0, b: 0.0)
+        for x in stride(from: Int(part.minX * scale), to: Int(part.maxX * scale), by: 1) {
+            for y in stride(from: Int(part.minY * scale), to: Int(part.maxY * scale), by: 3) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                out = (max(out.r, c.redComponent), max(out.g, c.greenComponent), max(out.b, c.blueComponent))
+            }
+        }
+        return out
+    }
+
+    private func picture(_ name: String) {
+        guard let dir = ProcessInfo.processInfo.environment["NBE_HANDS_PICTURES"] else { return }
+        turn(0.1)
+        let view = window.contentView!
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hands-\(name).png"))
+    }
+
+    func testAClickOnATileIsAClickStill() {
+        mouse(.leftMouseDown, tile("C1"))
+        mouse(.leftMouseUp, tile("C1"))
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.previewSet(itemRef: "C1")])
+    }
+
+    func testATileDraggedAlongTheRowMovesTheSceneAndLightsTheGapFirst() {
+        // The gap in front of the host's camera, the second tile.
+        let gap = SceneGrid.frame(1, count: 6, in: layout.tilesFrame)
+        let end = CGPoint(x: gap.minX + 9, y: gap.midY)
+        let seam = CGRect(x: gap.minX - 2, y: gap.minY + 20, width: 4, height: 20)
+        XCTAssertLessThan(light(in: seam).g, 0.5, "no light in the gap before")
+        pickUp("C1", to: end)
+        picture("gap")
+        XCTAssertGreaterThan(light(in: seam).g, 0.9, "the gap it would go into is lit")
+        XCTAssertEqual(model.fixtureSent, [], "nothing until the hand lets go")
+        mouse(.leftMouseUp, end)
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.rundownMove(itemId: "C1", before: "A2")], "moved, and not clicked as well")
+        XCTAssertLessThan(light(in: seam).g, 0.5, "and the light is out")
+    }
+
+    func testATileDroppedOnThePreviewIsStagedAndOnTheViewGoesOnAir() {
+        pickUp("A2", to: middle(layout.previewFrame))
+        mouse(.leftMouseUp, middle(layout.previewFrame))
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.previewSet(itemRef: "A2")])
+
+        let view = layout.viewFrame
+        let words = CGRect(x: view.midX - 100, y: view.maxY - 60, width: 200, height: 44)
+        XCTAssertLessThan(light(in: words).r, 0.6, "the picture, and nothing over it")
+        pickUp("C1", to: middle(view))
+        picture("view")
+        XCTAssertGreaterThan(light(in: words).r, 0.9, "the View says, in red, that letting go goes on air")
+        mouse(.leftMouseUp, middle(view))
+        turn()
+        XCTAssertEqual(Array(model.fixtureSent.dropFirst()), [
+            .previewSet(itemRef: "C1"), .takePreset(preset: "wipe"), .previewSet(itemRef: "B3"),
+        ], "with its own way from the two-shot, and the guest waits in the Preview still")
+    }
+
+    func testEscapePutsTheTileBackAndTheNextDragWorks() {
+        let end = CGPoint(x: layout.tilesFrame.minX + 6, y: tile("C1").y)
+        pickUp("C1", to: middle(layout.viewFrame))
+        key("\u{1b}")
+        mouse(.leftMouseDragged, end)
+        mouse(.leftMouseUp, end)
+        turn()
+        XCTAssertEqual(model.fixtureSent, [], "Escape: the drag means nothing, wherever the hand goes after")
+        pickUp("C1", to: end)
+        mouse(.leftMouseUp, end)
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.rundownMove(itemId: "C1", before: "A1")])
+    }
+
+    func testATileLetGoWhereNothingIsLitDoesNothing() {
+        for p in [CGPoint(x: 60, y: 400), tile("C1"), CGPoint(x: tile("C1").x + 30, y: tile("C1").y + 5)] {
+            pickUp("C1", to: p)
+            mouse(.leftMouseUp, p)
+            turn()
+        }
+        XCTAssertEqual(model.fixtureSent.filter { $0 != .previewSet(itemRef: "C1") }, [], "beside the board's targets, or back in its own place")
+    }
+
+    func testTheSceneOnAirCanBeMovedButNotDroppedOnAMonitor() {
+        pickUp("B2", to: middle(layout.previewFrame))
+        mouse(.leftMouseUp, middle(layout.previewFrame))
+        turn()
+        XCTAssertEqual(model.fixtureSent, [], "on air already")
+        let end = CGPoint(x: layout.tilesFrame.maxX - 4, y: tile("B2").y)
+        pickUp("B2", to: end)
+        mouse(.leftMouseUp, end)
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.rundownMove(itemId: "B2", before: nil)], "after the last")
+    }
+
+    func testASkippedSceneIsPassedOverByTheSpaceBarAndCanStillBeClicked() {
+        UserDefaults.standard.set(false, forKey: "operate.previewOn")
+        model.loadFixture(state: .reordered)
+        turn(0.2)
+        // On air B2, then C1, then the skipped B3, then the added B2-2.
+        XCTAssertEqual(model.show!.rundown!.items.map(\.id), ["A1", "A2", "B2", "C1", "B3", "B2-2", "C2"])
+        model.status.viewItem = "C1"; model.telemetry.viewItem = "C1"
+        turn(0.1)
+        key(" ")
+        turn()
+        XCTAssertEqual(model.fixtureSent.first, .previewSet(itemRef: "B2-2"), "past the skipped guest")
+        let before = model.fixtureSent.count
+        mouse(.leftMouseDown, tile("B3"))
+        mouse(.leftMouseUp, tile("B3"))
+        turn()
+        XCTAssertEqual(model.fixtureSent[before], .previewSet(itemRef: "B3"), "skipped is not locked")
+    }
+
+    // MARK: A picture on the monitor (row 33)
+
+    /// A place on a monitor's picture, in parts of its frame.
+    private func on(_ monitor: CGRect, _ x: Double, _ y: Double) -> CGPoint {
+        let h = monitor.width * 9 / 16
+        return CGPoint(x: monitor.minX + x * monitor.width, y: monitor.maxY - h + y * h)
+    }
+
+    private func drag(from start: CGPoint, to end: CGPoint, letGo: Bool = true) {
+        mouse(.leftMouseDown, start)
+        for i in 1...6 {
+            let t = Double(i) / 6
+            mouse(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
+        }
+        if letGo { mouse(.leftMouseUp, end) }
+    }
+
+    private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?)] {
+        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box) = $0 { (id, scope, box) } else { nil } }
+    }
+
+    private func turnThePreviewOff() {
+        UserDefaults.standard.set(false, forKey: "operate.previewOn")
+        turn(0.2)
+    }
+
+    func testAPictureInThePreviewIsMadeSmallerByItsCornerThenMoved() throws {
+        let p = layout.previewFrame
+        drag(from: on(p, 0.99, 0.99), to: on(p, 0.42, 0.42))
+        turn()
+        let small = try XCTUnwrap(boxes().last)
+        XCTAssertEqual([small.id, small.scope], ["guest", "SCN_GUEST"], "this scene's own picture")
+        let box = try XCTUnwrap(small.box)
+        XCTAssertEqual([box.x, box.y], [0, 0], "the corner across stays")
+        XCTAssertEqual(box.w, 0.43, accuracy: 0.02)
+        XCTAssertEqual(box.w, box.h, accuracy: 0.0002, "its shape is kept")
+        XCTAssertEqual(boxes().count, model.fixtureSent.count, "and nothing else was sent")
+
+        // Smaller now, it can be carried, from where the hand left it.
+        let before = boxes().count
+        drag(from: on(p, 0.2, 0.2), to: on(p, 0.4, 0.45))
+        picture("moved")
+        let moved = try XCTUnwrap(boxes().last?.box)
+        XCTAssertGreaterThan(boxes().count, before + 2, "it follows the hand")
+        XCTAssertEqual([moved.w, moved.h], [box.w, box.h])
+        XCTAssertEqual(moved.x, 0.2, accuracy: 0.03)
+        XCTAssertEqual(moved.y, 0.25, accuracy: 0.03)
+    }
+
+    func testTheViewsPicturesMoveOnlyWithThePreviewOff() throws {
+        let start = (0.7, 0.4), end = (0.6, 0.6)
+        drag(from: on(layout.viewFrame, start.0, start.1), to: on(layout.viewFrame, end.0, end.1))
+        XCTAssertEqual(model.fixtureSent, [], "the Preview is on: what is on the air is not under the hand")
+        turnThePreviewOff()
+        drag(from: on(layout.viewFrame, start.0, start.1), to: on(layout.viewFrame, end.0, end.1))
+        let moved = try XCTUnwrap(boxes().last)
+        XCTAssertEqual([moved.id, moved.scope], ["guest", "SCN_TWO_SHOT"])
+        XCTAssertEqual(try XCTUnwrap(moved.box).x, 0.41, accuracy: 0.02)
+    }
+
+    func testAClickPicksThePictureAndASecondPutsItBackAsPlanned() throws {
+        turnThePreviewOff()
+        UserDefaults.standard.set("sounds", forKey: "operate.library")
+        defer { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        let cam = on(layout.viewFrame, 0.15, 0.15)
+        mouse(.leftMouseDown, cam)
+        mouse(.leftMouseUp, cam)
+        XCTAssertEqual(model.fixtureSent, [], "a click moves nothing")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "operate.library"), "scene", "its row is open in the Scene list")
+        mouse(.leftMouseDown, cam)
+        mouse(.leftMouseUp, cam)
+        XCTAssertEqual(model.fixtureSent, [
+            .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46)),
+        ])
+    }
+
+    func testEscapePutsThePictureInTheHandBack() throws {
+        turnThePreviewOff()
+        drag(from: on(layout.viewFrame, 0.7, 0.4), to: on(layout.viewFrame, 0.6, 0.6), letGo: false)
+        picture("held")
+        key("\u{1b}")
+        XCTAssertEqual(boxes().last?.box, .init(x: 0.51, y: 0.2, w: 0.46, h: 0.46), "where it was")
+        let sent = model.fixtureSent.count
+        mouse(.leftMouseDragged, on(layout.viewFrame, 0.5, 0.5))
+        mouse(.leftMouseUp, on(layout.viewFrame, 0.5, 0.5))
+        XCTAssertEqual(model.fixtureSent.count, sent, "and the rest of the drag means nothing")
+    }
+}

@@ -49,7 +49,7 @@ const STEPPABLE: ReadonlySet<string> = new Set(["READY", "ARMED"]);
 export interface StepView {
   previewItem?: string | null;
   viewItem?: string | null;
-  rundown?: { items?: Array<{ id: string; state?: string }> } | null;
+  rundown?: { items?: Array<{ id: string; state?: string; skipped?: boolean }> } | null;
 }
 
 /** An item the step passed over because `preview.set` would refuse it. */
@@ -70,7 +70,8 @@ export function previewStepTarget(view: StepView, direction: StepDirection): Ste
   if (!items || items.length === 0) return { none: "no rundown is loaded", skipped: [] };
   const index = (id: string | null | undefined): number => (id ? items.findIndex((i) => i.id === id) : -1);
   const at = index(view.previewItem);
-  const ok = (i: { state?: string }): boolean => STEPPABLE.has(i.state ?? "");
+  // v0.4.46 row 30: what the operator skips tonight is passed over too.
+  const ok = (i: { state?: string; skipped?: boolean }): boolean => STEPPABLE.has(i.state ?? "") && i.skipped !== true;
   // Empty Preview (or a scene in it): from the item on the View, if it is a
   // rundown item. Both directions, the same starting point.
   const onAir = at < 0;
@@ -81,7 +82,7 @@ export function previewStepTarget(view: StepView, direction: StepDirection): Ste
   const visit = (k: number): boolean => {
     const i = items[k]!;
     if (ok(i)) return true;
-    skipped.push({ id: i.id, state: i.state ?? "UNKNOWN" });
+    skipped.push({ id: i.id, state: i.skipped ? "SKIPPED" : (i.state ?? "UNKNOWN") });
     return false;
   };
   if (direction === "next") {

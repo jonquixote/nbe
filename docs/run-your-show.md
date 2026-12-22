@@ -161,6 +161,34 @@ View's clock counts a scene down to its planned length, then up past it
 
   A scene that has already played can simply be clicked again.
 
+  **Change the show as it runs.** Pick up a scene and carry it:
+  - **along the row**, to play it earlier or later. The gap it will go into
+    lights up.
+  - **onto the Preview**, to have it wait there.
+  - **onto the View**, to put it straight on air. The View lights red and
+    says so first ("Let go: ON AIR, WIPE 0.7 s"). Whatever waited in the
+    Preview goes on waiting.
+
+  **Esc** while you hold it puts it back. **Right-click** a scene to
+  **Skip** it: it goes dark and keeps its place, and the show goes past it,
+  but you can still click it. **Put Back in the Show** undoes that. **Add
+  Again After This** plays it a second time; **+** at the end of the row
+  adds any scene of the show. **⌘Z** takes back the last change you made to
+  the order or to a picture, and **⇧⌘Z** does it again; the Edit menu says
+  which.
+
+  Your order is kept for this show, also when you start it another day.
+  **+ > Put the Show Back as Written** returns to the show's own order. The
+  show's files are never changed.
+
+  **Move a picture where it is.** In the Preview, drag a camera, a guest or
+  a clip to move it, and drag a corner to make it bigger or smaller. It
+  settles on the frame's edges and middle and on the other pictures' lines;
+  hold **⌘** to place it freely. Click a picture for the rest of its
+  controls; double-click it to put it back the way the show has it. **Esc**
+  while you hold it puts it back too. With the Preview off you do the same
+  on the View, and the viewers see it as you do it.
+
   A scene can come on air its own way, if the show says so: a wipe, a
   sting, or a particular way from one scene to another. Its tile says it
   (e.g. **WIPE 0.7 s**). The space bar, and a click with the Preview off,
@@ -172,10 +200,11 @@ View's clock counts a scene down to its planned length, then up past it
   - **1** to **9**, then **0**: the scene with that number in its corner.
   - **Space**: the next thing goes on air. With the Preview on, the Preview
     goes, with the switch marked **SPACE** in the bar (the one you pressed
-    last). With the Preview off, the scene after the one on air goes.
+    last). With the Preview off, the next scene goes. One you skipped, or
+    one whose clip is missing, is passed over, and the board says so.
     Nothing in the Preview means nothing happens.
   - **Esc**: an armed button (STOP SHOW, END STREAM, STOP REC, TO BLACK)
-    stands down.
+    stands down; a scene or a picture in your hand goes back.
 
   The stops have no key; they always take two presses by hand. Holding a
   key down fires it once. While you type a name, keys go to the name.
