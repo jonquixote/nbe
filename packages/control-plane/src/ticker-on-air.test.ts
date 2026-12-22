@@ -242,6 +242,10 @@ test("end to end through the server: an override the engine does not apply raise
   const timer = setInterval(tick, 100);
   t.after(() => clearInterval(timer));
   const admin = await open("admin", ADMIN);
+  // The settle runs from when the control plane takes the command, so it is
+  // timed from before the send: a reply that arrives late (a busy machine)
+  // cannot make the wait look short.
+  const sentAt = Date.now();
   const reply = await new Promise<Record<string, unknown>>((resolve) => {
     admin.on("message", (b: Buffer) => {
       const msg = JSON.parse(b.toString("utf8")) as Record<string, unknown>;
@@ -257,9 +261,8 @@ test("end to end through the server: an override the engine does not apply raise
     while (Date.now() < end && !pred()) await new Promise((r) => setTimeout(r, 25));
     return pred();
   };
-  const raisedIn = Date.now();
   assert.ok(await until(() => state.alerts.some((a) => a.id === "ticker.notOnAir"), TICKER_SETTLE_MS + 2000), "raised");
-  assert.ok(Date.now() - raisedIn >= TICKER_SETTLE_MS - 100, "not before the settle");
+  assert.ok(Date.now() - sentAt >= TICKER_SETTLE_MS, "not before the settle");
   assert.match(state.alerts.find((a) => a.id === "ticker.notOnAir")!.reason, /the engine holds 0 items, the control plane 2/);
   holds = 2;
   assert.ok(await until(() => !state.alerts.some((a) => a.id === "ticker.notOnAir"), 2000), "cleared when the engine holds it");

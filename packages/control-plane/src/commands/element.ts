@@ -3,6 +3,24 @@
 import { CpError, ElementPatchSchema } from "../protocol.js";
 import { BOX_FIXED_KINDS } from "../package.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
+import type { ControlPlaneState } from "../state.js";
+
+/**
+ * An element command's `scope` (SPEC v0.4.46 row 22): a scene of the loaded
+ * show that declares the element, or, absent, every element with the id.
+ * The element itself is checked first (E_NOT_FOUND by id).
+ */
+function sceneScope(state: ControlPlaneState, elementId: string, scope: unknown): string | undefined {
+  if (scope === undefined) return undefined;
+  const sceneId = String(scope);
+  if (!state.requirePackage().scenes.has(sceneId)) {
+    throw new CpError("E_NOT_FOUND", `element ${elementId}: no scene ${sceneId} in the loaded show (a scope names a scene). Nothing changed`);
+  }
+  if (!state.sceneDeclares(sceneId, elementId)) {
+    throw new CpError("E_NOT_FOUND", `element ${elementId}: scene ${sceneId} declares no element ${elementId}. Nothing changed`);
+  }
+  return sceneId;
+}
 
 /**
  * The refusal of a command whose engine route is not built (SPEC v0.4.44
@@ -22,7 +40,9 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
   // all read the change. Every element with the id changes. The directive is
   // sent resolved (a toggle carries the `visible` decided here), so a replay
   // or a resync can never flip it twice; `show.resync` carries the whole set.
-  // Row 1's refusal stands for what is still unbuilt: a `scope`, `chromaKey`
+  // A `scope` (v0.4.46 row 22) is a scene: the change is that scene's own,
+  // and a change to every element with the id is the last word on what it
+  // changes. Row 1's refusal stands for what is still unbuilt: `chromaKey`
   // (no keyer), `transform.crop` (nothing draws one) and the box of a
   // graphic, ticker or clock. An undeclared element is E_NOT_FOUND first.
   reg.set("element.toggle", {
@@ -31,17 +51,13 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     handler: (ctx, payload): HandlerOutput => {
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
-      if (payload.scope !== undefined) {
-        throw new CpError(
-          "E_UNSUPPORTED_FEATURE",
-          `element ${elementId}: a scoped toggle is not built in this build; toggle by element id, which changes it in every scene and overlay that declares it. Nothing changed`,
-        );
-      }
-      const visible = (payload.visible as boolean | undefined) ?? !ctx.state.elementVisible(elementId);
-      ctx.state.patchElement(elementId, { visible });
+      const scope = sceneScope(ctx.state, elementId, payload.scope);
+      const visible = (payload.visible as boolean | undefined) ?? !ctx.state.elementVisible(elementId, scope);
+      ctx.state.patchElement(elementId, { visible }, scope);
+      const at = scope === undefined ? {} : { scope };
       return {
-        data: { elementId, visible },
-        extraDirectives: [{ command: "element.toggle", payload: { elementId, visible } }],
+        data: { elementId, ...at, visible },
+        extraDirectives: [{ command: "element.toggle", payload: { elementId, ...at, visible } }],
       };
     },
   });
@@ -52,6 +68,7 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     handler: (ctx, payload): HandlerOutput => {
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
+      const scope = sceneScope(ctx.state, elementId, payload.scope);
       const { chromaKey, ...rest } = payload.patch as Record<string, unknown>;
       if (chromaKey !== undefined) {
         throw new CpError(
@@ -66,7 +83,12 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
           `element ${elementId}: transform.crop cannot be changed, nothing draws a crop in this build. Nothing changed`,
         );
       }
-      const el = ctx.state.requirePackage().elements.get(elementId)!;
+      // Scoped, the scene's own element; else every one with the id (a box
+      // is fixed if any is).
+      const pkg = ctx.state.requirePackage();
+      const el = scope === undefined
+        ? pkg.elements.get(elementId)!
+        : pkg.scenes.get(scope)!.elements.find((e) => e.id === elementId)!;
       if (transform !== undefined && (el.boxFixed ?? BOX_FIXED_KINDS.has(el.kind))) {
         throw new CpError(
           "E_UNSUPPORTED_FEATURE",
@@ -77,10 +99,11 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       if (!parsed.success) {
         throw new CpError("E_BAD_PAYLOAD", `element ${elementId}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
       }
-      ctx.state.patchElement(elementId, parsed.data);
+      ctx.state.patchElement(elementId, parsed.data, scope);
+      const at = scope === undefined ? {} : { scope };
       return {
-        data: { elementId },
-        extraDirectives: [{ command: "element.set", payload: { elementId, patch: parsed.data } }],
+        data: { elementId, ...at },
+        extraDirectives: [{ command: "element.set", payload: { elementId, ...at, patch: parsed.data } }],
       };
     },
   });

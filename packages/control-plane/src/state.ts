@@ -106,6 +106,16 @@ export interface PackageItem {
   transitionFrom?: Readonly<Record<string, string>> | undefined;
 }
 
+/**
+ * SPEC v0.4.46 row 22: the key, in `elementPatches`, of one scene's own change
+ * to an element. No id can hold a `/` (the manifest's `Id` pattern), so it
+ * never meets an element id; the render node builds the same key
+ * (`scene::scene_patch_key`).
+ */
+export function scenePatchKey(sceneId: string, elementId: string): string {
+  return `${sceneId}/${elementId}`;
+}
+
 export interface PackageElement {
   id: string;
   kind: string;
@@ -722,15 +732,49 @@ export class ControlPlaneState {
 
   /**
    * SPEC v0.4.44 row 5: whether element `elementId` is visible now, as
-   * `element.toggle` or `element.set` left it, else as declared.
+   * `element.toggle` or `element.set` left it, else as declared. In scene
+   * `sceneId` (v0.4.46 row 22): the scene's own change first, then the change
+   * to every element with the id, then the scene's declaration.
    */
-  elementVisible(elementId: string): boolean {
-    return this.elementPatches.get(elementId)?.visible ?? this.requirePackage().elements.get(elementId)?.visible ?? true;
+  elementVisible(elementId: string, sceneId?: string): boolean {
+    const pkg = this.requirePackage();
+    if (sceneId === undefined) {
+      return this.elementPatches.get(elementId)?.visible ?? pkg.elements.get(elementId)?.visible ?? true;
+    }
+    return (
+      this.elementPatches.get(scenePatchKey(sceneId, elementId))?.visible ??
+      this.elementPatches.get(elementId)?.visible ??
+      pkg.scenes.get(sceneId)?.elements.find((e) => e.id === elementId)?.visible ??
+      true
+    );
   }
 
-  /** SPEC v0.4.44 row 5: lay `patch` over what element `elementId` already has changed. */
-  patchElement(elementId: string, patch: ElementPatch): void {
+  /**
+   * SPEC v0.4.44 row 5: lay `patch` over what element `elementId` already has
+   * changed. In scene `sceneId` only (v0.4.46 row 22), keyed by
+   * `scenePatchKey`; or, with no scene, in every scene and overlay, where it
+   * is the last word on what it changes: each scene's own change gives way
+   * field by field, and one left changing nothing is dropped.
+   */
+  patchElement(elementId: string, patch: ElementPatch, sceneId?: string): void {
+    if (sceneId !== undefined) {
+      const key = scenePatchKey(sceneId, elementId);
+      this.elementPatches.set(key, { ...this.elementPatches.get(key), ...patch });
+      return;
+    }
+    const suffix = `/${elementId}`;
+    for (const [key, own] of [...this.elementPatches]) {
+      if (!key.endsWith(suffix)) continue;
+      const kept = Object.fromEntries(Object.entries(own).filter(([field]) => !(field in patch))) as ElementPatch;
+      if (Object.keys(kept).length === 0) this.elementPatches.delete(key);
+      else this.elementPatches.set(key, kept);
+    }
     this.elementPatches.set(elementId, { ...this.elementPatches.get(elementId), ...patch });
+  }
+
+  /** SPEC v0.4.46 row 22: whether scene `sceneId` declares element `elementId`. */
+  sceneDeclares(sceneId: string, elementId: string): boolean {
+    return this.requirePackage().scenes.get(sceneId)?.elements.some((e) => e.id === elementId) ?? false;
   }
 
   requireOverlay(overlayId: string): void {
@@ -1255,9 +1299,15 @@ export class ControlPlaneState {
     // hello does not carry them). The adopting resync sends them, so the
     // engine keeps what it airs. One that does not read, or names an element
     // this package does not declare, is dropped.
+    // A scene's own (`<scene>/<element>`, v0.4.46 row 22) is kept when that
+    // scene declares the element.
     for (const [id, patch] of Object.entries((j.elementPatches ?? {}) as Record<string, unknown>)) {
       const parsed = ElementPatchSchema.safeParse(patch);
-      if (parsed.success && pkg.elements.has(id)) this.elementPatches.set(id, parsed.data);
+      const slash = id.indexOf("/");
+      const declared = slash < 0
+        ? pkg.elements.has(id)
+        : (pkg.scenes.get(id.slice(0, slash))?.elements.some((e) => e.id === id.slice(slash + 1)) ?? false);
+      if (parsed.success && declared) this.elementPatches.set(id, parsed.data);
     }
     this.breakingVisible = j.breakingVisible === true;
     this.ftbActive = j.ftbActive === true;

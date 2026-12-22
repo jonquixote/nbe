@@ -5,10 +5,12 @@
 //! resolved: a toggle carries the `visible` decided here, so a replay or a
 //! resync never flips it twice. `show.resync` carries the whole set, the
 //! journal keeps it for an adopting control plane, and a load or an unload
-//! starts from the manifest. What is still unbuilt is refused, changing
-//! nothing: a `scope`, `chromaKey`, `transform.crop`, and the box of a
-//! graphic, ticker or clock. The engine's half, in pixels, is
-//! `crates/nbe-engine/tests/element_route.rs`.
+//! starts from the manifest. A `scope` (v0.4.46 row 22) is a scene: the
+//! change is that scene's own, keyed `<scene>/<element>`, and a change to
+//! every element with the id is the last word on what it changes. What is
+//! still unbuilt is refused, changing nothing: `chromaKey`, `transform.crop`,
+//! and the box of a graphic, ticker or clock. The engine's half, in pixels,
+//! is `crates/nbe-engine/tests/element_route.rs`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,7 +27,11 @@ import { PROTOCOL_VERSION } from "./protocol.js";
 
 const noPersist = { onDirty: () => {}, flushNow: () => {} };
 
-/** A loaded show: PIC a picture, CARD a graphic, HIDDEN a picture declared hidden. */
+/**
+ * A loaded show: PIC a picture, CARD a graphic, HIDDEN a picture declared
+ * hidden. Scene S declares all three; scene S2 declares PIC (declared hidden
+ * there) and CARD.
+ */
 function makeDeps(): { deps: DispatchDeps; bridge: MockRenderBridge; state: ControlPlaneState } {
   const state = new ControlPlaneState();
   const pkg: PackageInfo = {
@@ -36,11 +42,25 @@ function makeDeps(): { deps: DispatchDeps; bridge: MockRenderBridge; state: Cont
     qualityProfile: undefined,
     items: new Map([["A", { id: "A", kind: "sceneRef", sceneRef: "S" }]]),
     sequences: new Set(["R"]),
-    scenes: new Map(),
+    scenes: new Map([
+      ["S", { elements: [
+        { id: "PIC", kind: "clip", visible: true },
+        { id: "CARD", kind: "graphic", visible: true },
+        { id: "HIDDEN", kind: "clip", visible: false },
+        { id: "MIXED", kind: "graphic" },
+      ] }],
+      ["S2", { elements: [
+        { id: "PIC", kind: "clip", visible: false },
+        { id: "CARD", kind: "graphic" },
+        { id: "MIXED", kind: "clip" },
+      ] }],
+    ]),
     elements: new Map([
       ["PIC", { id: "PIC", kind: "clip", visible: true, boxFixed: false }],
       ["CARD", { id: "CARD", kind: "graphic", visible: true, boxFixed: true }],
       ["HIDDEN", { id: "HIDDEN", kind: "clip", visible: false, boxFixed: false }],
+      // A graphic in S, a picture in S2: its box is fixed everywhere, not in S2.
+      ["MIXED", { id: "MIXED", kind: "graphic", visible: true, boxFixed: true }],
     ]),
     overlays: new Set(),
     templates: new Set(),
@@ -107,7 +127,13 @@ test("element.set lays each patch over the last and sends the patch it kept", as
 });
 
 const REFUSED: Array<[string, Record<string, unknown>, string, RegExp]> = [
-  ["element.toggle", { elementId: "PIC", scope: "A" }, "E_UNSUPPORTED_FEATURE", /scoped toggle is not built/],
+  // v0.4.46 row 22: a scope names a scene of the show that declares the
+  // element; an item's id is no scene.
+  ["element.toggle", { elementId: "PIC", scope: "A" }, "E_NOT_FOUND", /no scene A .*a scope names a scene/],
+  ["element.toggle", { elementId: "HIDDEN", scope: "S2" }, "E_NOT_FOUND", /scene S2 declares no element HIDDEN/],
+  ["element.set", { elementId: "HIDDEN", scope: "S2", patch: { opacity: 0.5 } }, "E_NOT_FOUND", /scene S2 declares no element HIDDEN/],
+  ["element.set", { elementId: "CARD", scope: "S2", patch: { transform: { x: 0.5 } } }, "E_UNSUPPORTED_FEATURE", /is a graphic, whose box cannot move/],
+  ["element.toggle", { elementId: "NOPE", scope: "S" }, "E_NOT_FOUND", /no such element/],
   ["element.set", { elementId: "PIC", patch: { visible: false, chromaKey: { enabled: true } } }, "E_UNSUPPORTED_FEATURE", /no keyer/],
   ["element.set", { elementId: "PIC", patch: { visible: false, transform: { crop: { u: 0.1 } } } }, "E_UNSUPPORTED_FEATURE", /nothing draws a crop/],
   ["element.set", { elementId: "CARD", patch: { visible: false, transform: { x: 0.5 } } }, "E_UNSUPPORTED_FEATURE", /is a graphic, whose box cannot move/],
@@ -220,4 +246,121 @@ test("the index knows each element's declared visibility, and a box is fixed if 
   assert.deepEqual(pkg.elements.get("pic"), { id: "pic", kind: "clip", visible: true, boxFixed: false });
   assert.deepEqual(pkg.elements.get("bug"), { id: "bug", kind: "clip", visible: false, boxFixed: false });
   assert.equal(pkg.elements.get("shared")!.boxFixed, true, "declared a graphic in S1, though a clip in S2 comes last");
+});
+
+test("v0.4.46 row 22: a scoped change is the scene's own, and the engine is sent its scope", async () => {
+  const { deps, bridge, state } = makeDeps();
+  // PIC is declared hidden in S2: a toggle there shows it, there only.
+  const res = await run(deps, "element.toggle", { elementId: "PIC", scope: "S2" });
+  assert.deepEqual(res.data, { elementId: "PIC", scope: "S2", visible: true });
+  assert.deepEqual(sent(bridge), [{ command: "element.toggle", payload: { elementId: "PIC", scope: "S2", visible: true } }]);
+  assert.deepEqual(Object.fromEntries(state.elementPatches), { "S2/PIC": { visible: true } });
+  assert.equal(state.elementVisible("PIC"), true, "every PIC as declared: shown");
+  assert.equal(state.elementVisible("PIC", "S2"), true);
+  assert.equal(state.elementVisible("PIC", "S"), true);
+
+  await run(deps, "element.set", { elementId: "PIC", scope: "S", patch: { opacity: 0.5, transform: { x: 0.5 } } });
+  assert.deepEqual(sent(bridge), [
+    { command: "element.set", payload: { elementId: "PIC", scope: "S", patch: { opacity: 0.5, transform: { x: 0.5 } } } },
+  ]);
+  // A graphic's opacity changes in one scene; only its box is fixed.
+  await run(deps, "element.set", { elementId: "CARD", scope: "S2", patch: { opacity: 0.25 } });
+  assert.deepEqual(Object.fromEntries(state.elementPatches), {
+    "S2/PIC": { visible: true },
+    "S/PIC": { opacity: 0.5, transform: { x: 0.5 } },
+    "S2/CARD": { opacity: 0.25 },
+  });
+});
+
+test("v0.4.46 row 22: a scoped toggle flips what the scene shows now, the change to every element counted", async () => {
+  const { deps, state } = makeDeps();
+  await run(deps, "element.toggle", { elementId: "PIC", visible: false });
+  assert.equal(state.elementVisible("PIC", "S"), false, "hidden everywhere, so in S");
+  const res = await run(deps, "element.toggle", { elementId: "PIC", scope: "S" });
+  assert.deepEqual(res.data, { elementId: "PIC", scope: "S", visible: true }, "shown in S, over every PIC's change");
+  assert.equal(state.elementVisible("PIC", "S"), true);
+  assert.equal(state.elementVisible("PIC", "S2"), false);
+});
+
+test("v0.4.46 row 22: a change to every element with the id is the last word on what it changes", async () => {
+  const { deps, state } = makeDeps();
+  await run(deps, "element.set", { elementId: "PIC", scope: "S2", patch: { visible: false, opacity: 0.5 } });
+  await run(deps, "element.set", { elementId: "PIC", scope: "S", patch: { opacity: 0.25 } });
+  await run(deps, "element.set", { elementId: "PIC", patch: { opacity: 1 } });
+  assert.deepEqual(
+    Object.fromEntries(state.elementPatches),
+    { "S2/PIC": { visible: false }, PIC: { opacity: 1 } },
+    "each scene's own opacity gave way, its visibility stands, and S's own, left changing nothing, is gone",
+  );
+  await run(deps, "element.toggle", { elementId: "PIC", visible: true });
+  assert.deepEqual(Object.fromEntries(state.elementPatches), { PIC: { opacity: 1, visible: true } });
+  // Another element's own change is not touched.
+  await run(deps, "element.toggle", { elementId: "CARD", scope: "S2", visible: false });
+  await run(deps, "element.toggle", { elementId: "PIC", visible: false });
+  assert.deepEqual(state.elementPatches.get("S2/CARD"), { visible: false });
+});
+
+test("v0.4.46 row 22: a refused change to every element gives each scene's own change back", () => {
+  const { state } = makeDeps();
+  state.patchElement("PIC", { visible: false }, "S2");
+  const before = state.captureOnAir();
+  state.patchElement("PIC", { visible: true });
+  const after = state.captureOnAir();
+  assert.equal(state.elementPatches.has("S2/PIC"), false);
+  const { restored } = state.restoreOnAir(before, after);
+  assert.deepEqual(Object.fromEntries(state.elementPatches), { "S2/PIC": { visible: false } });
+  assert.deepEqual(restored.sort(), ["elementPatches[PIC]", "elementPatches[S2/PIC]"]);
+});
+
+test("v0.4.46 row 22: the resync, the journal and adoption carry a scene's own change", async () => {
+  const { deps, state } = makeDeps();
+  await run(deps, "element.toggle", { elementId: "PIC", scope: "S2" });
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { "S2/PIC": { visible: true } });
+  const journal = journalOf(state);
+  assert.deepEqual(journal.elementPatches, { "S2/PIC": { visible: true } });
+
+  const adopted = new ControlPlaneState();
+  const hello = {
+    v: PROTOCOL_VERSION,
+    kind: "engineHello",
+    engineInstanceId: "engine-1",
+    startedAtMs: Date.now() - 60_000,
+    showRunning: true,
+    masterFrame: 400,
+    lastAppliedStateVersion: 44,
+    package: { path: "/tmp/none", loadStateVersion: 5 },
+    viewItem: null,
+    viewItemStartFrame: null,
+    previewItem: null,
+    visibleOverlays: [],
+    fallbackActive: false,
+    recording: false,
+    streamTransportState: "none",
+  };
+  adopted.adopt(
+    state.requirePackage(),
+    hello as never,
+    {
+      ...journal,
+      elementPatches: {
+        "S2/PIC": { visible: true },
+        "S2/HIDDEN": { visible: true }, // S2 declares no HIDDEN
+        "S9/PIC": { visible: true }, // no scene S9
+        "S/CARD": { opacity: 7 }, // does not read
+      },
+    },
+    Date.now(),
+  );
+  assert.deepEqual(Object.fromEntries(adopted.elementPatches), { "S2/PIC": { visible: true } });
+  assert.deepEqual(adopted.resyncSnapshot().elementPatches, { "S2/PIC": { visible: true } });
+});
+
+test("v0.4.46 row 22: a scoped box is checked against the scene's own element", async () => {
+  const { deps, state } = makeDeps();
+  await assert.rejects(run(deps, "element.set", { elementId: "MIXED", patch: { transform: { x: 0.5 } } }), (e: unknown) =>
+    (e as { code?: string }).code === "E_UNSUPPORTED_FEATURE");
+  await assert.rejects(run(deps, "element.set", { elementId: "MIXED", scope: "S", patch: { transform: { x: 0.5 } } }), (e: unknown) =>
+    (e as { code?: string }).code === "E_UNSUPPORTED_FEATURE");
+  await run(deps, "element.set", { elementId: "MIXED", scope: "S2", patch: { transform: { x: 0.5 } } });
+  assert.deepEqual(Object.fromEntries(state.elementPatches), { "S2/MIXED": { transform: { x: 0.5 } } }, "a picture in S2 moves there");
 });

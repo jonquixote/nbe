@@ -309,10 +309,12 @@ export const CommandPayloadSchemas = {
   "item.reset": z.object({ itemId: id }).strict(),
 
   // 16.5 element/graphic
-  "element.toggle": z.object({ elementId: id, scope: z.string().optional(), visible: z.boolean().optional() }).strict(),
+  // v0.4.46 row 22: `scope` is a scene id; the change is that scene's own.
+  "element.toggle": z.object({ elementId: id, scope: id.optional(), visible: z.boolean().optional() }).strict(),
   "element.set": z
     .object({
       elementId: id,
+      scope: id.optional(),
       patch: z
         .object({
           visible: z.boolean().optional(),
