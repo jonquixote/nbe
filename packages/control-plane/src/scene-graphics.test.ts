@@ -77,7 +77,7 @@ test("a graphic is given to a scene, changed and taken off, each one step back",
   const { state, run, sent } = board();
   await run("rundown.graphic", { itemId: "B", ...ANA });
   assert.deepEqual(given(state), { B: [{ ...ANA, seconds: null }] });
-  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [], graphics: [{ itemId: "B", ...ANA, seconds: null }] } }]);
+  assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [], graphics: [{ itemId: "B", ...ANA, seconds: null }], media: [] } }]);
 
   // The same template again is the same graphic with other words.
   await run("rundown.graphic", { itemId: "B", ...BEN, seconds: 8 });

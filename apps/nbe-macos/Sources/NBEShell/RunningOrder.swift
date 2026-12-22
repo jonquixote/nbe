@@ -9,19 +9,36 @@ import NBEProtocol
 /// What goes on next.
 public enum RunningOrder {
     /// The scene after the one on air that can play: not one that is skipped,
-    /// nor one that is known to be broken. With nothing on air, the first.
-    /// `passed`: the broken ones passed over to get there.
+    /// nor one that is known to be broken, nor a file the show does not have
+    /// ready (v0.4.46 row 36). With nothing on air, the first. `passed`: those
+    /// passed over to get there, the skipped ones apart.
     public static func next(after viewItem: String?, in items: [ShowStateView.Item]) -> (item: ShowStateView.Item?, passed: [ShowStateView.Item]) {
         let from = viewItem.flatMap { v in items.firstIndex { $0.id == v } }.map { $0 + 1 } ?? 0
         var passed: [ShowStateView.Item] = []
         for item in items[from...] where item.skipped != true {
-            guard isBroken(item) else { return (item, passed) }
+            guard cannot(item) != nil else { return (item, passed) }
             passed.append(item)
         }
         return (nil, passed)
     }
 
-    public static func isBroken(_ item: ShowStateView.Item) -> Bool { item.state == "MISSING" || item.state == "ERROR" }
+    /// Why an item cannot go on air, in a word or two; nil when it can.
+    static func cannot(_ item: ShowStateView.Item) -> String? {
+        switch (item.state, item.media?.state) {
+        case ("MISSING", _): "missing"
+        case ("ERROR", _): "broken"
+        case (_, "loading"): "getting ready"
+        case (_, "failed"): "cannot be shown"
+        default: nil
+        }
+    }
+
+    /// What to say when a file put into the show (v0.4.46 row 36) is asked on
+    /// air before it can go; nil for one that is ready, and for the show's own.
+    static func notYet(_ item: ShowStateView.Item) -> String? {
+        guard let m = item.media, m.state != "ready" else { return nil }
+        return m.state == "loading" ? "\(m.name) is still getting ready" : "\(m.name) cannot be shown. \(m.reason ?? "")".trimmingCharacters(in: .whitespaces)
+    }
 
     /// An item's name: its scene's.
     public static func name(_ id: String, show: ShowStateView?) -> String? {
@@ -35,7 +52,7 @@ public enum RunningOrder {
     /// Sheet 3 A5: missing media is passed over, and the board says so.
     static func note(passed: [ShowStateView.Item], show: ShowStateView?) -> String? {
         guard !passed.isEmpty else { return nil }
-        return "Passed over " + passed.map { "\(name($0, show: show)) (\($0.state == "MISSING" ? "missing" : "broken"))" }.joined(separator: ", ")
+        return "Passed over " + passed.map { "\(name($0, show: show)) (\(cannot($0) ?? "broken"))" }.joined(separator: ", ")
     }
 
     /// The Edit menu's words for a change, e.g. "Undo Move Guest"; plain

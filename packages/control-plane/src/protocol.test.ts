@@ -262,3 +262,21 @@ test("a directiveRefused frame with an unregistered code maps to E_ENGINE and ke
     assert.fail(`expected a directiveRefused frame, got ${r.success ? JSON.stringify(r.data) : "unparseable"}`);
   }
 });
+
+// v0.4.46 row 36: how far each file put into the running show has come.
+test("a media frame says how far each file has come, and nothing it is not known by", () => {
+  const box = { x: 0.34, y: 0, w: 0.32, h: 1 };
+  const frame = (media: unknown) => EngineFrameSchema.safeParse({ v: "0.3", kind: "media", media }).success;
+  assert.ok(frame([]), "the last one is out");
+  assert.ok(
+    frame([
+      { id: "media-storm", state: "ready", transform: box, durationFrames: 74, hasAudio: true },
+      { id: "media-map", state: "ready", transform: box, hasAudio: false },
+      { id: "media-late", state: "loading", hasAudio: false },
+      { id: "media-gone", state: "failed", hasAudio: false, reason: "The file is not there any more." },
+    ]),
+  );
+  assert.ok(!frame([{ id: "media-storm", state: "nearly", hasAudio: true }]));
+  assert.ok(!frame([{ id: "media-storm", state: "ready", hasAudio: true, durationFrames: 0 }]), "a clip of nothing");
+  assert.ok(!frame([{ id: "media-storm", state: "ready", hasAudio: true, file: "/Users/someone/storm.mp4" }]));
+});

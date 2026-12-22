@@ -130,8 +130,11 @@ public enum ElementInspector {
     /// `inputs` are the IN column's rows: a camera and a guest are called
     /// here what they are called there (principle 10).
     public static func rows(show: ShowStateView?, scene: String, inputs: [InputRow]) -> [ElementRow] {
-        (show?.scenes?.first { $0.id == scene }?.elements ?? []).map { e in
-            let (name, detail, symbol) = words(e, inputs: inputs)
+        // v0.4.46 row 36: a file put into the show goes by its own name.
+        let media = show?.rundown?.items.first { $0.sceneRef == scene && $0.media != nil }
+        return (show?.scenes?.first { $0.id == scene }?.elements ?? []).map { e in
+            let (name, detail, symbol) = media.map { ($0.media!.name, $0.clip == true ? "video" : "picture", $0.clip == true ? "film.fill" : "photo.fill") }
+                ?? words(e, inputs: inputs)
             return ElementRow(
                 id: e.id, name: name, detail: detail, symbol: symbol, visible: e.visible, opacity: e.opacity, box: e.box,
                 movable: !e.boxFixed,

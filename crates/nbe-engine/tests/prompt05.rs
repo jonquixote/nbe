@@ -136,7 +136,7 @@ fn decode_is_frame_exact_against_the_reference_clip() {
     let sample = |i: usize| {
         let f = &asset.frames[i];
         let c = (((f.height / 2) * f.width + f.width / 2) * 4) as usize;
-        [f.rgba[c], f.rgba[c + 1], f.rgba[c + 2]]
+        [f.pixels[c], f.pixels[c + 1], f.pixels[c + 2]]
     };
     assert!(
         sample(0)[0] > 200 && sample(0)[1] < 60,
@@ -210,14 +210,24 @@ fn ten_consecutive_loop_wraps_are_frame_exact_with_no_restart() {
         .map(|i| {
             let f = asset.frame_for(i).expect("resident frame");
             let c = (((f.height / 2) * f.width + f.width / 2) * 4) as usize;
-            [f.rgba[c], f.rgba[c + 1], f.rgba[c + 2], f.rgba[c + 3]]
+            [
+                f.pixels[c],
+                f.pixels[c + 1],
+                f.pixels[c + 2],
+                f.pixels[c + 3],
+            ]
         })
         .collect();
     for wrap in 1..10u64 {
         for i in 0..10u64 {
             let f = asset.frame_for(wrap * 10 + i).expect("wrapped frame");
             let c = (((f.height / 2) * f.width + f.width / 2) * 4) as usize;
-            let px = [f.rgba[c], f.rgba[c + 1], f.rgba[c + 2], f.rgba[c + 3]];
+            let px = [
+                f.pixels[c],
+                f.pixels[c + 1],
+                f.pixels[c + 2],
+                f.pixels[c + 3],
+            ];
             assert_eq!(
                 px, first_pass[i as usize],
                 "wrap {wrap} frame {i} differs from the first pass"

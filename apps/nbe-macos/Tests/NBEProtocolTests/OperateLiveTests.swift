@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import XCTest
 @testable import NBEClient
 @testable import NBEProtocol
@@ -261,6 +261,43 @@ final class OperateLiveTests: XCTestCase {
         XCTAssertEqual(s.rundown?.items.map(\.id), written, "the show as written")
         XCTAssertEqual(s.rundown?.changed, false)
         XCTAssertEqual(s.rundown?.undo?.elementId, "guest", "what comes back next is the change before the order's")
+
+        // A video and a picture dropped on the board (row 36): the show's own
+        // copies, scenes at once, ready soon after, and on air as themselves.
+        // Taken out again, the show is as it was written.
+        let folder = URL(fileURLWithPath: try XCTUnwrap(s.mediaFolder, "where files go"))
+        let fixtures = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../tests/fixtures/media").standardizedFileURL
+        let still = FileManager.default.temporaryDirectory.appendingPathComponent("Map \(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: still) }
+        let paper = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 900, pixelsHigh: 600, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                   isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        try XCTUnwrap(paper.representation(using: .png, properties: [:])).write(to: still)
+        for (file, clip) in [(fixtures.appendingPathComponent("phone_sideways_720_vfr.mp4"), true), (still, false)] {
+            let there = try await MediaFiles.bring(file, into: folder)
+            let before = FileDrag.before(.view, items: s.rundown?.items ?? [], viewItem: s.viewItem)
+            let reply = try await ok(c, .rundownAdd(.file(there, name: MediaFiles.name(file)), before: before), "a file dropped on the View")
+            struct Added: Decodable { let itemId: String }
+            let id = try XCTUnwrap(reply.data).decode(Added.self).itemId
+            let dropped = Date()
+            var step = FileDrag.Step.wait
+            while step == .wait {
+                s = try await state(c)
+                step = FileDrag.onAir(s.rundown?.items.first { $0.id == id }, name: "it", viewItem: s.viewItem, aired: onAir, running: true,
+                                      seconds: Date().timeIntervalSince(dropped))
+                if step == .wait { try await Task.sleep(for: .milliseconds(250)) }
+            }
+            XCTAssertEqual(step, .go, "\(file.lastPathComponent): \(String(describing: s.rundown?.items.first { $0.id == id }))")
+            let item = try XCTUnwrap(s.rundown?.items.first { $0.id == id })
+            XCTAssertEqual([item.clip, item.durationFrames != nil], [clip, clip])
+            guard case .send(let commands)? = SceneDrag.drop(item, on: .view, show: s, viewItem: s.viewItem, previewItem: nil, previewOn: false,
+                                                             running: true, transition: .cut) else { return XCTFail("nothing to send") }
+            for command in commands { try await ok(c, command, "on air") }
+            try await wait("\(file.lastPathComponent) on air", ticks) { $0.viewItem == id }
+            try await ok(c, .cut(itemRef: onAir), "back to what was on air")
+            try await ok(c, .editUndo, "⌘Z takes it out again")
+            s = try await state(c)
+        }
+        XCTAssertEqual(s.rundown?.items.map(\.id), written, "the show as written")
 
         // The T-bar, three seconds under a hand (row 32): every move is
         // taken, the bottom puts the two-shot on air, and so is the CUT the

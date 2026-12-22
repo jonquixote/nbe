@@ -17,6 +17,7 @@ protocol HeldInHand {
 
 extension SceneDrag: HeldInHand { var what: String { item } }
 extension GraphicDrag: HeldInHand { var what: String { page.id } }
+extension FileDrag: HeldInHand { var what: String { title } }
 
 /// The drag, apart from the board: only what draws it follows the pointer.
 @MainActor
@@ -55,6 +56,7 @@ final class DragFeed<Held: HeldInHand>: ObservableObject {
 
 typealias SceneDragFeed = DragFeed<SceneDrag>
 typealias GraphicDragFeed = DragFeed<GraphicDrag>
+typealias FileDragFeed = DragFeed<FileDrag>
 
 /// What can be picked up. A press that does not travel is a click still.
 struct Draggable<Held: HeldInHand>: ViewModifier {
@@ -124,13 +126,7 @@ struct SceneDragView: View {
 
     @ViewBuilder private func light(_ target: SceneDrag.Target, item: ShowStateView.Item, count: Int) -> some View {
         switch target {
-        case .gap(let gap):
-            // At the end of a row the light is at the end of its last tile.
-            let before = gap < count
-            let tile = tileFrame(before ? gap : count - 1, count: count)
-            Rectangle().fill(.white).frame(width: 3, height: tile.height)
-                .shadow(color: .white.opacity(0.9), radius: 5)
-                .offset(x: (before ? tile.minX : tile.maxX) - 1.5, y: tile.minY)
+        case .gap(let gap): GapLight(gap: gap, count: count, tiles: layout.tilesFrame)
         case .view, .preview:
             MonitorLight(frame: target == .view ? layout.viewFrame : layout.previewFrame, lamp: target == .view ? .red : .green,
                          words: SceneDrag.words(target, item: item, show: show, viewItem: viewItem, transition: transition, rate: boardRate) ?? "")
@@ -139,8 +135,25 @@ struct SceneDragView: View {
     }
 }
 
+/// The light between two tiles, where what is in the hand would go.
+struct GapLight: View {
+    let gap: Int
+    let count: Int
+    let tiles: CGRect
+
+    var body: some View {
+        // At the end of a row the light is at the end of its last tile.
+        let before = gap < count
+        let tile = count == 0 ? CGRect(x: tiles.minX + 2, y: tiles.minY, width: 0, height: tiles.height)
+            : SceneGrid.frame(before ? gap : count - 1, count: count, in: tiles)
+        Rectangle().fill(.white).frame(width: 3, height: tile.height)
+            .shadow(color: .white.opacity(0.9), radius: 5)
+            .offset(x: (before ? tile.minX : tile.maxX) - 1.5, y: tile.minY)
+    }
+}
+
 /// What the hand carries, over the pointer.
-private struct InHand: View {
+struct InHand: View {
     let name: String
     let width: Double
     let lamp: Lamp
@@ -181,7 +194,7 @@ private struct OverTile: View {
 /// A monitor lit, and what letting go over it does. The words are at its foot:
 /// the picture stays in sight, and what is in the hand is over them only when
 /// the hand is.
-private struct MonitorLight: View {
+struct MonitorLight: View {
     let frame: CGRect
     let lamp: Lamp
     let words: String
@@ -242,6 +255,8 @@ struct GraphicDragView: View {
 /// scenes, at the end, and the show back as it was written.
 struct AddSceneKey: View {
     @ObservedObject var model: ShellModel
+    /// Files picked in the Mac's own window, for the end of the show.
+    let bring: ([URL]) -> Void
 
     var body: some View {
         let scenes = model.show?.scenes ?? []
@@ -250,6 +265,7 @@ struct AddSceneKey: View {
                 ForEach(scenes) { scene in
                     Button(scene.name ?? SoundName.of(scene.id)) { model.run(.rundownAdd(.scene(scene.id), before: nil)) }
                 }
+                Button("Video or Picture…") { FileDropping.pick(bring) }
             }
             Divider()
             Button("Put the Show Back as Written") { model.run(.rundownRestore) }
@@ -260,8 +276,8 @@ struct AddSceneKey: View {
         .menuStyle(.button)
         .menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, foot: .panel, inset: 0))
-        .disabled(scenes.isEmpty || !model.may(.rundownAdd(.scene(""), before: nil)))
-        .help("Add a scene to the show")
+        .disabled(model.show?.rundown == nil || !model.may(.rundownAdd(.scene(""), before: nil)))
+        .help("Add a scene to the show, or a video or a picture: those can be dropped on the board too")
     }
 }
 

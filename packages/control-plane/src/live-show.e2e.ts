@@ -103,6 +103,9 @@ const cue: Array<[string, boolean]> = [];
 
 /** The item `rundown.add` made for the breaking news. */
 let breakingItem = "";
+/** The one it made for a file dropped on the board, and what became of it. */
+let droppedItem = "";
+let droppedReady: unknown = null;
 
 const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
@@ -180,6 +183,7 @@ before(async () => {
     state,
     persistence: { onDirty: () => {}, flushNow: () => {} },
     warn: () => {},
+    mediaDir: tempDir("nbe-live-show-media-"),
     showRecordDir,
     showRecordLog: (l) => console.log(`live show: record: ${l}`),
   });
@@ -296,6 +300,22 @@ before(async () => {
   mark("sceneAlone");
   await sleep(1200);
 
+  // v0.4.46 row 36: a phone's clip dropped on the board. The board puts it in
+  // the show's folder; it is a scene at once, and on air once it is ready.
+  copyFileSync(join(REPO, "tests/fixtures/media/phone_sideways_720_vfr.mp4"), join(state.mediaFolder()!, "harbour-1.mp4"));
+  const dropped = await send("rundown.add", { file: "harbour-1.mp4", name: "Harbour", beforeItemId: "C1" });
+  assert.equal(dropped["status"], "ok", `rundown.add of a file: ${JSON.stringify(dropped)}`);
+  droppedItem = String((dropped["data"] as { itemId: string }).itemId);
+  const media = () => (state.showStateView() as { rundown: { items: Array<{ id: string; media: { state: string } | null; durationFrames: number | null }> } }).rundown.items.find((i) => i.id === droppedItem);
+  const sent = Date.now();
+  while (media()?.media?.state !== "ready" && Date.now() < sent + 10_000) await sleep(20);
+  droppedReady = media();
+  console.log(`live show: the dropped clip was ready after ${Date.now() - sent} ms`);
+  await take(droppedItem);
+  await sleep(700);
+  mark("dropped");
+  await sleep(900);
+
   for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) await run("soundboard.play", { assetId: sound });
   await run("soundboard.stopAll");
   await take("C1");
@@ -370,7 +390,8 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // v0.4.46 row 4: the items that play a clip (a `clip` element, not a
   // loop or a live input) are the ones whose Preview switch does something.
   const items = (r["data"] as { rundown: { items: Array<{ id: string; clip: boolean }> } }).rundown.items;
-  assert.deepEqual(items.filter((i) => i.clip).map((i) => i.id), ["A1", "B2", "C2"]);
+  // The clip dropped into the show (row 36) is one of them.
+  assert.deepEqual(items.filter((i) => i.clip).map((i) => i.id), ["A1", "B2", droppedItem, "C2"]);
   const transitions = (r["data"] as { transitions: Array<{ id: string; kind: string; durationFrames: number }> }).transitions;
   assert.deepEqual(transitions, [
     { id: "mix", kind: "mix", durationFrames: 15 },
@@ -391,7 +412,7 @@ test("a clip staged on the Preview waits until played, and the engine applies th
 
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.equal(takes.length, 9, `nine takes: ${JSON.stringify(takes)}`);
+  assert.equal(takes.length, 10, `ten takes: ${JSON.stringify(takes)}`);
   assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
 });
 
@@ -432,13 +453,28 @@ for (const name of ["name", "headline", "breaking"]) {
 
 test("a scene added with a breaking banner airs next with the banner on it, and the banner goes by itself (v0.4.46 rows 34, 35)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.deepEqual(state.rundownPlan()?.order.slice(-3), [breakingItem, "C1", "C2"], "straight after the scene it broke into");
+  assert.deepEqual(state.rundownPlan()?.order.slice(-4), [breakingItem, droppedItem, "C1", "C2"], "straight after the scene it broke into");
   // The same loop from its own start, so compared within the one airing.
   const alone = at("sceneAlone");
   const n = changed(frame(at("withScene", alone)), frame(alone));
   assert.ok(n > 4000, `${n} pixels differ between the scene with its banner and the same scene two seconds later`);
   const still = changed(frame(alone + LOOP), frame(alone));
   assert.ok(still < 2000, `once it has gone it stays gone: ${still} pixels differ a loop later`);
+});
+
+test("a phone's clip dropped into the running show airs upright, whole, in the middle (v0.4.46 row 36)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(droppedReady, { ...(droppedReady as Report), durationFrames: 74, media: { name: "Harbour", file: "harbour-1.mp4", state: "ready", reason: null } });
+  const f = frame(at("dropped"));
+  // 720 by 1280 upright: 304 of the 960 across, black on both sides.
+  for (const x of [200, 320, 640, 760]) assert.ok(Math.max(...px(f, x, 270)) < 24, `black beside it at ${x}: ${String(px(f, x, 270))}`);
+  const corners = [[345, 40], [614, 40], [345, 480], [614, 480]].map(([x, y]) => px(f, x!, y!));
+  for (const [i, a] of corners.entries()) {
+    assert.ok(Math.max(...a) > 180, `a colour in corner ${i}: ${String(a)}`);
+    for (const b of corners.slice(i + 1)) {
+      assert.ok(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > 150, `four corners, four colours: ${JSON.stringify(corners)}`);
+    }
+  }
 });
 
 test("with every graphic hidden the picture is back to the clean loop", (t) => {

@@ -1371,6 +1371,20 @@ pub struct ShowStateItem {
     /// Defaulted on read.
     #[serde(default)]
     pub graphics: Vec<ShowStateItemGraphic>,
+    /// The file put into the running show that it plays (v0.4.46 row 36);
+    /// `null` for the package's own. Defaulted on read.
+    #[serde(default)]
+    pub media: Option<ShowStateItemMedia>,
+}
+
+/// A file put into the show, as its item says it: what the operator calls it,
+/// its name in the show's media folder, and how far it has come.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShowStateItemMedia {
+    pub name: String,
+    pub file: String,
+    pub state: MediaState,
+    pub reason: Option<String>,
 }
 
 /// A graphic of one item's own (v0.4.46 row 34): the words in a template's
@@ -1556,6 +1570,55 @@ pub enum EngineFrame {
         )]
         master_spectrum_db: Option<Vec<f64>>,
     },
+    /// Every file put into the running show, and how far each has come (SPEC
+    /// v0.4.46 row 36): sent whole at every change, and after every resync. A
+    /// file has a place in the show from the moment it is given one, and no
+    /// picture until it is `ready`.
+    #[serde(rename = "media")]
+    Media { v: String, media: Vec<MediaReport> },
+}
+
+/// How far one file has come on its way into the show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaState {
+    /// Being read, decoded and put on the graphics card.
+    Loading,
+    /// It draws and sounds the moment it is taken.
+    Ready,
+    /// It will not: `reason` says why.
+    Failed,
+}
+
+/// Where a picture lies in the View, as an element's `transform` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MediaBox {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// One file of [`EngineFrame::Media`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaReport {
+    pub id: String,
+    pub state: MediaState,
+    /// Once ready: its picture whole, as large as it fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<MediaBox>,
+    /// A clip's length in house frames; a still has none.
+    #[serde(
+        rename = "durationFrames",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub duration_frames: Option<u64>,
+    #[serde(rename = "hasAudio")]
+    pub has_audio: bool,
+    /// Why it failed, for the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl EngineFrame {
@@ -1569,5 +1632,6 @@ impl EngineFrame {
         "engineHello",
         "directiveRefused",
         "audioLevels",
+        "media",
     ];
 }

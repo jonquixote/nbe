@@ -153,6 +153,9 @@ export function unreadable(payload: unknown): string | null {
 /** Where a graphic stands over the others: a number the render node reads as an integer. */
 const graphicZ = z.number().int().min(-100_000).max(100_000).optional();
 /** The words of a graphic given to a scene: journaled with the running order, so of a bounded size. */
+/** v0.4.46 row 36: a file's name in a show's media folder: one plain name of a kind the show can play. */
+export const MEDIA_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.(mp4|mov|m4v|png)$/;
+
 const sceneGraphicFields = z.record(z.unknown()).refine((f) => JSON.stringify(f).length <= 4_000, { message: "the words of one graphic are at most 4000 characters" });
 
 /**
@@ -498,16 +501,20 @@ export const CommandPayloadSchemas = {
   // goes in front of; null is the end.
   "rundown.move": z.object({ itemId: id, beforeItemId: id.nullable() }).strict(),
   "rundown.skip": z.object({ itemId: id, skip: z.boolean() }).strict(),
-  // Another airing of an item, or of a scene: one of the two.
+  // Another airing of an item, or of a scene, or a file of the show's media
+  // folder as a scene of its own (row 36), by the name it is to have.
   "rundown.add": z
     .object({
       itemId: id.optional(),
       sceneId: id.optional(),
+      file: z.string().regex(MEDIA_FILE).optional(),
+      name: z.string().trim().min(1).max(200).optional(),
       beforeItemId: id.nullable(),
       graphic: z.object({ templateId: id, fields: sceneGraphicFields, seconds: graphicSeconds }).strict().optional(),
     })
     .strict()
-    .refine((p) => (p.itemId === undefined) !== (p.sceneId === undefined), { message: "name an itemId or a sceneId, one of them" }),
+    .refine((p) => [p.itemId, p.sceneId, p.file].filter((v) => v !== undefined).length === 1, { message: "name an itemId, a sceneId or a file, one of them" })
+    .refine((p) => (p.name === undefined) === (p.file === undefined), { message: "a file has a name, and only a file" }),
   "rundown.remove": z.object({ itemId: id }).strict(),
   "rundown.graphic": z.object({ itemId: id, templateId: id, fields: sceneGraphicFields.nullable(), seconds: graphicSeconds }).strict(),
   "rundown.restore": z.object({}).strict(),
@@ -1091,6 +1098,32 @@ export const AudioLevelsFrameSchema = z
 export type AudioLevelsFrame = z.infer<typeof AudioLevelsFrameSchema>;
 
 /**
+ * SPEC v0.4.46 row 36: every file put into the show, and how far each has come
+ * on the render node, the whole set. Sent at each change and after a resync.
+ * `transform` is the picture whole in the View, as large as it fits;
+ * `durationFrames` a clip's length in house frames.
+ */
+export const MediaReportFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("media"),
+    media: z.array(
+      z
+        .object({
+          id,
+          state: z.enum(["loading", "ready", "failed"]),
+          transform: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).strict().optional(),
+          durationFrames: z.number().int().positive().optional(),
+          hasAudio: z.boolean(),
+          reason: z.string().optional(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export type MediaReport = z.infer<typeof MediaReportFrameSchema>["media"][number];
+
+/**
  * Review4 step 7a (the user's ruling of 2026-11-16 23:45): `engineHello`'s
  * package, the load identity §5.9.4's resync compares. Mirrored by
  * `nbe_protocol::HelloPackage` (the mirror audit reads this block).
@@ -1172,6 +1205,7 @@ export const EngineFrameSchema = z.union([
     ResyncRequestFrameSchema,
     AudioLevelCrossingFrameSchema,
     AudioLevelsFrameSchema,
+    MediaReportFrameSchema,
     EngineHelloFrameSchema,
   ]),
 ]);

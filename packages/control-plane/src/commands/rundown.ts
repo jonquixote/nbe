@@ -2,17 +2,18 @@
 //!
 //! `rundown.ts` holds what a change means and `state.ts` the order in force;
 //! this is the way in. The render node resolves items by their ids and knows no
-//! order, so it hears of a change only when the added items or a graphic given
-//! to an item change, and then of the whole set.
+//! order, so it hears of a change only when the added items, a graphic given to
+//! an item or the files put into the show change, and then of the whole set.
 
 import { CpError, ELEMENT_PATCHES_DIRECTIVE, RUNDOWN_ITEMS_DIRECTIVE } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
 import type { ControlPlaneState, Edit } from "../state.js";
-import { adding, asWritten, moved, removing, skipping, withGraphic, withoutGraphic, type RundownPlan, type SceneGraphic } from "../rundown.js";
+import { mustBeInFolder } from "../media.js";
+import { adding, asWritten, moved, removing, skipping, withGraphic, withMedia, withoutGraphic, type RundownPlan, type SceneGraphic } from "../rundown.js";
 
 export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
-  /** What the render node is sent: the added items and the items' graphics, each the whole set. */
-  const forEngine = (state: ControlPlaneState) => ({ added: state.addedItems(), graphics: state.sceneGraphics() });
+  /** What the render node is sent: the added items, the items' graphics and the files put into the show, each the whole set. */
+  const forEngine = (state: ControlPlaneState) => ({ added: state.addedItems(), graphics: state.sceneGraphics(), media: state.addedMedia() });
 
   /**
    * Run `change`, which puts `next` in force, and tell the render node if what
@@ -74,10 +75,19 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     sends: true,
     handler: (ctx, payload) => {
       const { state } = ctx;
-      const plan = planOf(state);
-      const what = payload.itemId !== undefined ? { itemId: String(payload.itemId) } : { sceneId: String(payload.sceneId) };
+      let plan = planOf(state);
+      let what = payload.itemId !== undefined ? { itemId: String(payload.itemId) } : { sceneId: String(payload.sceneId) };
+      if (payload.file !== undefined) {
+        const file = String(payload.file);
+        const folder = state.mediaFolder();
+        if (folder === null) throw new CpError("E_FORBIDDEN_STATE", "this control plane keeps no media folder");
+        mustBeInFolder(folder, file);
+        const added = withMedia(plan, state.declared(), file, String(payload.name));
+        plan = added.plan;
+        what = { sceneId: added.sceneId };
+      }
       const graphic = payload.graphic === undefined ? undefined : graphicOf(state, payload.graphic as Record<string, unknown>);
-      const next = adding(plan, state.itemsAsWritten(), state.pkg!.scenes, what, payload.beforeItemId as string | null, (id) => state.itemIdTaken(id), graphic);
+      const next = adding(plan, state.itemsAsWritten(), { has: (id) => state.pkg!.scenes.has(id) || plan.media.some((m) => m.id === id) }, what, payload.beforeItemId as string | null, (id) => state.itemIdTaken(id), graphic);
       return put(ctx, "add", next.id, next.plan, { itemId: next.id });
     },
   });

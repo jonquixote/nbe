@@ -324,6 +324,8 @@ export interface ServerOptions {
    * (`show-record.ts`). No record is kept without one.
    */
   showRecordDir?: string;
+  /** v0.4.46 row 36: where the shows' own media folders are. Absent, no file can be put into a show. */
+  mediaDir?: string;
   /** Where a finished show's record line is told (default console.log). */
   showRecordLog?: (line: string) => void;
   /**
@@ -814,6 +816,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // and none is, closed when it is not; checked as each command gives up
   // its turn and at each engine report (so no path to or from RUNNING is
   // missed by more than a report).
+  state.mediaRoot = opts.mediaDir ?? null;
   const showRecords = opts.showRecordDir
     ? new ShowRecords(opts.showRecordDir, opts.warn ?? ((m) => console.warn(m)))
     : null;
@@ -2075,6 +2078,12 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // SPEC §5.9.4 rule 5: the engine lost continuity; hand it the
           // snapshot, and never fail silently (v0.4.8 row 7).
           resyncOnRequest(frame.reason);
+        } else if (frame.kind === "media") {
+          // v0.4.46 row 36: how far the files put into the show have come.
+          if (state.noteMedia(frame.media)) {
+            state.bump();
+            broadcastStateChange(state.stateVersion, ["rundown"]);
+          }
         } else if (frame.kind === "audioLevels") {
           // v0.4.46 row 26: a picture of the moment, to whoever asked for it.
           const levels = { ...frame, kind: "levels" };

@@ -142,6 +142,7 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (cur === "LIVE" || cur === "PLAYING") {
         return { data: { item: itemRef, state: cur } }; // already on view
       }
+      state.requireShowable(itemRef);
       // Built and validated before the arm and the take mutate anything (the
       // take invariant, on `takePayload` below).
       const directive = {

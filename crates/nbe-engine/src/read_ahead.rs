@@ -14,7 +14,7 @@
 //! Dropping a `ReadAhead` closes the channel, and the worker's next send fails
 //! and it exits. It is never joined, so a drop never blocks the render thread.
 
-use crate::decode::{DecodeSession, DecodedFrame};
+use crate::decode::{DecodeSession, DecodedFrame, Normalized};
 use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 
@@ -44,20 +44,31 @@ pub enum Delivery {
 impl ReadAhead {
     /// Start decoding `path` at frame `start`, up to (not including) `end`.
     /// Frames before `start` are decoded for their timestamps only and never
-    /// copied (`next_frame_meta`).
-    pub fn spawn(asset_id: &str, path: PathBuf, start: u64, end: u64) -> Self {
+    /// copied (`next_frame_meta`). A clip opened `normalized` (v0.4.46 row 36)
+    /// begins at `start` itself.
+    pub fn spawn(
+        asset_id: &str,
+        path: PathBuf,
+        normalized: Option<Normalized>,
+        start: u64,
+        end: u64,
+    ) -> Self {
         let (tx, rx) = sync_channel::<DecodedFrame>(CHANNEL_DEPTH);
         let name = format!("read-ahead {asset_id}");
         let asset = asset_id.to_string();
         let spawned = std::thread::Builder::new().name(name).spawn(move || {
-            let mut session = match DecodeSession::open(&path) {
+            let opened = match normalized {
+                Some(to) => DecodeSession::open_normalized(&path, to, start),
+                None => DecodeSession::open(&path),
+            };
+            let mut session = match opened {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!(asset = %asset, err = %e, "read-ahead could not open the clip");
                     return;
                 }
             };
-            let mut index = 0u64;
+            let mut index = if normalized.is_some() { start } else { 0 };
             while index < start {
                 match session.next_frame_meta() {
                     Ok(Some(_)) => index += 1,

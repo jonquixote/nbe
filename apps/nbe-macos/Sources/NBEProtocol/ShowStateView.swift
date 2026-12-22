@@ -41,6 +41,25 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// v0.4.46 row 34: the graphics that come in with it and go with it.
         /// Nil from an older control plane.
         public var graphics: [ItemGraphic]?
+        /// v0.4.46 row 36: the file put into the running show that it plays;
+        /// nil for the show's own, and from an older control plane.
+        public var media: Media?
+
+        /// That file: what it is called, its name in the show's media folder,
+        /// and how far the render node has come with it.
+        public struct Media: Decodable, Equatable, Sendable {
+            public let name: String
+            public let file: String
+            /// loading, ready, failed.
+            public let state: String
+            public let reason: String?
+            public init(name: String, file: String, state: String, reason: String? = nil) {
+                self.name = name
+                self.file = file
+                self.state = state
+                self.reason = reason
+            }
+        }
 
         /// A graphic of this item's: its template, its words, and the time it
         /// stays; nil for as long as the item.
@@ -181,6 +200,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         }
     }
     public var ftbActive: Bool?
+    /// v0.4.46 row 36: where files put into the running show go, on the Mac
+    /// the control plane runs on. Nil without a show and from an older one.
+    public var mediaFolder: String?
     /// Board v3 (2026-12-19): each scene by its own name, in manifest order;
     /// nil from an older control plane.
     public var scenes: [Scene]?
@@ -283,6 +305,24 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         items.insert(item, at: items.firstIndex { $0.id == before } ?? items.endIndex)
         rundown?.items = items
         return item
+    }
+
+    /// The same of a file put into the show.
+    public mutating func add(file: String, name: String, before: String?, state: String) -> Item? {
+        let scene = "media-\(name.lowercased())"
+        if scenes?.contains(where: { $0.id == scene }) != true { scenes?.append(Scene(id: scene, name: name)) }
+        guard let id = add(scene: scene, before: before)?.id else { return nil }
+        return come(id, .init(name: name, file: file, state: state))
+    }
+
+    /// How far a fixture's file has come.
+    @discardableResult
+    public mutating func come(_ item: String, _ media: Item.Media) -> Item? {
+        guard let i = rundown?.items.firstIndex(where: { $0.id == item }) else { return nil }
+        rundown?.items[i].media = media
+        rundown?.items[i].added = true
+        rundown?.items[i].clip = !media.file.hasSuffix(".png")
+        return rundown?.items[i]
     }
 
     /// The item with these graphics of its own (a fixture's).

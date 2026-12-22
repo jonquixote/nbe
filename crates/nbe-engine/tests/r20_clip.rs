@@ -231,10 +231,10 @@ fn decode_all(path: &Path) -> Vec<SourceFrame> {
     let mut frames = Vec::new();
     while let Some(f) = session.next_frame().expect("decode") {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        f.rgba.hash(&mut h);
+        f.pixels.hash(&mut h);
         frames.push(SourceFrame {
             index: f.index,
-            centre: centre(&f.rgba, f.width, f.height),
+            centre: centre(&f.pixels, f.width, f.height),
             hash: h.finish(),
         });
     }

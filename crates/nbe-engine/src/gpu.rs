@@ -4,6 +4,7 @@
 //! and expose the probed quality profile (capped by the manifest's
 //! requested profile, per SPEC §10.1.1).
 
+use crate::decode::{DecodedFrame, Layout};
 use nbe_protocol::QualityProfile;
 use wgpu::{Adapter, Device, Queue};
 
@@ -179,23 +180,18 @@ impl Gpu {
 
     /// A render target / sampled texture in the engine's working format.
     pub fn make_texture(&self, width: u32, height: u32, label: &str) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
+        make_texture(&self.device, width, height, label)
+    }
+
+    /// [`make_frame_texture`], for the load boundary.
+    pub fn make_frame_texture(
+        &self,
+        layout: Layout,
+        width: u32,
+        height: u32,
+        label: &str,
+    ) -> wgpu::Texture {
+        make_frame_texture(&self.device, layout, width, height, label)
     }
 
     /// Upload RGBA8 pixels into a texture. Called at load time, never in the
@@ -203,6 +199,16 @@ impl Gpu {
     /// per call, 10.5 ms for one 1080p frame on the reference machine. The
     /// frame path uploads through an [`UploadPool`].
     pub fn upload_rgba(&self, tex: &wgpu::Texture, width: u32, height: u32, rgba: &[u8]) {
+        self.write(tex, Block::rgba(width, height), rgba);
+    }
+
+    /// Upload a decoded frame into its texture, at load time as
+    /// [`Self::upload_rgba`] is.
+    pub fn upload_frame(&self, tex: &wgpu::Texture, frame: &DecodedFrame) {
+        self.write(tex, Block::of(frame), &frame.pixels);
+    }
+
+    fn write(&self, tex: &wgpu::Texture, block: Block, pixels: &[u8]) {
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: tex,
@@ -210,17 +216,13 @@ impl Gpu {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            rgba,
+            pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
+                bytes_per_row: Some(block.across),
+                rows_per_image: Some(block.down),
             },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            tex.size(),
         );
     }
 
@@ -333,6 +335,98 @@ impl StageSplit {
     }
 }
 
+/// A picture as the bytes a copy moves: how many across, and how many rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Block {
+    pub across: u32,
+    pub down: u32,
+}
+
+impl Block {
+    /// A 32-bit picture's.
+    pub fn rgba(width: u32, height: u32) -> Self {
+        Self {
+            across: width * 4,
+            down: height,
+        }
+    }
+
+    pub fn of(frame: &DecodedFrame) -> Self {
+        Self {
+            across: frame.layout.row_bytes(frame.width),
+            down: frame.layout.rows(frame.height),
+        }
+    }
+}
+
+/// A texture to draw from and into, RGBA8.
+pub fn make_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+/// A texture for a `width` x `height` decoded frame in its own layout. A 4:2:0
+/// frame lies in one single-byte texture as it lies in memory, the chroma
+/// under the luma, and its format is what tells the shader so
+/// ([`luma_size`]).
+pub fn make_frame_texture(
+    device: &wgpu::Device,
+    layout: Layout,
+    width: u32,
+    height: u32,
+    label: &str,
+) -> wgpu::Texture {
+    match layout {
+        Layout::Rgba8 => make_texture(device, width, height, label),
+        Layout::Nv12 => device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height: layout.rows(height),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: NV12_FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }),
+    }
+}
+
+/// What a 4:2:0 frame's texture is made in, and nothing else is.
+const NV12_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// Whether `frame` has the shape `tex` was made for. A file replaced while the
+/// show has it may decode to another.
+pub fn fits(tex: &wgpu::Texture, frame: &DecodedFrame) -> bool {
+    let nv12 = tex.format() == NV12_FORMAT;
+    nv12 == (frame.layout == Layout::Nv12)
+        && (tex.width(), tex.height()) == (frame.width, frame.layout.rows(frame.height))
+}
+
+/// The size of the picture in a 4:2:0 frame's texture; `None` for a texture
+/// whose texels are the picture's own.
+pub fn luma_size(tex: &wgpu::Texture) -> Option<(u32, u32)> {
+    (tex.format() == NV12_FORMAT).then(|| (tex.width(), tex.height() / 3 * 2))
+}
+
 /// One frame's staging buffer, taken from the pool and mapped.
 pub struct Staging {
     pub buffer: wgpu::Buffer,
@@ -356,38 +450,31 @@ pub fn force_copy_delay(delay: Option<std::time::Duration>) {
     );
 }
 
-/// Copy one tightly packed RGBA frame into a mapped staging view whose rows
-/// are `stride` bytes apart.
-pub fn copy_rows(
-    view: &mut wgpu::BufferViewMut,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    stride: u32,
-) {
+/// Copy one tightly packed frame into a mapped staging view whose rows are
+/// `stride` bytes apart.
+pub fn copy_rows(view: &mut wgpu::BufferViewMut, pixels: &[u8], block: Block, stride: u32) {
     let delay = FORCED_COPY_DELAY_US.load(std::sync::atomic::Ordering::SeqCst);
     if delay > 0 {
         std::thread::sleep(std::time::Duration::from_micros(delay));
     }
-    copy_rows_apart(view, rgba, width * 4, width, height, stride);
+    copy_rows_apart(view, pixels, block.across, block, stride);
 }
 
-/// Copy one 32-bit picture whose rows start `apart` bytes from each other into
-/// a mapped staging view whose rows are `stride` bytes apart.
+/// Copy one picture whose rows start `apart` bytes from each other into a
+/// mapped staging view whose rows are `stride` bytes apart.
 pub fn copy_rows_apart(
     view: &mut wgpu::BufferViewMut,
     pixels: &[u8],
     apart: u32,
-    width: u32,
-    height: u32,
+    block: Block,
     stride: u32,
 ) {
-    let row = (width * 4) as usize;
+    let (row, height) = (block.across as usize, block.down as usize);
     if stride == apart {
-        let whole = stride as usize * (height as usize - 1) + row;
+        let whole = stride as usize * (height - 1) + row;
         view.slice(..whole).copy_from_slice(&pixels[..whole]);
     } else {
-        let rows = pixels.chunks(apart as usize).take(height as usize);
+        let rows = pixels.chunks(apart as usize).take(height);
         for (y, src) in rows.enumerate() {
             let at = y * stride as usize;
             view.slice(at..at + row).copy_from_slice(&src[..row]);
@@ -465,15 +552,14 @@ impl UploadPool {
         }
     }
 
-    /// Take a free mapped buffer for one `width` x `height` RGBA frame, with
-    /// its mapped view (the copy may happen on another thread: the view is
+    /// Take a free mapped buffer for one frame, with its mapped view (the copy may happen on another thread: the view is
     /// `Send`). `None` when every buffer is in flight. The caller copies the
     /// frame into the view ([`copy_rows`]), drops the view, then calls
     /// [`finish`](Self::finish), or [`recycle`](Self::recycle) to abandon it.
-    pub fn begin(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Option<Staging> {
+    pub fn begin(&mut self, device: &wgpu::Device, block: Block) -> Option<Staging> {
         let mut split = StageSplit::default();
-        let stride = aligned_bytes_per_row(width * 4);
-        let size = stride as u64 * height as u64;
+        let stride = aligned_bytes_per_row(block.across);
+        let size = u64::from(stride) * u64::from(block.down);
         let buffer = match self.free.iter().position(|b| b.size() >= size) {
             Some(i) => self.free.swap_remove(i),
             None => {
@@ -521,8 +607,6 @@ impl UploadPool {
         enc: &mut wgpu::CommandEncoder,
         buffer: wgpu::Buffer,
         tex: &wgpu::Texture,
-        width: u32,
-        height: u32,
         stride: u32,
     ) -> (std::time::Duration, std::time::Duration) {
         let unmapped = std::time::Instant::now();
@@ -535,7 +619,7 @@ impl UploadPool {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(stride),
-                    rows_per_image: Some(height),
+                    rows_per_image: Some(tex.height()),
                 },
             },
             wgpu::TexelCopyTextureInfo {
@@ -544,11 +628,7 @@ impl UploadPool {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            tex.size(),
         );
         let record = recorded.elapsed();
         self.staged.push(buffer);
@@ -563,30 +643,29 @@ impl UploadPool {
         self.staged.push(buffer);
     }
 
-    /// Record an upload of `rgba` into `tex` on `enc`, through a free buffer,
+    /// Record an upload of `frame` into `tex` on `enc`, through a free buffer,
     /// on the calling thread (the load boundary's prime). `None`, with nothing
     /// recorded, when every buffer is in flight; else where the stage's time
     /// went (read-ahead stage (a3), log-only).
     pub fn stage(
         &mut self,
-        gpu: &Gpu,
+        device: &wgpu::Device,
         enc: &mut wgpu::CommandEncoder,
         tex: &wgpu::Texture,
-        width: u32,
-        height: u32,
-        rgba: &[u8],
+        frame: &DecodedFrame,
     ) -> Option<StageSplit> {
+        let block = Block::of(frame);
         let Staging {
             buffer,
             mut view,
             stride,
             mut split,
-        } = self.begin(&gpu.device, width, height)?;
+        } = self.begin(device, block)?;
         let copied = std::time::Instant::now();
-        copy_rows(&mut view, rgba, width, height, stride);
+        copy_rows(&mut view, &frame.pixels, block, stride);
         split.copy = copied.elapsed();
         drop(view);
-        let (unmap, record) = self.finish(enc, buffer, tex, width, height, stride);
+        let (unmap, record) = self.finish(enc, buffer, tex, stride);
         split.unmap = unmap;
         split.record = record;
         Some(split)

@@ -197,6 +197,23 @@ View's clock counts a scene down to its planned length, then up past it
   pick another under the headline. **Esc** puts the scenes back and keeps
   what you typed. **⌘Z** takes the scene back out.
 
+  **Drop in a video or a picture.** Drag a file from the Finder onto the
+  board, even in the middle of the show:
+  - **between two scenes**, to put it in the show there;
+  - **onto the Preview**, to have it wait there;
+  - **onto the View**, to put it on air as soon as it is ready, a second or
+    so. If it takes longer than five seconds, or you put something else on
+    in the meantime, it waits in the row for a click instead.
+
+  It gets a tile like any scene, so you can move it, skip it, size it in the
+  Preview, or give it a graphic. The tile says **GETTING READY** until it can
+  go on air. **+ > Video or Picture…** picks files from a window instead. A
+  very large video this Mac cannot play smoothly is made lighter first; the
+  board shows how far that is, with **STOP** beside it. Your own file is
+  never changed: the show plays its own copy, so you can move the file or
+  unplug its disk. A copy nothing plays any more is cleared away after a
+  week.
+
   Your order is kept for this show, also when you start it another day.
   **+ > Put the Show Back as Written** returns to the show's own order. The
   show's files are never changed.
@@ -221,11 +238,13 @@ View's clock counts a scene down to its planned length, then up past it
   - **Space**: the next thing goes on air. With the Preview on, the Preview
     goes, with the switch marked **SPACE** in the bar (the one you pressed
     last). With the Preview off, the next scene goes. One you skipped, or
-    one whose clip is missing, is passed over, and the board says so.
+    one whose clip is missing or still getting ready, is passed over, and
+    the board says so.
     Nothing in the Preview means nothing happens.
   - **B**: breaking news (above).
   - **Esc**: an armed button (STOP SHOW, END STREAM, STOP REC, TO BLACK)
-    stands down; a scene, a picture or a graphic in your hand goes back.
+    stands down; a scene, a picture, a graphic or a file in your hand goes
+    back.
 
   The stops have no key; they always take two presses by hand. Holding a
   key down fires it once. While you type a name or a headline, keys go to it.

@@ -286,7 +286,12 @@ async fn take(record: serde_json::Value, cpu: bool) -> Option<([u8; 4], [u8; 4],
         let x = (fx * f.width as f32) as usize;
         let y = (fy * f.height as f32) as usize;
         let i = (y * f.width as usize + x) * 4;
-        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+        [
+            f.pixels[i],
+            f.pixels[i + 1],
+            f.pixels[i + 2],
+            f.pixels[i + 3],
+        ]
     };
     Some((at(BAND.0, BAND.1), at(SCENE.0, SCENE.1), tap_path))
 }

@@ -862,6 +862,61 @@ fn rust_and_typescript_agree_on_the_audio_levels_fields() {
     }
 }
 
+/// `media` (v0.4.46 row 36): its wire, and every key named in the TypeScript
+/// schema that reads it.
+#[test]
+fn rust_and_typescript_agree_on_the_media_fields() {
+    let report = nbe_protocol::MediaReport {
+        id: "media-storm".into(),
+        state: nbe_protocol::MediaState::Ready,
+        transform: Some(nbe_protocol::MediaBox {
+            x: 0.25,
+            y: 0.0,
+            w: 0.5,
+            h: 1.0,
+        }),
+        duration_frames: Some(74),
+        has_audio: true,
+        reason: Some("words".into()),
+    };
+    let bare = nbe_protocol::MediaReport {
+        state: nbe_protocol::MediaState::Loading,
+        transform: None,
+        duration_frames: None,
+        has_audio: false,
+        reason: None,
+        ..report.clone()
+    };
+    let value = serde_json::to_value(EngineFrame::Media {
+        v: PROTOCOL_VERSION.into(),
+        media: vec![report, bare],
+    })
+    .unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": PROTOCOL_VERSION, "kind": "media", "media": [
+            {"id": "media-storm", "state": "ready", "transform": {"x": 0.25, "y": 0.0, "w": 0.5, "h": 1.0},
+             "durationFrames": 74, "hasAudio": true, "reason": "words"},
+            {"id": "media-storm", "state": "loading", "hasAudio": false},
+        ]})
+    );
+    let ts = ts_protocol();
+    let start = ts
+        .find("MediaReportFrameSchema = z")
+        .expect("TypeScript has a MediaReportFrameSchema");
+    let block = &ts[start
+        ..start
+            + ts[start..]
+                .find("\n  .strict()")
+                .expect("schema terminates")];
+    for field in value["media"][0].as_object().unwrap().keys() {
+        assert!(
+            block.contains(&format!("{field}:")) || block.contains(&format!("{field},")),
+            "TypeScript media has no `{field}` field"
+        );
+    }
+}
+
 #[test]
 fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
     let ts = ts_protocol();
@@ -881,6 +936,7 @@ fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
         "engineHello",
         "directiveRefused",
         "audioLevels",
+        "media",
     ]
     .into_iter()
     .filter(|k| ts.contains(&format!("z.literal(\"{k}\")")))
@@ -1278,6 +1334,7 @@ fn rust_and_typescript_agree_on_the_held_detail_prefix() {
 #[test]
 fn rust_and_typescript_agree_on_the_show_state_item_fields() {
     let value = serde_json::to_value(ShowStateItem {
+        media: None,
         id: "A1".into(),
         kind: "clip".into(),
         duration_frames: None,

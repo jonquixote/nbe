@@ -443,8 +443,11 @@ public final class ShellModel: ObservableObject {
     public func addScene(_ command: ShellCommand) async -> (ok: Bool, item: ShowStateView.Item?) {
         if case .fixture = connection {
             fixtureSent.append(command)
-            guard case .rundownAdd(.scene(let scene), let before, _) = command else { return (true, nil) }
-            return (true, show?.add(scene: scene, before: before))
+            switch command {
+            case .rundownAdd(.scene(let scene), let before, _): return (true, show?.add(scene: scene, before: before))
+            case .rundownAdd(.file(let file, let name), let before, _): return (true, show?.add(file: file, name: name, before: before, state: "loading"))
+            default: return (true, nil)
+            }
         }
         struct Added: Decodable { let itemId: String }
         guard let r = await request(command), r.ok else { return (false, nil) }

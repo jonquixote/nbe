@@ -30,6 +30,7 @@ pub mod limiter;
 pub mod live;
 pub mod lock;
 pub mod loudness;
+pub mod media;
 pub mod page;
 /// SPEC §12.5's budget decision lives in `nbe-core` so preflight and the
 /// engine cannot disagree about it. Re-exported here for callers.

@@ -8,7 +8,7 @@
 //! many can be active, so the pool below refuses to exceed its cap rather than
 //! letting the platform fail unpredictably mid-show.
 
-use crate::decode::{DecodeError, DecodeSession, DecodedFrame};
+use crate::decode::{DecodeError, DecodeSession, DecodedFrame, Layout, Normalized};
 use crate::loop_cache::{self, CacheBudget, CachePlan, LoopSpec};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -165,14 +165,24 @@ pub struct VideoAsset {
     pub source_path: PathBuf,
     /// A plain clip's streaming facts (SPEC §12.8.1). `None` for a loop.
     pub clip: Option<ClipStream>,
+    /// How a clip dropped into the show is opened (v0.4.46 row 36). `None`
+    /// for the package's own media, normalized before it was packaged.
+    pub normalized: Option<Normalized>,
     /// The decode session this asset holds for the show's duration ([RI-8]).
     /// Ownership IS the effect: the lease keeps `active` above zero while the
     /// asset is resident, and dropping the asset (load replacement, stop
-    /// release) returns the slot. Never read — hence the prefix.
-    _session: SessionLease,
+    /// release) returns the slot. Never read — hence the prefix. A dropped
+    /// clip has none: its decoder is open only while a bus has it, and the
+    /// buses are few.
+    _session: Option<SessionLease>,
 }
 
 impl VideoAsset {
+    /// How its frames lie, the resident and the streamed alike.
+    pub fn layout(&self) -> Layout {
+        self.frames.first().map_or(Layout::Rgba8, |f| f.layout)
+    }
+
     /// The frame to show for a source index, honouring the ring (SPEC §12.7).
     /// Beyond the resident window a streamed loop holds its last available
     /// frame rather than blocking the render thread (SPEC §12.8).
@@ -268,7 +278,12 @@ pub fn load_video_asset(
         reason: "no frames decoded".into(),
     })?;
     let (width, height) = (first.width, first.height);
-    let has_alpha = first.rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255);
+    let has_alpha = first
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] != 255);
 
     // Plan against the declared period when there is one; otherwise decode to
     // find out, bounded by the budget.
@@ -397,8 +412,72 @@ pub fn load_video_asset(
         plan,
         source_path: path.to_path_buf(),
         clip,
-        _session: lease,
+        normalized: None,
+        _session: Some(lease),
     })
+}
+
+/// The first second of a clip put into the running show, any file at all, and
+/// its length in house frames ([`DecodeSession::open_normalized`]).
+pub fn load_dropped_clip(
+    asset_id: &str,
+    path: &Path,
+    to: Normalized,
+) -> Result<(VideoAsset, u64), DecodeError> {
+    let mut session = DecodeSession::open_normalized(path, to, 0)?;
+    let mut read = |most: u32| -> Result<Vec<DecodedFrame>, DecodeError> {
+        let mut frames = Vec::new();
+        while frames.len() < most as usize {
+            match session.next_frame()? {
+                Some(f) => frames.push(f),
+                None => break,
+            }
+        }
+        Ok(frames)
+    };
+    let frames = read(crate::media::HEAD_FRAMES)?;
+    let prime = read(crate::media::WINDOW_FRAMES)?;
+    let Some((width, height)) = frames.first().map(|f| (f.width, f.height)) else {
+        return Err(DecodeError::Failed {
+            path: path.display().to_string(),
+            reason: "no frames decoded".into(),
+        });
+    };
+    let length = session
+        .length_frames()
+        .unwrap_or((frames.len() + prime.len()) as u64);
+    let period_frames = frames.len() as u32;
+    // Vestigial, as every plain clip's is (`VideoAsset::plan`).
+    let plan = loop_cache::plan(
+        LoopSpec {
+            width,
+            height,
+            period_frames,
+            has_alpha: false,
+            yuv_sampling: true,
+            gop_frames: loop_cache::HOUSE_GOP_FRAMES,
+            declared_format: None,
+        },
+        CacheBudget::from_manifest(None),
+    );
+    let asset = VideoAsset {
+        asset_id: asset_id.to_string(),
+        frames,
+        width,
+        height,
+        source_frame_rate: to.rate as f32,
+        period_frames,
+        plan,
+        source_path: path.to_path_buf(),
+        clip: Some(ClipStream {
+            length_frames: length,
+            window_frames: crate::media::WINDOW_FRAMES,
+            prime,
+        }),
+        normalized: Some(to),
+        _session: None,
+    };
+    Ok((asset, length))
 }
 
 #[cfg(test)]
