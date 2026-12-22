@@ -5,7 +5,9 @@
 //! route patches the loaded package's index, so the picture, the overlays,
 //! the audio and the blame for a missing asset all read one changed element
 //! (`drawn_elements`, `layer_for`). A resync carries the patches whole; a load
-//! starts from the manifest.
+//! starts from the manifest. A change scoped to a scene (v0.4.46 row 22)
+//! lands on that scene's element only; one to every element with the id is
+//! the last word on what it changes (e8).
 //!
 //! Pixels, through the real render loop, the package_reconcile shape. GPU
 //! required; no adapter fails loudly.
@@ -326,11 +328,37 @@ async fn e3_what_cannot_apply_is_refused_and_changes_nothing() {
             ),
             "E_BAD_PAYLOAD",
         ),
+        // A scope names a scene (v0.4.46 row 22): an item's id is none, an
+        // overlay's element is in no scene, and a scope is a string.
         (
             directive(
                 "element.toggle",
                 3,
                 serde_json::json!({ "elementId": "top", "visible": false, "scope": "A1" }),
+            ),
+            "E_NOT_FOUND",
+        ),
+        (
+            directive(
+                "element.toggle",
+                3,
+                serde_json::json!({ "elementId": "bug", "visible": false, "scope": "SCN_A1" }),
+            ),
+            "E_NOT_FOUND",
+        ),
+        (
+            directive(
+                "element.toggle",
+                3,
+                serde_json::json!({ "elementId": "top", "visible": false, "scope": 7 }),
+            ),
+            "E_BAD_PAYLOAD",
+        ),
+        (
+            directive(
+                "element.set",
+                3,
+                serde_json::json!({ "elementId": "base", "scope": "SCN_A1", "patch": { "transform": { "x": 0.5 } } }),
             ),
             "E_UNSUPPORTED_FEATURE",
         ),
@@ -599,5 +627,189 @@ async fn e7_what_an_item_plays_follows_what_it_shows() {
     assert!(
         e.state.audio_commands.lock().unwrap().is_empty(),
         "a held item's audio is not brought back by an element change"
+    );
+}
+
+/// Two scenes declaring the same ids: SCN_A1 and SCN_B1 each a RED fill
+/// (`base`) under a GREEN picture (`top`), items A1 and B1.
+fn write_two_scene_package(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    png(dir, "slate.png", [12, 200, 90, 255]);
+    png(dir, "green.png", GREEN);
+    let scene = |id: &str| {
+        serde_json::json!({ "id": id, "elements": [
+            { "id": "base", "kind": "graphic", "z": 1, "templateId": "t",
+              "fields": { "color": "#ff0000" } },
+            { "id": "top", "kind": "clip", "z": 2, "assetId": "g" }
+        ]})
+    };
+    std::fs::write(
+        dir.join("manifest.json"),
+        serde_json::json!({
+            "manifestVersion": "0.3",
+            "network": { "id": "nbe", "name": "T" },
+            "show": {
+                "id": "s", "title": "T",
+                "video": {"width":1920,"height":1080,"frameRate":30,"colorSpace":"rec709"},
+                "audio": {"sampleRate":48000,"loudnessTargetLufs":-16,"truePeakDbtp":-1.5},
+                "fallbackAssetId": "slate"
+            },
+            "qualityProfile": "potato",
+            "assets": [
+                { "id": "slate", "kind": "image", "source": "media/slate.png" },
+                { "id": "g", "kind": "image", "source": "media/green.png" }
+            ],
+            "scenes": [scene("SCN_A1"), scene("SCN_B1")],
+            "rundown": { "id": "R", "items": [
+                { "id": "A1", "kind": "sceneRef", "sceneRef": "SCN_A1" },
+                { "id": "B1", "kind": "sceneRef", "sceneRef": "SCN_B1" }
+            ]},
+            "control": { "bindings": [] }
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn scoped(
+    sv: u64,
+    command: &str,
+    scene: &str,
+    element: &str,
+    rest: serde_json::Value,
+) -> DirectiveFrame {
+    let mut payload = serde_json::json!({ "elementId": element, "scope": scene });
+    for (k, v) in rest.as_object().unwrap() {
+        payload[k] = v.clone();
+    }
+    directive(command, sv, payload)
+}
+
+fn take(sv: u64, item: &str) -> DirectiveFrame {
+    let mut d = directive("view.take", sv, serde_json::json!({ "transition": "cut" }));
+    d.target = serde_json::json!({ "itemRef": item });
+    d
+}
+
+fn patches(e: &Engine) -> std::collections::BTreeMap<String, nbe_engine::scene::ElementPatch> {
+    e.state
+        .package
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .element_patches
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect()
+}
+
+#[tokio::test]
+async fn e8_a_change_scoped_to_a_scene_lands_in_that_scene_only() {
+    let dir = tempfile::tempdir().unwrap();
+    write_two_scene_package(dir.path());
+    let mut e = loaded_engine(dir.path()).await;
+    assert_eq!(
+        centre(&mut e).await,
+        GREEN,
+        "precondition: A1's top is on air"
+    );
+
+    // B1's own: hidden. A1, on air, keeps its picture.
+    e.handler
+        .apply(&scoped(
+            3,
+            "element.toggle",
+            "SCN_B1",
+            "top",
+            serde_json::json!({ "visible": false }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(centre(&mut e).await, GREEN, "A1's top is not B1's");
+    e.handler.apply(&take(4, "B1")).await.unwrap();
+    assert_eq!(centre(&mut e).await, RED, "B1's top is hidden in B1");
+
+    // A change to every `top` that says nothing of visibility leaves B1's own
+    // visibility; one that does is the last word.
+    e.handler
+        .apply(&set(5, "top", serde_json::json!({ "opacity": 1.0 })))
+        .await
+        .unwrap();
+    assert_eq!(centre(&mut e).await, RED, "B1's own visibility stands");
+    assert_eq!(
+        patches(&e).get("SCN_B1/top").and_then(|p| p.visible),
+        Some(false)
+    );
+    e.handler.apply(&toggle(6, "top", true)).await.unwrap();
+    assert_eq!(centre(&mut e).await, GREEN, "every top shown: B1's too");
+    assert!(
+        !patches(&e).contains_key("SCN_B1/top"),
+        "B1's own change gave way whole: {:?}",
+        patches(&e)
+    );
+
+    // A scene's own opacity, over every scene's.
+    e.handler
+        .apply(&scoped(
+            7,
+            "element.set",
+            "SCN_B1",
+            "top",
+            serde_json::json!({ "patch": { "opacity": 0.0 } }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(centre(&mut e).await, RED, "B1's top transparent in B1");
+    e.handler.apply(&take(8, "A1")).await.unwrap();
+    assert_eq!(centre(&mut e).await, GREEN, "A1's top as it was");
+
+    // A scene's own box: A1's top moves to the right half, in A1 only.
+    e.handler
+        .apply(&scoped(
+            9,
+            "element.set",
+            "SCN_A1",
+            "top",
+            serde_json::json!({ "patch": { "transform": { "x": 0.5, "w": 0.5 } } }),
+        ))
+        .await
+        .unwrap();
+    let f = frame(&mut e).await;
+    assert_eq!(
+        px(&f, VIEW_W / 4, VIEW_H / 2),
+        RED,
+        "A1's top left the left half"
+    );
+    assert_eq!(
+        px(&f, 3 * VIEW_W / 4, VIEW_H / 2),
+        GREEN,
+        "A1's top is on the right"
+    );
+
+    // A resync carries a scene's own change; one naming a scene that does
+    // not declare the element is skipped.
+    e.handler
+        .apply(&resync(
+            10,
+            dir.path(),
+            1,
+            Some(serde_json::json!({
+                "SCN_A1/top": { "visible": false },
+                "SCN_Z/top": { "visible": false },
+                "SCN_A1/bug": { "visible": false }
+            })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        centre(&mut e).await,
+        RED,
+        "A1's own change, from the resync"
+    );
+    assert_eq!(
+        patches(&e).keys().cloned().collect::<Vec<_>>(),
+        vec!["SCN_A1/top".to_string()],
+        "only the declared scene's element was kept"
     );
 }

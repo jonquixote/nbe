@@ -2950,12 +2950,14 @@ impl DirectiveHandler {
     /// next frame until the next load. The control plane sends a toggle
     /// resolved, with the `visible` it decided, so a replay or a resync can
     /// never flip it twice. Every element with the id changes, in every scene
-    /// and overlay that declares one.
+    /// and overlay that declares one; with a `scope` (a scene id, v0.4.46
+    /// row 22), that scene's element only.
     ///
     /// Refused, changing nothing: no package; an element the package does not
-    /// declare; a patch that does not read; `chromaKey` and `transform.crop`
-    /// (nothing draws them); a `transform` on a graphic, ticker or clock
-    /// ([`crate::scene::ElementSpec::box_fixed_on_air`]); a `scope`.
+    /// declare, or the scope does not (or a scope that is no scene); a patch
+    /// that does not read; `chromaKey` and `transform.crop` (nothing draws
+    /// them); a `transform` on a graphic, ticker or clock
+    /// ([`crate::scene::ElementSpec::box_fixed_on_air`]).
     ///
     /// What an item plays follows what it shows (`drawn_elements`, D4): a
     /// hidden clip is not heard. So the items' audio is rebuilt from the
@@ -2969,11 +2971,14 @@ impl DirectiveHandler {
             .ok_or_else(|| {
                 DirectiveError::Invalid(format!("E_BAD_PAYLOAD: {command} names no elementId"))
             })?;
-        if d.payload.get("scope").is_some() {
-            return Err(DirectiveError::Invalid(format!(
-                "E_UNSUPPORTED_FEATURE: {command}: a scoped element change is not built; nothing changed"
-            )));
-        }
+        let scope = match d.payload.get("scope") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| {
+                DirectiveError::Invalid(format!(
+                    "E_BAD_PAYLOAD: {command}: scope is not a scene id"
+                ))
+            })?),
+        };
         let patch = if command == "element.toggle" {
             let visible = d
                 .payload
@@ -3002,13 +3007,32 @@ impl DirectiveHandler {
                 )));
             };
             let refusal = {
-                let mut named = index.elements_named(element_id).peekable();
-                if named.peek().is_none() {
-                    Some(format!(
-                        "E_NOT_FOUND: {command}: no element {element_id} in the loaded package"
-                    ))
+                // The elements the change lands on: the scope's own, or every
+                // one with the id.
+                let named: Vec<&crate::scene::ElementSpec> = match scope {
+                    Some(s) => index
+                        .scenes
+                        .get(s)
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e.id == element_id)
+                        .collect(),
+                    None => index.elements_named(element_id).collect(),
+                };
+                if named.is_empty() {
+                    Some(match scope {
+                        Some(s) if !index.scenes.contains_key(s) => {
+                            format!("E_NOT_FOUND: {command}: no scene {s} in the loaded package")
+                        }
+                        Some(s) => format!(
+                            "E_NOT_FOUND: {command}: scene {s} declares no element {element_id}"
+                        ),
+                        None => format!(
+                            "E_NOT_FOUND: {command}: no element {element_id} in the loaded package"
+                        ),
+                    })
                 } else if patch.rect.is_some() {
-                    named.find(|e| e.box_fixed_on_air()).map(|e| {
+                    named.iter().find(|e| e.box_fixed_on_air()).map(|e| {
                         format!(
                             "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is a {}, whose box cannot move on air in this build; nothing changed",
                             e.kind
@@ -3021,10 +3045,10 @@ impl DirectiveHandler {
             if let Some(why) = refusal {
                 return Err(DirectiveError::Invalid(why));
             }
-            index.patch_element(element_id, &patch);
+            index.patch_element(element_id, scope, &patch);
             Self::item_audio_of(index)
         };
-        info!(element = element_id, ?patch, "{command} applied");
+        info!(element = element_id, scope, ?patch, "{command} applied");
         self.refresh_item_audio(audio);
         Ok(())
     }

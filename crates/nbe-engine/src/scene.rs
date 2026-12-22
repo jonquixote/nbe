@@ -238,18 +238,26 @@ pub struct PackageIndex {
     pub declared_loudness_target_override_lufs: Option<f64>,
     /// `show.audio.autoLevel` (SPEC §8.2 #3, U7): `None` means on.
     pub declared_auto_level: Option<bool>,
-    /// What `element.toggle` and `element.set` changed on air, by element id
-    /// (SPEC v0.4.44 row 5). Empty at every load: a new show starts as its
-    /// manifest declares it. Read through [`Self::shown`] and
-    /// [`Self::layer_for`], never beside them.
+    /// What `element.toggle` and `element.set` changed on air (SPEC v0.4.44
+    /// row 5). Keyed by element id for a change to every element with the
+    /// id, or by `<scene>/<element>` ([`scene_patch_key`]) for one scene's
+    /// own (v0.4.46 row 22). Empty at every load: a new show starts as its
+    /// manifest declares it. Read through [`Self::patch_of`], never beside it.
     pub element_patches: HashMap<String, ElementPatch>,
+}
+
+/// The key of one scene's own change to an element (v0.4.46 row 22). No id
+/// can hold a `/` (the manifest's `Id` pattern), so it never meets an element
+/// id, and the control plane builds the same key.
+pub fn scene_patch_key(scene_id: &str, element_id: &str) -> String {
+    format!("{scene_id}/{element_id}")
 }
 
 /// An on-air change to a declared element (`element.toggle`, `element.set`;
 /// SPEC v0.4.44 row 5). Each field present replaces the element's declared
-/// value until the next load; an absent field leaves it. It applies to every
-/// element with the id, in every scene and overlay that declares one, as the
-/// control plane's element index is by id.
+/// value until the next load; an absent field leaves it. Unscoped, it applies
+/// to every element with the id, in every scene and overlay that declares
+/// one; scoped to a scene (v0.4.46 row 22), to that scene's element only.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ElementPatch {
     pub visible: Option<bool>,
@@ -318,6 +326,34 @@ impl ElementPatch {
         self.visible = over.visible.or(self.visible);
         self.opacity = over.opacity.or(self.opacity);
         self.rect = over.rect.or(self.rect);
+    }
+
+    /// This patch without the fields `other` gives: a change to every
+    /// element with an id is the last word on what it changes, so a scene's
+    /// own change gives way field by field (v0.4.46 row 22).
+    pub fn without(&self, other: &ElementPatch) -> ElementPatch {
+        ElementPatch {
+            visible: if other.visible.is_some() {
+                None
+            } else {
+                self.visible
+            },
+            opacity: if other.opacity.is_some() {
+                None
+            } else {
+                self.opacity
+            },
+            rect: if other.rect.is_some() {
+                None
+            } else {
+                self.rect
+            },
+        }
+    }
+
+    /// Whether the patch changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.visible.is_none() && self.opacity.is_none() && self.rect.is_none()
     }
 }
 
@@ -815,7 +851,7 @@ impl PackageIndex {
             .filter(|item| {
                 self.drawn_elements(item)
                     .iter()
-                    .filter_map(|e| self.layer_for(e))
+                    .filter_map(|e| self.layer_for(e, self.scene_of(item)))
                     .any(|layer| match &layer.source {
                         LayerSource::Image(a) => a == asset_id,
                         LayerSource::Video { asset_id: a, .. } => a == asset_id,
@@ -849,8 +885,8 @@ impl PackageIndex {
             .get(overlay_id)
             .map(|els| {
                 els.iter()
-                    .filter(|e| self.shown(e))
-                    .filter_map(|e| self.layer_for(e))
+                    .filter(|e| self.shown(e, None))
+                    .filter_map(|e| self.layer_for(e, None))
                     .collect()
             })
             .unwrap_or_default();
@@ -888,9 +924,10 @@ impl PackageIndex {
                 },
             )];
         }
+        let scene = self.scene_of(item);
         self.drawn_elements(item)
             .into_iter()
-            .filter_map(|e| self.layer_for(e).map(|l| (Some(e.id.clone()), l)))
+            .filter_map(|e| self.layer_for(e, scene).map(|l| (Some(e.id.clone()), l)))
             .collect()
     }
 
@@ -922,7 +959,27 @@ impl PackageIndex {
         let Some(elements) = self.scenes.get(scene_id) else {
             return Vec::new();
         };
-        elements.iter().filter(|e| self.shown(e)).collect()
+        elements
+            .iter()
+            .filter(|e| self.shown(e, Some(scene_id)))
+            .collect()
+    }
+
+    /// The scene an item shows, if it names one.
+    fn scene_of(&self, item_ref: &str) -> Option<&str> {
+        self.item_scene.get(item_ref).map(String::as_str)
+    }
+
+    /// What `element.toggle` / `element.set` changed on `e`, drawn in
+    /// `scene` (`None` for an overlay's): the change to every element with
+    /// its id, with the scene's own laid over it (v0.4.46 row 22).
+    pub fn patch_of(&self, e: &ElementSpec, scene: Option<&str>) -> ElementPatch {
+        let mut patch = self.element_patches.get(&e.id).copied().unwrap_or_default();
+        if let Some(own) = scene.and_then(|s| self.element_patches.get(&scene_patch_key(s, &e.id)))
+        {
+            patch.merge(own);
+        }
+        patch
     }
 
     /// Whether `e` is on screen at all: visible, and not fully transparent,
@@ -930,10 +987,9 @@ impl PackageIndex {
     /// row 5). Fully transparent is not on screen: `visible: false` was
     /// filtered and `opacity: 0` was not, so a transparent element was not
     /// the picture but was the audio.
-    fn shown(&self, e: &ElementSpec) -> bool {
-        let patch = self.element_patches.get(&e.id);
-        patch.and_then(|p| p.visible).unwrap_or(e.visible)
-            && patch.and_then(|p| p.opacity).unwrap_or(e.opacity) > 0.0
+    fn shown(&self, e: &ElementSpec, scene: Option<&str>) -> bool {
+        let patch = self.patch_of(e, scene);
+        patch.visible.unwrap_or(e.visible) && patch.opacity.unwrap_or(e.opacity) > 0.0
     }
 
     /// Every declared element with this id, overlays first (an id may be
@@ -950,13 +1006,35 @@ impl PackageIndex {
     }
 
     /// Lay `patch` over what element `element_id` already has changed
-    /// (`element.toggle`, `element.set`; v0.4.44 row 5). The caller has
-    /// checked that the element is declared.
-    pub fn patch_element(&mut self, element_id: &str, patch: &ElementPatch) {
-        self.element_patches
-            .entry(element_id.to_string())
-            .or_default()
-            .merge(patch);
+    /// (`element.toggle`, `element.set`; v0.4.44 row 5): in `scene` only, or,
+    /// with no scene, in every scene and overlay, where it is the last word
+    /// on what it changes: each scene's own change gives way field by field
+    /// (v0.4.46 row 22). The caller has checked that the element is declared
+    /// (in the scene, when one is named).
+    pub fn patch_element(&mut self, element_id: &str, scene: Option<&str>, patch: &ElementPatch) {
+        let key = match scene {
+            Some(s) => scene_patch_key(s, element_id),
+            None => {
+                let suffix = format!("/{element_id}");
+                self.element_patches.retain(|k, own| {
+                    if k.ends_with(&suffix) {
+                        *own = own.without(patch);
+                        !own.is_empty()
+                    } else {
+                        true
+                    }
+                });
+                element_id.to_string()
+            }
+        };
+        self.element_patches.entry(key).or_default().merge(patch);
+    }
+
+    /// Whether scene `scene_id` declares element `element_id`.
+    pub fn scene_declares(&self, scene_id: &str, element_id: &str) -> bool {
+        self.scenes
+            .get(scene_id)
+            .is_some_and(|els| els.iter().any(|e| e.id == element_id))
     }
 
     /// A resync's `elementPatches`: the whole set, replacing what the engine
@@ -966,7 +1044,10 @@ impl PackageIndex {
         self.element_patches = patches
             .into_iter()
             .filter(|(id, _)| {
-                let declared = self.elements_named(id).next().is_some();
+                let declared = match id.split_once('/') {
+                    Some((scene, element)) => self.scene_declares(scene, element),
+                    None => self.elements_named(id).next().is_some(),
+                };
                 if !declared {
                     tracing::warn!(element = %id, "show.resync: a patch names an element this package does not declare; skipped");
                 }
@@ -1066,7 +1147,7 @@ impl PackageIndex {
             .collect()
     }
 
-    fn layer_for(&self, e: &ElementSpec) -> Option<Layer> {
+    fn layer_for(&self, e: &ElementSpec, scene: Option<&str>) -> Option<Layer> {
         let source = match e.kind.as_str() {
             // A graphic with text on it is text; a graphic without is the solid
             // fill it always was. Both reach the same `draw_for`.
@@ -1102,13 +1183,13 @@ impl PackageIndex {
             }
             _ => return None,
         };
-        // The box and the opacity as `element.set` left them, else as declared
-        // (v0.4.44 row 5).
-        let patch = self.element_patches.get(&e.id);
+        // The box and the opacity as `element.set` left them, in this scene
+        // or everywhere, else as declared (v0.4.44 row 5, v0.4.46 row 22).
+        let patch = self.patch_of(e, scene);
         Some(Layer {
             source,
-            rect: patch.and_then(|p| p.rect).unwrap_or(e.rect),
-            opacity: patch.and_then(|p| p.opacity).unwrap_or(e.opacity),
+            rect: patch.rect.unwrap_or(e.rect),
+            opacity: patch.opacity.unwrap_or(e.opacity),
             z: e.z,
         })
     }

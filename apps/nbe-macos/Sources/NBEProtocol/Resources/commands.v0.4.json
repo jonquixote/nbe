@@ -563,6 +563,14 @@
               "type": "string"
             }
           },
+          "scope": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
           "patch": {
             "required": true,
             "hasDefault": false,
