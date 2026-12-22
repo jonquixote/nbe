@@ -15,7 +15,7 @@ struct MonitorPanel: View {
         GroupBox("Program monitor (WHEP)") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    TextField("WHEP reader page", text: $url).font(.caption.monospaced())
+                    TextField("WHEP reader page", text: $url).font(.caption.monospaced()).glassField()
                     Button(shown == nil ? "Open" : "Reload") { shown = URL(string: url) }
                         .disabled(URL(string: url) == nil)
                 }

@@ -213,9 +213,9 @@ public enum BannerTiles {
     public static let freshMs = 500.0
     /// An item's width bounds: every item shows; the captions stay readable.
     public static let minWidth = 56.0
-    public static let maxWidth = 84.0
-    /// The space between items.
-    public static let gap = 14.0
+    public static let maxWidth = 112.0
+    /// The space between items: none, they are pieces side by side.
+    public static let gap = 0.0
 
     /// The width each of `count` items gets in `available` points, so the
     /// whole row shows at once (an at-a-glance banner never scrolls).

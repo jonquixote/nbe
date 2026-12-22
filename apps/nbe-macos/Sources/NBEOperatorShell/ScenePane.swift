@@ -22,9 +22,9 @@ struct ScenePane: View {
         if let scene = ElementInspector.held(scenes, picked: place) {
             let rows = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs)
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) { ForEach(scenes) { key($0, held: $0.id == scene.id) } }
+                HStack(spacing: 0) { ForEach(scenes) { key($0, held: $0.id == scene.id) } }
                 if rows.isEmpty {
-                    Text("Nothing in this scene").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+                    Text("Nothing in this scene").font(.system(size: 13)).foregroundStyle(Color.faint)
                 } else {
                     GeometryReader { g in stack(rows, scene: scene, height: g.size.height) }
                 }
@@ -35,7 +35,7 @@ struct ScenePane: View {
             }
         } else {
             Text("No scene on a monitor. Press one below to set it up here.")
-                .font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label)).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -44,10 +44,10 @@ struct ScenePane: View {
     private func key(_ s: InspectedScene, held: Bool) -> some View {
         Button { place = s.place } label: {
             VStack(alignment: .leading, spacing: 0) {
-                Text(s.word).font(.system(size: 9, weight: .heavy)).tracking(0.8)
-                Text(s.name).font(.system(size: 12, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(s.word).font(.system(size: 8, weight: .bold)).fontWidth(.expanded).tracking(0.5)
+                Text(s.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
             }
-            .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading).contentShape(Rectangle())
+            .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: s.live ? .onAir : .next, lit: held))
         .help(s.live ? "\(s.name) is on the air: what you change here is seen at once" : "\(s.name) is next: set it up before it goes on")
@@ -66,7 +66,7 @@ struct ScenePane: View {
                 HStack(spacing: 8) {
                     turn("chevron.left", "The elements above", p.number > 0) { page = p.number - 1 }
                     Text("\(p.range.lowerBound + 1)–\(p.range.upperBound) of \(rows.count)")
-                        .font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Color(BoardPalette.label))
+                        .font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Color.faint)
                     turn("chevron.right", "The elements below", p.number + 1 < p.of) { page = p.number + 1 }
                 }
                 .frame(height: ElementInspector.rowHeight)
@@ -79,7 +79,7 @@ struct ScenePane: View {
             open = nil
             go()
         } label: {
-            Image(systemName: symbol).font(.system(size: 11, weight: .bold)).frame(width: 30, height: 22).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).padding(.bottom, 4).frame(width: 30, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(!may).help(words)
     }
@@ -102,24 +102,22 @@ struct ElementRowView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Button { model.setElement(eye) } label: {
-                    Image(systemName: row.visible ? "eye.fill" : "eye.slash").font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(row.visible ? Color.white : Color(BoardPalette.label))
+                    Mark(row.visible ? "eye.fill" : "eye.slash", size: 12.5, strength: row.visible ? 1 : 0.6)
                         .frame(width: 30, height: ElementInspector.rowHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).disabled(!may)
                 .help(row.visible ? "Hide \(row.name)" : "Show \(row.name)")
                 Button(action: toggle) {
                     HStack(spacing: 7) {
-                        Image(systemName: row.symbol).font(.system(size: 12, weight: .semibold)).frame(width: 18)
-                            .foregroundStyle(Color(BoardPalette.label))
-                        Text(row.name).font(.system(size: 13, weight: .bold)).lineLimit(1)
-                        Text(row.detail).font(.system(size: 11)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+                        Mark(row.symbol, size: 12, strength: 0.8).frame(width: 18)
+                        Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1)
+                        Text(row.detail).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1)
                         Spacer(minLength: 0)
                         if row.changed {
                             Text("changed").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.ink(.warning))
                         }
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color(BoardPalette.label)).frame(width: 14)
+                            .foregroundStyle(Color.faint).frame(width: 14)
                     }
                     .frame(height: ElementInspector.rowHeight).contentShape(Rectangle())
                 }
@@ -129,32 +127,30 @@ struct ElementRowView: View {
             .opacity(row.visible ? 1 : 0.6)
             if isOpen { controls(may) }
         }
-        .padding(.trailing, 6).padding(.bottom, isOpen ? 8 : 0)
-        .background(Color.white.opacity(isOpen ? 0.07 : 0.03), in: .rect(cornerRadius: 6))
+        .padding(.trailing, 6).padding(.bottom, isOpen ? 11 : 0)
+        // One thin piece for each element; the open one is lit.
+        .background(GlassTile(line: isOpen ? .on(scene.live ? .red : .green) : nil, foot: Foot(inset: 4, rise: 2.5, thickness: 1.25)))
     }
 
     private func controls(_ may: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("Solid").font(.system(size: 11)).foregroundStyle(Color(BoardPalette.label)).frame(width: 34, alignment: .leading)
+                Text("Solid").font(.system(size: 11)).foregroundStyle(Color.faint).frame(width: 34, alignment: .leading)
                 opacityFader(may)
             }
             if row.movable {
-                HStack(spacing: 3) {
+                HStack(spacing: 0) {
                     let on = BoxPreset.of(row.box)
                     ForEach(BoxPreset.allCases) { p in
                         Button { model.setElement(ElementInspector.place(p, row, in: scene, everyScene: everyScene)) } label: {
                             // All seven fit the narrowest column (250 pt):
                             // the picture of the place gives way, not a place.
                             BoxGlyph(box: p.box, lit: on == p).aspectRatio(16 / 9, contentMode: .fit)
-                                .frame(maxWidth: 28).padding(.horizontal, 3)
-                                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
-                                .background(Color.black.opacity(0.3), in: .rect(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.ink(.neutral).opacity(0.6), lineWidth: 1))
-                                .opacity(may ? 1 : 0.35)
+                                .frame(maxWidth: 24).padding(.bottom, 6)
+                                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(BoardButtonStyle(role: .neutral, lit: on == p, inset: 3))
                         .disabled(!may)
                         .help(p.words)
                         .accessibilityLabel(p.words)
@@ -163,8 +159,7 @@ struct ElementRowView: View {
             }
             HStack(spacing: 6) {
                 Button { everyScene.toggle() } label: {
-                    Text(everyScene ? "EVERY SCENE" : "THIS SCENE").font(.system(size: 10, weight: .heavy)).tracking(0.3)
-                        .padding(.horizontal, 6).frame(minWidth: 96, minHeight: 22).contentShape(Rectangle())
+                    KeyWord(everyScene ? "EVERY SCENE" : "THIS SCENE").padding(.horizontal, 4).frame(minWidth: 98)
                 }
                 .buttonStyle(LatchKeyStyle(latched: !everyScene))
                 .help(everyScene ? "What you change here changes in every scene that has it. Press for this scene alone"
@@ -172,8 +167,7 @@ struct ElementRowView: View {
                 Spacer(minLength: 0)
                 let back = ElementInspector.asPlanned(row, in: scene)
                 Button { if let back { model.setElement(back) } } label: {
-                    Text("AS PLANNED").font(.system(size: 10, weight: .heavy)).tracking(0.3)
-                        .padding(.horizontal, 6).frame(minHeight: 22).contentShape(Rectangle())
+                    KeyWord("AS PLANNED")
                 }
                 .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
                 .disabled(back == nil || !may)
@@ -191,9 +185,8 @@ struct ElementRowView: View {
             GeometryReader { g in
                 let w = g.size.width, x = w * value
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.1)).frame(height: 4)
-                    Capsule().fill(Color.white.opacity(0.35)).frame(width: max(0, x), height: 4)
-                    RoundedRectangle(cornerRadius: 2).fill(Color.white).frame(width: 8, height: 14).offset(x: x - 4)
+                    FaderGroove(to: x)
+                    Knob().frame(width: 9, height: 15).offset(x: x - 4.5)
                 }
                 .frame(width: w, height: g.size.height).contentShape(Rectangle())
                 .gesture(
@@ -244,8 +237,8 @@ struct BoxGlyph: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 2).stroke(Color.white.opacity(lit ? 0.9 : 0.35), lineWidth: 1)
-                RoundedRectangle(cornerRadius: 1).fill(Color.white.opacity(lit ? 0.95 : 0.45))
+                Rectangle().stroke(Color.white.opacity(lit ? 0.9 : 0.4), lineWidth: 1)
+                Rectangle().fill(Color.white.opacity(lit ? 0.95 : 0.5))
                     .frame(width: g.size.width * box.w, height: g.size.height * box.h)
                     .offset(x: g.size.width * box.x, y: g.size.height * box.y)
             }

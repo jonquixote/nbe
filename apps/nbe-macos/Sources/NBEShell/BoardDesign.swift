@@ -57,21 +57,23 @@ public enum BoardPalette {
     /// background from a few feet away.
     public static func ink(_ role: BoardRole) -> BoardRGB {
         switch role {
-        case .onAir, .fault: BoardRGB(0xFF5C5C)
-        case .next, .ready: BoardRGB(0x4ED36A)
-        case .fallback: BoardRGB(0x7FA6F2)
+        case .onAir, .fault: BoardRGB(0xFF6B62)
+        case .next, .ready: BoardRGB(0x98EB80)
+        case .fallback: BoardRGB(0x7FA9F7)
         case .armed: BoardRGB(0xFFB000)
         case .warning: BoardRGB(0xF2C94C)
-        case .neutral, .preparing: BoardRGB(0xE6E6E6)
-        case .muted: BoardRGB(0xA0A3A8)
-        case .done: BoardRGB(0x6E7075)
+        case .neutral, .preparing: BoardRGB(0xE4E5EA)
+        case .muted: BoardRGB(0x9C9EA6)
+        case .done: BoardRGB(0x6C6E77)
         }
     }
 
-    public static let background = BoardRGB(0x111214)
-    public static let panel = BoardRGB(0x1A1B1E)
-    public static let rule = BoardRGB(0x2C2E33)
-    public static let label = BoardRGB(0x8A8F98)
+    /// The sheet of black glass the whole app is (the operator's words of
+    /// 2026-12-21: "one unified piece of glass, divided only by those gaps").
+    public static let background = BoardRGB(0x0D0F11)
+    /// A gap in it: nothing there but the light that spills in.
+    public static let gap = BoardRGB(0x000000)
+    public static let label = BoardRGB(0x8C9296)
 }
 
 /// One rundown row's meaning: its role and the word shown.
@@ -284,6 +286,8 @@ public struct BoardPanels: Equatable, Sendable {
 public struct BoardLayout: Equatable, Sendable {
     /// The status banner: the show's status and clock, and the tiles.
     public static let header = 104.0
+    /// The glass round the pictures, and between them. Everything else runs to
+    /// the window's edge and touches what is next to it.
     public static let margin = 16.0
     public static let gap = 14.0
     /// A pane's label row above its picture.
@@ -293,7 +297,7 @@ public struct BoardLayout: Equatable, Sendable {
     /// The pictures take at most this share of the width; the rail keeps the rest.
     public static let pictureShareMax = 0.58
     /// Two rail columns from this width up.
-    public static let twoColumnRail = 560.0
+    public static let twoColumnRail = 574.0
 
     public let viewWidth: Double
     public let previewWidth: Double
@@ -311,7 +315,7 @@ public struct BoardLayout: Equatable, Sendable {
         let byHeight = (available - 2 * label - gap) / (9.0 / 16.0 * (1 + share))
         let byWidth = (width - 2 * margin) * pictureShareMax
         let view = max(320, min(byHeight, byWidth)).rounded(.down)
-        let rail = max(0, width - 2 * margin - view - gap)
+        let rail = max(0, width - 2 * margin - view)
         return BoardLayout(
             viewWidth: view,
             previewWidth: (view * share).rounded(.down),

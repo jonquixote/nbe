@@ -185,18 +185,17 @@ struct ShellWindow: View {
             VStack(spacing: 0) {
                 HeaderBar(model: model)
                 AlertsBanner(model: model)
-                Divider()
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(spacing: 0) {
                         BusesPanel(model: model)
-                        HStack(alignment: .top) {
+                        HStack(alignment: .top, spacing: 0) {
                             GraphicsPanel(model: model)
                             SoundboardPanel(model: model)
                         }
                         DynamicsPanel(model: model)
                         RundownPanel(model: model)
                     }
-                    VStack(spacing: 12) {
+                    VStack(spacing: 0) {
                         MonitorPanel()
                         ShowPanel(model: model)
                         OutputsPanel(model: model)
@@ -204,13 +203,19 @@ struct ShellWindow: View {
                     }
                     .frame(width: 380)
                 }
-                .padding(12)
                 if !model.log.isEmpty {
-                    Divider()
-                    List(model.log, id: \.self) { Text($0).font(.caption.monospaced()) }
-                        .frame(height: 110)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(model.log.enumerated()), id: \.offset) { Text($0.element).font(.caption.monospaced()).foregroundStyle(Color.faint) }
+                        }
+                        .padding(10)
+                    }
+                    .frame(height: 110)
+                    .background(GlassTile(line: nil))
                 }
             }
+            .groupBoxStyle(GlassGroup())
+            .buttonStyle(GlassWordStyle())
             // Rule 1: a stale value is never shown as live.
             .saturation(model.noContact ? 0 : 1)
             .opacity(model.noContact ? 0.55 : 1)
@@ -227,6 +232,8 @@ struct ShellWindow: View {
                 FallbackCurtain()
             }
         }
+        .background(GlassBody().ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
         // A costly stop asks first (ShellModel.confirmation(for:)).
         .confirmationDialog(
             model.awaitingConfirmation.flatMap { model.confirmation(for: $0) } ?? "",
@@ -283,7 +290,14 @@ enum Snapshot {
         hosting.layoutSubtreeIfNeeded()
         // One turn of the run loop so SwiftUI commits its first layout.
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+        // `--scale 2`: at a Retina screen's own pixels.
+        let args = CommandLine.arguments
+        let scale = args.firstIndex(of: "--scale").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? 1
+        let sharp = scale > 1 ? NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) : nil
+        sharp?.size = size
+        guard let rep = sharp ?? hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
             FileHandle.standardError.write(Data("snapshot: no bitmap\n".utf8))
             exit(1)
         }

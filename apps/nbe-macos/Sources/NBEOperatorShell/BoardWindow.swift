@@ -94,7 +94,7 @@ struct BoardWindow: View {
         GeometryReader { geo in
             let fallback = model.status.fallbackActive == true || model.telemetry.fallbackActive == true
             let banners = BoardBanners.of(status: model.status, telemetry: model.telemetry, fallback: fallback, armed: boardFixture ? model.fixtureArmed : armed.keys)
-            let bannerHeight = banners.isEmpty ? 0.0 : Double(banners.count) * 52 + 8
+            let bannerHeight = Double(banners.count) * BannerBar.height
             let layout = BoardLayout.compute(
                 width: geo.size.width, height: geo.size.height, bannerHeight: bannerHeight, previewEqual: previewEqual,
                 header: sized(bannerSize).bannerHeight)
@@ -105,23 +105,23 @@ struct BoardWindow: View {
                         .environment(\.boardSize, sized(bannerSize))
                         .frame(height: sized(bannerSize).bannerHeight)
                     if !banners.isEmpty {
-                        VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
-                            .padding(.horizontal, BoardLayout.margin).padding(.top, 4)
+                        VStack(spacing: 0) { ForEach(banners) { BannerBar(banner: $0) } }
                     }
                     if layoutMode == "grid" && model.readOnly {
                         gridBoard(fallback: fallback)
                             .padding(BoardLayout.margin)
                     } else {
-                        HStack(alignment: .top, spacing: BoardLayout.gap) {
+                        HStack(alignment: .top, spacing: 0) {
                             VStack(alignment: .leading, spacing: BoardLayout.gap) {
                                 viewPane(width: layout.viewWidth, fallback: fallback)
                                 previewPane(width: layout.previewWidth)
                             }
                             .frame(width: layout.viewWidth, alignment: .leading)
+                            .padding(BoardLayout.margin)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .background(GlassTile(line: nil))
                             rail(layout)
                         }
-                        .padding(BoardLayout.margin)
-                        Spacer(minLength: 0)
                     }
                 }
                 .saturation(model.noContact ? 0 : 1)
@@ -260,24 +260,24 @@ struct BoardWindow: View {
     }
 
     @ViewBuilder private func readOnlyRail(_ layout: BoardLayout) -> some View {
-        let info = VStack(alignment: .leading, spacing: BoardLayout.gap) {
+        let info = VStack(alignment: .leading, spacing: 0) {
             if showOutputs { OutputsSection(model: model).environment(\.boardSize, sized(outputsSize)) }
             if showSounds { SoundsSection(voices: model.telemetry.soundboardVoices).environment(\.boardSize, sized(soundsSize)) }
             if showHealth { HealthSection(model: model).environment(\.boardSize, sized(healthSize)) }
         }
         if layout.railColumns == 2 {
-            HStack(alignment: .top, spacing: BoardLayout.gap) {
+            HStack(alignment: .top, spacing: 0) {
                 if showRundown {
                     RundownSection(model: model, viewItem: viewItem, previewItem: previewItem)
                         .environment(\.boardSize, sized(rundownSize))
-                        .frame(width: (layout.railWidth - BoardLayout.gap) / 2)
+                        .frame(width: (layout.railWidth / 2).rounded(.down))
                 }
                 info.frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .frame(width: layout.railWidth, alignment: .topLeading)
         } else {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: BoardLayout.gap) {
+                VStack(alignment: .leading, spacing: 0) {
                     if showRundown { RundownSection(model: model, viewItem: viewItem, previewItem: previewItem).environment(\.boardSize, sized(rundownSize)) }
                     info
                 }
@@ -310,36 +310,38 @@ struct StatusBanner: View {
         let tiles = preset == .custom
             ? BannerTiles.compute(customChoices, status: model.status, telemetry: model.telemetry)
             : BannerTiles.compute(preset.kinds, status: model.status, telemetry: model.telemetry)
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    StateMark(role: status.role, size: 14)
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 9) {
+                    StateMark(role: status.role, size: 11)
                     Text(status.word)
-                        .font(.system(size: size.pt(26), weight: .heavy)).tracking(1.0)
-                        .foregroundStyle(Color.ink(status.role))
+                        .font(.system(size: size.pt(19), weight: .bold)).fontWidth(.expanded).tracking(0.6)
+                        .foregroundStyle(Lamp.of(status.role).map(Color.core) ?? Color.faint).lineLimit(1).minimumScaleFactor(0.7)
                 }
-                TimelineView(.periodic(from: .now, by: 1.0 / Double(boardRate))) { context in
+                TimelineView(.beat(1.0 / Double(boardRate))) { context in
                     let running = (model.telemetry.masterClockState ?? model.status.masterClockState) == "RUNNING"
                     let frame = BoardTime.liveFrame(
                         frame: model.telemetry.masterClockFrame, receivedAt: model.telemetryAt, now: context.date,
                         rate: boardRate, running: running)
                     Text(BoardTime.timecode(frame: frame, rate: boardRate))
-                        .font(.system(size: size.pt(22), weight: .semibold, design: .monospaced)).monospacedDigit()
+                        .font(.system(size: size.pt(20), weight: .semibold, design: .monospaced)).monospacedDigit()
                         .foregroundStyle(Color.ink(.neutral))
                 }
-                Text("\(connection) · \(model.readOnly ? "READ-ONLY" : "OPERATING")").font(.system(size: size.pt(11), weight: .semibold)).foregroundStyle(connectionInk)
+                Text("\(connection) · \(model.readOnly ? "READ-ONLY" : "OPERATING")").font(.system(size: size.pt(10.5), weight: .medium)).foregroundStyle(connectionInk)
+                    .lineLimit(1)
             }
-            .frame(minWidth: 230, alignment: .leading)
+            .padding(.leading, 16).padding(.trailing, 10).padding(.bottom, 9)
+            .frame(width: 250, alignment: .leading)
+            .frame(maxHeight: .infinity)
+            .background(GlassTile(line: Lamp.of(status.role).map { .on($0) } ?? .dark, foot: .bar))
             GeometryReader { g in
                 let w = BannerTiles.tileWidth(available: g.size.width, count: tiles.count)
-                HStack(spacing: BannerTiles.gap) { ForEach(tiles) { StatusIcon(tile: $0, width: w) } }
-                    .frame(maxHeight: .infinity, alignment: .center)
+                HStack(spacing: BannerTiles.gap) {
+                    ForEach(tiles) { StatusIcon(tile: $0, width: w) }
+                    GlassTile(line: nil)
+                }
             }
         }
-        .padding(.horizontal, BoardLayout.margin + 4)
-        .padding(.vertical, 8)
-        .background(Color(BoardPalette.panel))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1) }
     }
 
     private var connection: String {
@@ -371,7 +373,8 @@ struct StateMark: View {
     var body: some View {
         let ink = Color.ink(role)
         switch BoardStateTable.cue(role) {
-        case .filled: Circle().fill(ink).frame(width: size, height: size)
+        case .filled:
+            if let lamp = Lamp.of(role) { LampDot(dot: .lit(lamp), size: size) } else { Circle().fill(ink).frame(width: size, height: size) }
         case .outline: Circle().stroke(ink, lineWidth: 2.5).frame(width: size, height: size)
         case .spinner:
             if reduceMotion { Text("…").font(.system(size: size * 1.2, weight: .heavy)).foregroundStyle(ink) }
@@ -380,18 +383,17 @@ struct StateMark: View {
         case .triangle: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: size, weight: .bold)).foregroundStyle(ink)
         case .octagon: Image(systemName: "exclamationmark.octagon.fill").font(.system(size: size, weight: .bold)).foregroundStyle(ink)
         case .pulse: Circle().fill(ink).frame(width: size, height: size).opacity(0.85)
-        case .frame: RoundedRectangle(cornerRadius: 2).stroke(ink, lineWidth: 2.5).frame(width: size, height: size)
+        case .frame: Rectangle().stroke(ink, lineWidth: 2).frame(width: size, height: size)
         case .hollow, .dimmed: Circle().stroke(ink.opacity(0.5), lineWidth: 1.5).frame(width: size, height: size)
         }
     }
 }
 
-/// One banner tile: a large icon, the label, the value, in the state's
-/// color: solid while on air; outlined when ready, warning or faulted;
-/// plain otherwise. Its mark carries the state without color.
-/// One banner item: a large icon and a one-word caption, no box. The icon
-/// carries the second cue (filled on air, outline ready, slashed muted, a
-/// badge for a warning, a fault or a start in progress); off items are dim.
+/// One banner item: a piece of glass with a large icon and a one-word
+/// caption, its line lit in the state's colour (a metered item's as far as
+/// its level). The icon carries the second cue (filled on air, outline ready,
+/// slashed muted, a badge for a warning, a fault or a start in progress); off
+/// items are dark.
 /// The name and detail are in the tooltip and the accessibility label.
 struct StatusIcon: View {
     @Environment(\.boardSize) private var size
@@ -400,30 +402,29 @@ struct StatusIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let ink = tile.lit ? Color.ink(tile.role) : Color.ink(.neutral).opacity(0.35)
-        VStack(spacing: 5) {
+        let lamp = tile.lit ? Lamp.of(tile.role) : nil
+        let line: LampLine = lamp.map { l in tile.meter.map { .along(l, $0) } ?? .on(l) } ?? .dark
+        VStack(spacing: 4) {
             Image(systemName: BannerTiles.glyph(tile))
-                .font(.system(size: size.pt(30), weight: .semibold))
-                .frame(width: size.pt(44), height: size.pt(36))
+                .font(.system(size: size.pt(26), weight: .medium))
+                .frame(width: size.pt(44), height: size.pt(32))
                 .overlay(alignment: .topTrailing) { badge.offset(x: 8, y: -4) }
-            if let level = tile.meter {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(ink.opacity(0.2))
-                        Capsule().fill(ink).frame(width: g.size.width * level)
-                        if let mark = tile.meterMark {
-                            Rectangle().fill(Color.primary).frame(width: 2).offset(x: g.size.width * mark - 1)
-                        }
-                    }
-                }
-                .frame(width: size.pt(44), height: size.pt(4))
-            }
             Text(tile.caption)
-                .font(.system(size: size.pt(11), weight: .heavy)).tracking(0.8)
-                .lineLimit(1).minimumScaleFactor(0.7)
+                .font(.system(size: size.pt(9.5), weight: .semibold)).fontWidth(.expanded).tracking(0.5)
+                .lineLimit(1).minimumScaleFactor(0.6)
         }
-        .foregroundStyle(ink)
+        .foregroundStyle(lamp.map(Color.core) ?? Color.faint.opacity(tile.lit ? 1 : 0.55))
+        .padding(.horizontal, 4).padding(.bottom, 9)
         .frame(width: width)
+        .frame(maxHeight: .infinity)
+        .background(GlassTile(line: line, foot: .bar))
+        .overlay(alignment: .bottomLeading) {
+            // Where a metered item should reach.
+            if tile.meter != nil, let mark = tile.meterMark {
+                Rectangle().fill(.white.opacity(0.85)).frame(width: 1.5, height: 8)
+                    .offset(x: Foot.bar.inset + (width - 2 * Foot.bar.inset) * mark - 0.75, y: 4 - Foot.bar.rise)
+            }
+        }
         .help("\(tile.label): \(tile.value)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(tile.label), \(tile.value)")
@@ -451,18 +452,34 @@ struct EdgeRingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase = 0.0
 
-    /// Both rings together stay clear of what the window draws at its edge.
-    var outerWidth = 8.0
-    var innerWidth = 5.0
+    /// A state is a hairline of light in the gap at the window's edge; a fault
+    /// is wider, and broken.
+    static let line = 1.0
+    static let faultLine = 2.5
+    static let innerInset = 5.0
+
+    /// The state's light, leaking in from the window's edge.
+    @ViewBuilder private func light(_ role: BoardRole, reach: Double) -> some View {
+        if let lamp = Lamp.of(role) {
+            let stops = [(0.0, 0.22), (0.15, 0.12), (0.4, 0.04), (1, 0)].map { Gradient.Stop(color: Color.glow(lamp).opacity($0.1), location: $0.0) }
+            ZStack {
+                LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing).frame(width: reach).frame(maxWidth: .infinity, alignment: .leading)
+                LinearGradient(stops: stops, startPoint: .trailing, endPoint: .leading).frame(width: reach).frame(maxWidth: .infinity, alignment: .trailing)
+                LinearGradient(stops: stops, startPoint: .bottom, endPoint: .top).frame(height: reach).frame(maxHeight: .infinity, alignment: .bottom)
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
             if let outer = rings.outer {
-                Rectangle().strokeBorder(outer == .fault ? Color.ink(.fault) : Color.fill(outer), style: style(outer, width: outerWidth))
+                light(outer, reach: 30)
+                Rectangle().strokeBorder(Color.ink(outer), style: style(outer))
             }
             if let inner = rings.inner {
-                Rectangle().strokeBorder(inner == .preparing ? Color.ink(.preparing).opacity(0.8) : Color.ink(inner), style: style(inner, width: innerWidth))
-                    .padding(rings.outer == nil ? 0 : outerWidth)
+                light(inner, reach: 22).padding(rings.outer == nil ? 0 : Self.innerInset)
+                Rectangle().strokeBorder(inner == .preparing ? Color.ink(.preparing).opacity(0.8) : Color.ink(inner), style: style(inner))
+                    .padding(rings.outer == nil ? 0 : Self.innerInset)
             }
         }
         .onAppear {
@@ -471,11 +488,11 @@ struct EdgeRingsView: View {
         }
     }
 
-    private func style(_ role: BoardRole, width: Double) -> StrokeStyle {
+    private func style(_ role: BoardRole) -> StrokeStyle {
         switch role {
-        case .fault: StrokeStyle(lineWidth: width, dash: [28, 12])
-        case .preparing: StrokeStyle(lineWidth: width, dash: [12, 8], dashPhase: phase)
-        default: StrokeStyle(lineWidth: width)
+        case .fault: StrokeStyle(lineWidth: Self.faultLine, dash: [28, 12])
+        case .preparing: StrokeStyle(lineWidth: Self.line, dash: [12, 8], dashPhase: phase)
+        default: StrokeStyle(lineWidth: Self.line)
         }
     }
 }
@@ -497,13 +514,13 @@ struct GridEditHandle: View {
         let cw = (width + BoardLayout.gap) / Double(BoardGrid.columns)
         let ch = (height + BoardLayout.gap) / Double(BoardGrid.rows)
         ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: 10)
+            Rectangle()
                 .fill(Color.white.opacity(0.06))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.ink(.neutral), style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
+                .overlay(Rectangle().strokeBorder(Color.ink(.neutral), style: StrokeStyle(lineWidth: 2, dash: [8, 6])))
                 .overlay {
                     Text(id.uppercased()).font(.system(size: 16, weight: .heavy)).tracking(1.6)
                         .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Color.black.opacity(0.7), in: .rect(cornerRadius: 6))
+                        .background(Color.black.opacity(0.7), in: .rect)
                 }
                 .offset(resizing ? .zero : CGSize(width: Double(snap.dc) * cw, height: Double(snap.dr) * ch))
                 .gesture(DragGesture()
@@ -547,12 +564,12 @@ struct GridEditBar: View {
             Button("Done", action: onDone).keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 16).frame(height: 48)
-        .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(BoardPalette.rule)))
+        .background(GlassTile(line: nil))
     }
 }
 
 struct BannerBar: View {
+    static let height = 48.0
     let banner: BoardBanner
 
     var body: some View {
@@ -561,10 +578,11 @@ struct BannerBar: View {
             Text(banner.detail).font(.system(size: 15, weight: .medium)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
         }
-        .foregroundStyle(banner.role == .warning || banner.role == .armed ? Color.black : .white)
-        .padding(.horizontal, 16)
-        .frame(height: 48)
-        .background(banner.role == .warning ? Color.ink(.warning) : .fill(banner.role), in: .rect(cornerRadius: 8))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16).padding(.bottom, 6)
+        .frame(height: Self.height)
+        // An alert is read from across the room: the whole piece is lit.
+        .background(GlassTile(line: .on(Lamp.of(banner.role) ?? .white), foot: .panel, flood: 1))
     }
 }
 
@@ -585,11 +603,12 @@ struct BusPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 12) {
-                Text(tag)
-                    .font(.system(size: prominent ? 16 : 14, weight: .heavy)).tracking(1.5)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Color.fill(role), in: Capsule())
-                    .foregroundStyle(.white)
+                HStack(spacing: 9) {
+                    LampDot(dot: Lamp.of(role).map { .lit($0) } ?? .dark, size: prominent ? 12 : 10)
+                    Text(tag)
+                        .font(.system(size: prominent ? 16 : 14, weight: .bold)).fontWidth(.expanded).tracking(1)
+                        .foregroundStyle(Lamp.of(role).map(Color.core) ?? Color.faint)
+                }
                 Text(item ?? "—")
                     .font(.system(size: prominent ? 30 : 24, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color.ink(item == nil ? .done : .neutral))
@@ -619,8 +638,10 @@ struct BusPane: View {
                 }
             }
             .frame(width: width, height: width * 9 / 16)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.ink(role), lineWidth: prominent ? 4 : 3))
+            .clipped()
+            .background {
+                if let lamp = Lamp.of(role) { LampFrame(lamp: lamp, width: 3) }
+            }
         }
         .frame(width: width)
     }
@@ -654,13 +675,12 @@ struct BoardSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: size.pt(12), weight: .heavy)).tracking(1.6).foregroundStyle(Color(BoardPalette.label))
+            Plate(title, size: size.pt(11))
             content
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(BoardPalette.rule)))
+        .background(GlassTile(line: nil))
     }
 }
 
@@ -676,7 +696,7 @@ struct RundownSection: View {
     var body: some View {
         BoardSection(title: "RUNDOWN") {
             if let items = model.show?.rundown?.items, !items.isEmpty {
-                VStack(spacing: 4) { ForEach(size.rundown(items, viewItem: viewItem, previewItem: previewItem)) { row($0) } }
+                VStack(spacing: 0) { ForEach(size.rundown(items, viewItem: viewItem, previewItem: previewItem)) { row($0) } }
             } else {
                 Text(model.showNote ?? "No show loaded").font(.system(size: size.pt(15))).foregroundStyle(Color(BoardPalette.label))
             }
@@ -686,18 +706,18 @@ struct RundownSection: View {
     private func row(_ item: ShowStateView.Item) -> some View {
         let r = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
         let tinted = r.role == .onAir || r.role == .next || r.role == .fallback
+        let lamp = tinted || r.role == .fault ? Lamp.of(r.role) : nil
+        let ink = r.role == .done ? Color.faint.opacity(0.6) : lamp.map(Color.core) ?? Color.etched
         return HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 2).fill(Color.ink(r.role)).frame(width: 5, height: size.pt(30))
-            Text(item.id)
-                .font(.system(size: size.pt(22), weight: .bold, design: .monospaced))
-                .foregroundStyle(Color.ink(r.role == .done ? .done : .neutral))
-            Text(meta(item)).font(.system(size: size.pt(13))).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+            Text(item.id).font(.system(size: size.pt(20), weight: .semibold, design: .monospaced))
+                .foregroundStyle(r.role == .done ? ink : .white)
+            Text(meta(item)).font(.system(size: size.pt(13))).foregroundStyle(Color.faint).lineLimit(1)
             Spacer(minLength: 4)
-            Text(r.word).font(.system(size: size.pt(14), weight: .heavy)).tracking(1.0).foregroundStyle(Color.ink(r.role))
+            Text(r.word).font(.system(size: size.pt(11), weight: .bold)).fontWidth(.expanded).tracking(0.6).foregroundStyle(ink)
         }
-        .padding(.horizontal, 8)
-        .frame(height: size.pt(42))
-        .background(tinted ? Color.fill(r.role).opacity(0.32) : .clear, in: .rect(cornerRadius: 6))
+        .padding(.horizontal, 12).padding(.bottom, 5)
+        .frame(height: size.pt(44))
+        .background(GlassTile(line: tinted ? lamp.map { .on($0) } ?? .dark : .dark, foot: Foot(inset: 7, rise: 5.5, thickness: 2)))
         .contentShape(Rectangle())
         // Operating: a click makes the item NEXT (`preview.set`); a double
         // click cuts it to air (`view.cut`). Read-only, neither is sent.
@@ -720,7 +740,7 @@ struct OutputsSection: View {
     var body: some View {
         let t = model.telemetry, s = model.status
         BoardSection(title: "OUTPUTS") {
-            HStack(spacing: 10) {
+            HStack(spacing: 0) {
                 block("REC", OperatorView.pick(telemetry: t.recordState, status: s.recordState), t.recordFailure ?? s.recordFailure,
                       RecordSpaceText.line(freeMib: t.recordSpaceMib, minutesLeft: t.recordMinutesLeft))
                 block("STREAM", OperatorView.pick(telemetry: t.streamState, status: s.streamState), t.streamFailure ?? s.streamFailure,
@@ -731,18 +751,17 @@ struct OutputsSection: View {
 
     private func block(_ name: String, _ state: String?, _ failure: String?, _ extra: String) -> some View {
         let o = OutputRole.of(state)
-        let solid = o.role == .onAir
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(name).font(.system(size: size.pt(20), weight: .heavy)).lineLimit(1)
-            Text(o.word).font(.system(size: size.pt(14), weight: .heavy)).tracking(1.0).lineLimit(1).minimumScaleFactor(0.7)
+        let lamp = Lamp.of(o.role)
+        return VStack(alignment: .leading, spacing: 3) {
+            Plate(name, size: size.pt(10))
+            Text(o.word).font(.system(size: size.pt(14), weight: .bold)).fontWidth(.expanded).lineLimit(1).minimumScaleFactor(0.7)
+                .foregroundStyle(lamp.map(Color.core) ?? Color.faint)
             Text(state == "failed" ? (failure ?? "") : extra)
-                .font(.system(size: size.pt(12))).lineLimit(2).opacity(0.85)
+                .font(.system(size: size.pt(12))).foregroundStyle(Color.etched).lineLimit(2)
         }
-        .foregroundStyle(solid ? Color.white : o.role == .neutral || o.role == .done ? Color(BoardPalette.label) : .ink(o.role))
-        .padding(10)
-        .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
-        .background(solid ? Color.fill(.onAir) : Color.black.opacity(0.25), in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(solid ? Color.clear : Color.ink(o.role).opacity(o.role == .neutral ? 0.25 : 0.8), lineWidth: 1.5))
+        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 16)
+        .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+        .background(GlassTile(line: lamp.map { .on($0) } ?? .dark))
     }
 }
 
@@ -764,14 +783,7 @@ struct SoundsSection: View {
                                     .font(.system(size: size.pt(14), design: .monospaced)).monospacedDigit()
                                     .foregroundStyle(Color(BoardPalette.label))
                             }
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(Color.white.opacity(0.08))
-                                    Capsule().fill(Color.ink(.neutral).opacity(0.7))
-                                        .frame(width: g.size.width * min(1, Double(v.elapsedMs) / Double(max(1, v.durationMs))))
-                                }
-                            }
-                            .frame(height: 5)
+                            LightLine(line: .segments([.init(.red, fill: Double(v.elapsedMs) / Double(max(1, v.durationMs)))]), thickness: 2).frame(height: 8)
                         }
                         .foregroundStyle(Color.ink(.neutral))
                     }
@@ -882,13 +894,7 @@ struct HealthSection: View {
                     .foregroundStyle(Color.ink(l.role)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             }
             if let f = l.fraction {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.08))
-                        Capsule().fill(Color.ink(l.role)).frame(width: g.size.width * f)
-                    }
-                }
-                .frame(height: 6)
+                LightLine(line: .along(Lamp.of(l.role) ?? .white, f), thickness: 2).frame(height: 6)
             }
             if size.showsDetail { Text(l.means).font(.system(size: size.pt(10))).foregroundStyle(Color(BoardPalette.label)) }
         }
@@ -905,25 +911,17 @@ struct HealthSection: View {
     }
 }
 
-/// A bus meter in the board's colours: neutral at working levels, yellow
-/// within 6 dB of full scale, red within 1 dB (`MeterRole`). Green is the
-/// deck's TAKE, so a meter never uses it.
+/// A bus's level: the line every level on the board is read on
+/// (`LampLine.level`), its colours changing where the level starts to matter.
 struct BoardMeter: View {
     @Environment(\.boardSize) private var size
     let bus: String
     let dbfs: Double?
 
     var body: some View {
-        let role = MeterRole.of(dbfs)
         HStack(spacing: 8) {
             Text(bus).frame(width: size.pt(64), alignment: .leading)
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.08))
-                    Capsule().fill(Color.ink(role)).frame(width: g.size.width * MeterRole.fraction(dbfs))
-                }
-            }
-            .frame(height: 8)
+            LightLine(line: .level(dbfs: dbfs), thickness: 2).frame(height: 8)
             Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: size.pt(54), alignment: .trailing)
         }
     }

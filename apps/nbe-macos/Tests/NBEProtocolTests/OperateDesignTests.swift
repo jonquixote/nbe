@@ -601,6 +601,20 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(tiles[1].label, "Wide shot")
     }
 
+    /// An arming button looks different only while it counts: at rest it has
+    /// no moments to come, armed it has them until its time has run out.
+    func testAnArmingButtonCountsOnlyWhileItIsArmed() throws {
+        var stops = ArmedStops()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(stops.ticks("show.stop"), [.distantPast], "at rest")
+        XCTAssertFalse(stops.press("show.stop", now: t0))
+        let ticks = stops.ticks("show.stop")
+        XCTAssertEqual(ticks.first, t0)
+        XCTAssertEqual(ticks.map { stops.secondsLeft("show.stop", now: $0) }.first, 3)
+        XCTAssertNil(stops.secondsLeft("show.stop", now: try XCTUnwrap(ticks.last)), "the last one shows it at rest again")
+        XCTAssertEqual(stops.ticks("record.stop"), [.distantPast], "and only the one pressed")
+    }
+
     // MARK: Scene tiles
 
     func testASceneTileReadsTheScenesOwnName() {
@@ -621,7 +635,8 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).columns, 8, "room for all: one row")
         XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).rows, 1)
         let tight = SceneGrid.shape(count: 8, width: 572)
-        XCTAssertEqual(tight.columns, 4)
+        XCTAssertEqual(tight.columns, 5)
+        XCTAssertGreaterThanOrEqual(572 / Double(tight.columns), SceneGrid.minTile, "they touch, and none is narrower than its words")
         XCTAssertEqual(tight.rows, 2, "a narrow centre: two rows")
         let many = SceneGrid.shape(count: 40, width: 572)
         XCTAssertEqual(many.rows, SceneGrid.maxRows, "never more than three rows")
@@ -639,11 +654,28 @@ final class OperateDesignTests: XCTestCase {
                 let at = "\(w)x\(h), \(n) switches"
                 XCTAssertTrue(l.fits(switches: n), "\(at): \(l)")
                 XCTAssertLessThan(l.previewWidth, l.viewWidth, "\(at): the Preview is the smaller")
-                XCTAssertEqual(l.previewWidth + OperateLayout.gap + l.bar.width, l.viewWidth, accuracy: 0.001,
-                               "\(at): the bar sits snug on the Preview's right, under the View")
+                XCTAssertEqual(OperateLayout.air + l.previewWidth + OperateLayout.air + l.bar.width, OperateLayout.air + l.viewWidth + OperateLayout.air,
+                               accuracy: 0.001, "\(at): the bar takes the rest of the row under the View")
                 XCTAssertGreaterThanOrEqual(l.viewWidth, 440, at)
                 XCTAssertGreaterThanOrEqual(l.side, OperateLayout.sideMin, at)
                 XCTAssertGreaterThanOrEqual(l.bar.key, 18, "\(at): a key a hand can hit")
+            }
+        }
+    }
+
+    /// The operator's word of 2026-12-21: the app is one sheet of glass,
+    /// divided only by gaps. So the zones touch, and reach the window's edges.
+    func testTheZonesTouchAndReachTheWindowsEdges() {
+        for (w, h) in [(1024.0, 680.0), (1280, 800), (1440, 900), (1512, 982), (1920, 1080), (2560, 1440)] {
+            let l = OperateLayout.compute(width: w, height: h, switches: 6)
+            XCTAssertGreaterThanOrEqual(l.viewWidth, 480, "\(w)x\(h): what the margins took is the View's")
+            XCTAssertEqual(l.side + l.centre + l.side, w, accuracy: 0.001, "\(w)x\(h): three columns, edge to edge")
+            XCTAssertEqual(OperateLayout.strip + l.body, h, accuracy: 0.001, "\(w)x\(h): the bar and the columns, top to bottom")
+            let spare = l.body - OperateLayout.lane - l.picturesHeight - OperateLayout.scenes
+            XCTAssertGreaterThanOrEqual(spare, 0, "\(w)x\(h)")
+            XCTAssertLessThan(spare, 4, "\(w)x\(h): the pictures take all the height the lane and the scenes leave")
+            if l.side < OperateLayout.sideMax {
+                XCTAssertLessThan(l.centre - l.viewWidth - 2 * OperateLayout.air, 2.001, "\(w)x\(h): the width the View cannot use is the side columns'")
             }
         }
     }
@@ -660,8 +692,8 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(OperateLayout.compute(width: 1280, height: 800, switches: 3).bar, .narrow, "three fit in one")
         // Seven, an odd number: the last has a row of its own.
         XCTAssertEqual(BarPlan.rows(7, columns: 2), 4)
-        XCTAssertEqual(BarPlan.height(switches: 7, columns: 2, key: 28) - BarPlan.height(switches: 6, columns: 2, key: 28), 32,
-                       "one more row: a key and the gap over it")
+        XCTAssertEqual(BarPlan.height(switches: 7, columns: 2, key: 28) - BarPlan.height(switches: 6, columns: 2, key: 28), 28,
+                       "one more row: a key, touching the one over it")
     }
 
     // MARK: Stream delay (v0.4.46 row 14)

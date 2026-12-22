@@ -16,12 +16,14 @@ struct BoardLayoutsWindow: View {
     private let store = BoardLayoutStore(directory: BoardLayoutStore.standardDirectory)
 
     var body: some View {
-        HSplitView {
-            layouts.frame(minWidth: 300, idealWidth: 340)
-            banner.frame(minWidth: 380, idealWidth: 420)
+        HStack(alignment: .top, spacing: 0) {
+            layouts.frame(minWidth: 300, maxWidth: 340)
+            banner.frame(minWidth: 400)
         }
-        .padding(16)
-        .frame(minWidth: 760, minHeight: 480)
+        .buttonStyle(GlassWordStyle())
+        .frame(minWidth: 780, minHeight: 520)
+        .background(GlassBody().ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
         .onAppear { saved = store.list() }
     }
 
@@ -32,13 +34,11 @@ struct BoardLayoutsWindow: View {
 
     private var layouts: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Layouts").font(.title3.bold())
-            List(selection: $selection) {
-                Section("Presets") {
-                    ForEach(BoardLayoutFile.presets) { Label($0.name, systemImage: "lock").tag($0.name) }
-                }
-                Section("Saved") {
-                    ForEach(saved) { Text($0.name).tag($0.name) }
+            Plate("LAYOUTS", size: 10)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(BoardLayoutFile.presets) { row($0, note: "PRESET") }
+                    ForEach(saved) { row($0, note: nil) }
                 }
             }
             HStack {
@@ -55,7 +55,7 @@ struct BoardLayoutsWindow: View {
                 .disabled(selection.map(BoardLayoutFile.isPreset) ?? true)
             }
             HStack {
-                TextField("Name", text: $newName)
+                TextField("Name", text: $newName).glassField()
                 Button("Save current board") {
                     let name = newName.trimmingCharacters(in: .whitespaces)
                     guard !name.isEmpty else { return }
@@ -64,10 +64,28 @@ struct BoardLayoutsWindow: View {
                     newName = ""
                 }
             }
-            if let problem { Text(problem).foregroundStyle(.red).font(.callout) }
+            if let problem { Text(problem).foregroundStyle(Color.core(.red)).font(.callout) }
             Text("Applying a layout never unlocks it. The safety alerts (audio device lost, no contact, low disk, the fallback) are always on, whatever the layout.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.system(size: 11)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
         }
+        .padding(14)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(GlassTile(line: nil))
+    }
+
+    private func row(_ layout: BoardLayoutFile, note: String?) -> some View {
+        Button { selection = layout.name } label: {
+            HStack {
+                Text(layout.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 8)
+                if let note { Plate(note, size: 8) }
+            }
+            .padding(.horizontal, 8).padding(.bottom, 4)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: .neutral, lit: selection == layout.name))
+        .accessibilityAddTraits(selection == layout.name ? .isSelected : [])
     }
 
     private func uniqueName(_ base: String) -> String {
@@ -99,12 +117,14 @@ struct BoardLayoutsWindow: View {
 
     private var banner: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Banner").font(.title3.bold())
+            Plate("BANNER", size: 10)
             Text("Pick the banner's items, their order and their icons. Changing them switches the banner to Custom.")
-                .font(.callout).foregroundStyle(.secondary)
-            List {
-                ForEach(BannerTileKind.allCases, id: \.self) { kind in
-                    BannerChoiceRow(kind: kind, choices: choices, onChange: setChoices)
+                .font(.system(size: 11)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(BannerTileKind.allCases, id: \.self) { kind in
+                        BannerChoiceRow(kind: kind, choices: choices, onChange: setChoices)
+                    }
                 }
             }
             HStack {
@@ -112,6 +132,9 @@ struct BoardLayoutsWindow: View {
                 Spacer()
             }
         }
+        .padding(14)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(GlassTile(line: nil))
     }
 }
 
@@ -125,29 +148,32 @@ struct BannerChoiceRow: View {
         let index = choices.firstIndex { $0.kind == kind }
         let on = index != nil
         HStack(spacing: 10) {
-            Toggle("", isOn: Binding(get: { on }, set: { onChange(BannerChoices.toggle(kind, in: choices, on: $0)) }))
-                .labelsHidden()
-            Text(kind.title).frame(width: 170, alignment: .leading)
-            if BannerIcons.options(kind).count > 1 {
-                Picker("Icon", selection: Binding(
-                    get: { index.flatMap { choices[$0].icon } ?? BannerIcons.options(kind)[0] },
-                    set: { onChange(BannerChoices.icon($0, for: kind, in: choices)) })
-                ) {
-                    ForEach(BannerIcons.options(kind), id: \.self) { Image(systemName: $0).help($0).tag($0) }
+            Toggle(kind.title, isOn: Binding(get: { on }, set: { onChange(BannerChoices.toggle(kind, in: choices, on: $0)) }))
+                .toggleStyle(GlassSwitchStyle())
+                .accessibilityLabel(kind.title)
+            Text(kind.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(on ? Color.white : Color.faint)
+                .lineLimit(2).frame(width: 150, alignment: .leading)
+            HStack(spacing: 0) {
+                let options = BannerIcons.options(kind)
+                let chosen = index.flatMap { choices[$0].icon } ?? options[0]
+                ForEach(options, id: \.self) { icon in
+                    Button { onChange(BannerChoices.icon(icon, for: kind, in: choices)) } label: {
+                        Image(systemName: icon).font(.system(size: 13)).padding(.bottom, 4).frame(width: 26, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: on && icon == chosen && options.count > 1))
+                    .disabled(!on || options.count == 1)
+                    .accessibilityLabel(icon)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 120)
-                .disabled(!on)
-            } else {
-                Image(systemName: BannerIcons.options(kind)[0]).frame(width: 120)
             }
+            .frame(width: 120, alignment: .leading)
             Spacer()
-            Button { onChange(BannerChoices.move(kind, by: -1, in: choices)) } label: { Image(systemName: "chevron.up") }
+            Button { onChange(BannerChoices.move(kind, by: -1, in: choices)) } label: { Image(systemName: "chevron.up").frame(width: 24, height: 24).contentShape(Rectangle()) }
                 .disabled(index == nil || index == 0)
-            Button { onChange(BannerChoices.move(kind, by: 1, in: choices)) } label: { Image(systemName: "chevron.down") }
+            Button { onChange(BannerChoices.move(kind, by: 1, in: choices)) } label: { Image(systemName: "chevron.down").frame(width: 24, height: 24).contentShape(Rectangle()) }
                 .disabled(index == nil || index == choices.count - 1)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.etched)
+        .padding(.vertical, 3)
     }
 }

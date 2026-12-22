@@ -59,11 +59,12 @@ struct QuitBanner: View {
     var body: some View {
         if model.quitArmedUntil != nil {
             Text(QuitGuard.warning)
-                .font(.system(size: 14, weight: .bold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 18).padding(.vertical, 10)
-                .background(Capsule().fill(Color(red: 0.75, green: 0.12, blue: 0.1)))
-                .padding(.top, 54)
+                .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 18)
+                .background(GlassTile(line: .on(.red), foot: .panel, flood: 1))
+                .shadow(color: .black.opacity(0.8), radius: 14, y: 6)
+                .padding(.top, OperateLayout.strip + 8)
                 .accessibilityAddTraits(.isStaticText)
         }
     }

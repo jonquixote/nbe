@@ -22,10 +22,17 @@ struct InColumn: View {
     var body: some View {
         let names = InputNames.decode(namesJSON)
         let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
-        VStack(spacing: OperateLayout.gap) {
-            ZonePanel(title: "IN") {
+        VStack(spacing: 0) {
+            // A piece for each input, its own sound (or its tally) the line
+            // at its foot.
+            VStack(spacing: 0) {
+                HStack { Plate("IN", size: 9.5); Spacer() }
+                    .padding(.horizontal, 12).frame(height: 24)
+                    .background(GlassTile(line: nil))
                 if rows.isEmpty {
-                    Text("No inputs yet").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+                    Text("No inputs yet").font(.system(size: 13)).foregroundStyle(Color.faint)
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(GlassTile(foot: .panel))
                 }
                 ForEach(rows) { row in
                     InputRowView(model: model, row: row, link: links[String(row.id.dropFirst("guest:".count))], newLink: { g, trusted in
@@ -67,7 +74,7 @@ struct InputRowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             // The name is always read: where it and the keys do not both
             // fit, the keys go under it.
             ViewThatFits(in: .horizontal) {
@@ -83,29 +90,41 @@ struct InputRowView: View {
                         Spacer(minLength: 4)
                         invite
                     }
-                    controls.padding(.leading, 12)
+                    controls.padding(.leading, 29)
                 }
             }
-            if let level = row.level {
-                LevelBar(dbfs: level).frame(height: 4).padding(.leading, 12)
-            }
             if let bus = row.fader {
-                FaderView(model: model, bus: bus, title: row.name).padding(.leading, 12)
+                FaderView(model: model, bus: bus, title: row.name).padding(.leading, 29)
             }
             if row.kind == .guest, let link {
                 GuestLinkLine(guestId: String(row.id.dropFirst("guest:".count)), link: link)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(GlassTile(line: line, foot: .panel))
+    }
+
+    /// Its sound's level; a camera has none, and shows whether it is on air.
+    private var line: LampLine {
+        if row.muted { return .dark }
+        return row.kind == .camera ? .each([lamp]) : .level(dbfs: row.level)
+    }
+
+    /// The mark takes the state's colour; quiet states leave it grey.
+    private var lamp: Lamp? {
+        switch row.role {
+        case .neutral, .preparing: nil
+        default: Lamp.of(row.role)
+        }
     }
 
     private var who: some View {
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 2).fill(Color.ink(row.role)).frame(width: 4, height: 28)
-            Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.ink(row.role)).frame(width: 20)
+        HStack(spacing: 9) {
+            Mark(symbol, size: 15, strength: row.role == .done ? 0.5 : 1, light: lamp, tinted: lamp != nil).frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 name
-                Text(row.detail).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+                Text(row.detail).font(.system(size: 10, weight: .medium)).foregroundStyle(lamp.map(Color.core) ?? Color.faint).lineLimit(1)
             }
             // Room for a plain name; a longer one takes what there is.
             .frame(minWidth: 0, idealWidth: 84, alignment: .leading)
@@ -117,13 +136,13 @@ struct InputRowView: View {
     @ViewBuilder private var name: some View {
         if editing {
             TextField(row.defaultName ?? "", text: $draft)
-                .textFieldStyle(.plain).font(.system(size: 13, weight: .bold))
+                .textFieldStyle(.plain).font(.system(size: 13, weight: .semibold))
                 .focused($focused)
                 .onAppear { focused = true }
                 .onSubmit { rename(draft); editing = false }
                 .onExitCommand { editing = false }
         } else {
-            Text(row.name).font(.system(size: 13, weight: .bold)).lineLimit(1)
+            Text(row.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1)
                 .onTapGesture(count: 2) { startRename() }
                 .help(row.defaultName == nil ? row.name : "Double-click to rename")
                 .contextMenu {
@@ -144,7 +163,7 @@ struct InputRowView: View {
     @ViewBuilder private var controls: some View {
         switch row.kind {
         case .microphone:
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 // v0.4.46 row 11: talk to every guest, off the air.
                 if model.status.guests?.isEmpty == false {
                     TalkKeyView(model: model, title: "TALK ALL", guestId: nil, to: "every guest")
@@ -157,15 +176,18 @@ struct InputRowView: View {
         case .guest:
             let g = String(row.id.dropFirst("guest:".count))
             let connected = model.status.guests?.contains { $0.guestId == g } == true
-            HStack(spacing: 4) {
+            // What ends the guest's call stands apart (principle 10).
+            HStack(spacing: 6) {
                 RowButton(model: model, title: connected ? "DROP" : "CONNECT",
                           command: connected ? .guestDisconnect(guestId: g)
                               : .guestConnect(guestId: g, whipUrl: GuestJoin.whipURL(guestId: g, port: GuestJoin.port())),
-                          role: connected ? .neutral : .next)
+                          role: connected ? .onAir : .next)
                 if connected {
-                    TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name)
-                    RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .guestMute(guestId: g, muted: !row.muted),
-                              role: .warning, lit: row.muted)
+                    HStack(spacing: 0) {
+                        TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name)
+                        RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .guestMute(guestId: g, muted: !row.muted),
+                                  role: .warning, lit: row.muted)
+                    }
                 }
             }
         case .sound:
@@ -209,16 +231,17 @@ struct TalkKeyView: View {
     let to: String
     @State private var pressedAt: Date?
     @State private var wasLit = false
+    @State private var hovering = false
 
     var body: some View {
         let lit = TalkKey.lit(model.status.talkback, guestId: guestId)
         let enabled = model.may(.audioTalkback(on: true, guestId: guestId))
-        Text(title).font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1).fixedSize()
-            .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24)
-            .foregroundStyle(lit ? Color.white : Color.ink(.warning))
-            .background(lit ? Color.fill(.warning) : Color.black.opacity(pressedAt == nil ? 0.3 : 0.6), in: .rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.ink(.warning).opacity(lit ? 0 : 0.75), lineWidth: 1.5))
-            .opacity(enabled ? 1 : 0.35)
+        KeyWord(title)
+            .padding(.horizontal, 6)
+            .foregroundStyle(lit ? Color.core(.amber) : hovering && enabled ? .white : Color.etched)
+            .opacity(enabled ? 1 : 0.32)
+            .background(GlassKey(lamp: .amber, lit: lit, pressed: pressedAt != nil, hovering: hovering && enabled))
+            .onHover { hovering = $0 }
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -253,26 +276,13 @@ struct GuestLinkLine: View {
             Button("Copy invite") { copy(invite) }
         }
         .font(.system(size: 10))
-        .foregroundStyle(Color(BoardPalette.label))
+        .foregroundStyle(Color.faint)
         .padding(.leading, 12)
     }
 
     private func copy(_ s: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(s, forType: .string)
-    }
-}
-
-struct LevelBar: View {
-    let dbfs: Double?
-
-    var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
-                Capsule().fill(Color.ink(MeterRole.of(dbfs))).frame(width: g.size.width * MeterRole.fraction(dbfs))
-            }
-        }
     }
 }
 
@@ -309,10 +319,9 @@ struct FaderView: View {
                 let w = g.size.width
                 let x = w * Fader.position(dB: db)
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.1)).frame(height: 4)
-                    Capsule().fill(Color.white.opacity(0.35)).frame(width: max(0, x), height: 4)
-                    Rectangle().fill(Color.white.opacity(0.45)).frame(width: 1, height: 10).offset(x: w * Fader.position(dB: 0))
-                    RoundedRectangle(cornerRadius: 2).fill(Color.white).frame(width: 8, height: 14).offset(x: x - 4)
+                    FaderGroove(to: x)
+                    Rectangle().fill(Color.white.opacity(0.4)).frame(width: 1, height: 9).offset(x: w * Fader.position(dB: 0) - 0.5)
+                    Knob().frame(width: 9, height: 15).offset(x: x - 4.5)
                 }
                 .frame(width: w, height: g.size.height)
                 .contentShape(Rectangle())
@@ -339,7 +348,7 @@ struct FaderView: View {
                 })
             }
             .frame(height: 16)
-            Text(Fader.readout(db)).font(.system(size: 11, weight: .semibold, design: .monospaced))
+            Text(Fader.readout(db)).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.etched)
                 .frame(width: readoutWidth, alignment: .trailing)
         }
         .disabled(!enabled)
@@ -382,33 +391,31 @@ struct LibraryPanel: View {
     @Binding var tab: LibraryTab
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 2) {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
                 ForEach(LibraryTab.allCases, id: \.self) { t in
                     Button { tab = t } label: {
-                        Text(t.title).font(.system(size: 12, weight: .bold))
-                            .frame(maxWidth: .infinity, minHeight: 24).contentShape(Rectangle())
+                        Text(t.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                            .padding(.bottom, 5)
+                            .frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(tab == t ? Color.white : Color(BoardPalette.label))
-                    .background(tab == t ? Color.white.opacity(0.14) : Color.clear, in: .rect(cornerRadius: 5))
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t))
                 }
             }
-            .padding(2)
-            .background(Color.black.opacity(0.3), in: .rect(cornerRadius: 7))
-            switch tab {
-            // It counts the rows that fit, so it is given all the room.
-            case .scene: ScenePane(model: model, inputs: inputs).layoutPriority(1)
-            case .sounds: SoundsPane(model: model)
-            case .graphics: GraphicsPane(model: model)
-            case .overlays: OverlaysPane(model: model)
+            VStack(alignment: .leading, spacing: 9) {
+                switch tab {
+                // It counts the rows that fit, so it is given all the room.
+                case .scene: ScenePane(model: model, inputs: inputs).layoutPriority(1)
+                case .sounds: SoundsPane(model: model)
+                case .graphics: GraphicsPane(model: model)
+                case .overlays: OverlaysPane(model: model)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(GlassTile(line: nil))
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(BoardPalette.rule)))
     }
 }
 
@@ -419,18 +426,18 @@ struct SoundsPane: View {
         let sounds = model.show?.sounds ?? []
         let playing = Set((model.telemetry.soundboardVoices ?? []).map(\.assetId))
         if sounds.isEmpty {
-            Text("No sounds in this show").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+            Text("No sounds in this show").font(.system(size: 13)).foregroundStyle(Color.faint)
         } else {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0)], spacing: 0) {
                 ForEach(sounds, id: \.self) { a in
                     let on = playing.contains(a)
                     Button { model.run(.soundboardPlay(assetId: a)) } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 11))
-                            Text(SoundName.of(a)).font(.system(size: 12, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                            Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 9.5))
+                            Text(SoundName.of(a)).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+                        .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
                     }
                     .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on))
                     .disabled(!model.may(.soundboardPlay(assetId: a)))
@@ -467,31 +474,14 @@ struct SceneScopeKey: View {
         Button {
             if case .audioSceneLevel(let item, let db)? = command { model.setSceneLevel(itemId: item, gainDb: db) }
         } label: {
-            Text(own ? "THIS SCENE" : "EVERY SCENE").font(.system(size: 10, weight: .heavy)).tracking(0.3).lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 6).frame(minWidth: 96, minHeight: 22).contentShape(Rectangle())
+            KeyWord(own ? "THIS SCENE" : "EVERY SCENE").padding(.horizontal, 4).frame(minWidth: 98)
         }
-        // Latched (THIS SCENE): dark on white, the brightest thing in the
-        // row; EVERY SCENE: the board's plain outlined key.
+        // Latched (THIS SCENE): its white lamp lit.
         .buttonStyle(LatchKeyStyle(latched: own))
         .disabled(command.map { model.readOnly || !model.may($0) } ?? true)
         .help(view == nil ? "Nothing is on the air"
               : own ? "This scene has its own sound level. Press to put it back on every scene's level"
               : "The sound level is every scene's. Press to give this scene its own")
-    }
-}
-
-/// A key that stays down: dark on white while latched, the board's plain
-/// outlined key otherwise.
-struct LatchKeyStyle: ButtonStyle {
-    let latched: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(latched ? Color.black : Color.white)
-            .background(latched ? Color.white.opacity(configuration.isPressed ? 0.7 : 0.92) : Color.black.opacity(configuration.isPressed ? 0.6 : 0.3),
-                        in: .rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(latched ? 0 : 0.75), lineWidth: 1.5))
     }
 }
 
@@ -506,25 +496,25 @@ struct GraphicsPane: View {
 
     var body: some View {
         if templates.isEmpty {
-            Text("No graphics in this show").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+            Text("No graphics in this show").font(.system(size: 13)).foregroundStyle(Color.faint)
         } else {
             let t = templates.first { $0.id == chosen } ?? templates[0]
             let onAir = GraphicControl.onAir(t, show: model.show)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 7) {
                 KeptGraphics(model: model, templates: templates)
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
                     ForEach(templates) { x in
                         let live = GraphicControl.onAir(x, show: model.show)
                         Button { chosen = x.id } label: {
-                            Text(GraphicControl.title(x)).font(.system(size: 11, weight: .heavy)).lineLimit(1).minimumScaleFactor(0.7)
-                                .frame(maxWidth: .infinity, minHeight: 24).contentShape(Rectangle())
+                            Text(GraphicControl.title(x)).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                                .padding(.bottom, 5).frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
                         }
                         .buttonStyle(BoardButtonStyle(role: live ? .onAir : .neutral, lit: x.id == t.id))
                     }
                 }
                 ForEach(GraphicControl.fields(t)) { f in
                     TextField(f.label ?? f.name, text: Binding(get: { text["\(t.id).\(f.name)"] ?? "" }, set: { text["\(t.id).\(f.name)"] = $0 }))
-                        .textFieldStyle(.roundedBorder).font(.system(size: 13))
+                        .glassField().font(.system(size: 13))
                 }
                 HStack(spacing: 6) {
                     let values = Dictionary(uniqueKeysWithValues: GraphicControl.fields(t).map { ($0.name, text["\(t.id).\($0.name)"] ?? "") })
@@ -539,8 +529,7 @@ struct GraphicsPane: View {
                     let page = GraphicPage.keep(t, values: values)
                     let kept = page.map { p in model.graphicPages.contains { $0.id == p.id } } ?? false
                     Button { if let page { model.keepPage(page) } } label: {
-                        Text(kept ? "KEPT" : "KEEP").font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1)
-                            .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24).contentShape(Rectangle())
+                        KeyWord(kept ? "KEPT" : "KEEP")
                     }
                     .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
                     .disabled(page == nil || kept)
@@ -561,19 +550,18 @@ struct KeptGraphics: View {
     var body: some View {
         let pages = model.graphicPages.compactMap { p in templates.first { $0.id == p.templateId }.map { (p, $0) } }
         if !pages.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(pages, id: \.0.id) { page, t in
                     let lit = page.isOnAir(show: model.show, shown: model.shownPages)
                     let press = page.press(show: model.show, shown: model.shownPages)
                     let title = page.title(t)
                     Button { if let press { model.run(press) } } label: {
                         HStack(spacing: 6) {
-                            Text(title).font(.system(size: 12, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                            Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                             Spacer(minLength: 4)
-                            Text(GraphicControl.title(t)).font(.system(size: 9, weight: .heavy)).tracking(0.5)
-                                .foregroundStyle(Color(BoardPalette.label))
+                            Plate(GraphicControl.title(t), size: 8)
                         }
-                        .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
+                        .padding(.horizontal, 4).padding(.bottom, 5).frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
                     }
                     .buttonStyle(BoardButtonStyle(role: lit ? .onAir : .neutral, lit: lit))
                     .disabled(press.map { !model.may($0) } ?? true)
@@ -597,9 +585,9 @@ struct OverlaysPane: View {
         let lines = TickerItems.of(items)
         VStack(alignment: .leading, spacing: 6) {
             if overlays.isEmpty {
-                Text("No overlays in this show").font(.system(size: 13)).foregroundStyle(Color(BoardPalette.label))
+                Text("No overlays in this show").font(.system(size: 13)).foregroundStyle(Color.faint)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 6)], spacing: 6) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 0)], alignment: .leading, spacing: 0) {
                     ForEach(overlays, id: \.self) { id in
                         let on = visible.contains(id)
                         RowButton(model: model, title: OverlayLabel.of(id),
@@ -607,11 +595,11 @@ struct OverlaysPane: View {
                     }
                 }
             }
-            Text("Ticker, one item per line").font(.system(size: 10)).foregroundStyle(Color(BoardPalette.label))
+            Text("Ticker, one item per line").font(.system(size: 10)).foregroundStyle(Color.faint)
             TextEditor(text: $items)
                 .font(.system(size: 12)).scrollContentBackground(.hidden).padding(3)
                 .frame(height: 54)
-                .background(Color.black.opacity(0.3), in: .rect(cornerRadius: 5))
+                .background(Slot())
             HStack(spacing: 6) {
                 RowButton(model: model, title: "SET TICKER", command: .tickerOverride(items: lines), role: .next, enabled: !lines.isEmpty)
                 RowButton(model: model, title: "SHOW'S OWN", command: .tickerClearOverride)
@@ -632,6 +620,27 @@ struct OutColumn: View {
     /// v0.4.46 row 14: the delay the next START STREAM uses, kept on this Mac.
     @AppStorage("operate.streamDelaySeconds") private var streamDelay = 0
 
+    /// The stream's light is blue, as the top bar's is: going out.
+    private func streamLine(_ state: String?, finishing: Double?) -> LampLine {
+        switch OutputRole.of(state).role {
+        case .onAir: .running(.blue)
+        case .warning: .running(.amber)
+        case .fault: .on(.red)
+        default: state == "starting" ? .bead(.white) : StreamDelay.finishing(finishing) != nil ? .running(.blue) : .dark
+        }
+    }
+
+    /// While it records, the line is the room left (`RecordRoom`), as the top
+    /// bar's is.
+    private func recordLine(_ state: String?, minutesLeft: Int?) -> LampLine {
+        switch OutputRole.of(state).role {
+        case .onAir: RecordRoom.line(minutesLeft: minutesLeft, .red)
+        case .fault: .on(.red)
+        case .warning: .on(.amber)
+        default: state == "starting" ? .bead(.white) : .dark
+        }
+    }
+
     var body: some View {
         let t = model.telemetry, s = model.status
         let show = OperatorView.pick(telemetry: t.showState, status: s.showState)
@@ -640,89 +649,90 @@ struct OutColumn: View {
         let rec = OperatorView.pick(telemetry: t.recordState, status: s.recordState)
         let streamOn = ["live", "starting", "reconnecting"].contains(stream ?? "")
         let recOn = ["recording", "starting", "held"].contains(rec ?? "")
-        VStack(spacing: OperateLayout.gap) {
-            ZonePanel(title: "SHOW") {
+        VStack(spacing: 0) {
+            // Each output is two pieces: how it is, and its key.
+            VStack(spacing: 0) {
                 let st = ShowStatus.of(show)
-                OutLine(role: st.role, word: st.word, detail: "\(t.droppedFramesTotal ?? 0) dropped frames")
+                ZonePanel(title: "SHOW", line: running ? .on(.red) : st.role == .ready ? .on(.green) : .dark) {
+                    OutLine(role: st.role, word: st.word, detail: "\(t.droppedFramesTotal ?? 0) dropped frames")
+                }
                 ArmedButton(model: model, armed: $armed, title: running ? "STOP SHOW" : "START SHOW",
                             command: running ? .showStop(force: false) : .showStart, role: running ? .onAir : .next)
             }
-            ZonePanel(title: "STREAM") {
+            VStack(spacing: 0) {
                 let o = OutputRole.of(stream)
                 let behind = streamOn ? (s.streamDelaySeconds ?? 0) : 0
-                TimelineView(.periodic(from: .now, by: 1)) { c in
-                    let up = BannerTiles.liveFor(t.streamLiveSince, now: c.date)
-                    let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
-                    OutLine(role: o.role, word: o.word,
-                            detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil,
-                                     streamOn ? nil : StreamDelay.finishing(t.streamDrainLeftMs)].compactMap { $0 }.joined(separator: " · "))
-                }
-                if let f = OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure) {
-                    Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
-                }
-                // v0.4.46 row 14: the delay is chosen before the stream goes
-                // live; while it runs behind, DUMP stands apart from END STREAM.
-                // One row, always: STOP REC stays put when the stream starts.
-                Group {
-                    if !streamOn {
-                        DelayChoice(seconds: $streamDelay)
-                    } else if behind > 0 {
-                        RowButton(model: model, title: StreamDelay.dumpTitle(behind), command: .streamDump, role: .warning)
-                            .help(StreamDelay.dumpHelp(behind))
-                    } else {
-                        Text("No delay").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(BoardPalette.label))
+                ZonePanel(title: "STREAM", line: streamLine(stream, finishing: t.streamDrainLeftMs)) {
+                    TimelineView(.beat(1)) { c in
+                        let up = BannerTiles.liveFor(t.streamLiveSince, now: c.date)
+                        let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
+                        OutLine(role: o.role, word: o.word,
+                                detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil,
+                                         streamOn ? nil : StreamDelay.finishing(t.streamDrainLeftMs)].compactMap { $0 }.joined(separator: " · "),
+                                tint: o.role == .onAir ? .blue : nil)
                     }
+                    if let f = OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure) {
+                        Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
+                    }
+                    // v0.4.46 row 14: the delay is chosen before the stream goes
+                    // live; while it runs behind, DUMP stands apart from END STREAM.
+                    // One row, always: STOP REC stays put when the stream starts.
+                    Group {
+                        if !streamOn {
+                            DelayChoice(seconds: $streamDelay)
+                        } else if behind > 0 {
+                            RowButton(model: model, title: StreamDelay.dumpTitle(behind), command: .streamDump, role: .warning)
+                                .help(StreamDelay.dumpHelp(behind))
+                        } else {
+                            Text("No delay").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 27, maxHeight: 27, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
                 // v0.4.46 row 15: the last stream holds the destination
                 // until its audience has seen the end.
                 let finishing = !streamOn && StreamDelay.finishing(t.streamDrainLeftMs) != nil
                 ArmedButton(model: model, armed: $armed, title: streamOn ? "END STREAM" : "START STREAM",
-                            command: streamOn ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: .onAir, lit: streamOn,
+                            command: streamOn ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: .onAir,
                             enabled: !finishing)
                     .help(StreamDelay.endHelp(behind) ?? (finishing ? "Ready once the audience has seen the end of the last stream." : ""))
             }
-            ZonePanel(title: "RECORDING") {
+            VStack(spacing: 0) {
                 let o = OutputRole.of(rec)
-                TimelineView(.periodic(from: .now, by: 1)) { c in
-                    let time = BannerTiles.liveFor(t.recordLiveSince, now: c.date)
-                    let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
-                    let left = t.recordMinutesLeft.map { "\($0) min left" }
-                    OutLine(role: o.role, word: o.word, detail: [recOn ? time : nil, free, recOn ? left : nil].compactMap { $0 }.joined(separator: " · "))
-                }
-                if let f = OperatorView.pick(telemetry: t.recordFailure, status: s.recordFailure) {
-                    Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
+                ZonePanel(title: "RECORDING", line: recordLine(rec, minutesLeft: t.recordMinutesLeft)) {
+                    TimelineView(.beat(1)) { c in
+                        let time = BannerTiles.liveFor(t.recordLiveSince, now: c.date)
+                        let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
+                        let left = t.recordMinutesLeft.map { "\($0) min left" }
+                        OutLine(role: o.role, word: o.word, detail: [recOn ? time : nil, free, recOn ? left : nil].compactMap { $0 }.joined(separator: " · "))
+                    }
+                    if let f = OperatorView.pick(telemetry: t.recordFailure, status: s.recordFailure) {
+                        Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
+                    }
                 }
                 ArmedButton(model: model, armed: $armed, title: recOn ? "STOP REC" : "START REC",
-                            command: recOn ? .recordStop : .recordStart(outputId: nil), role: .onAir, lit: recOn)
+                            command: recOn ? .recordStop : .recordStart(outputId: nil), role: .onAir)
             }
-            ZonePanel(title: "SOUND OUT") {
+            // Its line is the peak, split where a level starts to matter.
+            let out = t.busPeakDbfs?["master"] ?? nil
+            ZonePanel(title: "SOUND OUT", line: .level(dbfs: out)) {
+                Text(out.map { String(format: "peak %.1f dB", $0) } ?? "no sound")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(out.map { $0 >= -6 ? Color.core(SoundScale.lamp($0)) : Color.faint } ?? Color.faint)
+            } content: {
                 let loud = LoudnessMeter(t)
                 HStack(spacing: 8) {
-                    Text("Loudness").font(.system(size: 11, weight: .semibold)).frame(width: 64, alignment: .leading)
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.08))
-                            Capsule().fill(Color.ink(loud.role)).frame(width: g.size.width * (loud.level ?? 0))
-                            if let m = loud.mark { Rectangle().fill(Color.white).frame(width: 2).offset(x: g.size.width * m - 1) }
-                        }
-                    }
-                    .frame(height: 6)
-                    Text(loud.caption).font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 66, alignment: .trailing)
+                    Text("Loudness").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 56, alignment: .leading)
+                    LightLine(line: .along(Lamp.of(loud.role) ?? .white, loud.level ?? 0, of: 6), mark: loud.mark).frame(height: 12)
+                    Text(loud.caption).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.etched).frame(width: 66, alignment: .trailing)
                 }
                 .help(loud.value)
                 HStack(spacing: 8) {
-                    Text("Peak").font(.system(size: 11, weight: .semibold)).frame(width: 64, alignment: .leading)
-                    LevelBar(dbfs: t.busPeakDbfs?["master"] ?? nil).frame(height: 6)
-                    Text((t.busPeakDbfs?["master"] ?? nil).map { String(format: "%.1f dB", $0) } ?? "—")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 66, alignment: .trailing)
-                }
-                HStack(spacing: 8) {
-                    Text("Level").font(.system(size: 11, weight: .semibold)).frame(width: 64, alignment: .leading)
+                    Text("Level").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 56, alignment: .leading)
                     FaderView(model: model, bus: "master", title: "The program", readoutWidth: 66)
                 }
             }
-            NoticeList(notices: notices) { model.lastProblem = nil }
+            NoticeList(notices: notices) { model.lastProblem = nil }.background(GlassTile(line: nil))
         }
     }
 }
@@ -736,10 +746,10 @@ struct NoticeList: View {
     var body: some View {
         ViewThatFits(in: .vertical) {
             ForEach(Array((0...notices.count).reversed()), id: \.self) { n in
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(notices.prefix(n)) { NoticeRow(notice: $0, clear: clear) }
                     if let rest = Notices.rest(notices.count - n) {
-                        Text(rest).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(BoardPalette.label)).padding(.leading, 10)
+                        Text(rest).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.faint).padding(.leading, 12).padding(.top, 6)
                     }
                 }
             }
@@ -754,10 +764,12 @@ struct NoticeRow: View {
 
     var body: some View {
         let refusal = notice.id == Notices.refusal
-        let dark = notice.role == .warning || notice.role == .armed
-        HStack(alignment: .top, spacing: 6) {
+        let lamp = Lamp.of(notice.role) ?? .white
+        HStack(alignment: .top, spacing: 8) {
+            StateMark(role: notice.role, size: 10).padding(.top, 3)
             VStack(alignment: .leading, spacing: 2) {
-                Text(notice.title).font(.system(size: 13, weight: .heavy)).tracking(0.6).lineLimit(1).minimumScaleFactor(0.7)
+                Text(notice.title).font(.system(size: 12, weight: .bold)).fontWidth(.expanded).tracking(0.3).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundStyle(Color.core(lamp))
                 Text(notice.detail).font(.system(size: 11, weight: .medium)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -766,10 +778,11 @@ struct NoticeRow: View {
                     .buttonStyle(.plain).help("Clear")
             }
         }
-        .foregroundStyle(dark ? Color.black : .white)
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .foregroundStyle(.white)
+        .padding(.leading, 12).padding(.trailing, 8).padding(.top, 8).padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(notice.role == .warning ? Color.ink(.warning) : .fill(notice.role), in: .rect(cornerRadius: 8))
+        // Loud: the whole piece lit in its lamp, not only its line.
+        .background(GlassTile(line: .on(lamp), foot: .panel, flood: 1))
         .help(notice.detail)
     }
 }
@@ -778,13 +791,18 @@ struct OutLine: View {
     let role: BoardRole
     let word: String
     let detail: String
+    /// Its light, where that is not the role's own (the stream's is blue).
+    var tint: Lamp?
+
+    private var lamp: Lamp? { tint ?? (role == .neutral || role == .done ? nil : Lamp.of(role)) }
 
     var body: some View {
         HStack(spacing: 8) {
-            StateMark(role: role, size: 10)
-            Text(word).font(.system(size: 15, weight: .heavy)).tracking(0.6).foregroundStyle(Color.ink(role)).lineLimit(1).fixedSize()
+            if let tint { LampDot(dot: .lit(tint), size: 9) } else { StateMark(role: role, size: 9) }
+            Text(word).font(.system(size: 12.5, weight: .bold)).fontWidth(.expanded).tracking(0.5)
+                .foregroundStyle(lamp.map(Color.core) ?? Color.etched).lineLimit(1).fixedSize()
             Spacer(minLength: 4)
-            Text(detail).font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color(BoardPalette.label))
+            Text(detail).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.faint)
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
     }
@@ -796,12 +814,12 @@ struct DelayChoice: View {
     @Binding var seconds: Int
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text("Delay").font(.system(size: 11, weight: .semibold)).frame(width: 40, alignment: .leading)
+        HStack(spacing: 0) {
+            Text("Delay").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 42, alignment: .leading)
             ForEach(StreamDelay.choices, id: \.self) { c in
                 Button { seconds = c } label: {
-                    Text(StreamDelay.label(c)).font(.system(size: 11, weight: .heavy)).lineLimit(1)
-                        .padding(.horizontal, 4).frame(minWidth: 34, minHeight: 22).contentShape(Rectangle())
+                    Text(StreamDelay.label(c)).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).fixedSize()
+                        .padding(.bottom, 5).frame(minWidth: 26, maxWidth: 46, minHeight: 27).contentShape(Rectangle())
                 }
                 .buttonStyle(BoardButtonStyle(role: .next, lit: seconds == c))
             }

@@ -530,6 +530,14 @@ public struct ArmedStops: Equatable, Sendable {
         return now.timeIntervalSince(at) <= Self.window
     }
 
+    /// The moments `key`'s button looks different: a quarter of a second
+    /// apart from the press that armed it until its time has run out. At
+    /// rest, none to come.
+    public func ticks(_ key: String) -> [Date] {
+        guard armed == key, let at = armedAt else { return [.distantPast] }
+        return stride(from: 0, through: Self.window + 0.25, by: 0.25).map { at.addingTimeInterval($0) }
+    }
+
     /// Whole seconds left to confirm, for the button's words.
     public func secondsLeft(_ key: String, now: Date) -> Int? {
         guard isArmed(key, now: now), let at = armedAt else { return nil }
@@ -758,7 +766,8 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
 /// to three rows; past that the tiles narrow rather than scroll.
 public enum SceneGrid {
     public static let minTile = 110.0
-    public static let spacing = 6.0
+    /// The tiles touch: the gap between them is theirs.
+    public static let spacing = 0.0
     public static let maxRows = 3
 
     public static func shape(count: Int, width: Double) -> (columns: Int, rows: Int) {
@@ -792,8 +801,16 @@ public struct BarPlan: Equatable, Sendable {
     /// One switch's height.
     public let key: Double
 
-    static let gap = 4.0
+    /// Its pieces, top to bottom, each touching the next: its name, the
+    /// keys, what the space bar does; then, apart, the two that end the
+    /// picture.
+    public static let title = 22.0
+    public static let note = 28.0
+    public static let split = 8.0
+    public static let stop = 30.0
     static let fullKey = 28.0
+    /// The most a key grows to where there is room.
+    public static let mostKey = 46.0
     /// The least a hand can hit.
     static let leastKey = 18.0
 
@@ -804,28 +821,31 @@ public struct BarPlan: Equatable, Sendable {
     /// goes.
     static func height(switches: Int, columns: Int, key: Double) -> Double {
         let r = Double(rows(switches, columns: columns))
-        let title = 27.0, note = 21.0, rule = 13.0, foot = 8.0
-        let stops = columns == 1 ? 62.0 : 28.0
-        return title + r * key + (r - 1) * gap + note + rule + stops + foot
+        return title + r * key + note + split + (columns == 1 ? 2 : 1) * stop
     }
 
-    static let narrow = BarPlan(width: 118, columns: 1, key: fullKey)
+    static let narrow = BarPlan(width: 134, columns: 1, key: fullKey)
 
     static func wide(switches: Int, room: Double) -> BarPlan {
         let r = Double(rows(switches, columns: 2))
         let spare = room - height(switches: switches, columns: 2, key: 0)
-        return BarPlan(width: 176, columns: 2, key: min(fullKey, max(leastKey, (spare / r).rounded(.down))))
+        return BarPlan(width: 184, columns: 2, key: min(fullKey, max(leastKey, (spare / r).rounded(.down))))
     }
 }
 
 public struct OperateLayout: Equatable, Sendable {
-    public static let strip = 52.0
-    public static let margin = 12.0
-    public static let gap = 10.0
+    // One sheet, edge to edge: the pieces touch, and only the pictures stand
+    // in from the gaps round them, by `air`.
+    /// The top bar.
+    public static let strip = 58.0
+    /// The timing lane, at the head of the centre column.
+    public static let lane = 36.0
+    /// The glass round a picture.
+    public static let air = 9.0
     /// A picture's label row.
-    public static let label = 24.0
+    public static let label = 26.0
     /// The scenes' row.
-    public static let scenes = 84.0
+    public static let scenes = 78.0
     public static let sideMin = 250.0
     public static let sideMax = 480.0
     /// The smallest window the board is laid out for.
@@ -841,15 +861,16 @@ public struct OperateLayout: Equatable, Sendable {
     public let viewWidth: Double
     public let bar: BarPlan
 
-    public var previewWidth: Double { max(0, viewWidth - Self.gap - bar.width) }
-    /// The transition bar's height: the Preview's, and its label's.
-    public var barHeight: Double { previewHeight + Self.label }
+    /// The transition bar takes the View's right end and the glass beyond it.
+    public var previewWidth: Double { max(0, viewWidth - bar.width) }
+    /// The transition bar's height: from under the View to the scenes.
+    public var barHeight: Double { Self.label + previewHeight + Self.air }
     public var viewHeight: Double { viewWidth * 9 / 16 }
     public var previewHeight: Double { previewWidth * 9 / 16 }
     /// The columns' height, under the strip.
-    public var body: Double { max(0, height - Self.strip - 2 * Self.margin) }
-    /// The View, the Preview row and their labels.
-    public var picturesHeight: Double { viewHeight + previewHeight + 2 * Self.label + Self.gap }
+    public var body: Double { max(0, height - Self.strip) }
+    /// The View, the Preview, their labels and the glass under each.
+    public var picturesHeight: Double { viewHeight + previewHeight + 2 * (Self.label + Self.air) }
 
     /// `switches`: how many transitions the show offers.
     public static func compute(width: Double, height: Double, switches: Int) -> OperateLayout {
@@ -862,24 +883,22 @@ public struct OperateLayout: Equatable, Sendable {
 
     private static func compute(width rawWidth: Double, height rawHeight: Double, bar: BarPlan) -> OperateLayout {
         let width = max(minWidth, rawWidth), height = max(minHeight, rawHeight)
-        let body = max(0, height - strip - 2 * margin)
-        let pictures = body - scenes - gap
-        // viewW·9/16 + (viewW − gap − bar)·9/16 + 2·label + gap ≤ pictures
-        let byHeight = (pictures - 2 * label - gap + (gap + bar.width) * 9 / 16) / (9.0 / 8.0)
-        let byWidth = width - 2 * margin - 2 * gap - 2 * sideMin
-        let view = max(0, min(byHeight, byWidth))
-        let side = min(sideMax, (width - 2 * margin - 2 * gap - view) / 2)
-        let centre = width - 2 * margin - 2 * gap - 2 * side
-        return OperateLayout(width: width, height: height, side: side, centre: centre, viewWidth: view, bar: bar)
+        let pictures = max(0, height - strip) - lane - scenes
+        // viewW·9/16 + (viewW − bar)·9/16 + 2·(label + air) ≤ pictures
+        let byHeight = (pictures - 2 * (label + air) + bar.width * 9 / 16) / (9.0 / 8.0)
+        let byWidth = width - 2 * sideMin - 2 * air
+        let view = max(0, min(byHeight, byWidth)).rounded(.down)
+        let side = min(sideMax, (width - 2 * air - view) / 2).rounded(.down)
+        return OperateLayout(width: width, height: height, side: side, centre: width - 2 * side, viewWidth: view, bar: bar)
     }
 
-    /// Everything inside the window: three columns across; the pictures, a
-    /// gap and the scenes down; the transition bar beside the Preview.
+    /// Everything inside the window: three columns across; the timing
+    /// lane, the pictures and the scenes down; the transition bar beside the Preview.
     public func fits(switches: Int) -> Bool {
         BarPlan.height(switches: switches, columns: bar.columns, key: bar.key) <= barHeight + 0.5
-            && 2 * Self.margin + 2 * side + 2 * Self.gap + centre <= width + 0.5
-            && picturesHeight + Self.gap + Self.scenes <= body + 0.5
-            && side >= Self.sideMin - 0.5 && viewWidth <= centre + 0.5
+            && 2 * side + centre <= width + 0.5
+            && Self.lane + picturesHeight + Self.scenes <= body + 0.5
+            && side >= Self.sideMin - 0.5 && viewWidth + 2 * Self.air <= centre + 0.5
     }
 }
 

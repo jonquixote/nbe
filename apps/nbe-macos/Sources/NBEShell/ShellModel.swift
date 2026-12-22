@@ -29,9 +29,13 @@ public final class ShellModel: ObservableObject {
         }
     }
     @Published public var telemetry = Telemetry()
-    /// When the newest telemetry tick arrived (the board's clock ticks on
-    /// from it between ticks).
-    @Published public var telemetryAt: Date?
+    /// When the show clock's frame in `telemetry` arrived (the board's clock
+    /// runs on from it until the next). It moves with `telemetry`, so it does
+    /// not redraw the board by itself.
+    public private(set) var telemetryAt: Date?
+    /// The engine's last two minutes, for the top bar (`FrameLog`). It moves
+    /// with `telemetry`, so it does not redraw the board by itself.
+    public private(set) var frames = FrameLog()
     /// From `show.getState` (finding 1's proposal); nil until it answers.
     @Published public var show: ShowStateView?
     @Published public var showNote: String?
@@ -39,10 +43,22 @@ public final class ShellModel: ObservableObject {
     @Published public var lastProblem: String?
     /// When the newest frame from the control plane was received (build
     /// step 2): past `ContactAge.limit` the NO CONTACT curtain is up, values
-    /// are greyed, and no command can be sent.
-    @Published public var contact = ContactAge()
+    /// are greyed, and no command can be sent. Frames come ten times a second:
+    /// as with `now`, only a change in what the board says redraws it.
+    public var contact = ContactAge() {
+        willSet { if said(newValue, at: now) != said(contact, at: now) { objectWillChange.send() } }
+    }
     /// The shell's own clock, advanced four times a second so the age counts.
-    @Published public var now = Date()
+    /// It redraws the board only when what the board says of that age
+    /// changes: a still board is not drawn four times a second.
+    public var now = Date() {
+        willSet { if said(contact, at: newValue) != said(contact, at: now) { objectWillChange.send() } }
+    }
+
+    /// What the curtain says at `t`: nothing, or the whole seconds without contact.
+    private func said(_ contact: ContactAge, at t: Date) -> Int? {
+        contact.isStale(now: t) ? contact.age(now: t).map { Int($0.rounded(.down)) } : nil
+    }
     /// The next reconnect attempt while lost (build step 3), for the curtain.
     @Published public var retryAttempt: Int?
     @Published public var log: [String] = []
@@ -587,9 +603,7 @@ public final class ShellModel: ObservableObject {
                 Task { await refreshShow() }
             }
         case .telemetry(let t):
-            contact.received(tickTs: t.data.ts, at: Date())
-            telemetry = t.data
-            telemetryAt = Date()
+            heard(t.data, at: Date())
         case .itemStatus:
             // v0.4.21 row 1: an item the render node ended, or found MISSING
             // or in ERROR, sends no stateChange; this frame is the only word.
@@ -597,6 +611,19 @@ public final class ShellModel: ObservableObject {
             Task { await refreshShow() }
         case .response, .unknown: break
         }
+    }
+
+    /// A tick. Ten come each second and the engine reports once, so most
+    /// repeat the one before in all but its stamp: only a tick that says
+    /// something new redraws the board.
+    func heard(_ tick: Telemetry, at: Date) {
+        contact.received(tickTs: tick.ts, at: at)
+        frames.heard(workMs: tick.frameWorkMsMax, droppedTotal: tick.droppedFramesTotal, frameMs: 1000.0 / 30, at: at)
+        var again = tick
+        again.ts = telemetry.ts
+        guard again != telemetry else { return }
+        if tick.masterClockFrame != telemetry.masterClockFrame { telemetryAt = at }
+        telemetry = tick
     }
 
     private func note(_ line: String) {

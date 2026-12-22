@@ -29,16 +29,20 @@ struct HeaderBar: View {
             // One source for the word and its tint. The tick first: LOADING ->
             // LOADED arrives in telemetry only (no stateChange frame).
             let showState = OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)
-            Text(showState ?? "—")
-                .font(.title2.bold())
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Indication.color(forShowState: showState).opacity(0.25), in: .rect(cornerRadius: 6))
+            let role = ShowStatus.of(showState).role
+            HStack(spacing: 8) {
+                LampDot(dot: Lamp.of(role).map { .lit($0) } ?? .dark)
+                Text(showState ?? "—").font(.system(size: 16, weight: .bold)).fontWidth(.expanded)
+                    .foregroundStyle(Lamp.of(role).map(Color.core) ?? Color.faint)
+            }
             Text("frame \(model.telemetry.masterClockFrame.map(String.init) ?? "—")").monospacedDigit()
             Text("sv \(model.status.stateVersion.map(String.init) ?? "—")").monospacedDigit().foregroundStyle(.secondary)
             Spacer()
             Text(connectionText).foregroundStyle(.secondary)
         }
-        .padding(8)
+        .font(.system(size: 12))
+        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 16)
+        .background(GlassTile(line: Lamp.of(ShowStatus.of(OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)).role).map { .on($0) } ?? .dark))
     }
 
     private var connectionText: String {
@@ -61,44 +65,47 @@ struct BusesPanel: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            bus("PREVIEW", item: model.status.previewItem, tint: .green)
+            bus("PREVIEW", item: model.status.previewItem, lamp: .green)
             VStack(spacing: 8) {
-                Picker("", selection: $transition) {
-                    ForEach(ShellCommand.Transition.allCases, id: \.self) { Text($0.rawValue) }
+                Menu(transition.rawValue) {
+                    Picker("Transition", selection: $transition) {
+                        ForEach(ShellCommand.Transition.allCases, id: \.self) { Text($0.rawValue) }
+                    }
+                    .pickerStyle(.inline)
                 }
-                .frame(width: 90)
+                .menuStyle(.button)
                 button("TAKE", .take(transition: transition, durationFrames: transition == .cut ? nil : 15))
                     .keyboardShortcut(.space, modifiers: [])
                 // Design rule 3: F puts the fallback slate on air, no mouse.
                 button("SLATE (F)", .viewFallback(reason: "operator key F"))
                     .keyboardShortcut("f", modifiers: [])
             }
-            bus("VIEW", item: model.status.viewItem, tint: .red)
+            bus("VIEW", item: model.status.viewItem, lamp: .red)
         }
-        .padding(8)
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(GlassTile(line: nil))
     }
 
-    private func bus(_ title: String, item: String?, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption.bold()).foregroundStyle(tint)
+    private func bus(_ title: String, item: String?, lamp: Lamp) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Plate(title)
             ZStack {
                 Rectangle().fill(.black)
                 Text("picture not wired\n(the View's surface, finding 3)")
                     .font(.caption).multilineTextAlignment(.center).foregroundStyle(.gray)
             }
             .frame(width: 352, height: 198)
-            .overlay(RoundedRectangle(cornerRadius: 2).stroke(tint, lineWidth: 2))
+            .background { LampFrame(lamp: lamp, width: 2) }
             Text(item ?? "—").font(.headline.monospaced())
         }
     }
 
     private func button(_ title: String, _ command: ShellCommand) -> some View {
         Button { model.run(command) } label: {
-            Text(title).font(.title3.bold()).frame(width: 90, height: 36)
+            Text(title).font(.system(size: 12, weight: .bold)).fontWidth(.expanded).padding(.bottom, 5).frame(width: 92, height: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.red)
-        .controlSize(.large)
+        .buttonStyle(BoardButtonStyle(role: .onAir, lit: false))
         .disabled(!model.may(command))
         .help(model.why(command))
     }
@@ -112,7 +119,7 @@ struct ShowPanel: View {
         GroupBox("Show") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    TextField("package path", text: $packagePath)
+                    TextField("package path", text: $packagePath).glassField()
                     action("Load", .showLoad(packagePath: packagePath)).disabled(packagePath.isEmpty)
                 }
                 HStack {
@@ -153,8 +160,8 @@ struct GraphicsPanel: View {
                 }
                 ForEach(lowerThirds) { t in
                     HStack {
-                        Circle().fill(onAir(t.id) ? Color.red : Color.gray.opacity(0.4)).frame(width: 8, height: 8)
-                        TextField(t.id, text: Binding(get: { headlines[t.id] ?? "" }, set: { headlines[t.id] = $0 }))
+                        LampDot(dot: onAir(t.id) ? .lit(.red) : .dark, size: 8)
+                        TextField(t.id, text: Binding(get: { headlines[t.id] ?? "" }, set: { headlines[t.id] = $0 })).glassField()
                         let show = ShellCommand.graphicShow(templateId: t.id, fields: ["headline": headlines[t.id] ?? ""])
                         Button("Show") { model.run(show) }
                             .disabled((headlines[t.id] ?? "").isEmpty || !model.may(show))
@@ -163,7 +170,7 @@ struct GraphicsPanel: View {
                     }
                 }
                 HStack {
-                    TextField("breaking headline", text: $breaking)
+                    TextField("breaking headline", text: $breaking).glassField()
                     Button("Breaking") { model.run(.breakingShow(headline: breaking, subhead: nil)) }
                         .disabled(breaking.isEmpty || !model.may(.breakingShow(headline: breaking, subhead: nil)))
                     Button("Clear") { model.run(.breakingHide) }
@@ -209,7 +216,7 @@ struct DynamicsPanel: View {
         let level: ShellCommand = .dynamicsSet(processor: .autoLevel, active: !d.autoLevelOn)
         GroupBox("Master dynamics") {
             VStack(alignment: .leading, spacing: 6) {
-                Text(d.value).font(.caption).foregroundStyle(d.compressorBypassed ? .orange : .secondary)
+                Text(d.value).font(.caption).foregroundStyle(d.compressorBypassed ? Color.core(.amber) : Color.faint)
                 HStack {
                     Button(d.compressorBypassed ? "Compressor: restore" : "Compressor: bypass") { model.run(comp) }
                         .disabled(!d.known || !model.may(comp)).help(model.why(comp))
@@ -281,9 +288,13 @@ struct CompressorControls: View {
         let allowed = model.may(probe)
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Picker("Preset", selection: Binding(get: { line.preset }, set: { model.run(.compressorSet(.init(preset: $0))) })) {
-                    ForEach(ShellCommand.compressorPresets, id: \.self) { Text($0).tag($0) }
+                Menu("Preset: \(line.preset)") {
+                    Picker("Preset", selection: Binding(get: { line.preset }, set: { model.run(.compressorSet(.init(preset: $0))) })) {
+                        ForEach(ShellCommand.compressorPresets, id: \.self) { Text($0).tag($0) }
+                    }
+                    .pickerStyle(.inline)
                 }
+                .menuStyle(.button)
                 .disabled(!allowed).help(model.why(probe))
                 ForEach(Self.knobs, id: \.key) { k in
                     if let now = current(k.key) {
@@ -322,7 +333,7 @@ struct SpectrumBars: View {
                 for (i, db) in levelsDb.enumerated() {
                     let h = CGFloat(max(0, min(1, (db + 90) / 90))) * size.height
                     let r = CGRect(x: CGFloat(i) * w + 1, y: size.height - h, width: w - 2, height: h)
-                    ctx.fill(Path(r), with: .color(db > -6 ? .orange : .accentColor))
+                    ctx.fill(Path(r), with: .color(.body(db > -6 ? .amber : .green)))
                 }
             }
             HStack(spacing: 0) {
@@ -358,17 +369,17 @@ struct TransferCurve: View {
                 let p = pt(x, CompressorCurve.output(level: x, thresholdDbfs: t, ratio: r, kneeDb: k))
                 i == 0 ? curve.move(to: p) : curve.addLine(to: p)
             }
-            ctx.stroke(curve, with: .color(line.bypassed == true ? .orange : .accentColor), lineWidth: 2)
+            ctx.stroke(curve, with: .color(.body(line.bypassed == true ? .amber : .green)), lineWidth: 2)
             var thr = Path(); thr.move(to: pt(t, lo)); thr.addLine(to: pt(t, hi))
             ctx.stroke(thr, with: .color(.secondary.opacity(0.5)), lineWidth: 0.5)
             if let gr = reductionDb, gr > 0.05 {
                 let y = size.height * gr / (hi - lo)
                 var bar = Path(); bar.move(to: CGPoint(x: size.width - 4, y: 0)); bar.addLine(to: CGPoint(x: size.width - 4, y: y))
-                ctx.stroke(bar, with: .color(.orange), lineWidth: 4)
+                ctx.stroke(bar, with: .color(.body(.amber)), lineWidth: 4)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.3)))
-        .help("Transfer curve: input to output, −60…0 dBFS; orange bar: gain reduction now")
+        .background(Rectangle().stroke(.secondary.opacity(0.3)))
+        .help("Transfer curve: input to output, −60…0 dBFS; amber bar: gain reduction now")
     }
 }
 
@@ -401,9 +412,10 @@ struct OutputsPanel: View {
     /// The state word, and under it, when FAILED, the control plane's reason.
     private func state(_ s: String?, failure: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(s?.uppercased() ?? "—").bold().foregroundStyle(Indication.color(forOutput: s))
+            let lamp = Lamp.of(OutputRole.of(s).role)
+            Text(s?.uppercased() ?? "—").bold().foregroundStyle(lamp.map(Color.core) ?? Color.faint)
             if s == "failed", let failure {
-                Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(failure).font(.caption).foregroundStyle(Color.core(.red)).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -452,14 +464,7 @@ struct Meter: View {
     var body: some View {
         HStack {
             Text(bus).frame(width: 90, alignment: .leading)
-            GeometryReader { g in
-                let level = max(0, min(1, ((dbfs ?? -60) + 60) / 60))
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(.quaternary)
-                    Rectangle().fill(level > 0.9 ? Color.red : level > 0.75 ? .yellow : .green)
-                        .frame(width: g.size.width * level)
-                }
-            }
+            LightLine(line: .level(dbfs: dbfs))
             .frame(height: 10)
             Text(dbfs.map { String(format: "%.1f", $0) } ?? "—").frame(width: 50, alignment: .trailing)
         }
@@ -473,24 +478,25 @@ struct AlertsBanner: View {
     var body: some View {
         // Row A3: the tick's list, fresh every tick (AlertFeed).
         let alerts = AlertFeed.current(status: model.status, telemetry: model.telemetry)
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             ForEach(alerts) { a in
                 let m = AlertMeaning.of(a.id)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("\(a.severity.uppercased()): \(m.title), \(a.reason)")
                     Text("\(m.meaning) \(m.action)").font(.caption)
                 }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(6)
-                    // Info (the restart note) is news, not a fault: grey (blue is the
-                    // deck's FALLBACK, 2026-12-04). A warning is yellow, not orange:
-                    // amber is the deck's CONFIRM only (2026-12-02).
-                    .background(a.severity == "critical" ? Color.red : a.severity == "info" ? Color.gray : .yellow)
-                    .foregroundStyle(a.severity == "critical" || a.severity == "info" ? .white : .black)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Info (the restart note) is news, not a fault: it lights
+                // nothing. A warning is amber, a critical alert red.
+                .background(GlassTile(line: .on(a.severity == "critical" ? .red : a.severity == "info" ? .white : .amber), flood: a.severity == "info" ? 0.3 : 1))
             }
             if let p = model.lastProblem {
-                Text(p).frame(maxWidth: .infinity, alignment: .leading).padding(6)
-                    .background(Color.red.opacity(0.8)).foregroundStyle(.white)
+                Text(p).foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(GlassTile(line: .on(.red), flood: 1))
                     .onTapGesture { model.lastProblem = nil }
             }
         }
@@ -505,32 +511,19 @@ struct NoContactCurtain: View {
     var retryAttempt: Int?
 
     var body: some View {
-        ZStack {
-            Color.gray.opacity(0.82)
-            VStack(spacing: 10) {
-                Text("NO CONTACT, \(seconds) s").font(.system(size: 64, weight: .black)).foregroundStyle(.white)
-                Text("This screen is blind. The show may still be running.")
-                    .font(.title2.bold()).foregroundStyle(.white)
-                Text("Values beneath are from \(seconds) s ago. No command can be sent.")
-                    .font(.title3).foregroundStyle(.white.opacity(0.9))
-                Text(retryAttempt.map { "Reconnecting by itself (attempt \($0)). R: try now." } ?? "R: reconnect now.")
-                    .font(.title3.bold()).foregroundStyle(.white)
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
+        GlassCurtain(
+            lamp: .white, line: retryAttempt == nil ? .dark : .running(.white), title: "NO CONTACT, \(seconds) s",
+            words: ["This screen is blind. The show may still be running.",
+                    "Values beneath are from \(seconds) s ago. No command can be sent.",
+                    retryAttempt.map { "Reconnecting by itself (attempt \($0)). R: try now." } ?? "R: reconnect now."],
+            dark: 0.78)
     }
 }
 
+/// The slate's blue (decision 2, 2026-11-29), not red.
 struct FallbackCurtain: View {
     var body: some View {
-        ZStack {
-            // The deck's FALLBACK blue (decision 2, 2026-11-29), not red.
-            Color(red: 0x1F / 255, green: 0x4E / 255, blue: 0x9B / 255).opacity(0.9)
-            Text("FALLBACK ON AIR").font(.system(size: 64, weight: .black)).foregroundStyle(.white)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
+        GlassCurtain(lamp: .blue, line: .on(.blue), title: "FALLBACK ON AIR")
     }
 }
 
@@ -558,10 +551,9 @@ struct RundownPanel: View {
     }
 
     private func row(_ item: ShowStateView.Item) -> some View {
-        let c = Self.color(item.state)
+        let c = Self.lamp(item.state).map(Color.core) ?? Color.faint
         return HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 3).fill(c).frame(width: 10, height: 20)
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(item.state == "PLAYING" ? Color.red : .clear, lineWidth: 2))
+            LampDot(dot: Self.lamp(item.state).map { .lit($0) } ?? .dark)
             Text(item.id).font(.body.monospaced())
             Text(item.kind).font(.caption).foregroundStyle(.secondary)
             if let f = item.durationFrames { Text("\(f) fr").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
@@ -576,14 +568,12 @@ struct RundownPanel: View {
         .opacity(item.state == "DONE" ? 0.6 : 1)
     }
 
-    /// SPEC §17.1's UI indications.
-    static func color(_ state: String) -> Color {
+    /// SPEC §17.1's UI indications, in the board's lamps.
+    static func lamp(_ state: String) -> Lamp? {
         switch state {
-        case "ARMED": .yellow
-        case "LIVE": .red
-        case "PLAYING", "DONE": .green
-        case "MISSING", "ERROR": .red
-        default: .gray
+        case "ARMED": .amber
+        case "LIVE", "PLAYING", "MISSING", "ERROR": .red
+        default: nil
         }
     }
 }
