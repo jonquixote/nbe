@@ -633,14 +633,35 @@ final class OperateDesignTests: XCTestCase {
 
     func testEverythingFitsOneScreenWithNothingToScroll() {
         for (w, h) in [(1024.0, 680.0), (1280, 800), (1440, 900), (1512, 982), (1728, 1117), (1920, 1080), (2560, 1440), (3840, 2160)] {
-            let l = OperateLayout.compute(width: w, height: h)
-            XCTAssertTrue(l.fits, "\(w)x\(h): \(l)")
-            XCTAssertLessThan(l.previewWidth, l.viewWidth, "\(w)x\(h): the Preview is the smaller")
-            XCTAssertEqual(l.previewWidth + OperateLayout.gap + OperateLayout.bar, l.viewWidth, accuracy: 0.001,
-                           "\(w)x\(h): the bar sits snug on the Preview's right, under the View")
-            XCTAssertGreaterThanOrEqual(l.viewWidth, 440, "\(w)x\(h)")
-            XCTAssertGreaterThanOrEqual(l.side, OperateLayout.sideMin, "\(w)x\(h)")
+            // Every number of switches a show can offer.
+            for n in 1...TransitionSwitches.offered.count {
+                let l = OperateLayout.compute(width: w, height: h, switches: n)
+                let at = "\(w)x\(h), \(n) switches"
+                XCTAssertTrue(l.fits(switches: n), "\(at): \(l)")
+                XCTAssertLessThan(l.previewWidth, l.viewWidth, "\(at): the Preview is the smaller")
+                XCTAssertEqual(l.previewWidth + OperateLayout.gap + l.bar.width, l.viewWidth, accuracy: 0.001,
+                               "\(at): the bar sits snug on the Preview's right, under the View")
+                XCTAssertGreaterThanOrEqual(l.viewWidth, 440, at)
+                XCTAssertGreaterThanOrEqual(l.side, OperateLayout.sideMin, at)
+                XCTAssertGreaterThanOrEqual(l.bar.key, 18, "\(at): a key a hand can hit")
+            }
         }
+    }
+
+    func testTheSwitchesStandInOneColumnWhileTheyFitBesideThePreview() {
+        // The live show offers six: CUT, MIX, WIPE, MOVE, SLIDE, DIP.
+        XCTAssertEqual(OperateLayout.compute(width: 1512, height: 982, switches: 6).bar, .narrow)
+        XCTAssertEqual(OperateLayout.compute(width: 1440, height: 900, switches: 6).bar, .narrow)
+        // On a small window one column ran past the Preview, and the scenes'
+        // tiles lay over SLATE.
+        let small = OperateLayout.compute(width: 1280, height: 800, switches: 6)
+        XCTAssertEqual(small.bar.columns, 2)
+        XCTAssertEqual(small.bar.key, 28, "two columns, each key its full height")
+        XCTAssertEqual(OperateLayout.compute(width: 1280, height: 800, switches: 3).bar, .narrow, "three fit in one")
+        // Seven, an odd number: the last has a row of its own.
+        XCTAssertEqual(BarPlan.rows(7, columns: 2), 4)
+        XCTAssertEqual(BarPlan.height(switches: 7, columns: 2, key: 28) - BarPlan.height(switches: 6, columns: 2, key: 28), 32,
+                       "one more row: a key and the gap over it")
     }
 
     // MARK: Stream delay (v0.4.46 row 14)
@@ -686,7 +707,7 @@ final class OperateDesignTests: XCTestCase {
     }
 
     func testASmallerWindowIsLaidOutAsTheSmallest() {
-        XCTAssertEqual(OperateLayout.compute(width: 800, height: 500), OperateLayout.compute(width: 1024, height: 680))
+        XCTAssertEqual(OperateLayout.compute(width: 800, height: 500, switches: 6), OperateLayout.compute(width: 1024, height: 680, switches: 6))
     }
 }
 

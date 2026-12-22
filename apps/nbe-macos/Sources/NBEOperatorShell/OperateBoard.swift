@@ -33,25 +33,20 @@ struct OperateBoard: View {
 
     var body: some View {
         GeometryReader { geo in
-            let banners = BoardBanners.of(status: model.status, telemetry: model.telemetry, fallback: fallback,
-                                          armed: boardFixture ? model.fixtureArmed : deck.keys)
-            let bannerHeight = banners.isEmpty ? 0.0 : Double(banners.count) * 44 + 6
-            let l = OperateLayout.compute(width: geo.size.width, height: geo.size.height - bannerHeight)
+            let l = OperateLayout.compute(width: geo.size.width, height: geo.size.height, switches: switches.count)
             ZStack(alignment: .top) {
                 Color(BoardPalette.background).ignoresSafeArea()
                 VStack(spacing: 0) {
                     TopStrip(model: model)
                         .frame(height: OperateLayout.strip)
-                    if !banners.isEmpty {
-                        VStack(spacing: 4) { ForEach(banners) { BannerBar(banner: $0) } }
-                            .frame(height: bannerHeight - 6).padding(.horizontal, OperateLayout.margin).padding(.top, 6)
-                    }
                     HStack(alignment: .top, spacing: OperateLayout.gap) {
                         InColumn(model: model)
                             .frame(width: l.side, height: l.body, alignment: .top)
                         centre(l)
                             .frame(width: l.centre, height: l.body, alignment: .top)
-                        OutColumn(model: model, armed: $armed)
+                        OutColumn(model: model, armed: $armed,
+                                  notices: Notices.of(status: model.status, telemetry: model.telemetry, slate: fallback,
+                                                      armed: boardFixture ? model.fixtureArmed : deck.keys, problem: model.lastProblem))
                             .frame(width: l.side, height: l.body, alignment: .top)
                     }
                     .padding(OperateLayout.margin)
@@ -61,7 +56,8 @@ struct OperateBoard: View {
                 .opacity(model.noContact ? 0.5 : 1)
                 // State as light around the frame (board v2 PR 4).
                 if !model.noContact {
-                    EdgeRingsView(rings: BoardEdge.rings(status: model.status, telemetry: model.telemetry, fallback: fallback))
+                    let rings = BoardEdge.rings(status: model.status, telemetry: model.telemetry, fallback: fallback)
+                    EdgeRingsView(rings: rings, outerWidth: 5, innerWidth: rings.outer == nil ? 5 : 3)
                         .ignoresSafeArea().allowsHitTesting(false)
                 }
                 if model.noContact {
@@ -97,8 +93,8 @@ struct OperateBoard: View {
                 TransitionBar(model: model, previewOn: previewOn, switches: switches, inForce: transition,
                               spaceGoes: TransitionSwitches.spaceGoes(show: model.show, viewItem: viewItem,
                                                                       previewItem: previewItem, previewOn: previewOn),
-                              hasPreview: previewItem != nil, picked: $picked, armed: $armed)
-                    .frame(width: OperateLayout.bar, height: l.previewHeight + OperateLayout.label)
+                              hasPreview: previewItem != nil, plan: l.bar, picked: $picked, armed: $armed)
+                    .frame(width: l.bar.width, height: l.barHeight)
             }
             .frame(width: l.viewWidth, alignment: .leading)
             SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice) { item in
@@ -332,6 +328,7 @@ struct TransitionBar: View {
     /// uses instead of the switch in force; nil when the switch decides.
     let spaceGoes: TransitionChoice?
     let hasPreview: Bool
+    let plan: BarPlan
     @Binding var picked: String
     @Binding var armed: ArmedStops
 
@@ -342,12 +339,22 @@ struct TransitionBar: View {
                 .font(.system(size: 10, weight: .heavy)).tracking(1.2).foregroundStyle(Color(BoardPalette.label))
                 .lineLimit(1).minimumScaleFactor(0.7)
             HStack(alignment: .top, spacing: 6) {
-                // Principle 6: the switches always fit. Word over length
-                // while there is room; a show with more switches than the
-                // bar's height holds puts each on one line.
-                ViewThatFits(in: .vertical) {
-                    VStack(spacing: 6) { switchButtons(compact: false) }
-                    VStack(spacing: 4) { switchButtons(compact: true) }
+                // Principle 6: the switches always fit (`BarPlan`). Word over
+                // length while there is room, then smaller, then in two
+                // columns.
+                if plan.columns == 1 {
+                    ViewThatFits(in: .vertical) {
+                        VStack(spacing: 6) { switchButtons(compact: false); spaceNote(compact: false); Spacer(minLength: 0) }
+                        VStack(spacing: 4) { switchButtons(compact: true); spaceNote(compact: true); Spacer(minLength: 0) }
+                    }
+                } else {
+                    VStack(spacing: 4) {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
+                            switchButtons(compact: true)
+                        }
+                        spaceNote(compact: true)
+                        Spacer(minLength: 0)
+                    }
                 }
                 if previewOn {
                     // v0.4.46 row 9: the T-bar, beside the switches.
@@ -357,10 +364,13 @@ struct TransitionBar: View {
             }
             .frame(maxHeight: .infinity)
             Rectangle().fill(Color(BoardPalette.rule)).frame(height: 1)
-            ArmedButton(model: model, armed: $armed, title: black ? "FROM BLACK" : "TO BLACK", command: .viewFtb(on: !black),
-                        role: .warning, lit: black, compact: true)
-            ArmedButton(model: model, armed: $armed, title: "SLATE", command: .viewFallback(reason: "operator"),
-                        role: .fallback, compact: true)
+            let stops = plan.columns == 1 ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+            stops {
+                ArmedButton(model: model, armed: $armed, title: black ? "FROM BLACK" : "TO BLACK", command: .viewFtb(on: !black),
+                            role: .warning, lit: black, compact: true)
+                ArmedButton(model: model, armed: $armed, title: "SLATE", command: .viewFallback(reason: "operator"),
+                            role: .fallback, compact: true)
+            }
         }
         .padding(8)
         .background(Color(BoardPalette.panel), in: .rect(cornerRadius: 8))
@@ -386,7 +396,7 @@ struct TransitionBar: View {
                             }
                         }
                         .lineLimit(1).minimumScaleFactor(0.7)
-                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .frame(maxWidth: .infinity, minHeight: plan.key, maxHeight: plan.key)
                     } else {
                         VStack(spacing: 1) {
                             Text(s.word).font(.system(size: 15, weight: .heavy)).tracking(0.8)
@@ -408,6 +418,9 @@ struct TransitionBar: View {
                   ? "Put the Preview on air with a \(s.kind.rawValue)" + (s == inForce ? ". Space does the same" : "")
                   : "Scenes you click go on air with a \(s.kind.rawValue). Space puts the next scene on air")
         }
+    }
+
+    @ViewBuilder private func spaceNote(compact: Bool) -> some View {
         if let own = spaceGoes, !model.readOnly {
             // v0.4.46 row 10: the next scene comes in its own way.
             Group {
@@ -428,7 +441,6 @@ struct TransitionBar: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.ink(.next).opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
             .help("Space puts the next scene on air its own way: \(own.label(rate: boardRate).lowercased())")
         }
-        Spacer(minLength: 0)
     }
 }
 
@@ -580,6 +592,7 @@ struct SceneTileView: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(tile.name).font(.system(size: compact ? 13 : 15, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                    .padding(.trailing, key == nil ? 0 : 8)
                 HStack(spacing: 6) {
                     Text(tile.detail).font(.system(size: 10, design: .monospaced))
                     if strong || tile.role == .fault || tile.role == .done {
@@ -720,6 +733,7 @@ struct TopStrip: View {
             HStack(spacing: 8) {
                 StateMark(role: status.role, size: 11)
                 Text(status.word).font(.system(size: 15, weight: .heavy)).tracking(0.8).foregroundStyle(Color.ink(status.role))
+                    .lineLimit(1).fixedSize()
             }
             // v0.4.46 row 21: the timing lane, in the clock's place.
             TimelineView(.periodic(from: .now, by: 0.25)) { context in
@@ -804,7 +818,7 @@ struct RowButton: View {
 
     var body: some View {
         Button { model.run(command) } label: {
-            Text(title).font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1)
+            Text(title).font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1).fixedSize()
                 .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: role, lit: lit))

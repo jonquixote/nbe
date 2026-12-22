@@ -68,15 +68,23 @@ struct InputRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 2).fill(Color.ink(row.role)).frame(width: 4, height: 28)
-                Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.ink(row.role)).frame(width: 20)
-                VStack(alignment: .leading, spacing: 1) {
-                    name
-                    Text(row.detail).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+            // The name is always read: where it and the keys do not both
+            // fit, the keys go under it.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    who
+                    Spacer(minLength: 4)
+                    controls
+                    invite
                 }
-                Spacer(minLength: 4)
-                controls
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        who
+                        Spacer(minLength: 4)
+                        invite
+                    }
+                    controls.padding(.leading, 12)
+                }
             }
             if let level = row.level {
                 LevelBar(dbfs: level).frame(height: 4).padding(.leading, 12)
@@ -89,6 +97,19 @@ struct InputRowView: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private var who: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2).fill(Color.ink(row.role)).frame(width: 4, height: 28)
+            Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.ink(row.role)).frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                name
+                Text(row.detail).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(BoardPalette.label)).lineLimit(1)
+            }
+            // Room for a plain name; a longer one takes what there is.
+            .frame(minWidth: 0, idealWidth: 84, alignment: .leading)
+        }
     }
 
     /// Principle 7: the name renames in place (a double click, or the
@@ -146,26 +167,32 @@ struct InputRowView: View {
                     RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .guestMute(guestId: g, muted: !row.muted),
                               role: .warning, lit: row.muted)
                 }
-                // Row 19: a click invites with this Mac's address hidden; a
-                // trusted guest (direct, faster) is the menu's, never the click's.
-                Menu {
-                    Button("Invite, address hidden") { newLink(g, false) }
-                    Button("Invite a trusted guest (shares this Mac's address)") { newLink(g, true) }
-                } label: {
-                    Image(systemName: "link").font(.system(size: 11, weight: .bold))
-                } primaryAction: {
-                    newLink(g, false)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.visible)
-                .fixedSize()
-                .disabled(!model.may(.guestLink(guestId: g)))
-                .help("A new invite for this guest (click). A trusted guest: the arrow")
             }
         case .sound:
             if let asset = row.asset {
                 RowButton(model: model, title: "STOP", command: .soundboardStop(assetId: asset), role: .onAir)
             }
+        }
+    }
+
+    /// Row 19: a click invites with this Mac's address hidden; a trusted
+    /// guest (direct, faster) is the menu's, never the click's.
+    @ViewBuilder private var invite: some View {
+        if row.kind == .guest {
+            let g = String(row.id.dropFirst("guest:".count))
+            Menu {
+                Button("Invite, address hidden") { newLink(g, false) }
+                Button("Invite a trusted guest (shares this Mac's address)") { newLink(g, true) }
+            } label: {
+                Image(systemName: "link").font(.system(size: 11, weight: .bold))
+            } primaryAction: {
+                newLink(g, false)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.visible)
+            .fixedSize()
+            .disabled(!model.may(.guestLink(guestId: g)))
+            .help("A new invite for this guest (click). A trusted guest: the arrow")
         }
     }
 }
@@ -186,7 +213,7 @@ struct TalkKeyView: View {
     var body: some View {
         let lit = TalkKey.lit(model.status.talkback, guestId: guestId)
         let enabled = model.may(.audioTalkback(on: true, guestId: guestId))
-        Text(title).font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1)
+        Text(title).font(.system(size: 11, weight: .heavy)).tracking(0.5).lineLimit(1).fixedSize()
             .padding(.horizontal, 6).frame(minWidth: 52, minHeight: 24)
             .foregroundStyle(lit ? Color.white : Color.ink(.warning))
             .background(lit ? Color.fill(.warning) : Color.black.opacity(pressedAt == nil ? 0.3 : 0.6), in: .rect(cornerRadius: 8))
@@ -415,7 +442,7 @@ struct SoundsPane: View {
                 FaderView(model: model, bus: "sfx", title: "All sounds", sceneItem: model.status.viewItem)
             }
             HStack(spacing: 6) {
-                RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
+                RowButton(model: model, title: "STOP ALL", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
                 Spacer(minLength: 0)
                 OpenSoundboardButton()
             }
@@ -596,11 +623,12 @@ struct OverlaysPane: View {
 // MARK: - OUT
 
 /// The outputs at the door: the show, the stream, the recording, the sound
-/// that leaves; each stop armed. A refusal, in the control plane's words, at
-/// the foot (a click clears it).
+/// that leaves; each stop armed. At the foot, what the board has to say
+/// (`Notices`): always there, so nothing moves when it speaks.
 struct OutColumn: View {
     @ObservedObject var model: ShellModel
     @Binding var armed: ArmedStops
+    let notices: [BoardBanner]
     /// v0.4.46 row 14: the delay the next START STREAM uses, kept on this Mac.
     @AppStorage("operate.streamDelaySeconds") private var streamDelay = 0
 
@@ -634,13 +662,18 @@ struct OutColumn: View {
                 }
                 // v0.4.46 row 14: the delay is chosen before the stream goes
                 // live; while it runs behind, DUMP stands apart from END STREAM.
-                if !streamOn {
-                    DelayChoice(seconds: $streamDelay)
-                } else if behind > 0 {
-                    RowButton(model: model, title: StreamDelay.dumpTitle(behind), command: .streamDump, role: .warning)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .help(StreamDelay.dumpHelp(behind))
+                // One row, always: STOP REC stays put when the stream starts.
+                Group {
+                    if !streamOn {
+                        DelayChoice(seconds: $streamDelay)
+                    } else if behind > 0 {
+                        RowButton(model: model, title: StreamDelay.dumpTitle(behind), command: .streamDump, role: .warning)
+                            .help(StreamDelay.dumpHelp(behind))
+                    } else {
+                        Text("No delay").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(BoardPalette.label))
+                    }
                 }
+                .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
                 // v0.4.46 row 15: the last stream holds the destination
                 // until its audience has seen the end.
                 let finishing = !streamOn && StreamDelay.finishing(t.streamDrainLeftMs) != nil
@@ -689,14 +722,55 @@ struct OutColumn: View {
                     FaderView(model: model, bus: "master", title: "The program", readoutWidth: 66)
                 }
             }
-            if let p = model.lastProblem {
-                Text(p).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.ink(.fault))
-                    .lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
-                    .onTapGesture { model.lastProblem = nil }
-                    .help("The control plane's last refusal. Click to clear.")
+            NoticeList(notices: notices) { model.lastProblem = nil }
+        }
+    }
+}
+
+/// The notices, most urgent first, in the room that is left: every one, else
+/// as many as fit and how many more there are.
+struct NoticeList: View {
+    let notices: [BoardBanner]
+    let clear: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            ForEach(Array((0...notices.count).reversed()), id: \.self) { n in
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(notices.prefix(n)) { NoticeRow(notice: $0, clear: clear) }
+                    if let rest = Notices.rest(notices.count - n) {
+                        Text(rest).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(BoardPalette.label)).padding(.leading, 10)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+struct NoticeRow: View {
+    let notice: BoardBanner
+    let clear: () -> Void
+
+    var body: some View {
+        let refusal = notice.id == Notices.refusal
+        let dark = notice.role == .warning || notice.role == .armed
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(notice.title).font(.system(size: 13, weight: .heavy)).tracking(0.6).lineLimit(1).minimumScaleFactor(0.7)
+                Text(notice.detail).font(.system(size: 11, weight: .medium)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
+            if refusal {
+                Button(action: clear) { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 24, height: 24).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Clear")
+            }
         }
+        .foregroundStyle(dark ? Color.black : .white)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(notice.role == .warning ? Color.ink(.warning) : .fill(notice.role), in: .rect(cornerRadius: 8))
+        .help(notice.detail)
     }
 }
 
@@ -708,10 +782,10 @@ struct OutLine: View {
     var body: some View {
         HStack(spacing: 8) {
             StateMark(role: role, size: 10)
-            Text(word).font(.system(size: 15, weight: .heavy)).tracking(0.6).foregroundStyle(Color.ink(role)).lineLimit(1)
+            Text(word).font(.system(size: 15, weight: .heavy)).tracking(0.6).foregroundStyle(Color.ink(role)).lineLimit(1).fixedSize()
             Spacer(minLength: 4)
             Text(detail).font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Color(BoardPalette.label))
-                .lineLimit(1).minimumScaleFactor(0.7)
+                .lineLimit(1).minimumScaleFactor(0.6)
         }
     }
 }

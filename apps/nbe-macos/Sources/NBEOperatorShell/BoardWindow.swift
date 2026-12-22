@@ -451,18 +451,18 @@ struct EdgeRingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase = 0.0
 
-    static let outerWidth = 8.0
-    static let innerWidth = 5.0
-    static let innerInset = 8.0
+    /// Both rings together stay clear of what the window draws at its edge.
+    var outerWidth = 8.0
+    var innerWidth = 5.0
 
     var body: some View {
         ZStack {
             if let outer = rings.outer {
-                Rectangle().strokeBorder(outer == .fault ? Color.ink(.fault) : Color.fill(outer), style: style(outer, width: Self.outerWidth))
+                Rectangle().strokeBorder(outer == .fault ? Color.ink(.fault) : Color.fill(outer), style: style(outer, width: outerWidth))
             }
             if let inner = rings.inner {
-                Rectangle().strokeBorder(inner == .preparing ? Color.ink(.preparing).opacity(0.8) : Color.ink(inner), style: style(inner, width: Self.innerWidth))
-                    .padding(rings.outer == nil ? 0 : Self.innerInset)
+                Rectangle().strokeBorder(inner == .preparing ? Color.ink(.preparing).opacity(0.8) : Color.ink(inner), style: style(inner, width: innerWidth))
+                    .padding(rings.outer == nil ? 0 : outerWidth)
             }
         }
         .onAppear {

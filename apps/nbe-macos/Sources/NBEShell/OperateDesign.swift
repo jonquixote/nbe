@@ -782,14 +782,48 @@ public enum SceneGrid {
 /// outputs at the door on the right. Nothing scrolls (principle 6): the
 /// pictures take what height leaves, and the columns the width the View does
 /// not need.
+/// The transition bar's shape. One column of switches over TO BLACK and
+/// SLATE while the Preview beside it is tall enough; else a wider bar, two
+/// columns, the two stops side by side. The bar never grows past the
+/// Preview, so nothing ever lies over SLATE.
+public struct BarPlan: Equatable, Sendable {
+    public let width: Double
+    public let columns: Int
+    /// One switch's height.
+    public let key: Double
+
+    static let gap = 4.0
+    static let fullKey = 28.0
+    /// The least a hand can hit.
+    static let leastKey = 18.0
+
+    static func rows(_ switches: Int, columns: Int) -> Int { max(1, (switches + columns - 1) / columns) }
+
+    /// The height it takes. The next scene's own way ("SPACE: WIPE 0.7 s")
+    /// always has its room, so the bar does not change shape as it comes and
+    /// goes.
+    static func height(switches: Int, columns: Int, key: Double) -> Double {
+        let r = Double(rows(switches, columns: columns))
+        let title = 27.0, note = 21.0, rule = 13.0, foot = 8.0
+        let stops = columns == 1 ? 62.0 : 28.0
+        return title + r * key + (r - 1) * gap + note + rule + stops + foot
+    }
+
+    static let narrow = BarPlan(width: 118, columns: 1, key: fullKey)
+
+    static func wide(switches: Int, room: Double) -> BarPlan {
+        let r = Double(rows(switches, columns: 2))
+        let spare = room - height(switches: switches, columns: 2, key: 0)
+        return BarPlan(width: 176, columns: 2, key: min(fullKey, max(leastKey, (spare / r).rounded(.down))))
+    }
+}
+
 public struct OperateLayout: Equatable, Sendable {
     public static let strip = 52.0
     public static let margin = 12.0
     public static let gap = 10.0
     /// A picture's label row.
     public static let label = 24.0
-    /// The transition bar's width.
-    public static let bar = 118.0
     /// The scenes' row.
     public static let scenes = 84.0
     public static let sideMin = 250.0
@@ -805,8 +839,11 @@ public struct OperateLayout: Equatable, Sendable {
     /// The centre column's width.
     public let centre: Double
     public let viewWidth: Double
+    public let bar: BarPlan
 
-    public var previewWidth: Double { max(0, viewWidth - Self.gap - Self.bar) }
+    public var previewWidth: Double { max(0, viewWidth - Self.gap - bar.width) }
+    /// The transition bar's height: the Preview's, and its label's.
+    public var barHeight: Double { previewHeight + Self.label }
     public var viewHeight: Double { viewWidth * 9 / 16 }
     public var previewHeight: Double { previewWidth * 9 / 16 }
     /// The columns' height, under the strip.
@@ -814,23 +851,33 @@ public struct OperateLayout: Equatable, Sendable {
     /// The View, the Preview row and their labels.
     public var picturesHeight: Double { viewHeight + previewHeight + 2 * Self.label + Self.gap }
 
-    public static func compute(width rawWidth: Double, height rawHeight: Double) -> OperateLayout {
+    /// `switches`: how many transitions the show offers.
+    public static func compute(width: Double, height: Double, switches: Int) -> OperateLayout {
+        let narrow = compute(width: width, height: height, bar: .narrow)
+        if BarPlan.height(switches: switches, columns: 1, key: BarPlan.fullKey) <= narrow.barHeight { return narrow }
+        // The Preview's height hangs on the bar's width, not on its keys'.
+        let wide = compute(width: width, height: height, bar: .wide(switches: switches, room: 0))
+        return compute(width: width, height: height, bar: .wide(switches: switches, room: wide.barHeight))
+    }
+
+    private static func compute(width rawWidth: Double, height rawHeight: Double, bar: BarPlan) -> OperateLayout {
         let width = max(minWidth, rawWidth), height = max(minHeight, rawHeight)
         let body = max(0, height - strip - 2 * margin)
         let pictures = body - scenes - gap
         // viewW·9/16 + (viewW − gap − bar)·9/16 + 2·label + gap ≤ pictures
-        let byHeight = (pictures - 2 * label - gap + (gap + bar) * 9 / 16) / (9.0 / 8.0)
+        let byHeight = (pictures - 2 * label - gap + (gap + bar.width) * 9 / 16) / (9.0 / 8.0)
         let byWidth = width - 2 * margin - 2 * gap - 2 * sideMin
         let view = max(0, min(byHeight, byWidth))
         let side = min(sideMax, (width - 2 * margin - 2 * gap - view) / 2)
         let centre = width - 2 * margin - 2 * gap - 2 * side
-        return OperateLayout(width: width, height: height, side: side, centre: centre, viewWidth: view)
+        return OperateLayout(width: width, height: height, side: side, centre: centre, viewWidth: view, bar: bar)
     }
 
     /// Everything inside the window: three columns across; the pictures, a
-    /// gap and the scenes down.
-    public var fits: Bool {
-        2 * Self.margin + 2 * side + 2 * Self.gap + centre <= width + 0.5
+    /// gap and the scenes down; the transition bar beside the Preview.
+    public func fits(switches: Int) -> Bool {
+        BarPlan.height(switches: switches, columns: bar.columns, key: bar.key) <= barHeight + 0.5
+            && 2 * Self.margin + 2 * side + 2 * Self.gap + centre <= width + 0.5
             && picturesHeight + Self.gap + Self.scenes <= body + 0.5
             && side >= Self.sideMin - 0.5 && viewWidth <= centre + 0.5
     }
