@@ -1869,7 +1869,7 @@ impl RenderLoop {
                 let late = elapsed - budget;
                 // Not the time in which the whole engine stood still, this
                 // frame with it (§10.3; v0.4.46 row 43).
-                let own = late.saturating_sub(crate::stood_still::so_far() - still);
+                let own = late.saturating_sub(crate::stood_still::so_far().saturating_sub(still));
                 let frames_missed = (own.as_secs_f64() / budget.as_secs_f64()).ceil() as u64;
                 self.watchdog.report_frame(frames_missed.max(1));
                 Some(late)

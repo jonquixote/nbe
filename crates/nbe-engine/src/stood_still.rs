@@ -37,26 +37,33 @@ impl Pulse {
     }
 }
 
+/// What `pulse` says at the moment it is asked. Without one nothing is known
+/// to have stood still, and a late frame is late by all of its time.
+fn read(pulse: Option<&Mutex<Pulse>>) -> Duration {
+    pulse.map_or(Duration::ZERO, |p| p.locked().so_far(Instant::now()))
+}
+
 /// How long the engine has stood still, in all, since this was first asked.
 pub fn so_far() -> Duration {
-    static PULSE: OnceLock<Mutex<Pulse>> = OnceLock::new();
+    static PULSE: OnceLock<Option<Mutex<Pulse>>> = OnceLock::new();
     let pulse = PULSE.get_or_init(|| {
         let beats = std::thread::Builder::new().name("nbe-pulse".into());
         let started = beats.spawn(|| loop {
             std::thread::sleep(BEAT);
-            if let Some(p) = PULSE.get() {
+            if let Some(Some(p)) = PULSE.get() {
                 p.locked().beat(Instant::now());
             }
         });
         if let Err(e) = started {
             tracing::error!(err = %e, "no pulse: a Mac that stands still counts as a late frame");
+            return None;
         }
-        Mutex::new(Pulse {
+        Some(Mutex::new(Pulse {
             last: Instant::now(),
             still: Duration::ZERO,
-        })
+        }))
     });
-    pulse.locked().so_far(Instant::now())
+    read(pulse.as_ref())
 }
 
 #[cfg(test)]
@@ -84,5 +91,15 @@ mod tests {
         // Again: both are counted.
         p.beat(ms(1_956));
         assert_eq!(p.so_far(ms(1_976)), Duration::from_millis(1_801));
+    }
+
+    #[test]
+    fn without_a_pulse_no_time_is_let_off() {
+        assert_eq!(read(None), Duration::ZERO);
+        // A pulse that has not beaten for a second says so.
+        let last = Instant::now() - Duration::from_secs(1);
+        let still = Duration::ZERO;
+        let p = Mutex::new(Pulse { last, still });
+        assert!(read(Some(&p)) >= Duration::from_secs(1));
     }
 }
