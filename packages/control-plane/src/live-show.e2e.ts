@@ -14,7 +14,8 @@
 //! - each lower third and the banner change the picture while shown, against
 //!   a frame of the same loop phase with nothing shown (the holding loop
 //!   repeats every 30 frames, so the two frames differ only by the graphic);
-//! - the ticker scrolls.
+//! - the ticker scrolls;
+//! - macOS was told to stay awake for the show, and only for the show.
 //!
 //!   node --import tsx --test src/live-show.e2e.ts
 //! (engine: $NBE_ENGINE_BIN, default target/release/nbe-engine; set
@@ -67,6 +68,14 @@ const refused: string[] = [];
 const takes: { item: string; onAir: boolean }[] = [];
 /** Moments of the run, ms after the take began recording. */
 const marks = new Map<string, number>();
+const awake = { during: false, after: true };
+
+/** Whether macOS says that the engine keeps the display on (§11.7). */
+function keptAwake(): boolean {
+  const said = spawnSync("pmset", ["-g", "assertions"], { encoding: "utf8" });
+  assert.equal(said.status, 0, said.stderr);
+  return said.stdout.split("\n").some((l) => l.includes(`pid ${engine.pid}(`) && l.includes("PreventUserIdleDisplaySleep"));
+}
 
 function send(command: string, payload: Report = {}): Promise<Report> {
   return new Promise((res, rej) => {
@@ -239,6 +248,8 @@ before(async () => {
     return;
   }
   recordAt = Date.now();
+  await sleep(1500);
+  awake.during = keptAwake();
 
   // The rundown, as an operator runs it.
   await take("A1");
@@ -383,6 +394,8 @@ before(async () => {
   process.kill(engine.pid!, "SIGCONT");
   await sleep(1500);
   await run("show.stop", {});
+  for (let i = 0; i < 40 && keptAwake(); i++) await sleep(250);
+  awake.after = keptAwake();
   const mp4s = readdirSync(recordDir).filter((f) => f.endsWith(".mp4"));
   assert.equal(mp4s.length, 1, `one recording: ${JSON.stringify(mp4s)}`);
   recording = join(recordDir, mp4s[0]!);
@@ -399,6 +412,12 @@ after(async () => {
 test("every command of the show is accepted and applied by the engine", (t) => {
   if (skipReason) return t.skip(skipReason);
   assert.deepEqual(refused, [], `refused or never applied:\n${refused.join("\n")}`);
+});
+
+// SPEC v0.4.46 row 47: macOS's own list of who keeps the display on.
+test("the Mac stays awake for the show, and may sleep after it", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(awake, { during: true, after: false });
 });
 
 // The operating board builds its panels from show.getState (spec v0.4.45

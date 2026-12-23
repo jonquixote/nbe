@@ -13,6 +13,7 @@ pub mod audio_device;
 pub mod audio_driver;
 pub mod audio_ring;
 pub mod autolevel;
+pub mod awake;
 pub mod channel;
 pub mod clock;
 pub mod compressor;

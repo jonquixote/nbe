@@ -52,6 +52,10 @@ pub mod thread_time;
 /// `localtime_r` is FFI, so it sits under this crate's exception.
 pub mod local_time;
 
+/// The power assertion that keeps the Mac awake while a show runs (v0.4.46
+/// row 47): IOKit is FFI, so it sits under this crate's exception.
+pub mod awake;
+
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::AnyThread;

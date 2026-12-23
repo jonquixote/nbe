@@ -67,6 +67,8 @@ ratified by the merge of the PR that built it.**
 | 40 | **What the board reads never costs the operator a command** (found by main's own run after row 37). The board reads the show again after each command and for each change of it, and `show.getState` drew on the ten at once and five a second that START and STOP SHOW have. Twelve frames into a drag its reading was refused: the board kept showing a show that was no more, with a red line, and a STOP SHOW pressed then would have been refused with it. It has room of its own now, and the board reads at most ten times a second while things change, one reading at a time and always the last change | 10.7 | `server.ts` (`RateLimiter`); `ShowReader.swift` (new), `ShellModel.swift`; `render-channel.test.ts` (1), `ShowReaderTests.swift` (5, new) |
 | 41 | **An interface's microphone is heard as it is, and stays with the picture** (sheet 1 A3; sheet 2 A5). Three faults, found when the operator's microphone came to be plugged in through an interface. A microphone on one of two inputs was heard at half its level (6 dB down), because the inputs were averaged: the first two are now summed and turned down to the louder. An interface at 44.1 kHz was brought to 48 kHz by drawing straight lines between its samples, which adds tones that are not in the voice: a band-limited filter does it now. And a device was read by the show's clock as if it had the same one: a fast one was heard later and later behind the picture, a slow one had holes. It is read at the pace that keeps what is waiting at one length. A device that stops for a moment fades out and in rather than clicking. Two more faults came to light on the way. Before START the show's clock stands, and the engine took every block for the one before: the microphone's meter stood still, and a guest who was waiting did not hear the operator. And a camera's own microphone, back on the View after some seconds away, began with a fifth of a second of what was said meanwhile and stayed that late behind the picture. A live input is read by the block's number now, and one that nobody read begins with what is said now. Guests and the synthetic microphone are read as before | 8.7.7 | `voice.rs` (new), `live.rs` (`LiveAudio`, `takes_a_device`); `audio.rs` (the block's number); tests: `voice.rs` (10), `live.rs` (2), `own_mic.rs` (1), `device_audio_hw.rs` (1, on this Mac with a microphone); `docs/run-your-show.md` |
 | 43 | **A Mac that stands still for a moment does not cost the host their picture** (found by main's run after row 40: the slate was over the host's camera in the recording of the live show). A camera was lost when its newest picture was 500 ms old. When the whole machine stops for longer than that, the camera's own capture stops with it: the first thing the engine then saw was an old picture, and it put the fallback slate over the host, and held it for 250 ms or more after everything ran again. Now only the time counts in which the show went on and looked for a picture. A camera that gives nothing while the show runs is lost as soon as before, also when the machine stops again and again | 11.5.3 | `live.rs` (`Unseen`), `render.rs` (`check_live_loss`); tests: `live.rs` (1), `made_scenes.rs` (1: pixels), `live-show.e2e.ts` (1: the engine is stopped for 800 ms with the camera on the air, and read off the recorded picture) |
+| 46 | **A graphic shows all its words** (found while reading how a viewer's message would look on the air). The letters of a graphic were sized for the lines that were typed. Words that ran over the width went on to a further line, and what did not fit the box was cut off: a headline well within its field's 120 characters aired without its end, and nothing on the board said so. Words that do not fit are now made smaller, as little as shows them all, down to 6 pixels. Words that fit are as large as they were, and a ticker is not touched | 6.5 | `text.rs` (`fit`); tests: `text_raster_limit.rs` (2: pixels) |
+| 47 | **The Mac stays awake while a show runs** (Finding R14's first step, open since 2026-10-06; found again when a night's tests met a display that was off). An operator on a Stream Deck, or talking to the camera, does not touch the Mac. On battery it went to sleep with a show running. On mains it turned its display off, and the board went dark; a web page on the air stands still then, as macOS draws no window on a display that is off. The engine now tells macOS not to turn the display off, and so not to sleep, while a show runs, while its stream or recording is being finished, and while a page is open. No setting of the Mac is changed, and closing the lid still puts it to sleep | 11.7 (new) | `awake.rs` in `nbe-decode` and in the engine; tests: `awake.rs` (2: macOS's own list), `web_page.rs`, `live-show.e2e.ts` (1: the real engine, during the show and after it) |
 
 v0.4.45 — **drafted by engineering under the operator's goal of 2026-12-18
 ("enable me to run my show": assemble everything needed to operate a real
@@ -1989,6 +1991,8 @@ Text requirements:
 | Font packaging | yes |
 | Ticker GPU texture scroll | yes |
 | Per-frame full text relayout | forbidden except content change |
+
+A graphic's text MUST be shown whole (v0.4.46 row 46). Its letters are as large as its box allows for the lines typed; when the words wrap to more lines than that, all of them are made smaller, as little as shows the last word inside the box, and never below 6 pixels. A ticker is one line as wide as its text and is not made smaller.
 
 Ticker rendering MUST scroll by texture offset or equivalent GPU method. It MUST NOT re-layout the whole ticker string every frame unless ticker content changes.
 
@@ -4225,6 +4229,20 @@ Guest video SHOULD sync to guest audio presentation time, not to master clock.
 Commands take effect at the next safe frame boundary unless the command specifies immediate emergency behavior.
 
 TAKE MUST begin no later than the next frame boundary after acceptance.
+
+## 11.7 The Mac stays awake (normative, new in v0.4.46 row 47)
+
+The engine MUST hold macOS's `PreventUserIdleDisplaySleep` assertion, which
+keeps the display on and the Mac from idle sleep, while any of these is so:
+
+1. the show's clock runs,
+2. a stream or a recording is open, also after the show has stopped,
+3. a web page is open (§16.9a), on the air or not.
+
+It MUST let go of it within seconds after none is. It MUST NOT change a power
+setting of the Mac. A refusal by macOS is logged and stops no show. Sleep that
+somebody asks for (the lid, the Apple menu) and an empty battery are not held
+off.
 
 ---
 

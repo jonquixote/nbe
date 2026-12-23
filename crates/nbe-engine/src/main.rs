@@ -82,6 +82,8 @@ async fn engine() -> anyhow::Result<()> {
     let sink = audio_driver::sink_choice(std::env::var("NBE_AUDIO_SINK").ok().as_deref());
     let device = sink == audio_driver::SinkChoice::Device;
     let audio = audio_driver::spawn_with_events(state.clone(), house_rate, outgoing.clone(), sink);
+    // SPEC v0.4.46 row 47: the Mac stays awake while a show runs.
+    nbe_engine::awake::spawn(&state);
 
     // The render loop runs on its own task, driven by master-clock frame
     // boundaries — not a spin. It renders even while the clock is STOPPED so

@@ -56,8 +56,13 @@ while read -r line; do echo "$line" >> "$LOG"; say '{"on":"alive"}'; done
 echo end >> "$LOG""#,
     );
     let state = EngineState::new(30);
+    assert!(!nbe_engine::awake::needed(&state));
     open(&state, &helper, "WEB", NEWS);
     assert_eq!(line(&state, "WEB").unwrap().state, "opening");
+    assert!(
+        nbe_engine::awake::needed(&state),
+        "macOS draws no page while its display is off"
+    );
 
     let (seq, byte) = until("a picture", || picture(&state, "WEB"));
     assert_eq!((seq, byte), (1, 10), "slot 0's picture, the first taken in");
