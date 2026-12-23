@@ -21,7 +21,10 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   // it mutates nothing, so it emits no stateChange (§5.4.1 rule 1).
   reg.set("show.getState", {
     forward: false,
-    handler: (ctx): HandlerOutput => ({ data: ctx.state.showStateView() }),
+    // v0.4.46 row 39: the devices' names are for who may choose one.
+    handler: (ctx): HandlerOutput => ({
+      data: { ...ctx.state.showStateView(), ...(ctx.may?.("input.set") ? { devices: ctx.state.devicesView() } : {}) },
+    }),
   });
 
   reg.set("show.load", {
@@ -71,7 +74,7 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
           state.packageLoadStateVersion = sv;
         },
         // v0.4.46 rows 30, 34, 36, 37: the show opens the way the operator left it.
-        ...(state.showChanged() ? { carries: state.changesForLoad() } : {}),
+        carries: state.changesForLoad(),
         data: {
           packagePath: loaded.pkg.packagePath,
           showId: loaded.pkg.showId,

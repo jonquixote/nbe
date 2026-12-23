@@ -414,7 +414,7 @@ public enum TopBar {
     }
 
     static func host(_ s: StatusSnapshot, _ rows: [InputRow]) -> TopBarCell {
-        guard let mic = rows.first(where: { $0.kind == .microphone }) else {
+        guard let mic = rows.first(where: { $0.kind == .microphone }), mic.role != .done else {
             var c = TopBarCell(.host, "Microphone", "none")
             c.present = false
             return c
@@ -423,6 +423,9 @@ public enum TopBar {
         if s.talkback != nil {
             c.dots = [.lit(.amber)]
             c.line = .along(.amber, MeterRole.fraction(mic.level))
+        } else if mic.role == .warning || mic.role == .preparing {
+            // It has no device to hear with.
+            c.dots = [.lit(.amber)]
         } else if mic.role == .muted {
             c.struck = true
             c.dots = [.dark]

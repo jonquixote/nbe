@@ -608,6 +608,10 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// 0 dB when they do.
     public var fader: String? = nil
 
+    /// v0.4.46 row 39: which of this Mac's devices a camera or the microphone
+    /// has; nil for any other row, and where the control plane does not say.
+    public var device: Devices.Input? = nil
+
     /// Its line: a voice's level as it moves, a playing sound's progress (as
     /// a scene's tile shows its own), a camera's or a page's tally.
     public var line: LampLine {
@@ -668,10 +672,12 @@ public enum Inputs {
         let micMuted = status.audioBuses?["mic"]?.muted == true
         // v0.4.46 row 38: it is live in every scene but one written without it.
         let closed = t.micClosed == true
+        let device = { (id: String) in show?.devices?.inputs.first { $0.input == id } }
         if status.audioBuses?["mic"] != nil || peak.keys.contains("mic") {
-            rows.append(InputRow(id: "mic", kind: .microphone, name: names["mic"] ?? "Microphone", detail: micMuted ? "muted" : closed ? "off in this scene" : "live",
-                                 role: micMuted || closed ? .muted : .onAir, level: peak["mic"] ?? nil, muted: micMuted,
-                                 defaultName: "Microphone", fader: "mic"))
+            let (word, role) = InputDevices.silent(device("mic")) ?? (micMuted ? "muted" : closed ? "off in this scene" : "live", micMuted || closed ? .muted : .onAir)
+            rows.append(InputRow(id: "mic", kind: .microphone, name: names["mic"] ?? "Microphone", detail: word,
+                                 role: role, level: peak["mic"] ?? nil, muted: micMuted,
+                                 defaultName: "Microphone", fader: "mic", device: device("mic")))
         }
         let cameras = (t.liveInputs ?? []).filter { $0.source.hasPrefix("camera:") }.sorted { $0.source < $1.source }
         for (n, input) in cameras.enumerated() {
@@ -679,7 +685,7 @@ public enum Inputs {
             let (role, word) = BoardSignals.sourceRole(input.source, fresh: fresh, muted: false, status: status)
             let plain = "Camera \(n + 1)"
             rows.append(InputRow(id: input.source, kind: .camera, name: names[input.source] ?? plain, detail: word, role: role,
-                                 level: nil, muted: false, defaultName: plain))
+                                 level: nil, muted: false, defaultName: plain, device: device(input.source)))
         }
         for (n, g) in (show?.guestIds ?? []).enumerated() {
             let source = "guest:\(g)"
@@ -700,7 +706,7 @@ public enum Inputs {
         if let talk = status.talkback, let i = rows.firstIndex(where: { $0.id == "mic" }) {
             let m = rows[i]
             rows[i] = InputRow(id: m.id, kind: m.kind, name: m.name, detail: TalkKey.micLine(talk, rows: rows), role: .warning,
-                               level: m.level, muted: m.muted, defaultName: m.defaultName, fader: m.fader)
+                               level: m.level, muted: m.muted, defaultName: m.defaultName, fader: m.fader, device: m.device)
         }
         for v in t.soundboardVoices ?? [] {
             let left = max(0, v.durationMs - v.elapsedMs) / 1000

@@ -286,7 +286,7 @@ struct AddSceneKey: View {
     var body: some View {
         let scenes = model.show?.scenes ?? []
         Menu {
-            AddSourceLines(model: model, add: { model.run(AddMenu.scene(of: $0)) }, file: { FileDropping.pick("to add to the end of the show", bring) })
+            AddSourceLines(model: model, add: { s in Task { await model.runSequence(AddMenu.adding(s, AddMenu.scene(of: s))) } }, file: { FileDropping.pick("to add to the end of the show", bring) })
             Button { model.run(AddMenu.scene(of: nil)) } label: { Label("Empty Scene", systemImage: "rectangle.dashed") }
             Divider()
             Menu("Show a Scene Again") {

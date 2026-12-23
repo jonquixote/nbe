@@ -500,6 +500,7 @@ public final class ShellModel: ObservableObject {
 
     private nonisolated static let drawnFrom: Set<String> = [
         "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages", "guests",
+        "devices", "inputSettings",
         "previewPlaying", "visibleOverlays", "engine:adopted",
     ]
 
@@ -674,7 +675,10 @@ public enum Fixture {
                       {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
                       {"id":"tpl_ticker","kind":"ticker","fields":[{"name":"text","label":"Item text"}]}],
          "graphics":[{"elementId":"rt_tpl_name","templateId":"tpl_name"}],"breakingVisible":false,"ftbActive":false,
-         "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"cameraIds":["main"],"browsers":[{"browserId":"web","url":null}]}
+         "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"cameraIds":["main"],"browsers":[{"browserId":"web","url":null}],
+         "devices":{"cameras":[{"id":"built-in","name":"FaceTime HD Camera"},{"id":"phone","name":"iPhone Camera"}],"microphones":[{"id":"desk","name":"Desk microphone"},{"id":"cable","name":"VB-Cable"}],
+                    "inputs":[{"input":"camera:main","device":"built-in","name":"FaceTime HD Camera","state":"on","reason":null,"runs":true,"asked":null,"mirror":false},
+                              {"input":"mic","device":"desk","name":"Desk microphone","state":"on","reason":null,"runs":true,"asked":"desk","mirror":false}]}}
         """
 
     public static let status: StatusSnapshot = {

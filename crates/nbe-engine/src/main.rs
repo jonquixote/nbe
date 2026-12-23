@@ -9,8 +9,40 @@ use nbe_engine::render::RenderLoop;
 use nbe_engine::state::{EngineState, SharedEngineState, SharedOutgoing};
 use std::sync::Arc;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// The engine has a thread of its own, and the main thread is macOS's: it is
+/// there that a process learns of a camera plugged in or unplugged after it
+/// started (v0.4.46 row 39).
+fn main() -> anyhow::Result<()> {
+    let engine = std::thread::Builder::new()
+        .name("nbe-engine".into())
+        // As much as a main thread has.
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let run = || tokio::runtime::Runtime::new()?.block_on(engine());
+            // Nobody waits for this thread: how it ends is how the engine does.
+            let code = match std::panic::catch_unwind(run) {
+                Ok(Ok(())) => 0,
+                Ok(Err(e)) => {
+                    eprintln!("Error: {e:?}");
+                    1
+                }
+                Err(_) => 101,
+            };
+            std::process::exit(code);
+        })?;
+    #[cfg(target_os = "macos")]
+    {
+        drop(engine);
+        nbe_engine::decode::capture::serve_main_loop()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = engine.join();
+        Ok(())
+    }
+}
+
+async fn engine() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
     let ctrl =
@@ -109,6 +141,9 @@ async fn main() -> anyhow::Result<()> {
     // is cached for the process (see `record::session::encoder_available`),
     // so `record.start` / `stream.start` never pay it.
     tokio::task::spawn_blocking(nbe_engine::record::encoder_available);
+    // v0.4.46 row 39: the cameras and microphones there are, from here on.
+    let handler = nbe_engine::directive::DirectiveHandler::new(state.clone(), outgoing.clone());
+    nbe_engine::devices::watch(move |connected| handler.on_connected(connected));
     let render_state = state.clone();
     // The render/record loop below hands frames to the dedicated record
     // thread over a bounded channel; the thread owns the hardware encoder

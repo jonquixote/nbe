@@ -8,13 +8,12 @@ If it isn't, that's a bug.
 
 - **Power and lid.** The Mac is on AC with the lid open. `scripts/nbe check`
   says so and changes nothing.
-- **Microphone and headphones.** Your microphone is the Mac's default input.
-  The show plays on this Mac's output without your own voice in it, so you do
+- **Camera and microphone.** The show starts with the Mac's own. Each one's
+  row under **IN** says which device it has: click it for the others, before
+  the show or during it.
+- **Headphones.** The show plays on this Mac's output without your own voice in it, so you do
   not hear yourself late. Wear headphones all the same: through speakers, the
   microphone hears your guests and your clips a second time.
-- **Camera.** The camera called `main` in the show is the Mac's default camera.
-  To use another one, run `NBE_CAMERAS=main=<its uniqueID>` before
-  `scripts/nbe up`.
 - **First run only.** MediaMTX, the local media server, is already installed
   in `~/.nbe/cache`. If it ever goes missing, run `scripts/nbe fetch-mediamtx`.
 
@@ -107,6 +106,13 @@ View's clock counts a scene down to its planned length, then up past it
   until you press it again: through every transition, under **SLATE**, and if
   the engine has to restart. A scene the show file gives no microphone says
   **off in this scene**.
+- **Which camera, which microphone.** The device's name is on its row. Click
+  it and pick another, also while you are on the air: the one you have stays
+  on until the new one is there. **Automatic** is the one your Mac would pick.
+  **Mirror the Picture** turns a camera left to right, for the viewers too.
+  **No Microphone** lets go of it. A device you unplug is waited for, and the
+  row says so; nothing else takes its place until you pick it. Your choice
+  stays for the next show.
 - **Levels.** The microphone has a level under its meter, and so does each
   guest once they are connected: a guest's level moves that guest alone, in
   the show and in what the other guests hear. Drag the white knob to change
@@ -199,7 +205,9 @@ View's clock counts a scene down to its planned length, then up past it
 
   **Make a scene.** Press **SCENE** (the **+** at the end of the row) and
   pick what it shows: a camera, a guest, a web page, a video or a picture, by
-  the names they have in IN. It is a new scene at the end of the show.
+  the names they have in IN. It is a new scene at the end of the show. Every
+  camera connected to this Mac is in the list, also one the show has not used
+  yet, an iPhone's among them.
   **Empty Scene** starts with nothing in it, and **Show a Scene Again** adds
   one you already have. **New Guest** and **New Web Page** give you one more
   of either in IN, with its own link or address.

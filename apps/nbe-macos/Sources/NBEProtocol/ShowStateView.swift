@@ -191,6 +191,56 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     /// v0.4.46 row 37: every camera the show's scenes name. Nil from an older
     /// control plane.
     public var cameraIds: [String]?
+    /// v0.4.46 row 39: this Mac's cameras and microphones, and the one each
+    /// input has. Nil for a role that may not choose, and from an older
+    /// control plane.
+    public var devices: Devices?
+    public struct Devices: Decodable, Equatable, Sendable {
+        public struct Device: Decodable, Equatable, Sendable {
+            public let id: String
+            public let name: String
+            public init(id: String, name: String) {
+                self.id = id
+                self.name = name
+            }
+        }
+        public struct Input: Decodable, Equatable, Sendable {
+            /// `mic`, or `camera:<cameraId>`.
+            public let input: String
+            /// The device it has or waits for, and what that is called.
+            public var device: String?
+            public var name: String?
+            /// opening, on, unplugged, failed, off.
+            public var state: String
+            public var reason: String?
+            /// A device gives it a picture or a sound now: this one or the
+            /// one before.
+            public var runs: Bool
+            /// What the operator chose: a device's id, `auto`, `none`, or nil
+            /// for nothing yet.
+            public var asked: String?
+            public var mirror: Bool
+            public init(_ input: String, device: String? = nil, name: String? = nil, state: String = "on", reason: String? = nil,
+                        runs: Bool = true, asked: String? = nil, mirror: Bool = false) {
+                self.input = input
+                self.device = device
+                self.name = name
+                self.state = state
+                self.reason = reason
+                self.runs = runs
+                self.asked = asked
+                self.mirror = mirror
+            }
+        }
+        public var cameras: [Device]
+        public var microphones: [Device]
+        public var inputs: [Input]
+        public init(cameras: [Device], microphones: [Device], inputs: [Input]) {
+            self.cameras = cameras
+            self.microphones = microphones
+            self.inputs = inputs
+        }
+    }
     /// v0.4.46 row 28: every web page the package's scenes and overlays name,
     /// and the address the show gives each to start from.
     public var browsers: [Browser]?

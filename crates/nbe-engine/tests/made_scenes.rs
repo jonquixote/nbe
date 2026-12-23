@@ -571,7 +571,9 @@ async fn a_camera_opens_when_a_scene_has_it_and_nothing_waits_for_it() {
     assert!(!e.slate_within(100).await);
     e.change(&made(vec![camera("dead", 0)])).await;
     assert!(e.slate_within(1_500).await);
-    assert_eq!(runs(&e), ["camera:own"]);
+    // It keeps its place, with no device: the board has a row for it, to
+    // choose another one on (row 39).
+    assert_eq!(runs(&e), ["camera:dead", "camera:own"]);
 }
 
 /// v0.4.46 row 43: a camera is lost when it gives nothing while the show goes

@@ -30,6 +30,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, open, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { InputSettingSchema } from "./protocol.js";
 import { RundownPlanSchema } from "./rundown.js";
 import type { ControlPlaneState, ManifestIdentity } from "./state.js";
 
@@ -69,7 +70,7 @@ export interface PersistenceHooks {
 }
 
 /** Commands whose effect is on air: written before their response. */
-const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit."];
+const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input."];
 
 export function changesOnAirIntent(command: string): boolean {
   return ON_AIR_PREFIXES.some((p) => command.startsWith(p));
@@ -111,6 +112,8 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     guests: obj(state.guests),
     // v0.4.46 row 28: where each open web page is, so a restart opens it again.
     pages: obj(state.pages),
+    // v0.4.46 row 39: the devices the operator chose.
+    inputSettings: obj(state.inputSettings),
     // v0.4.46 row 30: each show's running order as the operator left it.
     rundownPlans: obj(state.rundownPlans),
     automationHold: state.automationHold,
@@ -289,6 +292,8 @@ export class StatePersistence implements PersistenceHooks {
    * newest journal whose checksum holds is read: the file, then the
    * previous one. With them come the operator's running orders (v0.4.46 row
    * 30): preparation, not a state of the air, and each waits for its show.
+   * And the cameras and the microphone they chose (row 39), which are this
+   * Mac's whatever the show.
    */
   restore(): boolean {
     this.restoredFrom = null;
@@ -311,6 +316,10 @@ export class StatePersistence implements PersistenceHooks {
       for (const [showId, kept] of Object.entries((this.restored?.journal.rundownPlans ?? {}) as Record<string, unknown>)) {
         const plan = RundownPlanSchema.safeParse(kept);
         if (plan.success) this.state.rundownPlans.set(showId, plan.data);
+      }
+      for (const [input, kept] of Object.entries((this.restored?.journal.inputSettings ?? {}) as Record<string, unknown>)) {
+        const setting = InputSettingSchema.safeParse(kept);
+        if (setting.success) this.state.inputSettings.set(input, setting.data);
       }
       return data.manifestIdentity != null;
     }

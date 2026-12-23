@@ -158,6 +158,11 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
                  "action": { "command": "view.cut" } }"#,
             "rule `key`: action view.cut is missing required payload field `itemRef`",
         ),
+        (
+            r#"{ "id": "eye", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "input.set", "payload": { "input": "camera:main", "device": "auto" } } }"#,
+            "rule `eye`: a rule may not run input.set",
+        ),
     ] {
         let root = package(dir.path(), rule);
         let (code, report) = run(&root);

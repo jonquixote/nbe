@@ -30,6 +30,8 @@ import {
   type ElementPatch,
   type EngineHelloFrame,
   type ErrorCode,
+  type DevicesFrame,
+  type InputSetting,
   type MediaReport,
   type ResyncViewItemEnd,
 } from "./protocol.js";
@@ -405,6 +407,11 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   soundboardPings: { get: (s) => s.soundboardPings, set: (s, v: ControlPlaneState["soundboardPings"]) => void (s.soundboardPings = v) },
   guests: { keyed: true, get: (s) => [...s.guests], set: (s, v: Array<[string, GuestState]>) => void (s.guests = new Map(v)) },
   pages: { keyed: true, get: (s) => [...s.pages], set: (s, v: Array<[string, string]>) => void (s.pages = new Map(v)) },
+  inputSettings: {
+    keyed: true,
+    get: (s) => [...s.inputSettings],
+    set: (s, v: Array<[string, InputSetting]>) => void (s.inputSettings = new Map(v)),
+  },
   // Without the elements' changes it keeps: those are undone key by key, above.
   rundown: {
     get: (s) => {
@@ -758,6 +765,14 @@ export class ControlPlaneState {
    * stays open across a load of a show that has it, as the engine keeps it.
    */
   pages = new Map<string, string>();
+  /**
+   * v0.4.46 row 39: the device the operator gave each input (`mic`,
+   * `camera:<id>`), and whether its picture is mirrored. This Mac's, not the
+   * show's: another show keeps them, and so does a restart.
+   */
+  inputSettings = new Map<string, InputSetting>();
+  /** This Mac's cameras and microphones, as the render node last said. Never journaled. */
+  private devices: Pick<DevicesFrame, "cameras" | "microphones" | "inputs"> = { cameras: [], microphones: [], inputs: [] };
   /**
    * v0.4.46 row 30: the operator's running orders, by show id, for each show
    * they changed. Journaled and read back at every start, so a show opens as
@@ -1364,6 +1379,8 @@ export class ControlPlaneState {
       // v0.4.46 row 28: the open web pages, the whole set. The engine leaves
       // one it has where it is, opens one it lacks, and closes any other.
       browserPages: Object.fromEntries(this.pages),
+      // v0.4.46 row 39: the devices the operator chose, the whole set.
+      inputs: Object.fromEntries(this.inputSettings),
       fallbackActive: this.fallbackActive,
       // SPEC §5.9.4, §7.16 (v0.4.20 row 1): a resynced render node lands at
       // the faded state at once, with no ramp.
@@ -1540,9 +1557,12 @@ export class ControlPlaneState {
     return this.pkg !== null && this.rundownPlans.has(this.pkg.showId);
   }
 
-  /** What the render node is told with a load, of a show that is not as written: what a resync says of the same. */
+  /** What the render node is told with a load: the inputs' devices, and of a show that is not as written what a resync says of the same. */
   changesForLoad(): Record<string, unknown> {
+    const inputs = this.inputSettings.size > 0 ? { inputs: Object.fromEntries(this.inputSettings) } : {};
+    if (!this.showChanged()) return inputs;
     return {
+      ...inputs,
       addedItems: this.addedItems(),
       addedMedia: this.addedMedia(),
       sceneGraphics: this.sceneGraphics(),
@@ -1595,6 +1615,27 @@ export class ControlPlaneState {
     this.mediaReports = next;
     if (this.pkg) this.layPlan();
     return true;
+  }
+
+  /** What the render node says of this Mac's cameras and microphones; whether it is news. */
+  noteDevices({ cameras, microphones, inputs }: DevicesFrame): boolean {
+    const next = { cameras, microphones, inputs };
+    if (JSON.stringify(next) === JSON.stringify(this.devices)) return false;
+    this.devices = next;
+    return true;
+  }
+
+  /** The devices there are, and of each input the one it has and what the operator set. */
+  devicesView(): Record<string, unknown> {
+    const { cameras, microphones, inputs } = this.devices;
+    return {
+      cameras,
+      microphones,
+      inputs: inputs.map(({ input, device, name, state, reason, runs }) => {
+        const set = this.inputSettings.get(input);
+        return { input, device: device ?? null, name: name ?? null, state, reason: reason ?? null, runs, asked: set?.device ?? null, mirror: set?.mirror ?? false };
+      }),
+    };
   }
 
   /** The files put into the show: what each is called, how far the render node has come with it, and why it failed. */

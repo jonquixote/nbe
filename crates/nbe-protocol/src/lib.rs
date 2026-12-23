@@ -313,6 +313,8 @@ pub mod command {
         "browser.open",
         "browser.control",
         "browser.close",
+        // 16.9b the inputs (v0.4.46 row 39)
+        "input.set",
         // 16.10 automation
         "automation.enable",
         "automation.disable",
@@ -1581,6 +1583,70 @@ pub enum EngineFrame {
     /// picture until it is `ready`.
     #[serde(rename = "media")]
     Media { v: String, media: Vec<MediaReport> },
+    /// The cameras and microphones connected to the render node, and what
+    /// each of the show's inputs has of them (SPEC v0.4.46 row 39): sent
+    /// whole at every change, and after every resync.
+    #[serde(rename = "devices")]
+    Devices {
+        v: String,
+        cameras: Vec<InputDevice>,
+        microphones: Vec<InputDevice>,
+        inputs: Vec<InputReport>,
+    },
+}
+
+/// A camera or a microphone, by the name macOS gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputDevice {
+    /// The same one after it was unplugged, and after a restart.
+    pub id: String,
+    pub name: String,
+}
+
+/// How an input of the show stands with its device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputState {
+    /// Being opened. What the input had before stays on until it is.
+    Opening,
+    On,
+    /// Not connected; taken up again when it is.
+    Unplugged,
+    /// It would not start: `reason` says why. What the input had stays on.
+    Failed,
+    /// The operator wants none.
+    Off,
+}
+
+/// One input of [`EngineFrame::Devices`]: `mic`, or `camera:<cameraId>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputReport {
+    pub input: String,
+    /// The device it has, or is to have; absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// That device's name, if it was ever connected in this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub state: InputState,
+    /// Whether a device gives it a picture or a sound now: this one, or the one
+    /// before, which stays until this one is there.
+    pub runs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// What the operator set of an input (`input.set`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct InputSetting {
+    /// A device's id, `auto` for the one macOS would give, `none` for no
+    /// microphone. Absent: as the node was started (`NBE_CAMERAS`,
+    /// `NBE_MICS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// The camera's picture left to right as in a mirror.
+    #[serde(default)]
+    pub mirror: bool,
 }
 
 /// How far one file has come on its way into the show.
@@ -1638,5 +1704,6 @@ impl EngineFrame {
         "directiveRefused",
         "audioLevels",
         "media",
+        "devices",
     ];
 }

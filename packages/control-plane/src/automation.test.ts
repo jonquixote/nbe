@@ -1214,6 +1214,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["guest.disconnect", { guestId: "g1" }],
     // v0.4.46 row 28: a web page opened, steered and closed (this show has none: refused).
     ["browser.open", { browserId: "w", url: "https://page.invalid/" }],
+    ["input.set", { input: "mic", device: "auto" }],
     ["browser.control", { browserId: "w", action: "reload" }],
     ["browser.close", { browserId: "w" }],
     ["automation.disable", { ruleId: "idle" }],

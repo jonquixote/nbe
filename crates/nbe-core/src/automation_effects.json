@@ -95,6 +95,7 @@
     "browser.open": {},
     "browser.control": {},
     "browser.close": {},
+    "input.set": {},
     "system.status": {},
     "system.telemetry.subscribe": {},
     "system.telemetry.unsubscribe": {}

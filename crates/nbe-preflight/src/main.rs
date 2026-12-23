@@ -267,6 +267,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "browser.open",
     "browser.control",
     "browser.close",
+    "input.set",
     "automation.enable",
     "automation.disable",
     "automation.hold",
@@ -330,6 +331,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "browser.open" => &["browserId", "url"],
         "browser.control" => &["browserId", "action"],
         "browser.close" => &["browserId"],
+        "input.set" => &["input"],
         "automation.enable" | "automation.disable" => &["ruleId"],
         "snapshot.save" | "snapshot.recall" | "marker.add" => &["name"],
         "caption.cue" => &["text"],
@@ -338,6 +340,11 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
+
+/// Commands that are the operator's alone. A show can come from anyone and
+/// brings its rules and its deck keys with it, each under any label: none may
+/// open a camera or a microphone (v0.4.46 row 39).
+const NOT_FOR_A_SHOW: &[&str] = &["input.set"];
 
 /// Assumption 17 runtime parity: `resolveCommand` accepts `program.*` and
 /// `layer.*` deprecated aliases, so preflight must too — a binding the bus
@@ -697,6 +704,14 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
             ));
             continue;
         };
+        if NOT_FOR_A_SHOW.contains(&action) {
+            had_errors = true;
+            report.push_error(format!(
+                "automationRule: automation rule `{}`: a rule may not run {action} (SPEC §16.9b)",
+                rule.id
+            ));
+            continue;
+        }
         for key in required_payload_keys(action) {
             if !rule
                 .action
@@ -1059,6 +1074,13 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                 had_errors = true;
                 report.push_error(format!(
                     "invalidBinding: binding \"{id}\" names unknown action \"{action}\" (E_PREFLIGHT_FAILED)"
+                ));
+            }
+            // What a rule may not do, a key of the show's may not either.
+            if canonical.is_some_and(|a| NOT_FOR_A_SHOW.contains(&a)) {
+                had_errors = true;
+                report.push_error(format!(
+                    "invalidBinding: binding \"{id}\": a show's key may not run {action} (SPEC §16.9b)"
                 ));
             }
             // Absent payload counts as `{}`: required keys are required.

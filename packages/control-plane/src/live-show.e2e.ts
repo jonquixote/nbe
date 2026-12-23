@@ -91,8 +91,11 @@ async function run(command: string, payload: Report = {}): Promise<boolean> {
     refused.push(`${command}: ${JSON.stringify(r["error"] ?? r)}`);
     return false;
   }
-  const ok = await server.awaitApplied(Number(r["stateVersion"]), APPLY_MS);
-  const why = state.engineRefusals.get(command);
+  const version = Number(r["stateVersion"]);
+  const ok = await server.awaitApplied(version, APPLY_MS);
+  // Of this one: a refusal of an earlier command of the same name stays there.
+  const last = state.engineRefusals.get(command);
+  const why = last?.stateVersion === version ? last : undefined;
   if (!ok || why) {
     refused.push(`${command}: ${why ? `${why.code}: ${why.reason}` : "never applied"}`);
     return false;
@@ -110,6 +113,9 @@ let droppedItem = "";
 let droppedReady: unknown = null;
 /** The one it made for a scene made on the board. */
 let madeItem = "";
+/** The inputs' devices during the show, and what a choice of none there is got. */
+let devicesThen: unknown[] = [];
+let notConnected = "";
 
 const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
@@ -347,6 +353,16 @@ before(async () => {
   mark("inFront");
   await sleep(600);
 
+  // v0.4.46 row 39: which device the camera is, and that camera mirrored.
+  devicesThen = ((await send("show.getState"))["data"] as { devices: { inputs: unknown[] } }).devices.inputs;
+  const nowhere = await send("input.set", { input: "camera:main", device: "no-such-camera" });
+  notConnected = (nowhere["error"] as { code?: string } | undefined)?.code ?? "accepted";
+  await run("input.set", { input: "camera:main", mirror: true });
+  await sleep(400);
+  mark("mirrored");
+  await sleep(600);
+  await run("input.set", { input: "camera:main", mirror: false });
+
   for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) await run("soundboard.play", { assetId: sound });
   await run("soundboard.stopAll");
   await take("C1");
@@ -526,6 +542,24 @@ test("a scene made on the board airs as it was made, and changes on the air (v0.
   assert.deepEqual([clip.map((p) => light(made, p) > 180), camera.map((p) => light(made, p) < 90)], [[true, true, true, true], [true, true]], "the camera, and the clip over it");
   const inFront = frame(at("inFront"));
   assert.deepEqual(clip.map((p) => light(inFront, p) < 90), [true, true, true, true], "the camera is in front of it now");
+});
+
+test("the board is told which device each input has, and a camera is mirrored on the air (v0.4.46 row 39)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const as = { name: null, reason: null, asked: null, mirror: false };
+  // The microphone is off, as this engine was started, and can be chosen.
+  assert.deepEqual(devicesThen, [
+    { ...as, input: "camera:main", device: "synthetic", state: "on", runs: true },
+    { ...as, input: "mic", device: null, state: "off", runs: false },
+  ]);
+  assert.equal(notConnected, "E_NOT_FOUND", "a device that is not connected is not taken");
+  // The camera writes the number of its frame across its picture, sixteen
+  // blocks from the left: mirrored, it reads from the right.
+  const number = (f: Buffer, mirrored: boolean) =>
+    Array.from({ length: 16 }, (_, i) => W * (0.125 + 0.05 * i)).reduce((n, x) => n * 2 + (px(f, Math.round(mirrored ? W - x : x), 267)[1] > 128 ? 1 : 0), 0);
+  const [a, b] = [at("inFront"), at("mirrored")];
+  const [there, turned] = [number(frame(a), false), number(frame(b), true)];
+  assert.ok(Math.abs(turned - there - (b - a)) < 12, `frame ${there} of the camera, then ${turned}, ${b - a} frames later`);
 });
 
 test("with every graphic hidden the picture is back to the clean loop", (t) => {

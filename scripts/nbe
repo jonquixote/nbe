@@ -13,8 +13,9 @@
 #   --audio device|null   engine audio sink (default device: you hear the
 #                     program without the host's own voice; wear headphones,
 #                     or the host's mic hears the guests and the clips again)
-#   --no-mic          the show has no mic (default: the host's, the default
-#                     input device, open in every scene; NBE_MICS=main=default)
+#   --no-mic          start with no mic (default: the host's, the default
+#                     input device, open in every scene; NBE_MICS=main=default).
+#                     The board chooses another, and that choice stays
 #   --preview PORT    the board's Preview thumbnails (loopback only; default
 #                     8471, so the operating board shows what is NEXT)
 #   --no-preview      no Preview thumbnails (the engine reads nothing back)

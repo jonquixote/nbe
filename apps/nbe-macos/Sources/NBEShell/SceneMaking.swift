@@ -16,8 +16,10 @@ public struct AddSource: Equatable, Sendable, Identifiable {
     public let name: String
     /// What the menu says.
     public let title: String
+    /// A camera of this Mac that the show has not got yet (v0.4.46 row 39).
+    public var device: String? = nil
 
-    public var id: String { "\(kind.rawValue):\(source)" }
+    public var id: String { device.map { "device:\($0)" } ?? "\(kind.rawValue):\(source)" }
 
     public var symbol: String {
         switch kind {
@@ -31,8 +33,10 @@ public struct AddSource: Equatable, Sendable, Identifiable {
 
 public enum AddMenu {
     /// What the show has, a kind at a time, and one more guest and web page: a
-    /// link or an address is all they take. A show with no camera is offered
-    /// the Mac's own. `inputs` are the IN column's rows, for their names.
+    /// link or an address is all they take. The cameras of this Mac that the
+    /// show has not got are offered by their own names (v0.4.46 row 39); where
+    /// none is known, a show with no camera is offered the one macOS would
+    /// give. `inputs` are the IN column's rows, for their names.
     public static func sources(show: ShowStateView?, inputs: [InputRow]) -> [[AddSource]] {
         func has(_ kind: ShellCommand.SourceKind, _ ids: [String]?, plain: String) -> [AddSource] {
             let ids = ids ?? []
@@ -47,13 +51,23 @@ public enum AddMenu {
             return AddSource(kind: kind, source: id, name: ids.isEmpty ? plain : "\(plain) \(ids.count + 1)", title: ids.isEmpty ? plain : "New \(plain)")
         }
         let cameras = has(.camera, show?.cameraIds, plain: "Camera")
+        let new = another(.camera, show?.cameraIds, stem: "cam", plain: "Camera")
+        let taken = Set(show?.devices?.inputs.compactMap(\.device) ?? [])
+        let more = (show?.devices?.cameras ?? []).filter { !taken.contains($0.id) }
+            .map { AddSource(kind: .camera, source: new.source, name: $0.name, title: $0.name, device: $0.id) }
         let files = (show?.files ?? []).filter { $0.state != "failed" }
         return [
-            cameras.isEmpty ? [another(.camera, nil, stem: "cam", plain: "Camera")] : cameras,
+            cameras.isEmpty && more.isEmpty ? [new] : cameras + more,
             has(.guest, show?.guestIds, plain: "Guest") + [another(.guest, show?.guestIds, stem: "guest", plain: "Guest")],
             has(.browser, show?.browsers?.map(\.browserId), plain: "Web page") + [another(.browser, show?.browsers?.map(\.browserId), stem: "page", plain: "Web page")],
             files.map { AddSource(kind: .media, source: $0.id, name: $0.name, title: $0.name) },
         ].filter { !$0.isEmpty }
+    }
+
+    /// What adds `source` by `command`: a camera the show has not got is given
+    /// its device first, so that no other is opened for it.
+    public static func adding(_ source: AddSource, _ command: ShellCommand) -> [ShellCommand] {
+        (source.device.map { [.inputSet(input: "camera:\(source.source)", device: $0, mirror: false)] } ?? []) + [command]
     }
 
     /// A new scene at the end of the show, of one thing over the whole

@@ -248,6 +248,9 @@ const OPERATOR_COMMANDS = new Set([
   "browser.open",
   "browser.control",
   "browser.close",
+  // v0.4.46 row 39: which camera and which microphone. The operator's alone:
+  // it opens one, and it may be on air.
+  "input.set",
   // v0.4.46 row 30: the running order, as the show runs.
   "rundown.move",
   "rundown.skip",
@@ -444,6 +447,7 @@ import { tickerHandlers } from "./commands/ticker.js";
 import { audioHandlers } from "./commands/audio.js";
 import { guestHandlers } from "./commands/guest.js";
 import { browserHandlers } from "./commands/browser.js";
+import { inputHandlers } from "./commands/input.js";
 import { rundownHandlers } from "./commands/rundown.js";
 import { outputHandlers } from "./commands/output.js";
 import { stateHandlers } from "./commands/state.js";
@@ -463,6 +467,7 @@ export function buildRegistry(deps: DispatchDeps): CommandRegistry {
     audioHandlers,
     guestHandlers,
     browserHandlers,
+    inputHandlers,
     rundownHandlers,
     outputHandlers,
     stateHandlers,

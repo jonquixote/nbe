@@ -28,10 +28,13 @@
 //! **Which device.** The manifest names a `cameraId`; this machine maps it to
 //! a device with `NBE_CAMERAS` (`main=default,wide=<device unique id>`,
 //! or `main=synthetic` for the test source). An unmapped id opens the
-//! system's default camera.
+//! system's default camera. What the operator chooses on the board comes
+//! before both (v0.4.46 row 39, [`crate::devices`]).
 
-use crate::gpu::{copy_rows_apart, Block, Staging, UploadPool};
+use crate::devices::{Devices, Step, MIC};
+use crate::gpu::{copy_rows_apart, copy_rows_mirrored, Block, Staging, UploadPool};
 use crate::lock::LockExt;
+use nbe_protocol::InputDevice;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -90,7 +93,7 @@ pub struct LiveFrame {
 /// The newest frame from one source, and when it came.
 #[derive(Debug)]
 pub struct FrameMailbox {
-    slot: Mutex<Option<LiveFrame>>,
+    slot: Mutex<Slot>,
     ready: Condvar,
     epoch: Instant,
     /// Milliseconds after `epoch` the newest frame arrived; `u64::MAX` before any.
@@ -101,6 +104,69 @@ pub struct FrameMailbox {
     pub frames_overwritten: AtomicU64,
     /// How long after `epoch` its first frame may take.
     patience: Duration,
+    /// Its device would not start: no frame is to be waited for.
+    given_up: AtomicBool,
+    /// Its pictures are shown left to right, as in a mirror.
+    mirrored: AtomicBool,
+    /// The devices that have had a way in ([`Feed`]).
+    feeds: AtomicU64,
+}
+
+#[derive(Debug, Default)]
+struct Slot {
+    frame: Option<LiveFrame>,
+    /// The last frame's number.
+    last: u64,
+    /// The [`Feed`] whose frames go in; 0 for none.
+    from: u64,
+    /// What its own count is short of the mailbox's, from its first frame in.
+    ahead: Option<u64>,
+}
+
+/// One device's way into a mailbox (v0.4.46 row 39). Its frames go in from
+/// when it is let in, and until another is: so a second device can be opened,
+/// and show that it gives a picture, while the first one's goes on.
+#[derive(Debug)]
+pub struct Feed {
+    mailbox: Arc<FrameMailbox>,
+    id: u64,
+    given: AtomicU64,
+}
+
+impl Feed {
+    pub fn new(mailbox: Arc<FrameMailbox>) -> Arc<Self> {
+        let id = mailbox.feeds.fetch_add(1, Ordering::SeqCst) + 1;
+        Arc::new(Self {
+            mailbox,
+            id,
+            given: AtomicU64::new(0),
+        })
+    }
+
+    pub fn let_in(&self) {
+        let mut slot = self.mailbox.slot.locked();
+        slot.from = self.id;
+        slot.ahead = None;
+    }
+
+    /// The capture side. The mailbox's frames are numbered on, whichever
+    /// device they come from: the View never steps back to an older one.
+    pub fn publish(&self, mut frame: LiveFrame) {
+        self.given.fetch_add(1, Ordering::SeqCst);
+        let mut slot = self.mailbox.slot.locked();
+        if slot.from != self.id {
+            return;
+        }
+        let next = slot.last.wrapping_add(1);
+        let ahead = *slot.ahead.get_or_insert(next.wrapping_sub(frame.seq));
+        frame.seq = frame.seq.wrapping_add(ahead);
+        self.mailbox.put(slot, frame);
+    }
+
+    /// How many frames its device has given, let in or not.
+    fn given(&self) -> u64 {
+        self.given.load(Ordering::SeqCst)
+    }
 }
 
 /// How long a camera put into a scene on the View may take to give its first
@@ -110,13 +176,16 @@ const CAMERA_START: Duration = Duration::from_secs(5);
 impl Default for FrameMailbox {
     fn default() -> Self {
         Self {
-            slot: Mutex::new(None),
+            slot: Mutex::default(),
             ready: Condvar::new(),
             epoch: Instant::now(),
             last_at_ms: AtomicU64::new(u64::MAX),
             frames_in: AtomicU64::new(0),
             frames_overwritten: AtomicU64::new(0),
             patience: Duration::ZERO,
+            given_up: AtomicBool::new(false),
+            mirrored: AtomicBool::new(false),
+            feeds: AtomicU64::new(0),
         }
     }
 }
@@ -124,20 +193,40 @@ impl Default for FrameMailbox {
 impl FrameMailbox {
     /// Whether its first frame is still to come, and not late.
     pub fn is_starting(&self) -> bool {
-        self.age().is_none() && self.epoch.elapsed() < self.patience
+        self.age().is_none()
+            && self.epoch.elapsed() < self.patience
+            && !self.given_up.load(Ordering::SeqCst)
+    }
+
+    /// It has no device now: nothing more of the one before goes in, and no
+    /// frame is to be waited for.
+    fn shut(&self) {
+        let mut slot = self.slot.locked();
+        slot.from = 0;
+        slot.frame = None;
+        self.given_up.store(true, Ordering::SeqCst);
+    }
+
+    /// Show its pictures as in a mirror, or as they are.
+    pub fn mirror(&self, on: bool) {
+        self.mirrored.store(on, Ordering::SeqCst);
     }
 
     /// The capture side: replace the newest frame.
     pub fn publish(&self, frame: LiveFrame) {
-        let mut slot = self.slot.locked();
+        self.put(self.slot.locked(), frame);
+    }
+
+    fn put(&self, mut slot: std::sync::MutexGuard<'_, Slot>, frame: LiveFrame) {
         // Counted in before the uploader can see it, so a telemetry read
         // (uploaded, then overwritten, then in) never finds a frame uploaded
         // or overwritten that is not yet counted in.
         self.frames_in.fetch_add(1, Ordering::Release);
-        if slot.is_some() {
+        if slot.frame.is_some() {
             self.frames_overwritten.fetch_add(1, Ordering::Release);
         }
-        *slot = Some(frame);
+        slot.last = frame.seq;
+        slot.frame = Some(frame);
         drop(slot);
         self.last_at_ms
             .store(self.epoch.elapsed().as_millis() as u64, Ordering::SeqCst);
@@ -149,9 +238,9 @@ impl FrameMailbox {
         let slot = self.slot.locked();
         let (mut slot, _) = self
             .ready
-            .wait_timeout_while(slot, timeout, |s| s.is_none())
+            .wait_timeout_while(slot, timeout, |s| s.frame.is_none())
             .unwrap();
-        slot.take()
+        slot.frame.take()
     }
 
     /// How long ago the newest frame arrived; `None` before the first.
@@ -196,9 +285,10 @@ impl Unseen {
 /// Something producing frames (or samples) until dropped.
 pub trait CaptureHandle: Send {}
 
-/// The place of a camera whose device is being opened.
-struct NotOpenYet;
-impl CaptureHandle for NotOpenYet {}
+/// The place of a camera that has no device: it is being opened, it is not
+/// connected, or it would not start.
+struct NoDevice;
+impl CaptureHandle for NoDevice {}
 
 // ---------------------------------------------------------------------------
 // Live audio: a camera's mic into the bus its element declares (PR C).
@@ -350,6 +440,18 @@ fn mics_in(map: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The show's microphone among the running ones: the first of `NBE_MICS`, or
+/// one chosen for a show that was started without.
+fn show_mic_id(mapped: &[(String, String)]) -> String {
+    match mapped.first() {
+        Some((camera, _)) => live_audio_id(camera),
+        None => format!("live:{MIC}"),
+    }
+}
+
+/// How long a microphone may take to be heard.
+const MIC_START: Duration = Duration::from_secs(3);
+
 fn open_mic(
     device: &str,
     producer: crate::audio_ring::RingProducer,
@@ -425,6 +527,12 @@ impl Drop for SyntheticMic {
 /// A device mic through cpal, on a thread that owns the stream (a cpal
 /// stream is not `Send`). Captured at the device's own rate and channel
 /// count, converted to 48 kHz stereo by linear interpolation.
+/// A device's own words for why it did not start, after ours.
+#[cfg(target_os = "macos")]
+fn would_not(e: impl std::fmt::Display) -> String {
+    format!("macOS would not start it: {e}")
+}
+
 #[cfg(target_os = "macos")]
 fn open_device_mic(
     device: &str,
@@ -453,36 +561,32 @@ fn open_device_mic(
         .name("nbe-mic".into())
         .spawn(move || {
             let host = cpal::default_host();
-            let dev = if device == "default" {
-                host.default_input_device()
-            } else {
-                host.input_devices().ok().and_then(|mut it| {
-                    it.find(|d| {
-                        d.description()
-                            .map(|x| x.name().contains(device.as_str()))
-                            .unwrap_or(false)
-                    })
-                })
+            // By its id, or a part of its name (`NBE_MICS`).
+            let is_it = |d: &cpal::Device| {
+                let id = d.id().is_ok_and(|id| id.id() == device);
+                id || d
+                    .description()
+                    .is_ok_and(|x| x.name().contains(device.as_str()))
+            };
+            let dev = match device.as_str() {
+                "default" | crate::devices::AUTO => host.default_input_device(),
+                _ => host.input_devices().ok().and_then(|mut it| it.find(is_it)),
             };
             let Some(dev) = dev else {
-                let _ = ready_tx.send(Err(format!("no input device {device:?}")));
+                let _ = ready_tx.send(Err("It is not connected.".into()));
                 return;
             };
-            let name = dev
-                .description()
-                .map(|d| d.name().to_string())
-                .unwrap_or_default();
             let config = match dev.default_input_config() {
                 Ok(c) if c.sample_format() == cpal::SampleFormat::F32 => c,
                 Ok(c) => {
                     let _ = ready_tx.send(Err(format!(
-                        "input {name:?} is {:?}, not f32",
+                        "Its sound comes as {:?}, which cannot be used here.",
                         c.sample_format()
                     )));
                     return;
                 }
                 Err(e) => {
-                    let _ = ready_tx.send(Err(format!("input {name:?}: {e}")));
+                    let _ = ready_tx.send(Err(would_not(e)));
                     return;
                 }
             };
@@ -522,15 +626,15 @@ fn open_device_mic(
             ) {
                 Ok(s) => s,
                 Err(e) => {
-                    let _ = ready_tx.send(Err(format!("input {name:?}: {e}")));
+                    let _ = ready_tx.send(Err(would_not(e)));
                     return;
                 }
             };
             if let Err(e) = stream.play() {
-                let _ = ready_tx.send(Err(format!("input {name:?}: {e}")));
+                let _ = ready_tx.send(Err(would_not(e)));
                 return;
             }
-            let _ = ready_tx.send(Ok(format!("{name} at {rate} Hz, {channels} ch")));
+            let _ = ready_tx.send(Ok(format!("{rate} Hz, {channels} ch")));
             while !stop2.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -538,15 +642,15 @@ fn open_device_mic(
         })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(desc)) => {
-            tracing::info!(device = %desc, "mic input started");
+        Ok(Ok(format)) => {
+            tracing::info!(%format, "mic input started");
             Ok(Box::new(DeviceMic {
                 stop,
                 thread: Some(thread),
             }))
         }
         Ok(Err(e)) => Err(e),
-        Err(_) => Err("mic input did not start within 5 s".into()),
+        Err(_) => Err("It did not start within 5 s.".into()),
     }
 }
 
@@ -564,9 +668,18 @@ type VideoSource = (Arc<FrameMailbox>, Box<dyn CaptureHandle>);
 /// A running mic: its input and what keeps it producing.
 type MicSource = (Arc<LiveAudio>, Box<dyn CaptureHandle>);
 
+/// An input to have another device than the one it runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub input: String,
+    pub device: String,
+}
+
 /// The running live sources, keyed `camera:<cameraId>`.
 #[derive(Default)]
 pub struct LiveInputs {
+    /// Which device each input of the show has (v0.4.46 row 39).
+    pub devices: Devices,
     sources: Mutex<HashMap<String, VideoSource>>,
     /// Held by whoever makes the running cameras the show's, one at a time.
     pub cameras_turn: Mutex<()>,
@@ -663,11 +776,16 @@ impl LiveInputs {
         running == camera_ids.len() && camera_ids.iter().all(wanted)
     }
 
-    /// Make exactly these cameras run: start the missing ones, stop the rest.
-    /// Called with the show's `cameraId`s, sorted and once each, at
-    /// `show.load` and when its scenes change (v0.4.46 row 37). A camera that
-    /// fails to open is logged and left absent: its layer draws nothing and
-    /// its loss engages the slate when it goes on air, as a lost camera does.
+    /// Make exactly these cameras run, each with its device: start the missing
+    /// ones, stop the rest. Called with the show's `cameraId`s, sorted and
+    /// once each, at `show.load`, when its scenes change (v0.4.46 row 37), and
+    /// when a device is chosen, plugged in or unplugged (row 39). `said` is
+    /// called once it is decided which device each one has, before any is
+    /// opened. A camera without a device draws nothing, and its loss engages
+    /// the slate when it goes on air, as a lost camera does.
+    ///
+    /// What comes back are the cameras to have another device than the one they
+    /// run on: [`Self::change_camera`], for the caller to run aside.
     ///
     /// A device takes up to a second to open or to stop, and the render thread
     /// asks for `sources` every frame: neither is done under its lock. With
@@ -675,12 +793,19 @@ impl LiveInputs {
     /// it has no picture yet is no loss ([`FrameMailbox::is_starting`]).
     ///
     /// `since` is [`Self::stops`] from before the show's scenes were read.
-    pub fn ensure_cameras(&self, camera_ids: &[String], on_air: bool, since: u64) {
+    pub fn ensure_cameras(
+        &self,
+        camera_ids: &[String],
+        on_air: bool,
+        since: u64,
+        said: &dyn Fn(),
+    ) -> Vec<Change> {
         let wanted: Vec<String> = camera_ids.iter().map(|c| camera_source_id(c)).collect();
-        let (gone, new) = {
+        let (mut open, mut changes, mut let_go) = (Vec::new(), Vec::new(), Vec::new());
+        let news = {
             let mut sources = self.sources.locked();
             if self.stops() != since {
-                return;
+                return changes;
             }
             // Guests are not the package's: they come and go by command.
             let gone: Vec<String> = sources
@@ -688,52 +813,133 @@ impl LiveInputs {
                 .filter(|k| k.starts_with("camera:") && !wanted.contains(k))
                 .cloned()
                 .collect();
-            let gone: Vec<(String, VideoSource)> = gone
-                .iter()
-                .filter_map(|k| sources.remove_entry(k))
-                .collect();
-            let mut new = Vec::new();
+            let mut news = !gone.is_empty();
+            for key in gone {
+                tracing::info!(source = %key, "live source stopped (not in the show)");
+                let_go.extend(sources.remove(&key).map(|(_, handle)| handle));
+            }
+            self.devices.keep_cameras(&wanted);
             for (camera_id, key) in camera_ids.iter().zip(wanted) {
-                if !sources.contains_key(&key) {
-                    let mailbox = Arc::new(FrameMailbox {
+                news |= !sources.contains_key(&key);
+                let (mailbox, handle) = sources.entry(key.clone()).or_insert_with(|| {
+                    let mailbox = FrameMailbox {
                         patience: if on_air { CAMERA_START } else { Duration::ZERO },
                         ..FrameMailbox::default()
-                    });
-                    sources.insert(key.clone(), (mailbox.clone(), Box::new(NotOpenYet)));
-                    new.push((camera_device_for(camera_id), key, mailbox));
+                    };
+                    (Arc::new(mailbox), Box::new(NoDevice))
+                });
+                mailbox.mirror(self.devices.mirrored(&key));
+                match self.devices.step(&key, &camera_device_for(camera_id)) {
+                    Step::Stay => {}
+                    Step::Stop => {
+                        tracing::warn!(source = %key, "live source has no device");
+                        mailbox.shut();
+                        let_go.push(std::mem::replace(handle, Box::new(NoDevice)));
+                    }
+                    Step::Open(device) => open.push((device, key, mailbox.clone())),
+                    Step::Change(device) => changes.push(Change { input: key, device }),
                 }
             }
-            (gone, new)
+            news
         };
-        if !gone.is_empty() || !new.is_empty() {
+        if news {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
-        for (source, stopped) in gone {
-            tracing::info!(%source, "live source stopped (not in the show)");
-            drop(stopped);
-        }
-        for (device, key, mailbox) in new {
-            let opened = open_camera(&device, mailbox.clone());
+        said();
+        drop(let_go);
+        for (device, key, mailbox) in open {
+            let feed = Feed::new(mailbox.clone());
+            feed.let_in();
+            let opened = open_camera(&device, feed);
             let mut sources = self.sources.locked();
             // Not there: every source was stopped meanwhile.
-            let still = |s: &VideoSource| Arc::ptr_eq(&s.0, &mailbox);
-            if !sources.get(&key).is_some_and(still) {
+            let still = sources
+                .get_mut(&key)
+                .filter(|s| Arc::ptr_eq(&s.0, &mailbox));
+            let Some((_, handle)) = still else {
                 drop(sources);
                 continue;
+            };
+            let outcome = opened.map(|new| *handle = new);
+            drop(sources);
+            if outcome.is_err() {
+                mailbox.given_up.store(true, Ordering::SeqCst);
             }
-            match opened {
-                Ok(handle) => {
-                    tracing::info!(source = %key, device = %device, "live source started");
-                    sources.insert(key, (mailbox, handle));
-                }
-                Err(e) => {
-                    tracing::warn!(source = %key, device = %device, error = %e, "live source failed to open");
-                    sources.remove(&key);
-                    drop(sources);
-                    self.generation.fetch_add(1, Ordering::SeqCst);
-                }
+            self.device_opened(&key, &device, outcome);
+        }
+        changes
+    }
+
+    /// Note, and log, how the opening of a device came out.
+    fn device_opened(&self, input: &str, device: &str, outcome: Result<(), String>) {
+        match &outcome {
+            Ok(()) => tracing::info!(source = %input, %device, "live source started"),
+            Err(e) => {
+                tracing::warn!(source = %input, %device, error = %e, "live source failed to open")
             }
         }
+        self.devices.opened(input, device, outcome);
+    }
+
+    /// Give a camera another device than the one it runs on (v0.4.46 row 39).
+    /// The new one is opened beside the old one, whose picture goes on until
+    /// the new one has given its first, and for good when it gives none.
+    pub fn change_camera(&self, change: &Change, since: u64) {
+        let Change { input, device } = change;
+        let Some(mailbox) = self.mailbox(input) else {
+            return;
+        };
+        let feed = Feed::new(mailbox.clone());
+        let opened = open_camera(device, feed.clone()).and_then(|handle| {
+            let given = self.wait_for(input, device, since, CAMERA_START, || feed.given() > 0);
+            let none = "It gives no picture. macOS may not allow it: System Settings, Privacy & Security, Camera.";
+            given.then_some(handle).ok_or(none.to_string())
+        });
+        let _before = {
+            let _turn = self.cameras_turn.locked();
+            let mut sources = self.sources.locked();
+            let still = sources
+                .get_mut(input)
+                .filter(|s| Arc::ptr_eq(&s.0, &mailbox));
+            let Some((_, handle)) = still.filter(|_| self.devices.awaits(input, device)) else {
+                // Another was chosen meanwhile, or the show has gone. This one
+                // is stopped with the lock let go.
+                drop(sources);
+                return;
+            };
+            let before = opened.map(|new| {
+                feed.let_in();
+                std::mem::replace(handle, new)
+            });
+            drop(sources);
+            self.device_opened(
+                input,
+                device,
+                before.as_ref().map(|_| ()).map_err(Clone::clone),
+            );
+            before
+        };
+    }
+
+    /// Wait until a device being opened has given something; not for longer
+    /// than `patience`, nor when nobody waits for it any more.
+    fn wait_for(
+        &self,
+        input: &str,
+        device: &str,
+        since: u64,
+        patience: Duration,
+        given: impl Fn() -> bool,
+    ) -> bool {
+        let until = Instant::now() + patience;
+        while !given() {
+            let wanted = self.stops() == since && self.devices.awaits(input, device);
+            if !wanted || Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
     }
 
     /// How often every source was stopped so far.
@@ -741,59 +947,149 @@ impl LiveInputs {
         self.stops.load(Ordering::SeqCst)
     }
 
-    /// Make exactly the show's microphones run, per `NBE_MICS`: its own, and
-    /// those of these cameras. `since` as in [`Self::ensure_cameras`]. A
-    /// device takes up to a second to open or to stop, and telemetry asks for
-    /// `mics` with `sources` held: neither is done under its lock.
-    pub fn ensure_mics(&self, camera_ids: &[String], since: u64) {
-        self.run_mics(&mics_mapped(), camera_ids, since);
+    /// Make exactly the show's microphones run: its own, and per `NBE_MICS`
+    /// those of these cameras. `since` as in [`Self::ensure_cameras`]; `heard`
+    /// is called each time the show's own is another one than before
+    /// ([`Self::show_mic`]), or none. A device takes up to a second to open or
+    /// to stop, and telemetry asks for `mics` with `sources` held: neither is
+    /// done under its lock.
+    ///
+    /// What comes back is the show's own when it is to have another device
+    /// than the one it runs on: [`Self::change_mic`], for the caller to run
+    /// aside.
+    pub fn ensure_mics(
+        &self,
+        camera_ids: &[String],
+        since: u64,
+        heard: &dyn Fn(),
+    ) -> Option<Change> {
+        self.run_mics(&mics_mapped(), camera_ids, since, heard)
     }
 
-    fn run_mics(&self, mapped: &[(String, String)], camera_ids: &[String], since: u64) {
-        let wanted: Vec<(String, &str)> = mapped
+    fn run_mics(
+        &self,
+        mapped: &[(String, String)],
+        camera_ids: &[String],
+        since: u64,
+        heard: &dyn Fn(),
+    ) -> Option<Change> {
+        let own = show_mic_id(mapped);
+        let as_started = mapped.first().map_or(crate::devices::NONE, |(_, d)| d);
+        let of_cameras: Vec<(String, String)> = mapped
             .iter()
-            .enumerate()
-            .filter(|(n, (camera, _))| *n == 0 || camera_ids.contains(camera))
-            .map(|(_, (camera, device))| (live_audio_id(camera), device.as_str()))
+            .skip(1)
+            .filter(|(camera, _)| camera_ids.contains(camera))
+            .map(|(camera, device)| (live_audio_id(camera), device.clone()))
             .collect();
-        let (gone, new) = {
+        let (gone, new, change) = {
             let mut mics = self.mics.locked();
-            let gone: Vec<String> = mics
-                .keys()
-                .filter(|k| !wanted.iter().any(|(w, _)| w == *k))
-                .cloned()
-                .collect();
+            if self.stops() != since {
+                return None;
+            }
+            let mut new = of_cameras.clone();
+            new.retain(|(key, _)| !mics.contains_key(key));
+            let step = self.devices.step(MIC, as_started);
+            let change = match &step {
+                Step::Change(device) => Some(Change {
+                    input: MIC.to_string(),
+                    device: device.clone(),
+                }),
+                Step::Open(device) => {
+                    new.insert(0, (own.clone(), device.clone()));
+                    None
+                }
+                Step::Stay | Step::Stop => None,
+            };
+            let kept = |k: &String| {
+                of_cameras.iter().any(|(c, _)| c == k) || (*k == own && step != Step::Stop)
+            };
+            let gone: Vec<String> = mics.keys().filter(|k| !kept(k)).cloned().collect();
             let gone: Vec<(String, MicSource)> =
                 gone.iter().filter_map(|k| mics.remove_entry(k)).collect();
-            let mut new = wanted;
-            new.retain(|(key, _)| !mics.contains_key(key));
-            (gone, new)
+            (gone, new, change)
         };
-        for (source, stopped) in gone {
-            live_audio_registry().locked().remove(&source);
-            tracing::info!(%source, "live mic stopped (not in the show)");
-            drop(stopped);
+        for (source, _) in &gone {
+            live_audio_registry().locked().remove(source);
+            tracing::info!(%source, "live mic stopped");
         }
+        if gone.iter().any(|(source, _)| *source == own) {
+            heard();
+        }
+        drop(gone);
         for (key, device) in new {
             let (input, producer) = LiveAudio::new();
-            let handle = match open_mic(device, producer, input.clone()) {
-                Ok(handle) => handle,
-                Err(e) => {
-                    tracing::warn!(source = %key, %device, error = %e, "live mic failed to open");
-                    continue;
-                }
-            };
+            let opened = open_mic(&device, producer, input.clone());
             let mut mics = self.mics.locked();
             if self.stops() != since {
                 drop(mics);
                 tracing::info!(source = %key, "live mic let go: its show has gone");
-                return;
+                return None;
             }
-            tracing::info!(source = %key, %device, "live mic started");
+            let outcome = opened.map(|handle| {
+                live_audio_registry()
+                    .locked()
+                    .insert(key.clone(), input.clone());
+                mics.insert(key.clone(), (input, handle));
+            });
+            drop(mics);
+            if key == own {
+                self.device_opened(MIC, &device, outcome);
+                heard();
+            } else if let Err(e) = outcome {
+                tracing::warn!(source = %key, %device, error = %e, "live mic failed to open");
+            } else {
+                tracing::info!(source = %key, %device, "live mic started");
+            }
+        }
+        change
+    }
+
+    /// Give the show's microphone another device than the one it runs on, as
+    /// [`Self::change_camera`] does a camera: the voice goes on through the
+    /// old one until the new one is heard. `heard` is called when it is, and
+    /// the old one is closed after that.
+    pub fn change_mic(&self, change: &Change, since: u64, heard: &dyn Fn()) {
+        self.change_mic_of(&mics_mapped(), change, since, heard);
+    }
+
+    fn change_mic_of(
+        &self,
+        mapped: &[(String, String)],
+        change: &Change,
+        since: u64,
+        heard: &dyn Fn(),
+    ) {
+        let device = &change.device;
+        let (input, producer) = LiveAudio::new();
+        let opened = open_mic(device, producer, input.clone()).and_then(|handle| {
+            let frames = || input.frames_in.load(Ordering::Relaxed) > 0;
+            let given = self.wait_for(MIC, device, since, MIC_START, frames);
+            let none = "It gives no sound. macOS may not allow it: System Settings, Privacy & Security, Microphone.";
+            given.then_some(handle).ok_or(none.to_string())
+        });
+        let _turn = self.cameras_turn.locked();
+        let mut mics = self.mics.locked();
+        if self.stops() != since || !self.devices.awaits(MIC, device) {
+            drop(mics);
+            return;
+        }
+        let before = opened.map(|handle| {
+            let key = show_mic_id(mapped);
             live_audio_registry()
                 .locked()
                 .insert(key.clone(), input.clone());
-            mics.insert(key, (input, handle));
+            mics.insert(key, (input, handle))
+        });
+        drop(mics);
+        self.device_opened(
+            MIC,
+            device,
+            before.as_ref().map(|_| ()).map_err(Clone::clone),
+        );
+        if before.is_ok() {
+            heard();
+            // The graph fades from one to the other in its next blocks.
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -803,8 +1099,9 @@ impl LiveInputs {
     }
 
     fn mic_of(&self, mapped: &[(String, String)]) -> Option<Arc<LiveAudio>> {
-        let key = live_audio_id(&mapped.first()?.0);
-        self.mics.locked().get(&key).map(|(input, _)| input.clone())
+        let mics = self.mics.locked();
+        mics.get(&show_mic_id(mapped))
+            .map(|(input, _)| input.clone())
     }
 
     /// Every running video source's id (cameras and guests).
@@ -912,7 +1209,11 @@ impl LiveInputs {
         // Taken out under the lock, stopped with it let go.
         let stopped = std::mem::take(&mut *self.sources.locked());
         drop(stopped);
-        let stopped = std::mem::take(&mut *self.mics.locked());
+        let stopped = {
+            let mut mics = self.mics.locked();
+            self.devices.let_go();
+            std::mem::take(&mut *mics)
+        };
         live_audio_registry()
             .locked()
             .retain(|key, _| !stopped.contains_key(key));
@@ -988,34 +1289,35 @@ pub fn camera_device_for(camera_id: &str) -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
-fn open_camera(device: &str, mailbox: Arc<FrameMailbox>) -> Result<Box<dyn CaptureHandle>, String> {
+fn open_camera(device: &str, feed: Arc<Feed>) -> Result<Box<dyn CaptureHandle>, String> {
     // `synthetic:700` is one that takes 700 ms to open, as a device does.
     let slow = device
         .strip_prefix("synthetic:")
-        .and_then(|ms| ms.parse().ok());
+        .and_then(|ms| ms.parse::<u16>().ok());
     if let Some(ms) = slow {
-        std::thread::sleep(Duration::from_millis(ms));
+        std::thread::sleep(Duration::from_millis(ms.into()));
     }
     if device == "synthetic" || slow.is_some() {
-        return Ok(Box::new(SyntheticCamera::start(
-            mailbox,
+        return Ok(Box::new(SyntheticCamera::start_into(
+            move |frame| feed.publish(frame),
             SyntheticConfig::from_env(),
         )));
     }
-    open_device_camera(device, mailbox)
+    open_device_camera(device, feed)
 }
 
 #[cfg(target_os = "macos")]
-fn open_device_camera(
-    device: &str,
-    mailbox: Arc<FrameMailbox>,
-) -> Result<Box<dyn CaptureHandle>, String> {
+fn open_device_camera(device: &str, feed: Arc<Feed>) -> Result<Box<dyn CaptureHandle>, String> {
     struct Device(#[allow(dead_code)] nbe_decode::capture::CameraSession);
     impl CaptureHandle for Device {}
+    let device = match device {
+        crate::devices::AUTO => "default",
+        id => id,
+    };
     let session = nbe_decode::capture::open_camera(
         device,
         Box::new(move |width, height, bgra: Vec<u8>, seq| {
-            mailbox.publish(LiveFrame {
+            feed.publish(LiveFrame {
                 width,
                 height,
                 pixels: FramePixels::Packed(bgra),
@@ -1027,11 +1329,67 @@ fn open_device_camera(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn open_device_camera(
-    _device: &str,
-    _mailbox: Arc<FrameMailbox>,
-) -> Result<Box<dyn CaptureHandle>, String> {
+fn open_device_camera(_device: &str, _feed: Arc<Feed>) -> Result<Box<dyn CaptureHandle>, String> {
     Err("camera capture is macOS-only in this build".into())
+}
+
+/// The cameras connected to this Mac.
+#[cfg(target_os = "macos")]
+pub fn connected_cameras() -> Vec<InputDevice> {
+    let found = nbe_decode::capture::cameras().into_iter();
+    found.map(|(id, name)| InputDevice { id, name }).collect()
+}
+
+/// The camera macOS would give.
+#[cfg(target_os = "macos")]
+pub fn default_camera() -> Option<String> {
+    nbe_decode::capture::default_camera()
+}
+
+/// The microphones connected to this Mac: every device sound comes in from,
+/// the virtual ones other programs provide among them.
+#[cfg(target_os = "macos")]
+pub fn connected_microphones() -> Vec<InputDevice> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let Ok(inputs) = cpal::default_host().input_devices() else {
+        return Vec::new();
+    };
+    inputs
+        .filter_map(|d| {
+            let name = d.description().ok()?.name().to_string();
+            let id = d.id().ok()?.id().to_string();
+            // macOS makes these for itself while a program uses the default.
+            (!id.starts_with("CADefaultDeviceAggregate")).then_some(InputDevice { id, name })
+        })
+        .collect()
+}
+
+/// The microphone macOS would give.
+#[cfg(target_os = "macos")]
+pub fn default_microphone() -> Option<String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let device = cpal::default_host().default_input_device()?;
+    Some(device.id().ok()?.id().to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn connected_cameras() -> Vec<InputDevice> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn default_camera() -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn connected_microphones() -> Vec<InputDevice> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn default_microphone() -> Option<String> {
+    None
 }
 
 /// The synthetic camera's shape: what it draws and when it stalls.
@@ -1094,6 +1452,10 @@ pub const CODE_BLOCK: f32 = 0.05;
 
 impl SyntheticCamera {
     pub fn start(mailbox: Arc<FrameMailbox>, cfg: SyntheticConfig) -> Self {
+        Self::start_into(move |frame| mailbox.publish(frame), cfg)
+    }
+
+    fn start_into(publish: impl Fn(LiveFrame) + Send + 'static, cfg: SyntheticConfig) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let thread = std::thread::Builder::new()
@@ -1117,7 +1479,7 @@ impl SyntheticCamera {
                         stalled_for += d;
                         tracing::info!("synthetic camera resumes");
                     }
-                    mailbox.publish(LiveFrame {
+                    publish(LiveFrame {
                         width: cfg.width,
                         height: cfg.height,
                         pixels: FramePixels::Packed(synthetic_frame(cfg.width, cfg.height, seq)),
@@ -1299,6 +1661,8 @@ pub struct LiveStaging {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pool: UploadPool,
+    /// Put the pictures left to right, as in a mirror.
+    pub mirrored: bool,
 }
 
 impl LiveStaging {
@@ -1310,6 +1674,7 @@ impl LiveStaging {
             device,
             queue,
             pool: UploadPool::new(Self::BUFFERS),
+            mirrored: false,
         }
     }
 
@@ -1327,8 +1692,13 @@ impl LiveStaging {
         else {
             return false;
         };
+        let copy = if self.mirrored {
+            copy_rows_mirrored
+        } else {
+            copy_rows_apart
+        };
         let copied = frame.pixels.read(width, height, |bytes, row| {
-            copy_rows_apart(&mut view, bytes, row, Block::rgba(width, height), stride)
+            copy(&mut view, bytes, row, Block::rgba(width, height), stride)
         });
         drop(view);
         if copied.is_some() {
@@ -1368,6 +1738,8 @@ impl LiveStaging {
 /// The upload thread for one source.
 pub struct LiveUploader {
     pub ring: Arc<LiveTextureRing>,
+    /// Whose pictures it puts up.
+    pub mailbox: Arc<FrameMailbox>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1387,6 +1759,7 @@ impl LiveUploader {
             uploaded: AtomicU64::new(0),
         });
         let r = ring.clone();
+        let from = mailbox.clone();
         let thread = std::thread::Builder::new()
             .name(format!("nbe-live-upload-{source_id}"))
             .spawn(move || {
@@ -1434,6 +1807,7 @@ impl LiveUploader {
                     }
                     let tex = r.textures.locked()[slot].clone();
                     let write_started = Instant::now();
+                    staging.mirrored = mailbox.mirrored.load(Ordering::SeqCst);
                     let wrote = staging.put(&tex, &frame, &r.stop);
                     if !wrote {
                         // The slot stays empty; the frames in the others stand.
@@ -1460,6 +1834,7 @@ impl LiveUploader {
             .expect("spawn a live upload thread");
         Self {
             ring,
+            mailbox: from,
             thread: Some(thread),
         }
     }
@@ -1597,8 +1972,30 @@ fn make_live_texture(device: &wgpu::Device, width: u32, height: u32, label: &str
 mod tests {
     use super::*;
 
-    /// v0.4.46 row 37: a camera opened for the scene on the air is awaited
-    /// until it gives a picture, and not for ever.
+    /// v0.4.46 row 39: what the operator chose for a camera is on its place as
+    /// soon as the show has the camera, also when it is on the air.
+    #[test]
+    fn a_camera_of_the_show_is_as_it_was_set() {
+        let live = LiveInputs::default();
+        let set = |device: &str, mirror| nbe_protocol::InputSetting {
+            device: Some(device.to_string()),
+            mirror,
+        };
+        for (camera, mirror) in [("a", true), ("b", false)] {
+            let input = camera_source_id(camera);
+            live.devices.set(&input, set("none", mirror)).unwrap();
+        }
+        let cameras = ["a".to_string(), "b".to_string()];
+        live.ensure_cameras(&cameras, true, live.stops(), &|| {});
+        let place = |camera| live.mailbox(&camera_source_id(camera)).unwrap();
+        let mirrored = |camera| place(camera).mirrored.load(Ordering::SeqCst);
+        assert!(mirrored("a") && !mirrored("b"));
+        assert!(!place("a").is_starting(), "no device: nothing to wait for");
+        live.devices.set("camera:a", set("none", false)).unwrap();
+        live.ensure_cameras(&cameras, true, live.stops(), &|| {});
+        assert!(!mirrored("a"));
+    }
+
     /// SPEC v0.4.46 row 43.
     #[test]
     fn a_source_is_lost_by_the_time_it_was_looked_for() {
@@ -1640,6 +2037,8 @@ mod tests {
         assert_eq!((0..9).position(|_| unseen.look(&m, look)), Some(5));
     }
 
+    /// v0.4.46 row 37: a camera opened for the scene on the air is awaited
+    /// until it gives a picture, and not for ever.
     #[test]
     fn a_camera_that_gives_no_picture_is_awaited_for_so_long() {
         let opened = |patience| FrameMailbox {
@@ -1734,6 +2133,46 @@ mod tests {
         );
     }
 
+    /// SPEC v0.4.46 row 39: a camera that is being opened beside the one that
+    /// runs shows nothing until it is let in; from then on its pictures are
+    /// numbered on after the other's, whose late ones are no longer taken.
+    #[test]
+    fn a_second_device_takes_over_when_it_is_let_in_and_counts_on() {
+        let mailbox = Arc::new(FrameMailbox::default());
+        let frame = |seq: u64, grey: u8| LiveFrame {
+            width: 2,
+            height: 2,
+            pixels: FramePixels::Packed(vec![grey; 16]),
+            seq,
+        };
+        let now = || {
+            let got = mailbox.take(Duration::ZERO)?;
+            let grey = got.pixels.read(2, 2, |bytes, _| bytes[0]).unwrap();
+            Some((got.seq, grey))
+        };
+        let first = Feed::new(mailbox.clone());
+        first.publish(frame(1, 10));
+        assert_eq!(now(), None, "not let in yet");
+        first.let_in();
+        first.publish(frame(7, 10));
+        assert_eq!(now(), Some((1, 10)));
+        first.publish(frame(9, 10));
+        assert_eq!(now(), Some((3, 10)), "one was lost on the way");
+
+        let second = Feed::new(mailbox.clone());
+        second.publish(frame(1, 20));
+        assert_eq!((second.given(), now()), (1, None), "it is there, and waits");
+        first.publish(frame(10, 10));
+        assert_eq!(now(), Some((4, 10)), "the first goes on");
+        second.let_in();
+        first.publish(frame(11, 10));
+        assert_eq!(now(), None, "its last ones come too late");
+        for n in [2, 3] {
+            second.publish(frame(n, 20));
+            assert_eq!(now(), Some((n + 3, 20)));
+        }
+    }
+
     /// SPEC v0.4.46 row 38: the first microphone named is the show's and runs
     /// whatever its scenes have; any other runs with its camera; and none is
     /// left on by a show that has gone, not even one that was being opened.
@@ -1741,26 +2180,29 @@ mod tests {
     fn the_first_microphone_is_the_shows_and_goes_with_it() {
         let mapped = mics_in("row38a=synthetic:440, row38b = synthetic:880,nonsense");
         assert_eq!(mapped.len(), 2, "{mapped:?}");
-        let live = LiveInputs::default();
+        let live = LiveInputs {
+            devices: Devices::with_test_devices(true),
+            ..Default::default()
+        };
         let running = |camera: &str| live_audio(&live_audio_id(camera)).is_some();
 
-        live.run_mics(&mapped, &[], live.stops());
+        live.run_mics(&mapped, &[], live.stops(), &|| ());
         let mic = live.mic_of(&mapped).expect("no scene has a camera");
         assert!(running("row38a") && !running("row38b"));
 
-        live.run_mics(&mapped, &["row38b".into()], live.stops());
+        live.run_mics(&mapped, &["row38b".into()], live.stops(), &|| ());
         assert!(running("row38a") && running("row38b"));
         assert!(
             Arc::ptr_eq(&mic, &live.mic_of(&mapped).unwrap()),
             "the show's goes on as it was"
         );
-        live.run_mics(&mapped, &[], live.stops());
+        live.run_mics(&mapped, &[], live.stops(), &|| ());
         assert!(!running("row38b"), "its camera has left the show");
 
         let since = live.stops();
         live.stop_all();
         assert!(live.mic_of(&mapped).is_none() && !running("row38a"));
-        live.run_mics(&mapped, &["row38b".into()], since);
+        live.run_mics(&mapped, &["row38b".into()], since, &|| ());
         assert!(
             live.mics.locked().is_empty() && !running("row38a") && !running("row38b"),
             "the show it was for has gone"
