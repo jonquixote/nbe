@@ -11,7 +11,7 @@
 //! Each test names the production path it covers and fails when that path is
 //! removed (Standards §2a).
 
-use nbe_engine::audio::{CHANNELS, SAMPLE_RATE};
+use nbe_engine::audio::{BusId, Source, CHANNELS, SAMPLE_RATE};
 use nbe_engine::audio_clock::{
     copy_out, presented_ns, respace, DeviceMarks, Feeder, Mark, SLIP_THRESHOLD_MS,
 };
@@ -503,6 +503,39 @@ fn the_tick_drift_is_the_devices_presented_skew() {
     assert!(
         (second - first - 3.0).abs() < 0.05,
         "a mark heard 3 ms later reads 3 ms later: {first:.3} then {second:.3}"
+    );
+}
+
+/// SPEC v0.4.46 row 38, §8.6.4: what the device plays is the anchor's IFB, so
+/// a voice does not come out of this Mac's speakers into its own microphone.
+/// The program has it.
+#[test]
+fn the_device_plays_the_program_without_the_microphone() {
+    use nbe_engine::audio_control::{AudioCommand, AudioInput};
+    let state = Arc::new(EngineState::new(30));
+    let (sink, mut consumer, _marks) = fake_device();
+    let mut driver = AudioDriver::new(state.clone(), sink, 30);
+    driver.set_meter_window(std::time::Duration::from_millis(1));
+    let tone = Source::Tone {
+        hz: 1_000.0,
+        amplitude: 0.1,
+    };
+    driver.graph.set_source(BusId::Clip, vec![tone]);
+    let (mic, mut voice) = nbe_engine::live::LiveAudio::new();
+    voice.push(&vec![0.4; BLOCK * 6 * CHANNELS]);
+    state.push_audio_command(AudioCommand::SetMic(Some(AudioInput(mic))));
+    let mut out = vec![0.0; BLOCK * 2 * CHANNELS];
+    let mut played = 0.0f32;
+    for _ in 0..3 {
+        assert_eq!(driver.cycle_device(), 2);
+        consumer.pop_into(&mut out);
+        played = out.iter().fold(played, |p, v| p.max(v.abs()));
+    }
+    let program = state.bus_peaks.lock().unwrap()["master"];
+    assert!(program > -8.0, "the voice is on the air: {program:.1} dBFS");
+    assert!(
+        (0.09..0.11).contains(&played),
+        "the clip alone: {played:.3}"
     );
 }
 

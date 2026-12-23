@@ -71,7 +71,7 @@ struct InputRowView: View {
 
     private var symbol: String {
         switch row.kind {
-        case .microphone: row.muted ? "mic.slash.fill" : "mic.fill"
+        case .microphone: row.role == .muted ? "mic.slash.fill" : "mic.fill"
         case .camera: "video.fill"
         case .guest: row.muted ? "person.crop.circle.badge.xmark" : "person.crop.circle"
         case .page: "globe"

@@ -666,9 +666,11 @@ public enum Inputs {
         // open mic is live whatever it hears. (`LiveInput.mic` says an input
         // carries sound; a guest's does too, so it never names the mic.)
         let micMuted = status.audioBuses?["mic"]?.muted == true
+        // v0.4.46 row 38: it is live in every scene but one written without it.
+        let closed = t.micClosed == true
         if status.audioBuses?["mic"] != nil || peak.keys.contains("mic") {
-            rows.append(InputRow(id: "mic", kind: .microphone, name: names["mic"] ?? "Microphone", detail: micMuted ? "muted" : "live",
-                                 role: micMuted ? .muted : .onAir, level: peak["mic"] ?? nil, muted: micMuted,
+            rows.append(InputRow(id: "mic", kind: .microphone, name: names["mic"] ?? "Microphone", detail: micMuted ? "muted" : closed ? "off in this scene" : "live",
+                                 role: micMuted || closed ? .muted : .onAir, level: peak["mic"] ?? nil, muted: micMuted,
                                  defaultName: "Microphone", fader: "mic"))
         }
         let cameras = (t.liveInputs ?? []).filter { $0.source.hasPrefix("camera:") }.sorted { $0.source < $1.source }

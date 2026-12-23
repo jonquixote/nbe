@@ -951,6 +951,9 @@ export const EngineTelemetryFrameSchema = z
      *  `audio.silent`. Absent with nothing on the View, and from an older
      *  engine. */
     viewItemHasAudio: z.boolean().optional(),
+    /** v0.4.46 row 38: true while the item on the View has the show's
+     *  microphone off, as the show is written. Absent otherwise. */
+    micClosed: z.boolean().optional(),
     // SPEC v0.4.35 row 1: the master spectrum, 30 third-octave bands (dB re
     // full scale); absent while the analyzer is off (its default). Without
     // this key this strict schema would refuse every frame while it is on.

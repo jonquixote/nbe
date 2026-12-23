@@ -59,7 +59,7 @@ public enum AlertMeaning {
             action: "Check that source: its mic, its mute and its fader; the alert clears on the first sound, or when an item with no audio of its own is taken."),
         "audio.settingsReset": Entry(
             title: "AUDIO SETTINGS RESET",
-            meaning: "The engine restarted and came back with the show's audio settings: the operator's mutes, ducking, compressor and auto-level changes since the load were not re-applied.",
+            meaning: "The engine restarted and came back with the show's audio settings: the operator's ducking, compressor and auto-level changes since the load were not re-applied. The mutes and the faders were.",
             action: "Set the listed audio changes again; the note clears once each is re-sent, or at the next show load."),
         "item.failed": Entry(
             title: "ITEM FAILED",

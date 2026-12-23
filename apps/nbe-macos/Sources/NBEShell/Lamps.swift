@@ -423,7 +423,7 @@ public enum TopBar {
         if s.talkback != nil {
             c.dots = [.lit(.amber)]
             c.line = .along(.amber, MeterRole.fraction(mic.level))
-        } else if mic.muted {
+        } else if mic.role == .muted {
             c.struck = true
             c.dots = [.dark]
         } else {

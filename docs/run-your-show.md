@@ -8,8 +8,10 @@ If it isn't, that's a bug.
 
 - **Power and lid.** The Mac is on AC with the lid open. `scripts/nbe check`
   says so and changes nothing.
-- **Headphones.** The program plays on this Mac's output, and the camera's mic
-  is the default input. Through speakers, the mic hears the program back.
+- **Microphone and headphones.** Your microphone is the Mac's default input.
+  The show plays on this Mac's output without your own voice in it, so you do
+  not hear yourself late. Wear headphones all the same: through speakers, the
+  microphone hears your guests and your clips a second time.
 - **Camera.** The camera called `main` in the show is the Mac's default camera.
   To use another one, run `NBE_CAMERAS=main=<its uniqueID>` before
   `scripts/nbe up`.
@@ -36,7 +38,7 @@ Options you may want:
 | Option | What it does |
 |---|---|
 | `--audio null` | No sound on this Mac (the recording and stream still carry it). |
-| `--no-mic` | The camera has no mic. |
+| `--no-mic` | The show has no microphone. |
 | `--no-deck` | No Stream Deck bridge. |
 | `--show DIR` | Run another show package. |
 
@@ -100,6 +102,11 @@ View's clock counts a scene down to its planned length, then up past it
   name they gave. Double-click a name to call it what you like; press
   Return to keep it. Clear it and it goes back to the plain name. Names stay
   on this Mac from show to show.
+- **Your microphone is open in every scene**, over a guest, a page or a clip,
+  from the moment the show is loaded. **MUTE** is the switch, and it holds
+  until you press it again: through every transition, under **SLATE**, and if
+  the engine has to restart. A scene the show file gives no microphone says
+  **off in this scene**.
 - **Levels.** The microphone has a level under its meter, and so does each
   guest once they are connected: a guest's level moves that guest alone, in
   the show and in what the other guests hear. Drag the white knob to change
@@ -154,7 +161,8 @@ View's clock counts a scene down to its planned length, then up past it
   - **TO BLACK** fades the View to black; it takes two presses. **FROM
     BLACK** brings it back.
   - **SLATE** puts the fallback slate on air at once. The next transition
-    clears it.
+    clears it. It covers the picture only: the sound goes on, and your
+    microphone with it unless you **MUTE** it.
   - **The T-bar**, the tall bar beside the switches (Preview on): drag it
     down to bring the Preview on air by hand. It mixes (or wipes, moves,
     slides, swipes or dips, if that is the switch you picked). Let go part

@@ -61,6 +61,7 @@ fn take(
         ramp_ms: 10.0,
         crossfade_frames,
         library_db,
+        mic_closed: false,
     }
 }
 

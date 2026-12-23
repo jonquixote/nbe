@@ -158,3 +158,21 @@ test("[v0.4.8 row 5] the snapshot names the package with its load generation, an
     "the pair travels together; an unload clears both",
   );
 });
+
+test("v0.4.46 row 38: a restarted engine is told every fader and mute, and the library's levels; a guest's own come with the guest", async () => {
+  const { deps, state } = makeDeps();
+  assert.deepEqual(state.resyncSnapshot().audioBuses, {}, "nothing was set");
+  assert.deepEqual(state.resyncSnapshot().libraryLevels, {});
+  state.guests.set("G1", { muted: true } as never);
+  for (const [command, payload] of [
+    ["audio.bus.set", { bus: "mic", muted: true }],
+    ["audio.bus.set", { bus: "music", gainDb: -9 }],
+    ["audio.bus.set", { bus: "guest", guestId: "G1", gainDb: -6 }],
+    ["audio.sceneLevel.set", { itemId: "U1", bus: "sfx", gainDb: -20 }],
+  ] as const) {
+    await run(deps, command, payload);
+  }
+  const { audioBuses, libraryLevels } = state.resyncSnapshot();
+  assert.deepEqual(audioBuses, { mic: { muted: true }, music: { muted: false, gainDb: -9 } });
+  assert.deepEqual(libraryLevels, { U1: -20 });
+});

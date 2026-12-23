@@ -1210,6 +1210,10 @@ pub struct EngineTelemetry {
     /// with nothing on the View, and from an older engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_item_has_audio: Option<bool>,
+    /// v0.4.46 row 38: true while the item on the View has the show's
+    /// microphone off, as the show is written. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic_closed: Option<bool>,
 }
 
 /// "No measurement exists" for a measured §10.1 field (v0.4.26): the

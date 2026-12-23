@@ -316,6 +316,8 @@ pub struct MasterCompressor {
     reduction_db: f64,
     /// The most reduction since the last take, dB.
     max_reduction_db: f64,
+    /// The gain the last frame had.
+    gain: f64,
     /// The operator's one-click bypass (`audio.dynamics.set`, v0.4.32): the
     /// settings stay, the reduction releases to 0 over the release time.
     bypassed: bool,
@@ -331,6 +333,7 @@ impl MasterCompressor {
             mean_square: 0.0,
             reduction_db: 0.0,
             max_reduction_db: 0.0,
+            gain: 1.0,
             bypassed: false,
         };
         c.set(settings);
@@ -384,13 +387,20 @@ impl MasterCompressor {
         self.reduction_db = target + c * (self.reduction_db - target);
         if self.reduction_db < 1e-9 {
             self.reduction_db = 0.0;
+            self.gain = 1.0;
             return (left, right);
         }
         if self.reduction_db > self.max_reduction_db {
             self.max_reduction_db = self.reduction_db;
         }
         let g = 10f64.powf(-self.reduction_db / 20.0);
+        self.gain = g;
         ((l * g) as f32, (r * g) as f32)
+    }
+
+    /// The gain the frame last processed had: for a second mix of that frame.
+    pub fn gain(&self) -> f64 {
+        self.gain
     }
 
     /// The most gain reduction since the last call, dB (0 with none), and the

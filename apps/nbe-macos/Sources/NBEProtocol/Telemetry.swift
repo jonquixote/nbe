@@ -106,6 +106,9 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     public var audioDriftMs: Double?
     /// Per-bus peak, dBFS; a bus with no signal may read null.
     public var busPeakDbfs: [String: Double?]?
+    /// v0.4.46 row 38: true while the item on the View has the microphone off,
+    /// as the show is written; nil otherwise.
+    public var micClosed: Bool?
     public var audioDevice: AudioDevice?
     /// The soundboard voices playing now, oldest first (v0.4.23 row 1); nil
     /// from an older control plane.

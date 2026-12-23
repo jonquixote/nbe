@@ -181,6 +181,17 @@ pub const FTB_DEFAULT_FRAMES: u64 = 30;
 /// 10 s (`REISSUE_WAIT_MS`); CI's longest sync seen was 2.2 s.
 pub const RESYNC_SYNC_WAIT: Duration = Duration::from_secs(8);
 
+/// What the audio path keeps for each rundown item, rebuilt with the package
+/// index and whenever an element or a scene changes.
+struct ItemAudio {
+    /// What a take of the item plays.
+    sources: std::collections::BTreeMap<String, Vec<crate::scene::ElementAudio>>,
+    /// The items that play audio of their own.
+    own: std::collections::BTreeSet<String>,
+    /// The items that have the show's microphone off.
+    no_mic: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone)]
 pub struct DirectiveHandler {
     state: SharedEngineState,
@@ -347,6 +358,9 @@ impl DirectiveHandler {
         };
         let graphics = read_given(d, "sceneGraphics")?;
         let result = self.load_package(path);
+        // v0.4.46 row 38: nothing of it is on the air yet to have it off.
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::MicClosed(false));
         // SPEC v0.4.8 row 5: the load's identity is this directive's
         // stateVersion, the control plane's load generation for the package.
         // Recorded only when the load worked: a failed one leaves the engine
@@ -566,18 +580,34 @@ impl DirectiveHandler {
             .collect()
     }
 
-    /// The cameras the show's scenes have run, and no other. The ids are read
-    /// once it is this call's turn, and a load publishes its package before it
-    /// asks, so the last to run always leaves the cameras of the show there is.
+    /// The microphone and the cameras the show's scenes have run, and no other
+    /// camera. The ids are read once it is this call's turn, and a load
+    /// publishes its package before it asks, so the last to run always leaves
+    /// the devices of the show there is. A show forgotten meanwhile leaves
+    /// none on.
     fn sync_cameras(&self, on_air: bool) {
-        let _turn = self.state.live.cameras_turn.locked();
+        let live = &self.state.live;
+        let _turn = live.cameras_turn.locked();
+        let since = live.stops();
         let ids = {
             let pkg = self.state.package.locked();
             pkg.as_ref().map(crate::scene::PackageIndex::camera_ids)
         };
         if let Some(ids) = ids {
-            self.state.live.ensure_cameras(&ids, on_air);
+            live.ensure_mics(&ids, since);
+            self.mic_into_graph();
+            live.ensure_cameras(&ids, on_air, since);
         }
+    }
+
+    /// The audio graph has the show's microphone as it is now: open, another
+    /// one, or none.
+    fn mic_into_graph(&self) {
+        let mic = self.state.live.show_mic();
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::SetMic(
+                mic.map(crate::audio_control::AudioInput),
+            ));
     }
 
     /// A show has loaded, with what a hand changed of it. Its cameras run from
@@ -1052,7 +1082,11 @@ impl DirectiveHandler {
                 reason: "show.load",
             });
 
-        let item_audio = index.item_audio_map();
+        let ItemAudio {
+            sources: item_audio,
+            own,
+            no_mic,
+        } = Self::item_audio_of(&index);
         info!(items = item_audio.len(), "item audio resolved");
         // R32 (c): the load's audio sources, built: how many, and how long the
         // decode and the item walk took, so a slow reload names its phase.
@@ -1063,8 +1097,8 @@ impl DirectiveHandler {
             elapsed_ms = audio_started.elapsed().as_millis() as u64,
             "audio sources built"
         );
-        self.state
-            .set_items_with_own_audio(index.items_with_own_audio(&item_audio));
+        self.state.set_items_with_own_audio(own);
+        self.state.set_items_without_mic(no_mic);
         *self.state.item_audio.locked() = item_audio;
         // v0.4.46 row 17: a load starts the library at the operator's level
         // in every item.
@@ -1722,6 +1756,7 @@ impl DirectiveHandler {
                     ramp_ms,
                     crossfade_frames,
                     library_db: self.state.library_level(r),
+                    mic_closed: self.state.closes_mic(r),
                 },
             );
             // A take starts the item anew: a clip that failed on an earlier
@@ -2609,6 +2644,10 @@ impl DirectiveHandler {
         let scene_graphics = read_given(d, "sceneGraphics")?;
         let held_graphics = read_given::<Vec<HeldGraphic>>(d, "graphics")?;
         let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
+        // v0.4.46 row 38: the faders and the mutes, and the library's level in
+        // each item that has its own.
+        let buses = read_given::<std::collections::BTreeMap<String, GivenBus>>(d, "audioBuses")?;
+        let library_levels = read_given(d, "libraryLevels")?;
         // SPEC v0.4.8 row 5: the package identity, also read before anything
         // applies. A load generation with no path refuses the resync.
         let package = nbe_protocol::ResyncPackage::read(serde_json::json!({
@@ -2635,6 +2674,8 @@ impl DirectiveHandler {
         // does; the rest of the snapshot then clears the View. An absent key
         // says nothing (the snapshot convention), and a path with no
         // generation (an older control plane) reconciles nothing.
+        let was_on_air = self.state.view_item.locked().clone();
+        let generation = self.state.package_generation.load(Ordering::SeqCst);
         let names_no_package = snapshot.get("packagePath").is_some_and(|v| v.is_null());
         let unloadable = if names_no_package {
             if self.holds_a_package() {
@@ -2646,6 +2687,27 @@ impl DirectiveHandler {
             self.reconcile_package(&package).await
         };
         self.await_package_sync("show.resync").await;
+        // v0.4.46 row 38: an engine that restarted has every bus at unity and
+        // none muted. It has the operator's mutes before the microphone, which
+        // `sync_live` below puts into the graph; and that one is closed until
+        // it is known whether the item on the air has it off.
+        let fresh = self.state.package_generation.load(Ordering::SeqCst) != generation;
+        for (bus, level) in buses.into_iter().flatten() {
+            self.state
+                .push_audio_command(crate::audio_control::AudioCommand::BusSet {
+                    bus,
+                    guest_id: None,
+                    gain_db: level.gain_db,
+                    muted: level.muted,
+                });
+        }
+        if let Some(levels) = library_levels.filter(|_| self.holds_a_package()) {
+            *self.state.library_levels.locked() = levels;
+        }
+        if fresh {
+            self.state
+                .push_audio_command(crate::audio_control::AudioCommand::MicClosed(true));
+        }
         // v0.4.46 row 30: the added items, the whole set, before the View and
         // the Preview name one of them.
         if let Some(added) = added_items.filter(|_| self.holds_a_package()) {
@@ -2796,6 +2858,21 @@ impl DirectiveHandler {
             if let Some(audio) = audio {
                 self.refresh_item_audio(audio);
             }
+        }
+        // v0.4.46 row 38: and the item on the air is heard, from where it is,
+        // as a take of it is; before, an engine that restarted was silent
+        // until the next one. Not when the operator stopped it, or it failed.
+        if fresh || *self.state.view_item.locked() != was_on_air {
+            let view = snapshot.get("viewItem").and_then(|v| v.as_str());
+            let item_state = view
+                .and_then(|v| snapshot.get("itemStates")?.get(v)?.as_str())
+                .unwrap_or("PLAYING");
+            let silent = matches!(item_state, "READY" | "MISSING" | "ERROR")
+                || self.state.view_hold.locked().is_some();
+            self.hear_view_item(
+                !silent,
+                self.state.view_item_start_frame.load(Ordering::SeqCst),
+            );
         }
         // v0.4.46 row 34: what is up over every scene, the whole set. Before,
         // a restarted engine had none of it while every board showed it up.
@@ -3034,10 +3111,12 @@ impl DirectiveHandler {
         self.state.audio_assets.locked().clear();
         self.state.item_audio.locked().clear();
         self.state.set_items_with_own_audio(Default::default());
+        self.state.set_items_without_mic(Default::default());
         *self.state.audio_level_watches.locked() = Arc::new(Vec::new());
         *self.state.record_dir.locked() = None;
         *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::new();
         self.state.live.stop_all();
+        self.mic_into_graph();
         *self.state.view_hold.locked() = None;
         self.state.package_generation.fetch_add(1, Ordering::SeqCst);
     }
@@ -3123,6 +3202,7 @@ impl DirectiveHandler {
                 ramp_ms,
                 crossfade_frames: 0,
                 library_db: self.state.library_level_on_view(),
+                mic_closed: self.state.view_closes_mic(),
             });
     }
 
@@ -3565,17 +3645,15 @@ impl DirectiveHandler {
         Ok(())
     }
 
-    /// What each item plays, and which items have audio of their own, from
-    /// the index as it stands.
-    fn item_audio_of(
-        index: &crate::scene::PackageIndex,
-    ) -> (
-        std::collections::BTreeMap<String, Vec<crate::scene::ElementAudio>>,
-        std::collections::BTreeSet<String>,
-    ) {
-        let map = index.item_audio_map();
-        let own = index.items_with_own_audio(&map);
-        (map, own)
+    /// What each item plays, which have audio of their own and which have the
+    /// microphone off, from the index as it stands.
+    fn item_audio_of(index: &crate::scene::PackageIndex) -> ItemAudio {
+        let sources = index.item_audio_map();
+        ItemAudio {
+            own: index.items_with_own_audio(&sources),
+            no_mic: index.items_without_mic(),
+            sources,
+        }
     }
 
     /// Publish rebuilt item audio (an element change, v0.4.44 row 5): the
@@ -3583,40 +3661,57 @@ impl DirectiveHandler {
     /// audio re-issued at its own start through the take's path, a 10 ms
     /// swap through silence. A held item (`item.stop`) and a failed one stay
     /// silent. During a transition the re-issue lands as a cut.
-    fn refresh_item_audio(
-        &self,
-        (map, own): (
-            std::collections::BTreeMap<String, Vec<crate::scene::ElementAudio>>,
-            std::collections::BTreeSet<String>,
-        ),
-    ) {
+    fn refresh_item_audio(&self, to: ItemAudio) {
+        let map = to.sources;
         let view = self.state.view_item.locked().clone();
         let changed = {
             let mut current = self.state.item_audio.locked();
             let changed = view.as_ref().is_some_and(|v| current.get(v) != map.get(v));
-            *current = map.clone();
+            *current = map;
             changed
         };
-        self.state.set_items_with_own_audio(own);
-        let Some(item) = view.filter(|_| changed) else {
+        self.state.set_items_with_own_audio(to.own);
+        self.state.set_items_without_mic(to.no_mic);
+        let Some(item) = view else {
             return;
         };
+        let closed = self.state.closes_mic(&item);
+        let mic_changed = closed != self.state.mic_closed();
         let held = self.state.view_hold.locked().is_some();
         let failed = self.state.failed_items.locked().contains(&item);
-        if held || failed {
+        if held || failed || !changed {
+            // Its own sounds stay as they are; the microphone is not one.
+            if mic_changed {
+                self.state
+                    .push_audio_command(crate::audio_control::AudioCommand::MicClosed(closed));
+            }
             return;
         }
         let t0 = self.state.view_item_start_frame.load(Ordering::SeqCst);
         info!(item = %item, t0, "the View item's audio changed with an element; re-issued");
+        self.hear_view_item(true, t0);
+    }
+
+    /// The item on the View is heard as it is now, by the take's path, as a
+    /// cut: its own sounds from its start `t0`, unless it is `plays`ing none,
+    /// the library at its level, and the microphone as it has it.
+    fn hear_view_item(&self, plays: bool, t0: u64) {
+        let view = self.state.view_item.locked().clone();
+        let own = |item: &String| self.state.item_audio.locked().get(item).cloned();
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::TakeItem {
-                sources: map.get(&item).cloned().unwrap_or_default(),
-                item_ref: item,
+                sources: view
+                    .as_ref()
+                    .filter(|_| plays)
+                    .and_then(own)
+                    .unwrap_or_default(),
+                item_ref: view.unwrap_or_default(),
                 t0,
                 mode: "follow".to_string(),
                 ramp_ms: 10.0,
                 crossfade_frames: 0,
                 library_db: self.state.library_level_on_view(),
+                mic_closed: self.state.view_closes_mic(),
             });
     }
 
@@ -3700,16 +3795,7 @@ impl DirectiveHandler {
         // A stopped item's captions stop with it (v0.4.42 row 4).
         crate::record::captions::note_airing(None, at, at);
         self.playing.clear();
-        self.state
-            .push_audio_command(crate::audio_control::AudioCommand::TakeItem {
-                item_ref: String::new(),
-                sources: Vec::new(),
-                t0: at,
-                mode: "follow".to_string(),
-                ramp_ms: 10.0,
-                crossfade_frames: 0,
-                library_db: self.state.library_level_on_view(),
-            });
+        self.hear_view_item(false, at);
     }
 
     /// `guest.connect` (SPEC §16.9; PR D): start the guest's session — its
@@ -3755,7 +3841,7 @@ impl DirectiveHandler {
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::UpsertGuest {
                 guest_id: guest_id.to_string(),
-                input: crate::audio_control::GuestInput(input),
+                input: crate::audio_control::AudioInput(input),
                 feed: crate::audio_control::GuestReturnFeed(Arc::new(Mutex::new(Some(
                     return_producer,
                 )))),
@@ -4078,6 +4164,14 @@ fn read_given<T: serde::de::DeserializeOwned>(
             d.command
         ))
     })
+}
+
+/// A bus as the operator has it (v0.4.46 row 38): what was never set is absent.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GivenBus {
+    gain_db: Option<f32>,
+    muted: Option<bool>,
 }
 
 /// What of the show is not as its package was written, beside the added items;

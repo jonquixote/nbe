@@ -1355,6 +1355,12 @@ export class ControlPlaneState {
       // them, while the board said they were up.
       sceneGraphics: this.sceneGraphics(),
       ...this.heldGraphics(nowMs),
+      // v0.4.46 row 38: the faders and the mutes, and the library's level in
+      // the items that have their own. A restarted engine has every bus open
+      // at unity: a muted microphone was open on the air. A guest's own come
+      // after their `guest.connect`, which makes their buses.
+      audioBuses: Object.fromEntries([...this.audioBuses].filter(([bus]) => !bus.includes(":"))),
+      libraryLevels: Object.fromEntries(this.libraryLevels),
       // v0.4.46 row 28: the open web pages, the whole set. The engine leaves
       // one it has where it is, opens one it lacks, and closes any other.
       browserPages: Object.fromEntries(this.pages),

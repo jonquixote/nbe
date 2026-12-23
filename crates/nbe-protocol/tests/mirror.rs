@@ -319,6 +319,7 @@ fn render_channel_frames_round_trip() {
             autolevel_may_act: true,
             // v0.4.39 row 4: set, so it round-trips.
             view_item_has_audio: Some(true),
+            mic_closed: Some(true),
         }),
     });
     round_trip(&PushFrame::StateChange {
@@ -642,6 +643,7 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         autolevel_may_act: false,
         // Some, so the key is in the audited set (None is not emitted).
         view_item_has_audio: Some(false),
+        mic_closed: Some(true),
     };
     let value = serde_json::to_value(&sample).expect("serializes");
     let ours: BTreeSet<String> = value.as_object().expect("object").keys().cloned().collect();

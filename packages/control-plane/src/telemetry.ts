@@ -67,6 +67,9 @@ export interface TelemetryTick {
   audioUnderrunsTotal: number;
   audioDriftMs: number;
   busPeakDbfs: Record<string, number>;
+  /** v0.4.46 row 38: whether the item on the View has the show's microphone
+   *  off, as the show is written; null with no fresh report. */
+  micClosed: boolean | null;
   // addendum fields
   engineConnected: boolean;
   deprecationWarnings: Array<{ command: string; resolvedTo: string; stateVersionAtTime: number }>;
@@ -287,6 +290,7 @@ export function buildTick(
     // one's window (a 0.4 s stab) was overwritten before any tick carried it.
     // With nothing new since, the latest report's peaks again (a meter holds).
     busPeakDbfs: f === null ? {} : (peaks?.take() ?? f.busPeakDbfs ?? {}),
+    micClosed: f === null ? null : f.micClosed === true,
     engineConnected: engineFresh,
     // SPEC §10.1.2: the operator-signal lane, the same list `statusSnapshot` carries.
     alerts: state.alerts.map((a) => ({ ...a })),

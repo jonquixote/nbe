@@ -200,6 +200,18 @@ impl AutoLevel {
     /// Apply one block's gain to interleaved stereo in place: a linear ramp
     /// from the last block's gain to `to`, so no step is ever audible.
     pub fn apply(&mut self, buf: &mut [f32], channels: usize, to: f32) {
+        self.apply_beside(buf, None, channels, to);
+    }
+
+    /// [`Self::apply`], with the same gains on a second mix of the block
+    /// (v0.4.46 row 38: the anchor's monitor).
+    pub fn apply_beside(
+        &mut self,
+        buf: &mut [f32],
+        mut beside: Option<&mut [f32]>,
+        channels: usize,
+        to: f32,
+    ) {
         // Off with the last block at unity: a bypass. Off with a gain still
         // in the samples (just turned off): one ramp back to unity.
         if !self.enabled && self.lin == 1.0 {
@@ -218,6 +230,9 @@ impl AutoLevel {
             let g = from + d * (f + 1) as f32;
             for c in 0..channels {
                 buf[f * channels + c] *= g;
+                if let Some(beside) = &mut beside {
+                    beside[f * channels + c] *= g;
+                }
             }
         }
         self.lin = to;
