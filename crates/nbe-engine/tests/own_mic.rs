@@ -229,6 +229,11 @@ impl Desk {
             if let Some(wait) = (self.started + due).checked_duration_since(Instant::now()) {
                 std::thread::sleep(wait);
             }
+            // Nor is what a machine that stood still took.
+            let late = self.started.elapsed().saturating_sub(due);
+            if late > Duration::from_millis(10) {
+                self.started += late;
+            }
             let asked = std::mem::take(&mut *self.state.audio_commands.lock().unwrap());
             let library = self.state.audio_assets.lock().unwrap().clone();
             apply(&mut self.graph, asked, &library);
@@ -268,19 +273,27 @@ impl Desk {
     }
 }
 
-/// The level of the tone `hz` in `buf`, by a single-bin DFT, in dBFS.
+/// The level of the tone `hz` in `buf`, in dBFS: its power in each twentieth of
+/// a second, and the mean of those. Over all of it at once, a hole of a
+/// thousandth of a second in the test microphone turns the rest of a 440 Hz
+/// tone against what came before it, and a voice that is there measures as none
+/// (two CI runs on 2026-12-23).
 fn tone_at(buf: &[f32], hz: f64) -> f32 {
-    let n = buf.len() / CHANNELS;
-    let (mut re, mut im) = (0.0f64, 0.0f64);
-    for i in 0..n {
-        let w = 2.0 * std::f64::consts::PI * hz * i as f64 / SAMPLE_RATE as f64;
-        re += buf[i * CHANNELS] as f64 * w.cos();
-        im -= buf[i * CHANNELS] as f64 * w.sin();
-    }
-    (20.0
-        * (2.0 * (re * re + im * im).sqrt() / n as f64)
-            .max(1e-9)
-            .log10()) as f32
+    let part = (SAMPLE_RATE as usize / 20 * CHANNELS).min(buf.len());
+    let parts = buf.chunks_exact(part);
+    let n = parts.len() as f64;
+    let power: f64 = parts
+        .map(|p| {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (i, frame) in p.as_chunks::<CHANNELS>().0.iter().enumerate() {
+                let w = 2.0 * std::f64::consts::PI * hz * i as f64 / SAMPLE_RATE as f64;
+                re += f64::from(frame[0]) * w.cos();
+                im -= f64::from(frame[0]) * w.sin();
+            }
+            (re * re + im * im) * (2.0 * CHANNELS as f64 / part as f64).powi(2)
+        })
+        .sum();
+    (10.0 * (power / n).max(1e-18).log10()) as f32
 }
 
 fn voice(buf: &[f32]) -> f32 {
