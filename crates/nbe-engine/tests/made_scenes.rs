@@ -11,6 +11,7 @@
 //! white.
 
 use nbe_engine::directive::{DirectiveError, DirectiveHandler};
+use nbe_engine::live::{CaptureHandle, FrameMailbox, FramePixels, LiveFrame};
 use nbe_engine::render::{RenderLoop, PREVIEW_H, PREVIEW_W, VIEW_H, VIEW_W};
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{
@@ -571,4 +572,57 @@ async fn a_camera_opens_when_a_scene_has_it_and_nothing_waits_for_it() {
     e.change(&made(vec![camera("dead", 0)])).await;
     assert!(e.slate_within(1_500).await);
     assert_eq!(runs(&e), ["camera:own"]);
+}
+
+/// v0.4.46 row 43: a camera is lost when it gives nothing while the show goes
+/// on, not when the whole machine stood still for a moment.
+#[tokio::test]
+async fn a_machine_that_stood_still_does_not_lose_its_camera() {
+    let mut e = Engine::new(json!({})).await;
+    struct Mine;
+    impl CaptureHandle for Mine {}
+    let mine = Arc::new(FrameMailbox::default());
+    let live = &e.state.live;
+    live.add_video_source("camera:mine".into(), mine.clone(), Box::new(Mine));
+    let mut seq = 0;
+    let mut picture = || {
+        seq += 1;
+        mine.publish(LiveFrame {
+            width: 2,
+            height: 2,
+            pixels: FramePixels::Packed([0, 0, 255, 255].repeat(4)),
+            seq,
+        });
+    };
+    picture();
+    e.change(&made(vec![camera("mine", 0)])).await;
+    e.cut("scene-x-item").await;
+    for _ in 0..10 {
+        picture();
+        assert!(!e.slate_within(30).await, "it runs");
+    }
+    assert_eq!(e.view([LEFT]).await, [RED]);
+
+    // Neither the show nor the camera went on: nothing is drawn meanwhile.
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        !e.slate_within(30).await,
+        "the machine was away, not the camera"
+    );
+    picture();
+    assert_eq!(e.view([LEFT]).await, [RED]);
+
+    // The show goes on without the camera: it is lost, and not before time.
+    assert!(!e.slate_within(400).await);
+    assert!(e.slate_within(300).await);
+    e.cut("A").await;
+    // It is back, and gone again while another scene is on: taken, it is lost
+    // at once.
+    picture();
+    e.slate_within(600).await;
+    assert_eq!(e.view([LEFT]).await, [GREEN]);
+    e.cut("scene-x-item").await;
+    e.draw();
+    let held = nbe_engine::state::FallbackSource::LiveLoss;
+    assert!(e.state.fallback_held_by(held));
 }
