@@ -158,7 +158,7 @@ for (const [command, payload, code, words] of REFUSED) {
   });
 }
 
-test("the resync snapshot carries the whole set, and a load or an unload starts from the manifest", async () => {
+test("the resync snapshot carries the whole set; the show opens with what a hand changed, and what a rule did starts from the manifest", async () => {
   const { deps, state } = makeDeps();
   assert.deepEqual(state.resyncSnapshot().elementPatches, {}, "present and empty: the engine holds none");
   await run(deps, "element.toggle", { elementId: "PIC" });
@@ -168,8 +168,14 @@ test("the resync snapshot carries the whole set, and a load or an unload starts 
     HIDDEN: { visible: true, opacity: 0.5 },
   });
   const pkg = state.requirePackage();
+  state.patchElement("CARD", { opacity: 0.25 });
   state.loadPackage(pkg);
-  assert.deepEqual(state.resyncSnapshot().elementPatches, {}, "a load clears them");
+  // v0.4.46 row 37: by a hand, a change is the show's; by a rule, the night's.
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { PIC: { visible: false }, HIDDEN: { visible: true, opacity: 0.5 } });
+  await run(deps, "rundown.restore", {});
+  assert.deepEqual(state.resyncSnapshot().elementPatches, {}, "the show as written has them as written");
+  state.loadPackage(pkg);
+  assert.deepEqual(state.resyncSnapshot().elementPatches, {});
   await run(deps, "element.toggle", { elementId: "PIC" });
   state.unloadPackage();
   assert.equal(state.elementPatches.size, 0, "an unload clears them");

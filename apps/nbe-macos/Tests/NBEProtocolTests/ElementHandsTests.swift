@@ -115,12 +115,13 @@ final class ElementHandsTests: XCTestCase {
               "opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},
               "changedHere":[],"changedEverywhere":[]}]}]}
             """.utf8))
-        func title(_ did: String, _ scene: String?) -> String {
-            RunningOrder.title("Undo", .init(did: did, itemId: nil, elementId: "guest_box", sceneId: scene), show: show)
+        func title(_ did: String, _ scene: String?, _ element: String = "guest_box") -> String {
+            RunningOrder.title("Undo", .init(did: did, itemId: nil, elementId: element, sceneId: scene), show: show)
         }
         XCTAssertEqual(title("place", "TWO"), "Undo Move Guest")
         XCTAssertEqual(title("opacity", nil), "Undo Fade Guest")
         XCTAssertEqual([title("show", nil), title("hide", nil), title("element", "TWO")], ["Undo Show Guest", "Undo Hide Guest", "Undo Change Guest"])
-        XCTAssertEqual(title("place", "GONE"), "Undo Move " + SoundName.of("guest_box"), "a scene the show no longer has")
+        XCTAssertEqual(title("place", "GONE"), "Undo Move Guest", "of a scene the show no longer has: as another scene names it")
+        XCTAssertEqual(title("place", "GONE", "name_box"), "Undo Move Name box", "no scene has it")
     }
 }

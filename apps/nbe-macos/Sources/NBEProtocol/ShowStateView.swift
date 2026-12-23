@@ -188,6 +188,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     public var sounds: [String]?
     /// Every guest the package's scenes and overlays name.
     public var guestIds: [String]?
+    /// v0.4.46 row 37: every camera the show's scenes name. Nil from an older
+    /// control plane.
+    public var cameraIds: [String]?
     /// v0.4.46 row 28: every web page the package's scenes and overlays name,
     /// and the address the show gives each to start from.
     public var browsers: [Browser]?
@@ -203,6 +206,23 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     /// v0.4.46 row 36: where files put into the running show go, on the Mac
     /// the control plane runs on. Nil without a show and from an older one.
     public var mediaFolder: String?
+    /// The files put into it, in the order they came.
+    public var files: [File]?
+    public struct File: Decodable, Equatable, Sendable, Identifiable {
+        /// What an element that shows it names: its asset.
+        public let id: String
+        public let name: String
+        /// video, image.
+        public let kind: String
+        /// loading, ready, failed.
+        public let state: String
+        public init(id: String, name: String, kind: String, state: String) {
+            self.id = id
+            self.name = name
+            self.kind = kind
+            self.state = state
+        }
+    }
     /// Board v3 (2026-12-19): each scene by its own name, in manifest order;
     /// nil from an older control plane.
     public var scenes: [Scene]?
@@ -256,6 +276,8 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
                 self.opacity = opacity
                 self.box = box
             }
+            /// Seen, all of it, at `box`: as anything put in a scene is.
+            init(_ box: Box) { self.init(visible: true, opacity: 1, box: box) }
         }
         public let id: String
         public let kind: String
@@ -314,6 +336,34 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         guard let id = add(scene: scene, before: before)?.id else { return nil }
         return come(id, .init(name: name, file: file, state: state))
     }
+
+    /// The same of a scene made on the board.
+    public mutating func add(made name: String, _ elements: [ShellCommand.SceneContent], before: String?) -> Item? {
+        let id = "scene-\(name.lowercased().replacingOccurrences(of: " ", with: "-"))"
+        scenes?.append(Scene(id: id, name: name, elements: []))
+        set(scene: id, name: nil, elements: elements)
+        return add(scene: id, before: before)
+    }
+
+    /// What `scene.set` does to a fixture's scene.
+    public mutating func set(scene id: String, name: String?, elements: [ShellCommand.SceneContent]?) {
+        guard let i = scenes?.firstIndex(where: { $0.id == id }), let was = scenes?[i] else { return }
+        // The board is told the top first.
+        let now = elements?.reversed().compactMap { content -> SceneElement? in
+            let made = { (kind: String, source: String, asset: String, box: Box?) in
+                let at = Declared(box ?? .full)
+                return SceneElement(id: "\(source)-\(asset)", kind: kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, boxFixed: false, declared: at)
+            }
+            return switch content {
+            case .has(let e): was.elements?.first { $0.id == e }
+            case .source(let kind, let source, let box): made(kind == .media ? "clip" : kind.rawValue, kind == .media ? "asset" : kind.rawValue, source, box)
+            case .file(let file, _, let box): made("clip", "asset", file, box)
+            }
+        }
+        scenes?[i] = Scene(id: id, name: name ?? was.name, elements: now ?? was.elements)
+    }
+
+    private typealias Declared = SceneElement.Declared
 
     /// How far a fixture's file has come.
     @discardableResult

@@ -577,4 +577,109 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(no, [], "nowhere to put it there")
         taker(at: CGPoint(x: 40, y: 500)).draggingExited(over)
     }
+
+    // MARK: The Scene list (v0.4.46 row 37)
+
+    /// The Scene list, holding the Preview's scene, a camera over the guest:
+    /// the middle of its `n`th row.
+    private func sceneList() -> (Int) -> CGPoint {
+        model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest"), .source(.camera, "main", box: BoxPreset.topLeft.box)])
+        UserDefaults.standard.set("scene", forKey: "operate.library")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        turn(0.3)
+        return { CGPoint(x: 130, y: 555 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
+    }
+
+    /// What was last asked to be in a scene, the lowest first.
+    private var contents: (scene: String, elements: [String])? {
+        guard case .sceneSet(let scene, nil, let elements?)? = model.fixtureSent.last else { return nil }
+        return (scene, elements.map { e in
+            switch e {
+            case .has(let id): id
+            case .source(let kind, let id, _): "\(kind.rawValue) \(id)"
+            case .file(let file, let name, let box): "\(name) as \(file.prefix { $0 != "-" })\(box == nil ? "" : " in a corner")"
+            }
+        })
+    }
+
+    func testARowOfTheSceneListGoesWhereTheHandPutsIt() throws {
+        let row = sceneList()
+        picture("scene-list")
+        let ids = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements).map(\.id)
+        XCTAssertGreaterThan(ids.count, 1)
+        // The first under the second; first the light between, then the change.
+        let under = CGPoint(x: 130, y: row(1).y + 10)
+        let seam = CGRect(x: 260, y: row(1).y + 13, width: 40, height: 8)
+        XCTAssertLessThan(light(in: seam).g, 0.6)
+        drag(from: row(0), to: under, letGo: false)
+        picture("row-held")
+        XCTAssertGreaterThan(light(in: seam).g, 0.9, "the place it would go to is lit")
+        XCTAssertEqual(model.fixtureSent, [])
+        mouse(.leftMouseUp, under)
+        turn()
+        var now = ids
+        now.swapAt(0, 1)
+        XCTAssertEqual(contents?.scene, "SCN_GUEST")
+        XCTAssertEqual(contents?.elements, now.reversed())
+        XCTAssertEqual(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements?.map(\.id), now)
+
+        let sent = model.fixtureSent.count
+        drag(from: row(0), to: under, letGo: false)
+        key("\u{1b}")
+        mouse(.leftMouseUp, under)
+        turn()
+        XCTAssertEqual(model.fixtureSent.count, sent, "Escape puts it back")
+        drag(from: row(0), to: middle(layout.viewFrame))
+        XCTAssertEqual(model.fixtureSent.count, sent, "and let go elsewhere it stays")
+    }
+
+    func testAFileDroppedOnTheSceneListIsInThatScene() throws {
+        let files = try someFiles()
+        let row = sceneList()
+        let (drag, does) = carry([files.picture], to: row(0))
+        XCTAssertEqual(does, .copy)
+        picture("file-scene")
+        letGo(drag)
+        XCTAssertEqual(contents?.scene, "SCN_GUEST")
+        XCTAssertEqual(contents?.elements.last, "Map as map in a corner", "on top, where what is there stays in sight")
+        XCTAssertEqual(sent, ["scene.set"], "and no scene of its own")
+    }
+
+    /// The menu of a right-click at `p`, and what is chosen from it.
+    private func choose(_ title: String, at p: CGPoint) throws {
+        let event = NSEvent.mouseEvent(
+            with: .rightMouseDown, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        let root = window.contentView!
+        let menu = try XCTUnwrap((root.hitTest(root.convert(event.locationInWindow, from: nil)) ?? root).menu(for: event))
+        menu.update()
+        let i = menu.indexOfItem(withTitle: title)
+        XCTAssertGreaterThanOrEqual(i, 0, "\(menu.items.map(\.title))")
+        guard i >= 0 else { return }
+        // Up for a moment and then closed, as under a hand: a field gets no
+        // keys while SwiftUI thinks that a menu is up.
+        menu.delegate?.menuWillOpen?(menu)
+        turn(0.1)
+        menu.delegate?.menuDidClose?(menu)
+        menu.performActionForItem(at: i)
+        turn(0.3)
+    }
+
+    func testASceneIsNamedOnItsTile() throws {
+        try choose("Rename…", at: tile("C1"))
+        picture("rename")
+        XCTAssertTrue(window.firstResponder is NSText, "ready to type")
+        type("Coast\r")
+        turn(0.3)
+        let scene = try XCTUnwrap(model.show?.rundown?.items.first { $0.id == "C1" }?.sceneRef)
+        XCTAssertEqual(model.fixtureSent, [.sceneSet(sceneId: scene, name: "Coast")])
+        picture("renamed")
+    }
+
+    func testAnElementIsTakenOutByARightClick() throws {
+        let row = sceneList()
+        let ids = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements).map(\.id)
+        try choose("Take Out of the Scene", at: row(0))
+        XCTAssertEqual(contents?.elements, ids.dropFirst().reversed())
+    }
 }

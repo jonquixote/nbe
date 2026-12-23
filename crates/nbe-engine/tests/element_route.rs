@@ -788,7 +788,8 @@ async fn e8_a_change_scoped_to_a_scene_lands_in_that_scene_only() {
     );
 
     // A resync carries a scene's own change; one naming a scene that does
-    // not declare the element is skipped.
+    // not declare the element changes nothing on the air, and waits for one
+    // that does (v0.4.46 row 37; until then it was skipped).
     e.handler
         .apply(&resync(
             10,
@@ -808,9 +809,9 @@ async fn e8_a_change_scoped_to_a_scene_lands_in_that_scene_only() {
         "A1's own change, from the resync"
     );
     assert_eq!(
-        patches(&e).keys().cloned().collect::<Vec<_>>(),
-        vec!["SCN_A1/top".to_string()],
-        "only the declared scene's element was kept"
+        patches(&e).into_keys().collect::<Vec<_>>(),
+        ["SCN_A1/bug", "SCN_A1/top", "SCN_Z/top"],
+        "each waits"
     );
 }
 

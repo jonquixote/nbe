@@ -84,6 +84,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "rundown.add": { itemId: "B1", beforeItemId: null },
   "rundown.remove": { itemId: "B1-2" },
   "rundown.graphic": { itemId: "B1", templateId: "lower_third", fields: { text: "Ana" } },
+  "scene.set": { sceneId: "SCN_HOST", elements: [{ id: "cam" }] },
   "rundown.restore": {},
   "edit.undo": {},
   "edit.redo": {},

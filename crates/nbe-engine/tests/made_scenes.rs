@@ -1,0 +1,574 @@
+//! SPEC v0.4.46 row 37: scenes made and changed on the board while the show
+//! runs.
+//!
+//! `rundown.items`, a load and a resync name the scenes that are not as the
+//! package has them, each with what is in it, the lowest first. The control
+//! plane's half is `packages/control-plane/src/scenes.test.ts`.
+//!
+//! Pixels, through the real render loop, the dropped_media shape. GPU
+//! required; no adapter fails loudly. The file put into scenes is a phone's
+//! clip: 720x1280 upright, with a tone, its corners red, green over blue,
+//! white.
+
+use nbe_engine::directive::{DirectiveError, DirectiveHandler};
+use nbe_engine::render::{RenderLoop, PREVIEW_H, PREVIEW_W, VIEW_H, VIEW_W};
+use nbe_engine::state::{EngineState, OutgoingQueue};
+use nbe_protocol::{
+    command, DirectiveFrame, DirectiveKind, EngineFrame, MediaState, PROTOCOL_VERSION,
+};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
+
+type Px = [u8; 3];
+const RED: Px = [255, 0, 0];
+const GREEN: Px = [0, 255, 0];
+const BLUE: Px = [0, 0, 255];
+const BLACK: Px = [0, 0, 0];
+
+const LEFT: (f32, f32) = (0.25, 0.5);
+const RIGHT: (f32, f32) = (0.75, 0.5);
+
+/// Three scenes: GREEN, a fill; HOST, blue with a red box on its right half;
+/// CAM, a camera of the package's own.
+fn package() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("media")).unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([12, 200, 90, 255]))
+        .save(dir.path().join("media/slate.png"))
+        .unwrap();
+    let manifest = json!({
+        "manifestVersion": "0.4",
+        "network": { "id": "nbe", "name": "T" },
+        "show": {
+            "id": "s", "title": "T", "fallbackAssetId": "slate",
+            "video": { "width": 1920, "height": 1080, "frameRate": 30, "colorSpace": "rec709" },
+            "audio": { "sampleRate": 48000, "loudnessTargetLufs": -16, "truePeakDbtp": -1.5 }
+        },
+        "assets": [{ "id": "slate", "kind": "image", "source": "media/slate.png" }],
+        "scenes": [
+            { "id": "GREEN", "elements": [fill("fill", "#00ff00", 0)] },
+            { "id": "HOST", "elements": [fill("back", "#0000ff", 0), red_box(1)] },
+            { "id": "CAM", "elements": [camera("own", 0)] }
+        ],
+        "control": { "bindings": [] },
+        "rundown": { "id": "R", "items": [
+            { "id": "A", "kind": "sceneRef", "sceneRef": "GREEN" },
+            { "id": "B", "kind": "sceneRef", "sceneRef": "HOST" },
+            { "id": "C", "kind": "sceneRef", "sceneRef": "CAM" }
+        ]}
+    });
+    std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
+    dir
+}
+
+fn fill(id: &str, color: &str, z: i64) -> Value {
+    json!({ "id": id, "kind": "graphic", "z": z, "templateId": "t", "fields": { "color": color } })
+}
+
+fn red_box(z: i64) -> Value {
+    let mut e = fill("box", "#ff0000", z);
+    e["transform"] = json!({ "x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0 });
+    e
+}
+
+fn camera(id: &str, z: i64) -> Value {
+    json!({ "id": format!("camera-{id}"), "kind": "camera", "z": z, "cameraId": id })
+}
+
+/// The phone's clip, as an element of a scene; in a box, or as it is.
+fn clip(z: i64, at: Option<[f64; 4]>) -> Value {
+    let mut e = json!({ "id": "storm", "kind": "clip", "z": z, "assetId": "storm" });
+    if let Some([x, y, w, h]) = at {
+        e["transform"] = json!({ "x": x, "y": y, "w": w, "h": h });
+    }
+    e
+}
+
+fn file() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/media/phone_sideways_720_vfr.mp4");
+    json!({ "id": "storm", "file": path, "kind": "video" })
+}
+
+fn scene(id: &str, elements: Vec<Value>) -> Value {
+    json!({ "id": id, "elements": elements })
+}
+
+/// The item `<scene>-item`, showing that scene.
+fn item(scene: &str) -> Value {
+    json!({ "id": format!("{scene}-item"), "of": null, "sceneRef": scene })
+}
+
+/// What of the show is not as written: the added items, the files, the scenes.
+#[derive(Clone, Default)]
+struct Changed {
+    items: Vec<Value>,
+    media: Vec<Value>,
+    scenes: Vec<Value>,
+}
+
+struct Engine {
+    state: Arc<EngineState>,
+    out: Arc<OutgoingQueue>,
+    handler: DirectiveHandler,
+    render: RenderLoop,
+    sv: u64,
+    frame: u64,
+    dir: tempfile::TempDir,
+}
+
+impl Engine {
+    async fn new(first: Value) -> Engine {
+        static CAMERAS: Once = Once::new();
+        CAMERAS.call_once(|| {
+            std::env::set_var(
+                "NBE_CAMERAS",
+                "own=synthetic,late=synthetic:700,dead=no-such-device",
+            )
+        });
+        let state = Arc::new(EngineState::new(30));
+        let out = Arc::new(OutgoingQueue::default());
+        let handler = DirectiveHandler::new(state.clone(), out.clone());
+        let render = RenderLoop::new(state.clone()).await.unwrap_or_else(|e| {
+            panic!("wgpu adapter unavailable; tests must FAIL loudly, not skip: {e}")
+        });
+        let mut e = Engine {
+            state,
+            out,
+            handler,
+            render,
+            sv: 0,
+            frame: 0,
+            dir: package(),
+        };
+        let mut payload = first;
+        payload["packagePath"] = json!(e.dir.path().to_string_lossy());
+        e.send("show.load", json!({}), payload).await.unwrap();
+        e.state.clock.lock().unwrap().start();
+        e
+    }
+
+    async fn send(
+        &mut self,
+        command: &str,
+        target: Value,
+        payload: Value,
+    ) -> Result<(), DirectiveError> {
+        self.sv += 1;
+        self.handler
+            .apply(&DirectiveFrame {
+                v: PROTOCOL_VERSION.into(),
+                kind: DirectiveKind::Directive,
+                seq: self.sv,
+                state_version: self.sv,
+                command: command.into(),
+                target,
+                payload,
+            })
+            .await
+    }
+
+    async fn change(&mut self, to: &Changed) {
+        self.change_with(to, json!({})).await;
+    }
+
+    /// The same, with whatever else the one step changed.
+    async fn change_with(&mut self, to: &Changed, more: Value) {
+        let mut payload =
+            json!({ "added": to.items, "graphics": [], "media": to.media, "scenes": to.scenes });
+        for (key, v) in more.as_object().unwrap() {
+            payload[key] = v.clone();
+        }
+        self.send(command::RUNDOWN_ITEMS, json!({}), payload)
+            .await
+            .unwrap();
+    }
+
+    fn draw(&mut self) {
+        self.frame += 1;
+        self.render
+            .render_frame(self.frame, Some(Duration::from_secs(5)));
+    }
+
+    /// Draw until no file is being prepared.
+    async fn settled(&mut self) {
+        let until = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < until {
+            self.draw();
+            for f in self.out.drain() {
+                if let EngineFrame::Media { media, .. } = f {
+                    if media.iter().all(|m| m.state != MediaState::Loading) {
+                        assert!(media.iter().all(|m| m.state == MediaState::Ready));
+                        return;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the files were not prepared within 40 s");
+    }
+
+    /// Cut to `item`; the cut is over at the next frame drawn.
+    async fn cut(&mut self, item: &str) {
+        let cut = json!({ "transition": "cut" });
+        self.send("view.cut", json!({ "itemRef": item }), cut)
+            .await
+            .unwrap();
+        self.state
+            .view_item_start_frame
+            .store(self.frame + 1, std::sync::atomic::Ordering::SeqCst);
+        *self.state.transition.lock().unwrap() = None;
+    }
+
+    /// Draw one more frame and read places of the View.
+    async fn view<const N: usize>(&mut self, at: [(f32, f32); N]) -> [Px; N] {
+        self.draw();
+        let bytes = self.render.readback_view().await;
+        at.map(|p| pixel(&bytes, VIEW_W, VIEW_H, p))
+    }
+
+    async fn preview<const N: usize>(&mut self, at: [(f32, f32); N]) -> [Px; N] {
+        self.draw();
+        let bytes = self.render.readback_preview().await;
+        at.map(|p| pixel(&bytes, PREVIEW_W, PREVIEW_H, p))
+    }
+
+    /// Whether the View shows the whole clip in this box, upright.
+    async fn shows_the_clip(&mut self, [x, y, w, h]: [f32; 4]) -> bool {
+        let at = |a: f32, b: f32| (x + w * a, y + h * b);
+        let shown = self
+            .view([at(0.12, 0.1), at(0.88, 0.1), at(0.12, 0.9), at(0.88, 0.9)])
+            .await;
+        // Its red is read as BT.709's, as the file does not say.
+        let clip = [[255, 24, 0], [0, 216, 0], [0, 15, 255], [255, 255, 255]];
+        let it_does = shown.iter().zip(clip).all(|(a, b)| near(*a, b));
+        if !it_does {
+            eprintln!("frame {} shows {shown:?}", self.frame);
+        }
+        it_does
+    }
+
+    fn has_scene(&self, id: &str) -> bool {
+        let pkg = self.state.package.lock().unwrap();
+        pkg.as_ref().unwrap().scenes.contains_key(id)
+    }
+
+    /// The assets an item plays.
+    fn plays(&self, item: &str) -> Vec<String> {
+        let map = self.state.item_audio.lock().unwrap();
+        let sources = map.get(item).into_iter().flatten();
+        sources.map(|s| s.asset_id.clone()).collect()
+    }
+
+    /// Draw for so long, as the show would; whether the slate was ever up.
+    async fn slate_within(&mut self, ms: u64) -> bool {
+        let until = Instant::now() + Duration::from_millis(ms);
+        let mut up = false;
+        while Instant::now() < until {
+            self.draw();
+            up |= self
+                .state
+                .fallback_held_by(nbe_engine::state::FallbackSource::LiveLoss);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        up
+    }
+}
+
+fn pixel(bytes: &[u8], w: u32, h: u32, (x, y): (f32, f32)) -> Px {
+    let at = (((y * h as f32) as u32 * w + (x * w as f32) as u32) * 4) as usize;
+    [bytes[at], bytes[at + 1], bytes[at + 2]]
+}
+
+/// The coding of the clip moves its flat colours a few levels.
+fn near(a: Px, b: Px) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 6)
+}
+
+fn made(elements: Vec<Value>) -> Changed {
+    Changed {
+        items: vec![item("scene-x")],
+        scenes: vec![scene("scene-x", elements)],
+        ..Changed::default()
+    }
+}
+
+#[tokio::test]
+async fn a_scene_made_shows_what_is_in_it_the_lowest_first() {
+    let mut e = Engine::new(json!({})).await;
+    e.cut("A").await;
+    e.change(&made(vec![fill("fill", "#00ff00", 0), red_box(1)]))
+        .await;
+    assert_eq!(
+        e.view([LEFT, RIGHT]).await,
+        [GREEN; 2],
+        "the View is as it was"
+    );
+    e.send(
+        "preview.set",
+        json!({}),
+        json!({ "itemRef": "scene-x-item" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(e.preview([LEFT, RIGHT]).await, [GREEN, RED]);
+    e.cut("scene-x-item").await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN, RED]);
+
+    // The box behind the fill, on the air, at the next frame.
+    e.change(&made(vec![red_box(0), fill("fill", "#00ff00", 1)]))
+        .await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN; 2]);
+    // And nothing in it at all.
+    e.change(&made(vec![])).await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [BLACK; 2]);
+}
+
+#[tokio::test]
+async fn a_scene_of_the_packages_is_itself_again_when_it_is_not_changed() {
+    let mut e = Engine::new(json!({})).await;
+    e.cut("B").await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [BLUE, RED]);
+    let host = |elements| Changed {
+        scenes: vec![scene("HOST", elements)],
+        ..Changed::default()
+    };
+    e.change(&host(vec![red_box(0)])).await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [BLACK, RED], "the back is out");
+    e.change(&host(vec![fill("fill", "#00ff00", 0)])).await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN; 2], "changed twice");
+    e.change(&Changed::default()).await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [BLUE, RED], "as written");
+}
+
+#[tokio::test]
+async fn one_taken_out_stays_for_as_long_as_it_is_shown() {
+    let mut e = Engine::new(json!({})).await;
+    e.change(&made(vec![red_box(0)])).await;
+    e.cut("scene-x-item").await;
+    e.change(&Changed::default()).await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [BLACK, RED], "on the air");
+    e.cut("A").await;
+    e.change(&Changed::default()).await;
+    assert!(!e.has_scene("scene-x"));
+    assert!(e.has_scene("HOST"));
+}
+
+#[tokio::test]
+async fn a_file_is_whole_in_the_middle_of_its_box() {
+    let mut e = Engine::new(json!({})).await;
+    let with = |elements| Changed {
+        media: vec![file()],
+        ..made(elements)
+    };
+    let fill = || fill("fill", "#00ff00", 0);
+    let right = Some([0.5, 0.0, 0.5, 1.0]);
+    e.change(&with(vec![fill(), clip(1, right)])).await;
+    e.cut("scene-x-item").await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN; 2], "not ready yet");
+    assert!(e.plays("scene-x-item").is_empty());
+    e.settled().await;
+    // As high as the View, 0.3164 of it wide, in the middle of its half.
+    let wide = 720.0 / 1280.0 * 9.0 / 16.0;
+    e.cut("scene-x-item").await;
+    assert!(e.shows_the_clip([0.75 - wide / 2.0, 0.0, wide, 1.0]).await);
+    assert_eq!(e.view([LEFT, (0.52, 0.5)]).await, [GREEN; 2]);
+    assert_eq!(e.plays("scene-x-item"), ["storm"]);
+
+    // Its box a quarter of the View, at the left: it moves, still whole.
+    let corner = Some([0.0, 0.0, 0.5, 0.5]);
+    e.change(&with(vec![fill(), clip(1, corner)])).await;
+    e.cut("scene-x-item").await;
+    let half = wide / 2.0;
+    assert!(e.shows_the_clip([0.25 - half / 2.0, 0.0, half, 0.5]).await);
+    assert_eq!(e.view([RIGHT]).await, [GREEN]);
+
+    // No box: where its own scene has it.
+    e.change(&with(vec![fill(), clip(1, None)])).await;
+    e.cut("scene-x-item").await;
+    assert!(e.shows_the_clip([0.5 - wide / 2.0, 0.0, wide, 1.0]).await);
+
+    // Out of the show with the last scene that has it, and not before.
+    let mut out = with(vec![fill(), clip(1, None)]);
+    out.items.clear();
+    out.scenes.clear();
+    out.media.clear();
+    e.change(&out).await;
+    e.cut("scene-x-item").await;
+    assert!(
+        e.shows_the_clip([0.5 - wide / 2.0, 0.0, wide, 1.0]).await,
+        "the View has it"
+    );
+    e.cut("A").await;
+    e.change(&out).await;
+    e.draw();
+    assert!(e.render.resident_loops().is_empty());
+    assert!(!e.has_scene("scene-x") && !e.has_scene("storm"));
+}
+
+#[tokio::test]
+async fn a_files_own_scene_takes_something_more() {
+    let mut e = Engine::new(json!({})).await;
+    let wide = 720.0 / 1280.0 * 9.0 / 16.0;
+    let whole = [0.5 - wide / 2.0, 0.0, wide, 1.0];
+    // Named in the same step as the file, before it is ready.
+    let mut show = Changed {
+        items: vec![item("storm")],
+        media: vec![file()],
+        scenes: vec![scene(
+            "storm",
+            vec![fill("fill", "#00ff00", 0), clip(1, None)],
+        )],
+    };
+    e.change(&show).await;
+    e.settled().await;
+    e.cut("storm-item").await;
+    assert!(e.shows_the_clip(whole).await);
+    assert_eq!(e.view([(0.1, 0.5)]).await, [GREEN]);
+    assert_eq!(e.plays("storm-item"), ["storm"]);
+    show.scenes.clear();
+    e.change(&show).await;
+    e.cut("storm-item").await;
+    assert!(
+        e.shows_the_clip(whole).await,
+        "its own scene again, as it was"
+    );
+    assert_eq!(e.view([(0.1, 0.5)]).await, [BLACK]);
+}
+
+#[tokio::test]
+async fn what_a_hand_changed_of_it_is_there_when_it_comes_back() {
+    let mut e = Engine::new(json!({})).await;
+    let show = made(vec![fill("fill", "#00ff00", 0), red_box(1)]);
+    e.change(&show).await;
+    let hide = json!({ "elementId": "box", "scope": "scene-x", "patch": { "visible": false } });
+    e.send("element.set", json!({}), hide).await.unwrap();
+    e.cut("scene-x-item").await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN; 2]);
+    e.cut("A").await;
+    e.change(&Changed::default()).await;
+    assert!(!e.has_scene("scene-x"));
+    // Another step meanwhile says every change there is, this one too.
+    let kept = json!({ "elementPatches": { "scene-x/box": { "visible": false } } });
+    e.change_with(&Changed::default(), kept).await;
+    // Undone: the control plane sends the scene, and no change of an element.
+    e.change(&show).await;
+    e.cut("scene-x-item").await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN; 2], "still hidden");
+    // A step that changes both says both, and they air in the same frame.
+    e.change_with(
+        &made(vec![red_box(0)]),
+        json!({ "elementPatches": { "scene-x/box": { "transform": { "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0 } } } }),
+    )
+    .await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [RED, BLACK]);
+}
+
+#[tokio::test]
+async fn a_load_and_a_resync_carry_them() {
+    let all = json!({
+        "addedItems": [item("scene-x"), item("storm")],
+        "addedMedia": [file()],
+        "changedScenes": [
+            scene("scene-x", vec![fill("fill", "#00ff00", 0), red_box(1)]),
+            scene("HOST", vec![red_box(0)]),
+        ],
+        "elementPatches": { "HOST/box": { "opacity": 0.0 } },
+    });
+    let mut e = Engine::new(all.clone()).await;
+    e.settled().await;
+    e.cut("scene-x-item").await;
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN, RED]);
+    e.cut("B").await;
+    assert_eq!(
+        e.view([LEFT, RIGHT]).await,
+        [BLACK; 2],
+        "changed and hidden"
+    );
+
+    // An engine that starts anew in the middle of the show.
+    let snapshot = |e: &Engine, version: u64, more: Value| {
+        let mut s = json!({
+            "showState": "RUNNING",
+            "packagePath": e.dir.path().to_string_lossy(),
+            "packageLoadStateVersion": version,
+            "viewItem": "scene-x-item",
+            "viewItemStartFrame": 0,
+        });
+        for (key, v) in more.as_object().unwrap() {
+            s[key] = v.clone();
+        }
+        s
+    };
+    let again = snapshot(&e, 77, all);
+    e.send(command::RESYNC, json!({}), again).await.unwrap();
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN, RED]);
+    // One that says nothing of them changes nothing; one with none has none.
+    let nothing_said = snapshot(&e, 77, json!({ "addedItems": [item("scene-x")] }));
+    e.send(command::RESYNC, json!({}), nothing_said)
+        .await
+        .unwrap();
+    assert_eq!(e.view([LEFT, RIGHT]).await, [GREEN, RED]);
+    let mut none = snapshot(
+        &e,
+        77,
+        json!({ "addedItems": [], "addedMedia": [], "changedScenes": [], "elementPatches": {} }),
+    );
+    none["viewItem"] = json!("B");
+    e.send(command::RESYNC, json!({}), none).await.unwrap();
+    assert_eq!(e.view([LEFT, RIGHT]).await, [BLUE, RED], "as written");
+
+    // What does not read is refused whole.
+    let bad = json!({ "added": [], "graphics": [], "media": [], "scenes": [{ "id": "HOST" }] });
+    let refused = e.send(command::RUNDOWN_ITEMS, json!({}), bad).await;
+    assert!(matches!(refused, Err(DirectiveError::Invalid(why)) if why.contains("scenes")));
+    assert_eq!(e.view([LEFT, RIGHT]).await, [BLUE, RED]);
+}
+
+#[tokio::test]
+async fn a_camera_opens_when_a_scene_has_it_and_nothing_waits_for_it() {
+    let mut e = Engine::new(json!({})).await;
+    let runs = |e: &Engine| e.state.live.video_source_ids();
+    assert_eq!(runs(&e), ["camera:own"], "the package's");
+    let show = made(vec![fill("fill", "#00ff00", 0), camera("late", 1)]);
+
+    // Made, and on the air before the device has opened: 700 ms.
+    let asked = Instant::now();
+    e.change(&show).await;
+    e.cut("scene-x-item").await;
+    let took = asked.elapsed();
+    assert!(took < Duration::from_millis(350), "waited {took:?} for it");
+    assert_eq!(e.view([LEFT]).await, [GREEN], "what is under it, meanwhile");
+    assert!(
+        !e.slate_within(1_500).await,
+        "it was not lost before it came"
+    );
+    let [left] = e.view([(0.02, 0.02)]).await;
+    assert_ne!(left, GREEN, "its picture is over the fill");
+    assert_eq!(runs(&e), ["camera:late", "camera:own"]);
+
+    // The package's own runs on with no scene showing it; the other does not.
+    e.cut("A").await;
+    let without = Changed {
+        scenes: vec![scene("CAM", vec![])],
+        ..Changed::default()
+    };
+    e.change(&without).await;
+    e.change(&without).await;
+    let until = Instant::now() + Duration::from_secs(5);
+    while runs(&e) != ["camera:own"] {
+        assert!(Instant::now() < until, "still {:?}", runs(&e));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // One that cannot be opened is a camera lost on the View, at once: it is
+    // not awaited as one that is starting is.
+    e.change(&made(vec![fill("fill", "#00ff00", 0)])).await;
+    e.cut("scene-x-item").await;
+    assert!(!e.slate_within(100).await);
+    e.change(&made(vec![camera("dead", 0)])).await;
+    assert!(e.slate_within(1_500).await);
+    assert_eq!(runs(&e), ["camera:own"]);
+}

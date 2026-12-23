@@ -165,6 +165,13 @@ impl Shelf {
         }
     }
 
+    /// The ids of those that cannot be shown.
+    pub fn failed(&self) -> Vec<String> {
+        let failed = |r: &MediaReport| r.state == MediaState::Failed;
+        let reports = self.reports().into_iter();
+        reports.filter(failed).map(|r| r.id).collect()
+    }
+
     pub fn reports(&self) -> Vec<MediaReport> {
         self.files.iter().map(|k| k.report.clone()).collect()
     }

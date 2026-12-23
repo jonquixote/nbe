@@ -184,10 +184,26 @@ View's clock counts a scene down to its planned length, then up past it
   **Esc** while you hold it puts it back. **Right-click** a scene to
   **Skip** it: it goes dark and keeps its place, and the show goes past it,
   but you can still click it. **Put Back in the Show** undoes that. **Add
-  Again After This** plays it a second time; **+** at the end of the row
-  adds any scene of the show. **⌘Z** takes back the last change you made to
-  the order or to a picture, and **⇧⌘Z** does it again; the Edit menu says
-  which.
+  Again After This** plays it a second time. **Rename…** lets you type a new
+  name on the tile; **Return** keeps it. **⌘Z** takes back the last change
+  you made to the order, to a scene or to a picture, and **⇧⌘Z** does it
+  again; the Edit menu says which.
+
+  **Make a scene.** Press **SCENE** (the **+** at the end of the row) and
+  pick what it shows: a camera, a guest, a web page, a video or a picture, by
+  the names they have in IN. It is a new scene at the end of the show.
+  **Empty Scene** starts with nothing in it, and **Show a Scene Again** adds
+  one you already have. **New Guest** and **New Web Page** give you one more
+  of either in IN, with its own link or address.
+
+  To put more in a scene, click its tile so it is in the Preview, open
+  **Scene** in the library and press **ADD**: the same list. The first thing
+  fills the picture; the next ones go in a corner, and you move and size
+  them in the Preview. You can also drop a file from the Finder on the list.
+  What is higher in the list is in front: drag a name over or under another.
+  Right-click a name for **Bring to Front**, **Send to Back** and **Take Out
+  of the Scene**; an open row has an **✕** that takes it out too. Your show's
+  own scenes change the same way.
 
   **Breaking news.** Press **BREAKING** at the end of the row, or **B**.
   Type the headline and press **Return**: it is the next scene, with the
@@ -207,16 +223,17 @@ View's clock counts a scene down to its planned length, then up past it
 
   It gets a tile like any scene, so you can move it, skip it, size it in the
   Preview, or give it a graphic. The tile says **GETTING READY** until it can
-  go on air. **+ > Video or Picture…** picks files from a window instead. A
+  go on air. **SCENE > Video or Picture…** picks files from a window instead. A
   very large video this Mac cannot play smoothly is made lighter first; the
   board shows how far that is, with **STOP** beside it. Your own file is
   never changed: the show plays its own copy, so you can move the file or
   unplug its disk. A copy nothing plays any more is cleared away after a
   week.
 
-  Your order is kept for this show, also when you start it another day.
-  **+ > Put the Show Back as Written** returns to the show's own order. The
-  show's files are never changed.
+  Your order, your scenes and where you put the pictures are kept for this
+  show, also when you start it another day. **SCENE > Put the Show Back as
+  Written** returns to the show as it was made, and **⌘Z** right after
+  brings yours back. The show's files are never changed.
 
   **Move a picture where it is.** In the Preview, drag a camera, a guest or
   a clip to move it, and drag a corner to make it bigger or smaller. It

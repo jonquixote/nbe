@@ -79,11 +79,11 @@ struct FileDropping: DropDelegate {
     /// The Mac's own window for picking files, beside the board and not over
     /// its keys: the show goes on under it.
     @MainActor
-    static func pick(_ picked: @escaping ([URL]) -> Void) {
+    static func pick(_ what: String, _ picked: @escaping ([URL]) -> Void) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .image]
         panel.allowsMultipleSelection = true
-        panel.message = "Videos and pictures to add to the end of the show"
+        panel.message = "Videos and pictures \(what)"
         panel.prompt = "Add"
         panel.begin { if $0 == .OK { picked(panel.urls) } }
     }

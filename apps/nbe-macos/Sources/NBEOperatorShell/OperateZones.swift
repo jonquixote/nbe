@@ -17,6 +17,8 @@ struct InColumn: View {
     let hands: ElementHands
     let holding: GraphicDragFeed
     let drop: (GraphicDrag) -> Void
+    /// Files for a scene.
+    let join: ([URL], InspectedScene) -> Void
     @State private var links: [String: GuestLinkInfo] = [:]
     @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
     /// Principle 7: the operator's names for devices and guests, by source.
@@ -51,7 +53,7 @@ struct InColumn: View {
                     })
                 }
             }
-            LibraryPanel(model: model, hands: hands, holding: holding, drop: drop, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
+            LibraryPanel(model: model, hands: hands, holding: holding, drop: drop, join: join, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
                 .frame(maxHeight: .infinity, alignment: .top)
         }
     }
@@ -395,6 +397,7 @@ struct LibraryPanel: View {
     let hands: ElementHands
     let holding: GraphicDragFeed
     let drop: (GraphicDrag) -> Void
+    let join: ([URL], InspectedScene) -> Void
     let inputs: [InputRow]
     @Binding var tab: LibraryTab
 
@@ -413,7 +416,7 @@ struct LibraryPanel: View {
             VStack(alignment: .leading, spacing: 9) {
                 switch tab {
                 // It counts the rows that fit, so it is given all the room.
-                case .scene: ScenePane(model: model, hands: hands, inputs: inputs).layoutPriority(1)
+                case .scene: ScenePane(model: model, hands: hands, inputs: inputs, join: join).layoutPriority(1)
                 case .sounds: SoundsPane(model: model)
                 case .graphics: GraphicsPane(model: model, holding: holding, drop: drop)
                 case .overlays: OverlaysPane(model: model)

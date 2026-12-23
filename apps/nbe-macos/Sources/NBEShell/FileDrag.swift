@@ -91,6 +91,15 @@ public final class MediaDesk: ObservableObject {
     /// new item, or why there is none; no word when the control plane has said
     /// it already.
     public func bring(_ file: URL, before: String?, model: ShellModel) async -> (item: ShowStateView.Item?, why: String?) {
+        let (there, why) = await fetch(file, model: model)
+        guard let there else { return (nil, why) }
+        // It may have taken a while: the place may be gone.
+        let still = model.show?.rundown?.items.contains { $0.id == before } == true
+        return (await model.addScene(.rundownAdd(.file(there, name: MediaFiles.name(file)), before: still ? before : nil)).item, nil)
+    }
+
+    /// `file` in the show's media folder: its name there, or why it is not.
+    public func fetch(_ file: URL, model: ShellModel) async -> (there: String?, why: String?) {
         guard let folder = model.show?.mediaFolder else { return (nil, "Open a show first") }
         let id = UUID()
         let name = MediaFiles.name(file)
@@ -106,10 +115,9 @@ public final class MediaDesk: ObservableObject {
         }
         do {
             let there = try await copy.value
-            // It may have taken a while: the show it was for, and the place.
+            // It may have taken a while: the show it was for.
             guard model.show?.mediaFolder == folder else { return (nil, "\(name) was for another show") }
-            let still = model.show?.rundown?.items.contains { $0.id == before } == true
-            return (await model.addScene(.rundownAdd(.file(there, name: name), before: still ? before : nil)).item, nil)
+            return (there, nil)
         } catch let refusal as MediaRefusal {
             return (nil, refusal.words)
         } catch {

@@ -52,7 +52,7 @@ struct OperateBoard: View {
                         .frame(height: OperateLayout.strip)
                         .zIndex(2)
                     HStack(alignment: .top, spacing: 0) {
-                        InColumn(model: model, hands: hands, holding: holding) { drop($0, l) }
+                        InColumn(model: model, hands: hands, holding: holding, drop: { drop($0, l) }, join: join)
                             .frame(width: l.side, height: l.body, alignment: .top)
                         centre(l)
                             .frame(width: l.centre, height: l.body, alignment: .top)
@@ -179,6 +179,20 @@ struct OperateBoard: View {
                 if target == .preview { drop(item, on: target) }
                 // The others do not wait for it.
                 if target == .view { Task { await goOnAir(item.id, aired: aired, dropped: dropped) } }
+            }
+        }
+    }
+
+    /// Files let go over the Scene list, or picked for it (v0.4.46 row 37):
+    /// into that scene, the last on top.
+    private func join(_ files: [URL], _ scene: InspectedScene) {
+        Task {
+            for file in files {
+                let (there, why) = await media.fetch(file, model: model)
+                if let why { say(why) }
+                guard let there else { continue }
+                let rows = ElementInspector.rows(show: model.show, scene: scene.id, inputs: [])
+                await model.runSequence([AddMenu.put(file: there, name: MediaFiles.name(file), in: scene, rows: rows)])
             }
         }
     }
@@ -754,6 +768,8 @@ struct SceneStrip: View {
     let bring: ([URL]) -> Void
     let click: (ShowStateView.Item) -> Void
     let drop: (ShowStateView.Item, SceneDrag) -> Void
+    /// The item whose scene is getting another name.
+    @State private var renaming: String?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -783,9 +799,18 @@ struct SceneStrip: View {
                     let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
                     let through = t.role == .onAir ? SceneTile.progress(item, startFrame: model.status.viewItemStartFrame, masterFrame: model.telemetry.masterClockFrame) : nil
                     let at = SceneGrid.frame(i, count: items.count, in: CGRect(origin: .zero, size: g.size))
-                    SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through) { click(item) }
-                        .contextMenu { menu(item) }
-                        .modifier(Draggable(feed: dragging, held: { SceneDrag(item: item.id, at: $0) }) { drop(item, $0) })
+                    Group {
+                        if renaming == item.id {
+                            NameDesk(name: t.name) { name in
+                                renaming = nil
+                                if let name, let scene = item.sceneRef { model.run(.sceneSet(sceneId: scene, name: name)) }
+                            }
+                        } else {
+                            SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through) { click(item) }
+                                .contextMenu { menu(item) }
+                                .modifier(Draggable(feed: dragging, held: { SceneDrag(item: item.id, at: $0) }) { drop(item, $0) })
+                        }
+                    }
                         .frame(width: at.width, height: at.height)
                         .offset(x: at.minX, y: at.minY)
                 }
@@ -816,6 +841,10 @@ struct SceneStrip: View {
 extension SceneStrip {
     /// A right-click: what else can be done with a scene (`SceneMenu`).
     @ViewBuilder private func menu(_ item: ShowStateView.Item) -> some View {
+        if let scene = item.sceneRef {
+            Button("Rename…") { renaming = item.id }.disabled(!model.may(.sceneSet(sceneId: scene, name: "")))
+            Divider()
+        }
         ForEach(SceneMenu.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem)) { c in
             Button(c.not.map { "\(c.title) (\($0))" } ?? c.title) { model.run(c.command) }
                 .disabled(c.not != nil || !model.may(c.command))
@@ -823,6 +852,34 @@ extension SceneStrip {
         Divider()
         Button("Put the Show Back as Written") { model.run(.rundownRestore) }
             .disabled(model.show?.rundown?.changed != true || !model.may(.rundownRestore))
+    }
+}
+
+/// A scene's tile while its name is typed (v0.4.46 row 37): Return keeps it,
+/// Escape or a click elsewhere puts the old one back.
+private struct NameDesk: View {
+    @State private var text: String
+    let done: (String?) -> Void
+    @FocusState private var typing: Bool
+
+    init(name: String, done: @escaping (String?) -> Void) {
+        _text = State(initialValue: name)
+        self.done = done
+    }
+
+    var body: some View {
+        TextField("Name", text: $text)
+            .glassField().font(.system(size: 13, weight: .semibold)).focused($typing)
+            .padding(.horizontal, 5).padding(.bottom, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(GlassTile(line: .on(.white), foot: .panel))
+            .onSubmit {
+                let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                done(name.isEmpty ? nil : name)
+            }
+            .onExitCommand { done(nil) }
+            .onAppear { typing = true }
+            .onChange(of: typing) { was, now in if was, !now { done(nil) } }
     }
 }
 
