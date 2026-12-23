@@ -110,7 +110,13 @@ export function authenticate(
  * never uses up what a CUT or SLATE after it needs.
  */
 const HAND_HELD: ReadonlySet<string> = new Set(["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set"]);
-const HAND_PER_SEC = 60;
+/**
+ * What a board reads by itself, again for each change of the show: a family of
+ * its own too, so its reading never uses up what STOP SHOW needs (v0.4.46 row
+ * 40).
+ */
+const READ: ReadonlySet<string> = new Set(["show.getState"]);
+const OWN_PER_SEC = 60;
 
 export class RateLimiter {
   private buckets = new Map<string, { tokens: number; lastRefill: number }>();
@@ -121,10 +127,10 @@ export class RateLimiter {
   ) {}
 
   allow(connectionId: string, command: string): boolean {
-    const held = HAND_HELD.has(command);
-    const family = held ? command : (command.split(".")[0] ?? command);
+    const own = HAND_HELD.has(command) || READ.has(command);
+    const family = own ? command : (command.split(".")[0] ?? command);
     const key = `${connectionId}:${family}`;
-    const [capacity, refillPerSec] = held ? [HAND_PER_SEC, HAND_PER_SEC] : [this.capacity, this.refillPerSec];
+    const [capacity, refillPerSec] = own ? [OWN_PER_SEC, OWN_PER_SEC] : [this.capacity, this.refillPerSec];
     const t = this.now();
     let b = this.buckets.get(key);
     if (!b) {

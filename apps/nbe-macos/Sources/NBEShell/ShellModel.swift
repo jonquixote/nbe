@@ -469,14 +469,21 @@ public final class ShellModel: ObservableObject {
         set { if let path = status.package?.path { pageDefaults.set(newValue, forKey: "nbe.breakingScene." + path) } }
     }
 
-    /// Ask `show.getState` again (after connect, and when a stateChange names
-    /// the items or the package). A control plane without it says so once.
-    public func refreshShow() async {
+    /// Ask `show.getState` again (after connect and after a command). A control
+    /// plane without it says so once.
+    public func refreshShow() async { await reader.now() }
+
+    private(set) lazy var reader = ShowReader { [weak self] in await self?.readShow() }
+
+    private func readShow() async {
         guard let session else { return }
         guard let r = try? await session.send(.getState) else { return }
         if r.ok, let data = r.data, let view = try? data.decode(ShowStateView.self) {
             show = view
             showNote = nil
+        } else if r.error?.code == "E_RATE_LIMITED" {
+            // What is on the board is not the show as it is now: ask again.
+            reader.soon()
         } else {
             showNote = "show.getState: \(r.error?.code ?? "no data") — the rundown needs it (finding 1)"
         }
@@ -502,7 +509,7 @@ public final class ShellModel: ObservableObject {
             contact.received(at: Date())
             status.apply(change)
             if Self.showChanged(change.changed) {
-                Task { await refreshShow() }
+                reader.soon()
             }
         case .telemetry(let t):
             heard(t.data, at: Date())
@@ -513,7 +520,7 @@ public final class ShellModel: ObservableObject {
             // v0.4.21 row 1: an item the render node ended, or found MISSING
             // or in ERROR, sends no stateChange; this frame is the only word.
             contact.received(at: Date())
-            Task { await refreshShow() }
+            reader.soon()
         case .response, .unknown: break
         }
     }

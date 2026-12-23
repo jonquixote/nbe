@@ -921,6 +921,21 @@ test("a drag is never refused and never costs the next CUT; a flood still is ref
   assert.equal(taken, 10);
 });
 
+test("what the board reads as the show changes never costs the operator a command (v0.4.46 row 40)", () => {
+  let now = 0;
+  const limiter = new RateLimiter(undefined, undefined, () => now);
+  // An element dragged for three seconds: each move is a change the board
+  // reads the show again for.
+  for (let frame = 0; frame < 90; frame++, now += 1000 / 30) {
+    assert.ok(limiter.allow("board", "element.set"), `the drag, frame ${frame}`);
+    assert.ok(limiter.allow("board", "show.getState"), `the board's reading, frame ${frame}`);
+  }
+  for (const next of ["show.stop", "show.start", "view.fallback"]) assert.ok(limiter.allow("board", next), `${next} after it`);
+  let taken = 0;
+  for (let i = 0; i < 1000; i++) if (limiter.allow("flood", "show.getState")) taken++;
+  assert.equal(taken, 60, "a flood of it is still refused");
+});
+
 test("item.reset clears DONE/MISSING/ERROR and refuses anything else", { skip: NO_PREFLIGHT }, async () => {
   const admin = conn("admin", ADMIN);
   await connect(admin);
