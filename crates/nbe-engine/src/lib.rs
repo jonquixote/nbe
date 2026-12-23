@@ -42,6 +42,7 @@ pub mod record;
 pub mod render;
 pub mod scene;
 pub mod state;
+pub mod stood_still;
 pub mod telemetry;
 pub mod text;
 pub mod text_prep;

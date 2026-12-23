@@ -1753,6 +1753,7 @@ impl RenderLoop {
             Rung::Nominal => true,
             Rung::PreviewHalfRate | Rung::LoopsShed => frame.is_multiple_of(2),
         };
+        let still = crate::stood_still::so_far();
         let started = Instant::now();
         let view_cpu = thread_cpu_time();
         if let Some(d) = self.injected_view_delay {
@@ -1866,7 +1867,10 @@ impl RenderLoop {
         let view_late_by = match deadline {
             Some(budget) if elapsed > budget => {
                 let late = elapsed - budget;
-                let frames_missed = (late.as_secs_f64() / budget.as_secs_f64()).ceil() as u64;
+                // Not the time in which the whole engine stood still, this
+                // frame with it (§10.3; v0.4.46 row 43).
+                let own = late.saturating_sub(crate::stood_still::so_far() - still);
+                let frames_missed = (own.as_secs_f64() / budget.as_secs_f64()).ceil() as u64;
                 self.watchdog.report_frame(frames_missed.max(1));
                 Some(late)
             }
