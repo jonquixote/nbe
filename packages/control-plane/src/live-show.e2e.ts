@@ -43,6 +43,8 @@ const EVIDENCE = process.env.NBE_LIVE_SHOW_EVIDENCE;
 const APPLY_MS = 20_000;
 /** How long the engine is frozen near the end of the show (AC-5's record). */
 const FREEZE_MS = 400;
+/** And with the host's camera on the air: past `LIVE_LOSS_MS` (500). */
+const STILL_MS = 800;
 const showRecordDir = tempDir("nbe-live-show-records-");
 /** Frames are read at half size: 960x540 RGB24. */
 const W = 960;
@@ -239,6 +241,13 @@ before(async () => {
   await take("A2", "mix");
   await sleep(600);
   mark("A2");
+  // The whole Mac stands still for longer than a camera may be away
+  // (v0.4.46 row 43): the host is there again when it goes on.
+  process.kill(engine.pid!, "SIGSTOP");
+  await sleep(STILL_MS);
+  process.kill(engine.pid!, "SIGCONT");
+  await sleep(200);
+  mark("afterStill");
   await sleep(600);
   await take("A3", "mix");
   await sleep(600);
@@ -448,6 +457,12 @@ test("the logo loop is in its corner on every rundown item the guest does not fi
     const c = px(frame(at(m)), ...LOGO_AT);
     assert.ok(gold(c), `${m}: the logo's gold at (${LOGO_AT.join(",")}), got rgb(${c.join(",")})`);
   }
+});
+
+test("a Mac that stood still for a moment does not cost the host their picture (v0.4.46 row 43)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const c = px(frame(at("afterStill")), ...LOGO_AT);
+  assert.ok(gold(c), `the show, not the slate: the logo's gold at (${LOGO_AT.join(",")}), got rgb(${c.join(",")})`);
 });
 
 test("a guest who has not joined: in a box the program stays on air, full frame it is the slate", (t) => {

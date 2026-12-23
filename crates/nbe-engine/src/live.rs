@@ -39,6 +39,9 @@ use std::time::{Duration, Instant};
 
 /// A camera layer whose newest frame is older than this puts the slate up.
 pub const LIVE_LOSS_MS: u64 = 500;
+/// The most of that one look for a frame may count for: ticks are at most
+/// 42 ms apart, so more than this and the render loop was not looking.
+const LIVE_LOOK: Duration = Duration::from_millis(100);
 /// Fresh frames for this long take it down again.
 pub const LIVE_RECOVER_MS: u64 = 250;
 
@@ -159,6 +162,34 @@ impl FrameMailbox {
         }
         let now = self.epoch.elapsed().as_millis() as u64;
         Some(Duration::from_millis(now.saturating_sub(at)))
+    }
+}
+
+/// How long a source has given nothing while the render loop was looking
+/// (SPEC v0.4.46 row 43). A frame's age alone does not tell a camera that has
+/// stopped from a machine that stood still: its capture stood still with it,
+/// and is there again a moment after the loop is.
+#[derive(Debug, Default)]
+pub struct Unseen {
+    frames_in: u64,
+    waited: Duration,
+}
+
+impl Unseen {
+    /// One look at `mailbox`, `since` the last: whether the source is lost.
+    pub fn look(&mut self, mailbox: &FrameMailbox, since: Duration) -> bool {
+        let looked = since.min(LIVE_LOOK);
+        let frames_in = mailbox.frames_in.load(Ordering::Acquire);
+        let Some(age) = mailbox.age() else {
+            return !mailbox.is_starting();
+        };
+        if frames_in == self.frames_in {
+            self.waited += looked;
+        } else {
+            self.frames_in = frames_in;
+            self.waited = age.min(looked);
+        }
+        self.waited > Duration::from_millis(LIVE_LOSS_MS)
     }
 }
 
@@ -1514,6 +1545,47 @@ mod tests {
 
     /// v0.4.46 row 37: a camera opened for the scene on the air is awaited
     /// until it gives a picture, and not for ever.
+    /// SPEC v0.4.46 row 43.
+    #[test]
+    fn a_source_is_lost_by_the_time_it_was_looked_for() {
+        const TICK: Duration = Duration::from_millis(33);
+        let m = FrameMailbox::default();
+        let picture = || {
+            m.publish(LiveFrame {
+                width: 1,
+                height: 1,
+                pixels: FramePixels::Packed(vec![0; 4]),
+                seq: 1,
+            })
+        };
+        // How many looks, `every` apart, until it is lost.
+        let looks = |every: Duration| {
+            picture();
+            let mut unseen = Unseen::default();
+            (0..100).position(|_| unseen.look(&m, every))
+        };
+        assert!(Unseen::default().look(&m, TICK), "it never gave one");
+        assert_eq!(looks(TICK), Some(16), "528 ms: at the first tick past 500");
+        // A machine that stops again and again does not keep a dead camera up.
+        assert_eq!(looks(Duration::from_millis(800)), Some(6));
+
+        let mut unseen = Unseen::default();
+        for _ in 0..100 {
+            picture();
+            assert!(!unseen.look(&m, TICK));
+            assert!(!unseen.look(&m, Duration::from_secs(3)), "all stood still");
+        }
+        assert!((0..20).any(|_| unseen.look(&m, TICK)));
+        picture();
+        assert!(!unseen.look(&m, TICK), "it is back");
+
+        // Its last picture had been there for a while when it was seen.
+        picture();
+        std::thread::sleep(Duration::from_millis(60));
+        let (look, mut unseen) = (Duration::from_millis(100), Unseen::default());
+        assert_eq!((0..9).position(|_| unseen.look(&m, look)), Some(5));
+    }
+
     #[test]
     fn a_camera_that_gives_no_picture_is_awaited_for_so_long() {
         let opened = |patience| FrameMailbox {

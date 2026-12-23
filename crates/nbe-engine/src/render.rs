@@ -768,6 +768,9 @@ pub struct RenderLoop {
     /// Since when every live source on the View has been fresh, while the
     /// live-loss slate is up: the recovery clock.
     live_fresh_since: Option<Instant>,
+    /// How long each live source has given nothing, and the last look for it.
+    live_unseen: HashMap<String, crate::live::Unseen>,
+    live_looked_at: Option<Instant>,
     /// Each live source's frame synchroniser (`live::FrameSync`).
     live_sync: HashMap<String, crate::live::FrameSync>,
     /// The texture each live source shows this frame, chosen once a frame
@@ -892,6 +895,8 @@ impl RenderLoop {
             poll_sync: Default::default(),
             live_uploaders: HashMap::new(),
             live_fresh_since: None,
+            live_unseen: HashMap::new(),
+            live_looked_at: None,
             live_sync: HashMap::new(),
             live_now: HashMap::new(),
             live_generation: u64::MAX,
@@ -2862,6 +2867,7 @@ impl RenderLoop {
         let ids: Vec<String> = self.state.live.video_source_ids();
         self.live_uploaders.retain(|k, _| ids.contains(k));
         self.live_sync.retain(|k, _| ids.contains(k));
+        self.live_unseen.retain(|k, _| ids.contains(k));
         self.live_now.retain(|k, _| ids.contains(k));
         for id in ids {
             if self.live_uploaders.contains_key(&id) {
@@ -2962,17 +2968,24 @@ impl RenderLoop {
                 out.insert(id, v);
             }
         }
+        // Every source is looked at, on the View or not: one that has been
+        // away all along is lost at once when it is taken.
+        let now = Instant::now();
+        let looked_at = self.live_looked_at.replace(now);
+        let since = looked_at.map_or(Duration::ZERO, |t| now - t);
+        let mut there = Vec::new();
+        for id in self.live_uploaders.keys() {
+            let Some(mailbox) = self.state.live.mailbox(id) else {
+                continue;
+            };
+            let unseen = self.live_unseen.entry(id.clone()).or_default();
+            if !unseen.look(&mailbox, since) {
+                there.push(id);
+            }
+        }
         let lost: Vec<&String> = on_view
             .iter()
-            .filter(|id| {
-                let mailbox = self.state.live.mailbox(id);
-                // One put into the scene while it is on the View has not been
-                // lost before it came (v0.4.46 row 37).
-                !mailbox.as_ref().is_some_and(|m| m.is_starting())
-                    && mailbox
-                        .and_then(|m| m.age())
-                        .is_none_or(|age| age > Duration::from_millis(crate::live::LIVE_LOSS_MS))
-            })
+            .filter(|id| !there.contains(id))
             .filter(|id| {
                 let rects: Vec<[f32; 4]> = live_layers
                     .iter()
