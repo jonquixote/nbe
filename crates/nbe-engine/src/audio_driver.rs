@@ -704,6 +704,9 @@ impl AudioDriver {
         self.sync_record_tap();
         self.sync_stream_tap();
         self.drain_commands();
+        // v0.4.46 row 38: this Mac does not play the operator's own voice
+        // back to them. The record, the stream and the guests have it.
+        self.graph.set_ifb(self.graph.has_mic());
         self.collect_device_events();
 
         let epoch = self.state.clock.locked().epoch();
@@ -732,7 +735,8 @@ impl AudioDriver {
             self.graph
                 .render_returns(plan.base_sample + lead, self.block.len());
             self.feed_analyzer();
-            let out = self.feeder.emit(&self.block, &plan, next);
+            let mix = self.graph.ifb_mix(self.block.len());
+            let out = self.feeder.emit(mix.unwrap_or(&self.block), &plan, next);
             let dev = self.sink.device().expect("checked above");
             if dev.producer.push(out) < out.len() {
                 // Cannot happen while the device consumes: the fill was under

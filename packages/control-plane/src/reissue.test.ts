@@ -324,6 +324,9 @@ test("case E: a restarted engine is re-sent each connected guest's connect (and 
     assert.equal((await send(admin, "guest.connect", { guestId: g, whipUrl: whip(g) })).status, "ok", `connect ${g}`);
   }
   assert.equal((await send(admin, "guest.mute", { guestId: "g2", muted: true })).status, "ok");
+  for (const level of [{ bus: "guest", guestId: "g2", gainDb: -6 }, { bus: "guestReturn", guestId: "g1", muted: true }]) {
+    assert.equal((await send(admin, "audio.bus.set", level)).status, "ok", level.bus);
+  }
   assert.equal((await send(admin, "guest.disconnect", { guestId: "g3" })).status, "ok");
 
   await closed(e1.ws);
@@ -344,6 +347,15 @@ test("case E: a restarted engine is re-sent each connected guest's connect (and 
   );
   const mutes = e2.directives.filter((d) => d.command === "guest.mute").map((d) => d.payload);
   assert.deepEqual(mutes, [{ guestId: "g2", muted: true }], "a muted guest is muted again");
+  const levels = e2.directives.filter((d) => d.command === "audio.bus.set").map((d) => d.payload);
+  assert.deepEqual(
+    levels,
+    [
+      { bus: "guestReturn", guestId: "g1", muted: true },
+      { bus: "guest", guestId: "g2", gainDb: -6 },
+    ],
+    "their own levels too, and nothing that would open a muted guest (v0.4.46 row 38)",
+  );
   const resync = e2.directives.findIndex((d) => d.command === "show.resync");
   assert.ok(resync >= 0 && resync < e2.directives.findIndex((d) => d.command === "guest.connect"), "after the resync");
   assert.equal(r.rows().filter((x) => x.event === "guest.reissued").length, 2, "each guest's re-issue is audited");

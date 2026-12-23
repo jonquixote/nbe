@@ -457,6 +457,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         alert_counts_reading: reading_gate.alert_counts_reading,
         autolevel_may_act: reading_gate.autolevel_may_act,
         view_item_has_audio,
+        mic_closed: state.mic_closed().then_some(true),
     };
     EngineFrame::EngineTelemetry {
         v: nbe_protocol::PROTOCOL_VERSION.to_string(),

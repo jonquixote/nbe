@@ -11,11 +11,11 @@ use crate::directive::DirectiveError;
 use crate::lock::LockExt;
 use nbe_protocol::DirectiveFrame;
 
-/// One audio intent, parsed from a Section 16.8 directive.
-/// A guest's live audio input, compared by identity (PR D).
+/// A live audio input, a guest's or the show's microphone, compared by
+/// identity (PR D).
 #[derive(Debug, Clone)]
-pub struct GuestInput(pub std::sync::Arc<crate::live::LiveAudio>);
-impl PartialEq for GuestInput {
+pub struct AudioInput(pub std::sync::Arc<crate::live::LiveAudio>);
+impl PartialEq for AudioInput {
     fn eq(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
@@ -37,6 +37,7 @@ impl PartialEq for GuestReturnFeed {
     }
 }
 
+/// One audio intent, parsed from a Section 16.8 directive.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioCommand {
     Play {
@@ -133,11 +134,16 @@ pub enum AudioCommand {
         /// `"show.load"` or `"record.start"`, for the log line.
         reason: &'static str,
     },
+    /// The show's microphone is open, or closed (v0.4.46 row 38).
+    SetMic(Option<AudioInput>),
+    /// The item on the air has it off, or not, with nothing else to say: what
+    /// [`AudioCommand::TakeItem`]'s `mic_closed` says with a take.
+    MicClosed(bool),
     /// A guest joined (PR D): its bus carries its live input, and its
     /// mix-minus return is pushed to its feed after every program block.
     UpsertGuest {
         guest_id: String,
-        input: GuestInput,
+        input: AudioInput,
         feed: GuestReturnFeed,
     },
     /// A guest left: its bus and its return feed go.
@@ -163,6 +169,10 @@ pub enum AudioCommand {
         /// where the soundboard plays, moves to it over the take's ramp;
         /// `None` returns it to the operator's level.
         library_db: Option<f32>,
+        /// The show as written has the microphone off in this item (v0.4.46
+        /// row 38): it is not in the program while the item is on the air,
+        /// and is there for talkback as in any other.
+        mic_closed: bool,
     },
 }
 
@@ -261,6 +271,9 @@ impl DynamicsProcessor {
         }
     }
 }
+
+/// The microphone in an item that has it off: a `mute` take's level.
+const MIC_CLOSED_DB: f32 = -60.0;
 
 /// The buses an element's `audio.bus` can name (`LayerAudio.bus`), each fed
 /// by the take (D4).
@@ -430,14 +443,26 @@ pub fn apply(
                 ramp_ms,
                 crossfade_frames,
                 library_db,
+                mic_closed,
             } => {
                 let house = graph.house_frame_rate();
                 let (gain_db, ramp) = take_gain_and_ramp(&mode, ramp_ms, crossfade_frames, house);
+                // What stays through the take moves with the picture: over the
+                // transition's own length (a mix's or a wipe's frames, a cut's
+                // ramp).
+                let fade_ms = if crossfade_frames > 0 {
+                    crossfade_frames as f32 * 1000.0 / house.max(1) as f32
+                } else {
+                    ramp_ms
+                };
                 // v0.4.46 row 17: the library's level is the incoming item's.
                 // Recorded first, so a swap of the sfx bus below comes back up
                 // to it; with no swap, the bus fades to it after the loop.
                 graph.bus_mut(BusId::Sfx).set_scene_db_only(library_db);
                 let mut sfx_swapped = false;
+                graph
+                    .bus_mut(BusId::Mic)
+                    .set_scene_db_only(mic_closed.then_some(MIC_CLOSED_DB));
                 // Every element bus is swapped through silence (§8.7.1): the
                 // content changes, not just the level, so ramping the gain
                 // alone would still step the waveform. Each source is resolved
@@ -449,8 +474,8 @@ pub fn apply(
                             "element audio names no programme bus; not played");
                     }
                 }
-                for bus in ELEMENT_BUSES {
-                    let feed: Vec<crate::audio::Source> = sources
+                let feed_of = |bus: BusId| -> Vec<crate::audio::Source> {
+                    sources
                         .iter()
                         .filter(|e| BusId::parse(&e.bus) == Some(bus))
                         .filter_map(|e| {
@@ -471,14 +496,24 @@ pub fn apply(
                                     gain: db_to_linear(e.gain_db),
                                 })
                         })
-                        .collect();
+                        .collect()
+                };
+                // The show's microphone is heard in every item, at unity or as
+                // the item's own camera has it (v0.4.46 row 38).
+                let own: Vec<_> = ELEMENT_BUSES.into_iter().flat_map(feed_of).collect();
+                let mut mic = graph.mic_beside(&own);
+                for bus in ELEMENT_BUSES {
+                    let mut feed = feed_of(bus);
+                    if bus == BusId::Mic {
+                        feed.extend(mic.take());
+                    }
                     if bus == BusId::Clip {
                         // The clip bus takes the item's audio mode, as it
                         // always has, and a silent item clears it rather than
                         // leaving the previous item audible under the new
                         // picture.
                         graph.swap_source_through_silence(bus, feed, gain_db, ramp);
-                    } else if !feed.is_empty() || graph.has_sources(bus) {
+                    } else if bus == BusId::Mic || !feed.is_empty() || graph.has_sources(bus) {
                         // Another element bus returns to the operator's level
                         // (`audio.bus.set`), muted only by a `mute` take: a take
                         // must not reset what the operator set on music or sfx.
@@ -487,19 +522,16 @@ pub fn apply(
                         } else {
                             graph.bus(bus).effective_gain_db()
                         };
+                        if bus == BusId::Mic && graph.plays(bus, &feed) {
+                            graph.set_bus_level(bus, level, fade_ms);
+                            continue;
+                        }
                         graph.swap_source_through_silence(bus, feed, level, ramp);
                         sfx_swapped |= bus == BusId::Sfx;
                     }
                 }
                 if !sfx_swapped {
-                    // The soundboard's voices keep playing; the level moves
-                    // over the transition's own length (a mix's or a wipe's
-                    // frames, a cut's ramp), so it moves with the picture.
-                    let fade_ms = if crossfade_frames > 0 {
-                        crossfade_frames as f32 * 1000.0 / house.max(1) as f32
-                    } else {
-                        ramp_ms
-                    };
+                    // The soundboard's voices keep playing.
                     graph.set_bus_scene_db(BusId::Sfx, library_db, fade_ms);
                 }
             }
@@ -581,6 +613,15 @@ pub fn apply(
                 if let Some(b) = graph.guest_bus_mut(&guest_id) {
                     b.set_muted(muted, DEFAULT_RAMP_MS);
                 }
+            }
+            AudioCommand::SetMic(input) => {
+                let open = input.is_some();
+                graph.set_mic(input.map(|i| i.0));
+                tracing::info!(open, "the show's microphone in the graph");
+            }
+            AudioCommand::MicClosed(closed) => {
+                let level = closed.then_some(MIC_CLOSED_DB);
+                graph.set_bus_scene_db(BusId::Mic, level, DEFAULT_RAMP_MS);
             }
             AudioCommand::UpsertGuest {
                 guest_id,

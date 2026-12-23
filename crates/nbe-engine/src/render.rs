@@ -1550,6 +1550,7 @@ impl RenderLoop {
                 ramp_ms: 500.0,
                 crossfade_frames: 0,
                 library_db: self.state.library_level_on_view(),
+                mic_closed: self.state.mic_closed(),
             });
         self.state.item_events.locked().push((
             item,

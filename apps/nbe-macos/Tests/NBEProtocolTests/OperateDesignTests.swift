@@ -487,6 +487,24 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertFalse(a.press("stream.stop", now: t0.addingTimeInterval(4.6)), "so its next press arms, never fires")
     }
 
+    /// v0.4.46 row 38: a scene written without the microphone says so, on its
+    /// row and at the top, and MUTE is still the operator's.
+    func testAMicrophoneThatAnItemHasOffIsNotLive() throws {
+        var status: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}}"#)
+        let closed: Telemetry = try decode(#"{"micClosed": true}"#)
+        let rows = Inputs.rows(status: status, telemetry: closed, show: nil)
+        XCTAssertEqual(rows.map(\.detail), ["off in this scene"])
+        XCTAssertEqual(rows.first?.role, .muted)
+        XCTAssertEqual(rows.first?.muted, false, "the operator has not muted it")
+        let cell = TopBar.host(status, rows)
+        XCTAssertTrue(cell.struck)
+        XCTAssertEqual(cell.press, [.audioBusMute(bus: "mic", muted: true)])
+        let open: Telemetry = try decode(#"{"micClosed": false}"#)
+        XCTAssertEqual(Inputs.rows(status: status, telemetry: open, show: nil).map(\.detail), ["live"])
+        status = try decode(#"{"audioBuses": {"mic": {"muted": true, "gainDb": 0}}}"#)
+        XCTAssertEqual(Inputs.rows(status: status, telemetry: closed, show: nil).map(\.detail), ["muted"])
+    }
+
     func testAnOpenMicIsLiveAndNoMicBusIsNoRow() throws {
         let open: StatusSnapshot = try decode(#"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}}"#)
         let rows = Inputs.rows(status: open, telemetry: Telemetry(), show: nil)

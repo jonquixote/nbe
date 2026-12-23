@@ -348,6 +348,11 @@ pub struct EngineState {
     /// [`EngineState::set_view_item`] and
     /// [`EngineState::set_items_with_own_audio`], the only writers.
     pub view_item_has_audio: AtomicU8,
+    /// The items that have the show's microphone off (v0.4.46 row 38).
+    items_without_mic: Mutex<std::collections::BTreeSet<String>>,
+    /// Whether the item on the air has it off, as the audio graph was last
+    /// told: the tick says what the audio does, not what it should.
+    mic_closed: AtomicBool,
     /// Serializes the two writers above so a set and a take racing cannot
     /// publish a value from a stale pair. Taken only by those writers (the
     /// directive path), never by the tick, the render loop or the audio
@@ -517,6 +522,12 @@ impl EngineState {
             }
             return false;
         }
+        use crate::audio_control::AudioCommand;
+        if let AudioCommand::TakeItem { mic_closed, .. } | AudioCommand::MicClosed(mic_closed) =
+            &cmd
+        {
+            self.mic_closed.store(*mic_closed, Ordering::SeqCst);
+        }
         pending.push(cmd);
         true
     }
@@ -609,6 +620,8 @@ impl EngineState {
             item_audio: Mutex::new(std::collections::BTreeMap::new()),
             items_with_own_audio: Mutex::new(std::collections::BTreeSet::new()),
             view_item_has_audio: AtomicU8::new(VIEW_AUDIO_NONE),
+            items_without_mic: Mutex::default(),
+            mic_closed: AtomicBool::new(false),
             view_item_audio_writer: Mutex::new(()),
             overlays: Mutex::new(std::collections::BTreeMap::new()),
             graphics: Mutex::new(crate::graphics::GraphicsRuntime::new()),
@@ -715,6 +728,27 @@ impl EngineState {
         let view = self.view_item.locked().clone();
         let published = self.view_audio_for(view.as_deref());
         self.view_item_has_audio.store(published, Ordering::SeqCst);
+    }
+
+    /// Replace the set of items that have the microphone off.
+    pub fn set_items_without_mic(&self, items: std::collections::BTreeSet<String>) {
+        *self.items_without_mic.locked() = items;
+    }
+
+    /// Whether `item` has the show's microphone off.
+    pub fn closes_mic(&self, item: &str) -> bool {
+        self.items_without_mic.locked().contains(item)
+    }
+
+    /// Whether the item on the View does.
+    pub fn view_closes_mic(&self) -> bool {
+        let view = self.view_item.locked().clone();
+        view.is_some_and(|v| self.closes_mic(&v))
+    }
+
+    /// Whether an item has it off now: no lock taken.
+    pub fn mic_closed(&self) -> bool {
+        self.mic_closed.load(Ordering::SeqCst)
     }
 
     fn view_audio_for(&self, item: Option<&str>) -> u8 {

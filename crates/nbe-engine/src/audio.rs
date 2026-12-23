@@ -138,6 +138,12 @@ impl Ramp {
     pub fn value(&self) -> f32 {
         self.current
     }
+
+    /// Be where it was going.
+    fn settle(&mut self) {
+        self.current = self.target;
+        self.step = 0.0;
+    }
 }
 
 /// Who talkback talks to (v0.4.46 row 11).
@@ -335,6 +341,28 @@ pub enum Source {
     },
 }
 
+impl Source {
+    /// A live input at unity.
+    fn open(input: &std::sync::Arc<crate::live::LiveAudio>) -> Self {
+        Source::Live {
+            input: input.clone(),
+            gain: 1.0,
+        }
+    }
+
+    /// Whether `next` is this same live input at this same level, so that it
+    /// can play on. A clip starts anew with its item.
+    fn goes_on_as(&self, next: &Self) -> bool {
+        matches!(
+            (self, next),
+            (
+                Source::Live { input: a, gain: x },
+                Source::Live { input: b, gain: y },
+            ) if std::sync::Arc::ptr_eq(a, b) && x == y
+        )
+    }
+}
+
 /// A content swap waiting for its bus to reach silence (§8.7.1).
 #[derive(Debug)]
 struct PendingSwap {
@@ -428,11 +456,26 @@ impl Default for Ducker {
     }
 }
 
+/// The anchor's own monitor (SPEC §8.6.4: "program mix - anchor mic"), which
+/// is what this Mac plays (v0.4.46 row 38): a voice played back beside its own
+/// microphone comes round again, and late. The master chain's gains are the
+/// program's, frame for frame, so the rest sounds as it does on the air; the
+/// limiter is its own, since its delay line holds this mix.
+struct Ifb {
+    block: Vec<f32>,
+    limiter: crate::limiter::MasterLimiter,
+}
+
 /// The audio graph.
 pub struct AudioGraph {
     buses: BTreeMap<BusId, Bus>,
     /// Program sources by bus.
     sources: BTreeMap<BusId, Vec<Source>>,
+    /// The show's microphone (v0.4.46 row 38): on the mic bus with every item,
+    /// from the show's load until it is closed.
+    mic: Option<std::sync::Arc<crate::live::LiveAudio>>,
+    /// What this Mac plays when it is not the program itself.
+    ifb: Option<Ifb>,
     /// Per-guest buses, keyed by guest id (§8.6).
     guests: BTreeMap<String, (Bus, Vec<Source>)>,
     voices: Vec<Voice>,
@@ -517,6 +560,8 @@ impl AudioGraph {
         Self {
             buses,
             sources: BTreeMap::new(),
+            mic: None,
+            ifb: None,
             guests: BTreeMap::new(),
             voices: Vec::with_capacity(32),
             next_playback_id: 1,
@@ -561,6 +606,9 @@ impl AudioGraph {
     /// `show.load` (L1).
     pub fn set_limiter_ceiling_dbtp(&mut self, dbtp: f64) {
         self.limiter.set_ceiling_dbtp(dbtp);
+        if let Some(ifb) = &mut self.ifb {
+            ifb.limiter.set_ceiling_dbtp(dbtp);
+        }
     }
 
     /// The master limiter's ceiling in force, in dBTP.
@@ -679,6 +727,117 @@ impl AudioGraph {
 
     pub fn set_source(&mut self, id: BusId, sources: Vec<Source>) {
         self.sources.insert(id, sources);
+    }
+
+    /// The show's microphone is opened, another one takes its place, or it is
+    /// closed (`None`). It is on the mic bus from here on, whatever is on the
+    /// air; an item that has it on a bus of its own keeps it there.
+    pub fn set_mic(&mut self, input: Option<std::sync::Arc<crate::live::LiveAudio>>) {
+        if match (&self.mic, &input) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        } {
+            return;
+        }
+        let old = std::mem::replace(&mut self.mic, input);
+        let is = |s: &Source, mic: &Option<std::sync::Arc<crate::live::LiveAudio>>| matches!((s, mic), (Source::Live { input, .. }, Some(m)) if std::sync::Arc::ptr_eq(input, m));
+        // The old one's place in a feed goes to the new one, at the level it
+        // had there; with no new one it goes.
+        let renew = |feed: &mut Vec<Source>| {
+            feed.retain_mut(|s| {
+                if !is(s, &old) {
+                    return true;
+                }
+                if let (Source::Live { input, .. }, Some(new)) = (s, &self.mic) {
+                    *input = new.clone();
+                    return true;
+                }
+                false
+            });
+        };
+        let mut feed = self.sources.get(&BusId::Mic).cloned().unwrap_or_default();
+        if feed.is_empty() {
+            // A ramp on a bus that plays nothing has no click to prevent, and
+            // the microphone would come in under a mute still on its way.
+            let bus = self.buses.get_mut(&BusId::Mic).expect("bus");
+            bus.gain.settle();
+            bus.mute.settle();
+        }
+        renew(&mut feed);
+        for (bus, other) in &mut self.sources {
+            if *bus != BusId::Mic {
+                renew(other);
+            }
+        }
+        for coming in self
+            .pending_swaps
+            .iter_mut()
+            .filter_map(|p| p.sources.as_mut())
+        {
+            renew(coming);
+        }
+        let there = BusId::ALL.iter().any(|bus| {
+            let coming = self.pending_swaps.iter().rev().find(|p| p.bus == *bus);
+            let plays = match coming {
+                Some(p) => p.sources.as_ref(),
+                None if *bus == BusId::Mic => Some(&feed),
+                None => self.sources.get(bus),
+            };
+            plays.is_some_and(|f| f.iter().any(|s| is(s, &self.mic)))
+        });
+        let open = self.mic.as_ref().filter(|_| !there).map(Source::open);
+        let mut coming = self.pending_swaps.iter_mut().rev();
+        if let Some(p) = coming.find(|p| p.bus == BusId::Mic) {
+            // A take is under way: it comes up with what follows the fade.
+            p.sources.get_or_insert_default().extend(open);
+            return;
+        }
+        feed.extend(open);
+        let level = linear_to_db(self.bus(BusId::Mic).gain.target);
+        self.swap_source_through_silence(BusId::Mic, feed, level, DEFAULT_RAMP_MS);
+    }
+
+    pub fn has_mic(&self) -> bool {
+        self.mic.is_some()
+    }
+
+    /// The show's microphone at unity, unless one of an item's own sources is
+    /// that microphone.
+    pub fn mic_beside(&self, own: &[Source]) -> Option<Source> {
+        let mic = self.mic.as_ref()?;
+        let has = |s: &Source| matches!(s, Source::Live { input, .. } if std::sync::Arc::ptr_eq(input, mic));
+        (!own.iter().any(has)).then(|| Source::open(mic))
+    }
+
+    /// Whether bus `id` plays these live inputs at these levels already, or
+    /// will when the swap under way is through: a take from one scene to
+    /// another with the same microphone has nothing to swap, so the voice goes
+    /// on through it.
+    pub fn plays(&self, id: BusId, feed: &[Source]) -> bool {
+        let now = match self.pending_swaps.iter().rev().find(|p| p.bus == id) {
+            Some(p) => p.sources.as_ref(),
+            None => self.sources.get(&id),
+        };
+        now.map_or(feed.is_empty(), |now| {
+            now.len() == feed.len() && now.iter().zip(feed).all(|(a, b)| a.goes_on_as(b))
+        })
+    }
+
+    /// Whether to mix the anchor's monitor beside the program. With no
+    /// microphone to leave out they are the same, and it is not needed.
+    pub fn set_ifb(&mut self, on: bool) {
+        if on != self.ifb.is_some() {
+            self.ifb = on.then(|| Ifb {
+                block: vec![0.0; self.scratch.len()],
+                limiter: crate::limiter::MasterLimiter::new(self.limiter.ceiling_dbtp()),
+            });
+        }
+    }
+
+    /// The last block of the anchor's monitor, when it is mixed.
+    pub fn ifb_mix(&self, samples: usize) -> Option<&[f32]> {
+        self.ifb.as_ref().map(|ifb| &ifb.block[..samples])
     }
 
     /// Swap a bus's content **through silence** (SPEC §8.7.1).
@@ -976,6 +1135,11 @@ impl AudioGraph {
         if self.voice_scratch.len() < samples {
             self.voice_scratch.resize(samples, 0.0);
         }
+        if let Some(ifb) = &mut self.ifb {
+            if ifb.block.len() < samples {
+                ifb.block.resize(samples, 0.0);
+            }
+        }
         // `values_mut` rather than collecting keys: this runs on the callback's
         // path, and cloning a key per guest per block is exactly the kind of
         // allocation §8.9 forbids.
@@ -1054,9 +1218,16 @@ impl AudioGraph {
             talk,
             talk_trace,
             talk_trace_len,
+            ifb,
             ..
         } = self;
         let scratch = &mut scratch[..out.len()];
+        let mut ifb = ifb
+            .as_mut()
+            .map(|l| (&mut l.block[..out.len()], &mut l.limiter));
+        if let Some((mix, _)) = &mut ifb {
+            mix.fill(0.0);
+        }
         *voice_block = 0;
         *voice_base = base;
         // Talkback's share per frame, advanced once here; the mic's program
@@ -1157,6 +1328,9 @@ impl AudioGraph {
                     let v = scratch[f * CHANNELS + c] * g * duck;
                     bus.observe(v);
                     out[f * CHANNELS + c] += v;
+                    if let (Some((mix, _)), false) = (&mut ifb, talking) {
+                        mix[f * CHANNELS + c] += v;
+                    }
                     if with_voices {
                         // The bus's level after its gain, kept in place for
                         // the voices' line below (scratch is refilled by the
@@ -1224,6 +1398,9 @@ impl AudioGraph {
                     let v = buf[f * CHANNELS + c] * g;
                     bus.observe(v);
                     out[f * CHANNELS + c] += v;
+                    if let Some((mix, _)) = &mut ifb {
+                        mix[f * CHANNELS + c] += v;
+                    }
                 }
             }
             bus.trace_len = if traced { frames } else { 0 };
@@ -1239,7 +1416,8 @@ impl AudioGraph {
             program_meter.reading().short_term_lufs,
             frames as f64 / SAMPLE_RATE as f64,
         );
-        auto_level.apply(&mut out[..frames * CHANNELS], CHANNELS, to);
+        let beside = ifb.as_mut().map(|(mix, _)| &mut mix[..]);
+        auto_level.apply_beside(&mut out[..frames * CHANNELS], beside, CHANNELS, to);
         let master = buses.get_mut(&BusId::Master).expect("master");
         for f in 0..frames {
             let g = master.next_gain();
@@ -1251,6 +1429,14 @@ impl AudioGraph {
             program_meter.process(l, r);
             out[idx] = l;
             out[idx + 1] = r;
+            if let Some((mix, limiter)) = &mut ifb {
+                // In the compressor's own order and precision: what is in both
+                // mixes is the same samples in both.
+                let held = |x: f32| ((x * g) as f64 * compressor.gain()) as f32;
+                let (l, r) = limiter.process(held(mix[idx]), held(mix[idx + 1]));
+                mix[idx] = l;
+                mix[idx + 1] = r;
+            }
         }
 
         // Master-bus record tap (WU34, SPSC rewrite): post-render copy into

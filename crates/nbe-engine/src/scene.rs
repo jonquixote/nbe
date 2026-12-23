@@ -873,6 +873,24 @@ impl PackageIndex {
             .collect()
     }
 
+    /// The items that have the show's microphone off (v0.4.46 row 38): the
+    /// item's `audioPolicy` is `mute`, or it shows cameras and each of them
+    /// declares `audio.muted`. In every other it is heard until it is muted.
+    pub fn items_without_mic(&self) -> std::collections::BTreeSet<String> {
+        let closes = |item: &String| {
+            let drawn = self.drawn_elements(item);
+            let mut cameras = drawn.iter().filter(|e| e.kind == "camera").peekable();
+            self.item_audio_policy.get(item).map(String::as_str) == Some("mute")
+                || (cameras.peek().is_some() && cameras.all(|e| e.audio_muted))
+        };
+        // Every item: a slate has no scene, and may have it off.
+        self.item_kind
+            .keys()
+            .filter(|i| closes(i))
+            .cloned()
+            .collect()
+    }
+
     /// Whether an asset can carry an audio track.
     fn asset_can_carry_audio(&self, asset_id: &str) -> bool {
         matches!(

@@ -418,3 +418,16 @@ test("v0.4.35: the strict engine schema takes a frame with the master spectrum (
   const short = EngineTelemetryFrameSchema.safeParse({ ...engineFrame(210), masterSpectrumDb: bands.slice(1) });
   assert.equal(short.success, false, "29 bands is not the engine's line");
 });
+
+test("v0.4.46 row 38: the tick says that the item on air has the microphone off, and nothing when the engine is silent", () => {
+  const state = new ControlPlaneState();
+  const world = newWorldTelemetry();
+  assert.equal(buildTick(state, world, 1000).micClosed, null, "no engine report");
+  for (const micClosed of [true, undefined]) {
+    const parsed = EngineTelemetryFrameSchema.safeParse({ ...engineFrame(210), ...(micClosed && { micClosed }) });
+    assert.ok(parsed.success);
+    world.last = { receivedAt: 1000, frame: parsed.data };
+    assert.equal(buildTick(state, world, 1500).micClosed, micClosed === true);
+  }
+  assert.equal(buildTick(state, world, 9000).micClosed, null, "a stale report is no report");
+});

@@ -333,15 +333,21 @@ fn lookup_live_audio(
     registry.lock().ok()?.get(id).cloned()
 }
 
-/// `NBE_MICS`' mapping for one camera id: `default`, an input device name
-/// (substring), or `synthetic:<hz>`. Unmapped means the camera has no mic.
-pub fn mic_device_for(camera_id: &str) -> Option<String> {
-    std::env::var("NBE_MICS").ok().and_then(|map| {
-        map.split(',').find_map(|pair| {
-            let (id, dev) = pair.split_once('=')?;
-            (id.trim() == camera_id).then(|| dev.trim().to_string())
+/// `NBE_MICS`, a list of `<cameraId>=<device>`: `default`, an input device's
+/// name (substring), or `synthetic:<hz>`. The first is the show's microphone,
+/// on whatever the scene is (v0.4.46 row 38); any other comes with its camera,
+/// as the element of a scene.
+fn mics_mapped() -> Vec<(String, String)> {
+    std::env::var("NBE_MICS").map_or_else(|_| Vec::new(), |map| mics_in(&map))
+}
+
+fn mics_in(map: &str) -> Vec<(String, String)> {
+    map.split(',')
+        .filter_map(|pair| {
+            let (id, device) = pair.split_once('=')?;
+            Some((id.trim().to_string(), device.trim().to_string()))
         })
-    })
+        .collect()
 }
 
 fn open_mic(
@@ -566,6 +572,9 @@ pub struct LiveInputs {
     pub cameras_turn: Mutex<()>,
     /// Running mics, keyed by their `live:` id.
     mics: Mutex<HashMap<String, MicSource>>,
+    /// How often every source was stopped: a device opened for a show that
+    /// has gone meanwhile is let go again ([`Self::stops`]).
+    stops: AtomicU64,
     /// Connected guests' audio inputs, keyed by source id (`guest:<id>`),
     /// for the telemetry line (PR D).
     pub guest_audio: Mutex<HashMap<String, Arc<LiveAudio>>>,
@@ -664,10 +673,15 @@ impl LiveInputs {
     /// asks for `sources` every frame: neither is done under its lock. With
     /// `on_air` the scene on the View may have just been given one, and that
     /// it has no picture yet is no loss ([`FrameMailbox::is_starting`]).
-    pub fn ensure_cameras(&self, camera_ids: &[String], on_air: bool) {
+    ///
+    /// `since` is [`Self::stops`] from before the show's scenes were read.
+    pub fn ensure_cameras(&self, camera_ids: &[String], on_air: bool, since: u64) {
         let wanted: Vec<String> = camera_ids.iter().map(|c| camera_source_id(c)).collect();
         let (gone, new) = {
             let mut sources = self.sources.locked();
+            if self.stops() != since {
+                return;
+            }
             // Guests are not the package's: they come and go by command.
             let gone: Vec<String> = sources
                 .keys()
@@ -698,7 +712,6 @@ impl LiveInputs {
             tracing::info!(%source, "live source stopped (not in the show)");
             drop(stopped);
         }
-        self.ensure_mics(camera_ids);
         for (device, key, mailbox) in new {
             let opened = open_camera(&device, mailbox.clone());
             let mut sources = self.sources.locked();
@@ -723,40 +736,75 @@ impl LiveInputs {
         }
     }
 
-    /// Each camera's mic, per `NBE_MICS`; a camera with no mapping has none.
-    fn ensure_mics(&self, camera_ids: &[String]) {
-        let wanted: Vec<String> = camera_ids
+    /// How often every source was stopped so far.
+    pub fn stops(&self) -> u64 {
+        self.stops.load(Ordering::SeqCst)
+    }
+
+    /// Make exactly the show's microphones run, per `NBE_MICS`: its own, and
+    /// those of these cameras. `since` as in [`Self::ensure_cameras`]. A
+    /// device takes up to a second to open or to stop, and telemetry asks for
+    /// `mics` with `sources` held: neither is done under its lock.
+    pub fn ensure_mics(&self, camera_ids: &[String], since: u64) {
+        self.run_mics(&mics_mapped(), camera_ids, since);
+    }
+
+    fn run_mics(&self, mapped: &[(String, String)], camera_ids: &[String], since: u64) {
+        let wanted: Vec<(String, &str)> = mapped
             .iter()
-            .filter(|c| mic_device_for(c).is_some())
-            .map(|c| live_audio_id(c))
+            .enumerate()
+            .filter(|(n, (camera, _))| *n == 0 || camera_ids.contains(camera))
+            .map(|(_, (camera, device))| (live_audio_id(camera), device.as_str()))
             .collect();
-        let mut mics = self.mics.locked();
-        mics.retain(|k, _| wanted.contains(k));
-        live_audio_registry()
-            .locked()
-            .retain(|k, _| wanted.contains(k));
-        for camera_id in camera_ids {
-            let Some(device) = mic_device_for(camera_id) else {
-                continue;
-            };
-            let key = live_audio_id(camera_id);
-            if mics.contains_key(&key) {
-                continue;
-            }
-            let (input, producer) = LiveAudio::new();
-            match open_mic(&device, producer, input.clone()) {
-                Ok(handle) => {
-                    tracing::info!(source = %key, device = %device, "live mic started");
-                    live_audio_registry()
-                        .locked()
-                        .insert(key.clone(), input.clone());
-                    mics.insert(key, (input, handle));
-                }
-                Err(e) => {
-                    tracing::warn!(source = %key, device = %device, error = %e, "live mic failed to open")
-                }
-            }
+        let (gone, new) = {
+            let mut mics = self.mics.locked();
+            let gone: Vec<String> = mics
+                .keys()
+                .filter(|k| !wanted.iter().any(|(w, _)| w == *k))
+                .cloned()
+                .collect();
+            let gone: Vec<(String, MicSource)> =
+                gone.iter().filter_map(|k| mics.remove_entry(k)).collect();
+            let mut new = wanted;
+            new.retain(|(key, _)| !mics.contains_key(key));
+            (gone, new)
+        };
+        for (source, stopped) in gone {
+            live_audio_registry().locked().remove(&source);
+            tracing::info!(%source, "live mic stopped (not in the show)");
+            drop(stopped);
         }
+        for (key, device) in new {
+            let (input, producer) = LiveAudio::new();
+            let handle = match open_mic(device, producer, input.clone()) {
+                Ok(handle) => handle,
+                Err(e) => {
+                    tracing::warn!(source = %key, %device, error = %e, "live mic failed to open");
+                    continue;
+                }
+            };
+            let mut mics = self.mics.locked();
+            if self.stops() != since {
+                drop(mics);
+                tracing::info!(source = %key, "live mic let go: its show has gone");
+                return;
+            }
+            tracing::info!(source = %key, %device, "live mic started");
+            live_audio_registry()
+                .locked()
+                .insert(key.clone(), input.clone());
+            mics.insert(key, (input, handle));
+        }
+    }
+
+    /// The show's microphone, if it runs.
+    pub fn show_mic(&self) -> Option<Arc<LiveAudio>> {
+        self.mic_of(&mics_mapped())
+    }
+
+    fn mic_of(&self, mapped: &[(String, String)]) -> Option<Arc<LiveAudio>> {
+        let key = live_audio_id(&mapped.first()?.0);
+        self.mics.locked().get(&key).map(|(input, _)| input.clone())
     }
 
     /// Every running video source's id (cameras and guests).
@@ -858,11 +906,17 @@ impl LiveInputs {
 
     /// Stop every source (the package was forgotten).
     pub fn stop_all(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         self.close_pages(|_| false);
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.sources.locked().clear();
-        self.mics.locked().clear();
-        live_audio_registry().locked().clear();
+        // Taken out under the lock, stopped with it let go.
+        let stopped = std::mem::take(&mut *self.sources.locked());
+        drop(stopped);
+        let stopped = std::mem::take(&mut *self.mics.locked());
+        live_audio_registry()
+            .locked()
+            .retain(|key, _| !stopped.contains_key(key));
+        drop(stopped);
         self.sync.locked().clear();
     }
 
@@ -1678,6 +1732,40 @@ mod tests {
             out.iter().all(|s| *s == 0.0),
             "a poisoned input adds nothing to the mix"
         );
+    }
+
+    /// SPEC v0.4.46 row 38: the first microphone named is the show's and runs
+    /// whatever its scenes have; any other runs with its camera; and none is
+    /// left on by a show that has gone, not even one that was being opened.
+    #[test]
+    fn the_first_microphone_is_the_shows_and_goes_with_it() {
+        let mapped = mics_in("row38a=synthetic:440, row38b = synthetic:880,nonsense");
+        assert_eq!(mapped.len(), 2, "{mapped:?}");
+        let live = LiveInputs::default();
+        let running = |camera: &str| live_audio(&live_audio_id(camera)).is_some();
+
+        live.run_mics(&mapped, &[], live.stops());
+        let mic = live.mic_of(&mapped).expect("no scene has a camera");
+        assert!(running("row38a") && !running("row38b"));
+
+        live.run_mics(&mapped, &["row38b".into()], live.stops());
+        assert!(running("row38a") && running("row38b"));
+        assert!(
+            Arc::ptr_eq(&mic, &live.mic_of(&mapped).unwrap()),
+            "the show's goes on as it was"
+        );
+        live.run_mics(&mapped, &[], live.stops());
+        assert!(!running("row38b"), "its camera has left the show");
+
+        let since = live.stops();
+        live.stop_all();
+        assert!(live.mic_of(&mapped).is_none() && !running("row38a"));
+        live.run_mics(&mapped, &["row38b".into()], since);
+        assert!(
+            live.mics.locked().is_empty() && !running("row38a") && !running("row38b"),
+            "the show it was for has gone"
+        );
+        assert!(live.mic_of(&[]).is_none(), "no microphone named");
     }
 
     /// The same for the registry the audio path looks a camera's mic up in at

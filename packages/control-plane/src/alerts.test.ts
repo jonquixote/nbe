@@ -978,29 +978,35 @@ test("audio.settingsReset: a restart after operator audio changes raises a warni
 
   r.signals.onAccepted("audio.compressor.set", 2);
   r.signals.onAccepted("audio.compressor.set", 3);
-  r.signals.onAccepted("guest.mute", 4);
+  r.signals.onAccepted("audio.duck", 4);
   r.signals.onAccepted("stream.start", 5); // not audio: not counted
   r.signals.onEngineRestarted();
   assert.deepEqual(r.ids(), [ALERT.audioSettingsReset.id]);
   assert.equal(r.state.alerts[0]!.severity, "warning");
   assert.equal(
     r.state.alerts[0]!.reason,
-    "the engine restarted and plays the show's audio settings: the operator's audio changes since the load were not re-applied (audio.compressor.set (2), guest.mute (1)); set them again",
+    "the engine restarted and plays the show's audio settings: the operator's audio changes since the load were not re-applied (audio.compressor.set (2), audio.duck (1)); set them again",
   );
   r.signals.onAccepted("audio.compressor.set", 6);
   assert.deepEqual(r.ids(), [ALERT.audioSettingsReset.id], "one of two re-sent: still lost");
-  r.signals.onAccepted("guest.mute", 7);
+  r.signals.onAccepted("audio.duck", 7);
   assert.deepEqual(r.ids(), [], "every lost change re-sent");
-  assert.equal(r.rows.at(-1)!.cause, "every lost audio change sent again (last: guest.mute, stateVersion 7)");
+  assert.equal(r.rows.at(-1)!.cause, "every lost audio change sent again (last: audio.duck, stateVersion 7)");
 
   // The changes re-sent after the restart are what a next restart loses.
   r.signals.onEngineRestarted();
-  assert.match(r.state.alerts[0]!.reason, /\(audio\.compressor\.set \(1\), guest\.mute \(1\)\)/);
+  assert.match(r.state.alerts[0]!.reason, /\(audio\.compressor\.set \(1\), audio\.duck \(1\)\)/);
   r.signals.onAccepted("show.load", 8);
   assert.deepEqual(r.ids(), [], "a load starts from the show's settings: nothing lost");
   r.signals.onEngineRestarted();
   assert.deepEqual(r.ids(), [], "and the load forgot the changes before it");
+  // The faders and the mutes come back with the resync (v0.4.46 row 38).
   r.signals.onAccepted("audio.bus.set", 9);
+  r.signals.onAccepted("audio.sceneLevel.set", 9);
+  r.signals.onAccepted("guest.mute", 9);
+  r.signals.onEngineRestarted();
+  assert.deepEqual(r.ids(), [], "nothing of these is lost");
+  r.signals.onAccepted("audio.duck", 9);
   r.signals.onAccepted("show.load", 10);
   r.signals.onEngineRestarted();
   assert.deepEqual(r.ids(), [], "changes made before a load are the old show's: a restart after the load loses nothing");

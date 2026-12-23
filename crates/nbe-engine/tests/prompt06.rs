@@ -1669,6 +1669,7 @@ fn a_silent_item_stays_silent_even_when_its_name_matches_an_asset() {
             ramp_ms: 10.0,
             crossfade_frames: 0,
             library_db: None,
+            mic_closed: false,
         }],
         &library,
     );
@@ -1744,6 +1745,7 @@ fn a_muted_take_silences_the_clip_bus_without_a_step() {
             ramp_ms: 10.0,
             crossfade_frames: 0,
             library_db: None,
+            mic_closed: false,
         }],
         &library,
     );
@@ -1769,6 +1771,7 @@ fn a_muted_take_silences_the_clip_bus_without_a_step() {
                 ramp_ms: 10.0,
                 crossfade_frames: 0,
                 library_db: None,
+                mic_closed: false,
             }],
             &library,
         );
@@ -1860,6 +1863,7 @@ fn take(sources: Vec<nbe_engine::scene::ElementAudio>, t0: u64) -> AudioCommand 
         ramp_ms: 10.0,
         crossfade_frames: 0,
         library_db: None,
+        mic_closed: false,
     }
 }
 

@@ -10,10 +10,11 @@
 # up options:
 #   --show DIR        show package (default shows/live_show, the operator's show)
 #   --deck FILE       Stream Deck spec for the bridge (default the first show's deck)
-#   --audio device|null   engine audio sink (default device: you hear it;
-#                     wear headphones, or the host's mic hears the program)
-#   --no-mic          the camera has no mic (default: the camera "main" takes
-#                     the default input device, NBE_MICS=main=default)
+#   --audio device|null   engine audio sink (default device: you hear the
+#                     program without the host's own voice; wear headphones,
+#                     or the host's mic hears the guests and the clips again)
+#   --no-mic          the show has no mic (default: the host's, the default
+#                     input device, open in every scene; NBE_MICS=main=default)
 #   --preview PORT    the board's Preview thumbnails (loopback only; default
 #                     8471, so the operating board shows what is NEXT)
 #   --no-preview      no Preview thumbnails (the engine reads nothing back)
@@ -89,8 +90,9 @@ AUDIO=device
 PREVIEW=${NBE_PREVIEW_PORT:-8471}
 VIEWTHUMBS=${NBE_VIEW_PORT:-8472}
 BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0
-# The host's voice: the camera "main" takes the default input device, unless
-# NBE_MICS says otherwise (an empty NBE_MICS, or --no-mic: no mic at all).
+# The host's voice, heard in every scene until it is muted: the default input
+# device, unless NBE_MICS says otherwise (an empty NBE_MICS, or --no-mic: no mic
+# at all).
 MICS=${NBE_MICS-main=default}
 
 FAILS=0; WARNS=0; SESSION_TOKENS=0; UP_BG=

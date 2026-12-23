@@ -173,14 +173,11 @@ export const QUIET_CLEAR_REPORTS = 5;
 /** Under this, the program is silence, not quiet (BS.1770's absolute gate):
  * a pause, or a loaded show with nothing playing. It counts neither way. */
 export const QUIET_SILENCE_LUFS = -70;
-/** The operator's audio commands a restarted engine does not get back: the
- * show's resync carries no audio state, and nothing re-sends them. */
+/** The operator's audio commands a restarted engine does not get back. The
+ * faders, the mutes and the library's levels it does (v0.4.46 row 38), in its
+ * resync and with each guest. */
 export const OPERATOR_AUDIO_COMMANDS: ReadonlySet<string> = new Set([
-  "audio.bus.set",
-  // v0.4.46 row 17: the library's level in an item.
-  "audio.sceneLevel.set",
   "audio.duck",
-  "guest.mute",
   "audio.dynamics.set",
   "audio.compressor.set",
   "audio.analyzer.set",

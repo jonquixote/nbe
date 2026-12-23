@@ -787,6 +787,13 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       const sent: string[] = [];
       const directives: Array<[string, Record<string, unknown>]> = [["guest.connect", payload]];
       if (guest.muted) directives.push(["guest.mute", { guestId, muted: true }]);
+      // v0.4.46 row 38: and their levels, in the program and in their ears.
+      for (const bus of ["guest", "guestReturn"]) {
+        const level = state.audioBuses.get(`${bus}:${guestId}`);
+        if (level === undefined) continue;
+        const own = bus === "guest" ? {} : { muted: level.muted }; // `guest.mute` is the other's
+        directives.push(["audio.bus.set", { bus, guestId, ...own, ...(level.gainDb !== undefined && { gainDb: level.gainDb }) }]);
+      }
       let sv = before;
       for (const [command, p] of directives) {
         sv = state.bump();
