@@ -628,6 +628,43 @@ fn tone(hz: f32, amplitude: f32) -> Source {
     Source::Tone { hz, amplitude }
 }
 
+/// Before the show has started its clock stands, and every block is due at the
+/// same place in it. The microphone goes on: its level moves as somebody
+/// speaks, and a guest who waits hears them.
+#[test]
+fn the_microphone_is_heard_before_the_show_starts() {
+    const N: usize = 1_600 * CHANNELS;
+    let (input, mut producer) = nbe_engine::live::LiveAudio::new();
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    g.set_limiter_ceiling_dbtp(0.0);
+    g.set_mic(Some(input));
+    g.upsert_guest("g1", Vec::new());
+    let latency = g.latency_frames() as i64;
+    let peak = |out: &[f32]| out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    // It comes in.
+    let play = |g: &mut AudioGraph| {
+        let (mut out, mut hears) = (vec![0.0; N], vec![0.0; N]);
+        g.render_at(&mut out, latency);
+        g.render_guest_return_at("g1", &mut hears, latency);
+        (peak(&out), peak(&hears))
+    };
+    for _ in 0..3 {
+        play(&mut g);
+    }
+    // Each twice: the limiter has a little of the block before in it.
+    for said in [0.2, 0.0, 0.1] {
+        producer.push(&[said; N]);
+        play(&mut g);
+        producer.push(&[said; N]);
+        let (air, guest) = play(&mut g);
+        assert!((air - said).abs() < 0.01, "said {said}, the show has {air}");
+        assert!(
+            (guest - said).abs() < 0.01,
+            "said {said}, a guest hears {guest}"
+        );
+    }
+}
+
 /// Another microphone takes the place of the one that was open, at its level,
 /// also in the middle of a take.
 #[test]

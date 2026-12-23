@@ -707,3 +707,68 @@ fn the_skew_holds_for_thirty_minutes_on_the_speakers_and_through_the_loopback() 
         spread.1
     );
 }
+
+/// The microphone that is plugged in, opened as the engine opens it and read
+/// at the show's pace (v0.4.46 row 41): no hole, and no more behind at the end
+/// than at the beginning. For `NBE_HW_MIC_SECONDS` (60). What was heard goes
+/// to `NBE_HW_MIC_RAW`, 48 kHz mono float, when that is set.
+#[test]
+fn normative_the_microphone_stays_in_time() {
+    normative_only!("a real microphone against this Mac's clock");
+    let seconds: u64 = std::env::var("NBE_HW_MIC_SECONDS").map_or(60, |s| s.parse().unwrap());
+    let live = nbe_engine::live::LiveInputs::default();
+    let chosen = nbe_protocol::InputSetting {
+        device: Some("auto".into()),
+        ..Default::default()
+    };
+    live.devices.set("mic", chosen).unwrap();
+    live.ensure_mics(&[], live.stops(), &|| {});
+    let mic = live.show_mic().expect("a microphone that opens");
+    std::thread::sleep(Duration::from_millis(500));
+
+    let mut heard: Vec<f32> = Vec::new();
+    let mut block = vec![0.0f32; BLOCK * CHANNELS];
+    // Seconds since the start, and the frames the device had brought.
+    let mut brought: Vec<(f64, f64)> = Vec::new();
+    let (mut least, mut most) = (f64::MAX, 0.0f64);
+    let began = Instant::now();
+    for n in 0..seconds * u64::from(HOUSE) {
+        let due = began + Duration::from_secs_f64(n as f64 / f64::from(HOUSE));
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        block.fill(0.0);
+        mic.mix_into(&mut block, 1.0, n);
+        heard.extend(block.as_chunks::<CHANNELS>().0.iter().map(|f| f[0]));
+        let at = began.elapsed().as_secs_f64();
+        brought.push((at, mic.frames_in.load(Ordering::Relaxed) as f64));
+        let (waits, bend) = mic.pace().expect("a device has a clock of its own");
+        (least, most) = (least.min(waits), most.max(waits));
+        if (n + 1) % (10 * u64::from(HOUSE)) == 0 {
+            println!(
+                "{at:6.1} s: {least:5.1} to {most:5.1} ms waiting, read {:+.1} ppm faster, {} short",
+                bend * 1e6,
+                mic.underrun_frames.load(Ordering::Relaxed)
+            );
+            (least, most) = (f64::MAX, 0.0);
+        }
+    }
+    // The device's rate by this Mac's clock: the line through all of it.
+    let of = brought.len() as f64;
+    let mean = |f: &dyn Fn(&(f64, f64)) -> f64| brought.iter().map(f).sum::<f64>() / of;
+    let (t, k) = (mean(&|b| b.0), mean(&|b| b.1));
+    let rate = mean(&|b| (b.0 - t) * (b.1 - k)) / mean(&|b| (b.0 - t).powi(2));
+    let word = [44_100.0, 48_000.0, 88_200.0, 96_000.0]
+        .into_iter()
+        .min_by(|a: &f64, b| (a - rate).abs().total_cmp(&(b - rate).abs()))
+        .unwrap();
+    println!(
+        "the device runs at {rate:.2} Hz, {:+.1} ppm to its word",
+        (rate / word - 1.0) * 1e6
+    );
+    if let Some(path) = std::env::var_os("NBE_HW_MIC_RAW") {
+        let bytes: Vec<u8> = heard.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(path, bytes).unwrap();
+    }
+    assert_eq!(mic.underrun_frames.load(Ordering::Relaxed), 0, "a hole");
+    assert_eq!(mic.trimmed_frames.load(Ordering::Relaxed), 0);
+    assert!(most < 60.0, "{most:.0} ms behind");
+}

@@ -113,6 +113,10 @@ View's clock counts a scene down to its planned length, then up past it
   **No Microphone** lets go of it. A device you unplug is waited for, and the
   row says so; nothing else takes its place until you pick it. Your choice
   stays for the next show.
+- **An audio interface** works as it is, with the microphone in either of its
+  first two inputs. Set the interface's gain so that your loudest voice stays
+  out of the red. The meter moves before you press START, so you can do this
+  first.
 - **Levels.** The microphone has a level under its meter, and so does each
   guest once they are connected: a guest's level moves that guest alone, in
   the show and in what the other guests hear. Drag the white knob to change

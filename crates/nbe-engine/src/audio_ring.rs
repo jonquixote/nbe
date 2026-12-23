@@ -127,6 +127,12 @@ impl RingConsumer {
         (s.written.load(Ordering::Acquire) - s.read.load(Ordering::Relaxed)) / CHANNELS as u64
     }
 
+    /// Whether it holds all it can: what the producer brought since then did
+    /// not go in.
+    pub fn is_full(&self) -> bool {
+        self.fill_frames() * CHANNELS as u64 == self.shared.capacity()
+    }
+
     /// Drop up to `frames` waiting frames unread, oldest first (a live input
     /// whose backlog grew past its bound). Returns how many were dropped.
     pub fn skip_frames(&mut self, frames: u64) -> u64 {

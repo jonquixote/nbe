@@ -324,10 +324,13 @@ pub struct LiveAudio {
 struct LiveAudioBlock {
     consumer: crate::audio_ring::RingConsumer,
     scratch: Vec<f32>,
-    /// The sample position and length of the block in `scratch`.
-    cached: Option<(i64, usize)>,
+    /// The number and the length of the block in `scratch`.
+    cached: Option<(u64, usize)>,
     /// How much of `scratch` holds samples (the rest of the block is silence).
     got: usize,
+    /// Of a device that runs on a clock of its own: the ring has its frames as
+    /// they came.
+    retimer: Option<crate::voice::Retimer>,
 }
 
 impl std::fmt::Debug for LiveAudio {
@@ -350,6 +353,7 @@ impl LiveAudio {
                     scratch: vec![0.0; 48_000 * crate::audio::CHANNELS],
                     cached: None,
                     got: 0,
+                    retimer: None,
                 }),
                 frames_in: AtomicU64::new(0),
                 underrun_frames: AtomicU64::new(0),
@@ -359,31 +363,56 @@ impl LiveAudio {
         )
     }
 
-    /// The audio graph's read of the block at sample position `base`: add
-    /// what arrived, at `gain`, into `out`. The first read of a block pops it
-    /// from the ring; any further read of the same block (a guest's
-    /// mix-minus return) gets the same samples.
-    pub fn mix_into(&self, out: &mut [f32], gain: f32, base: i64) {
+    /// What goes into the ring is a device's, `rate` frames a second by its
+    /// own clock (v0.4.46 row 41). Before the first of it.
+    fn on_its_own_clock(&self, rate: f64) {
+        let retimer = crate::voice::Retimer::new(rate);
+        self.inner.locked().retimer = Some(retimer);
+    }
+
+    /// Of a device on its own clock: how much of its sound waits to be heard,
+    /// in milliseconds, and how much faster than its word it is read.
+    pub fn pace(&self) -> Option<(f64, f64)> {
+        let inner = self.inner.locked();
+        let r = inner.retimer.as_ref()?;
+        Some((r.waits_ms(&inner.consumer), r.bend()))
+    }
+
+    /// The audio graph's read for its block number `block`: add what arrived,
+    /// at `gain`, into `out`. The first read of a block pops it from the ring;
+    /// any further read of the same block (a guest's mix-minus return) gets
+    /// the same samples.
+    pub fn mix_into(&self, out: &mut [f32], gain: f32, block: u64) {
         let Ok(mut inner) = self.inner.try_lock() else {
             return;
         };
         let b = &mut *inner;
         let want = out.len().min(b.scratch.len());
-        if b.cached != Some((base, want)) {
+        if b.cached != Some((block, want)) {
+            let goes_on = b.cached.is_some_and(|(last, _)| last + 1 == block);
+            if let (false, Some(r)) = (goes_on, b.retimer.as_mut()) {
+                // Nobody heard it until now: what was said meanwhile is not
+                // said now, and a voice that had waited would stay late.
+                r.begin_anew(&mut b.consumer);
+            }
             let fill = b.consumer.fill_frames();
             if fill > LIVE_AUDIO_MAX_BACKLOG_FRAMES {
                 let dropped = b.consumer.skip_frames(fill - LIVE_AUDIO_KEEP_FRAMES);
                 self.trimmed_frames.fetch_add(dropped, Ordering::Relaxed);
             }
-            let got = b.consumer.pop_into(&mut b.scratch[..want]);
-            if b.consumer.started() && got < want {
+            let samples = &mut b.scratch[..want];
+            let (runs, got) = match b.retimer.as_mut() {
+                Some(r) => (r.is_running(), r.read(&mut b.consumer, samples)),
+                None => (b.consumer.started(), b.consumer.pop_into(samples)),
+            };
+            if runs && got < want {
                 self.underrun_frames.fetch_add(
                     ((want - got) / crate::audio::CHANNELS) as u64,
                     Ordering::Relaxed,
                 );
             }
             b.got = got;
-            b.cached = Some((base, want));
+            b.cached = Some((block, want));
         }
         let got = b.got;
         for (o, v) in out[..got].iter_mut().zip(&b.scratch[..got]) {
@@ -524,19 +553,41 @@ impl Drop for SyntheticMic {
     }
 }
 
-/// A device mic through cpal, on a thread that owns the stream (a cpal
-/// stream is not `Send`). Captured at the device's own rate and channel
-/// count, converted to 48 kHz stereo by linear interpolation.
 /// A device's own words for why it did not start, after ours.
 #[cfg(target_os = "macos")]
 fn would_not(e: impl std::fmt::Display) -> String {
     format!("macOS would not start it: {e}")
 }
 
+/// What a microphone's device calls with each buffer it brings: `channels`
+/// inputs, `rate` frames a second by its own clock.
+#[cfg(any(target_os = "macos", test))]
+fn takes_a_device(
+    rate: f64,
+    channels: usize,
+    mut producer: crate::audio_ring::RingProducer,
+    input: Arc<LiveAudio>,
+) -> impl FnMut(&[f32]) + Send {
+    input.on_its_own_clock(rate);
+    let mut voice = crate::voice::OneVoice::new(rate, channels);
+    let mut out: Vec<f32> = Vec::with_capacity(48_000);
+    move |buf| {
+        out.clear();
+        voice.take(buf, &mut out);
+        let pushed = producer.push(&out);
+        input
+            .frames_in
+            .fetch_add((pushed / crate::audio::CHANNELS) as u64, Ordering::Relaxed);
+    }
+}
+
+/// A device mic through cpal, on a thread that owns the stream (a cpal
+/// stream is not `Send`). Captured at the device's own rate and channel
+/// count; [`crate::voice`] makes the show's sound of it.
 #[cfg(target_os = "macos")]
 fn open_device_mic(
     device: &str,
-    mut producer: crate::audio_ring::RingProducer,
+    producer: crate::audio_ring::RingProducer,
     input: Arc<LiveAudio>,
 ) -> Result<Box<dyn CaptureHandle>, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -592,32 +643,8 @@ fn open_device_mic(
             };
             let channels = config.channels() as usize;
             let rate = config.sample_rate() as f64;
-            let step = rate / 48_000.0;
-            let mut pos = 0.0f64; // read position in the device's frames, within `carry`
-            let mut carry: Vec<f32> = Vec::new(); // device frames not yet consumed, mono
-            let mut out: Vec<f32> = Vec::with_capacity(48_000);
-            let input2 = input.clone();
-            let data = move |buf: &[f32], _: &cpal::InputCallbackInfo| {
-                for frame in buf.chunks_exact(channels.max(1)) {
-                    carry.push(frame.iter().sum::<f32>() / channels.max(1) as f32);
-                }
-                out.clear();
-                while pos + 1.0 < carry.len() as f64 {
-                    let i = pos as usize;
-                    let frac = (pos - i as f64) as f32;
-                    let v = carry[i] * (1.0 - frac) + carry[i + 1] * frac;
-                    out.push(v);
-                    out.push(v);
-                    pos += step;
-                }
-                let used = pos as usize;
-                carry.drain(..used.min(carry.len()));
-                pos -= used as f64;
-                let pushed = producer.push(&out);
-                input2
-                    .frames_in
-                    .fetch_add((pushed / crate::audio::CHANNELS) as u64, Ordering::Relaxed);
-            };
+            let mut takes = takes_a_device(rate, channels, producer, input);
+            let data = move |buf: &[f32], _: &cpal::InputCallbackInfo| takes(buf);
             let stream = match dev.build_input_stream(
                 config.into(),
                 data,
@@ -2131,6 +2158,93 @@ mod tests {
             out.iter().all(|s| *s == 0.0),
             "a poisoned input adds nothing to the mix"
         );
+    }
+
+    /// SPEC v0.4.46 row 41: a microphone on the first input of an interface at
+    /// 44.1 kHz, a quiet hiss on the second, is heard as high and as loud as it
+    /// is.
+    #[test]
+    fn a_microphone_on_an_interface_is_heard_as_it_is() {
+        let (audio, producer) = LiveAudio::new();
+        let mut takes = takes_a_device(44_100.0, 2, producer, audio.clone());
+        let tone =
+            |hz: f64, n: usize| (2.0 * std::f64::consts::PI * hz * n as f64 / 44_100.0).sin();
+        let mut heard = Vec::new();
+        let mut given = 0;
+        for block in 0..30u64 {
+            while given < (block as usize + 1) * 1_470 {
+                let bring: Vec<f32> = (given..given + 512)
+                    .flat_map(|n| {
+                        [
+                            0.25 * tone(1_000.0, n) as f32,
+                            1e-4 * tone(7_000.0, n) as f32,
+                        ]
+                    })
+                    .collect();
+                takes(&bring);
+                given += 512;
+            }
+            let mut out = vec![0.0f32; 1_600 * crate::audio::CHANNELS];
+            audio.mix_into(&mut out, 1.0, block);
+            let frames = out.as_chunks::<{ crate::audio::CHANNELS }>().0;
+            heard.extend(frames.iter().map(|f| f[0]));
+        }
+        let last = &heard[heard.len() - 24_000..];
+        let loudest = last.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!((0.247..0.252).contains(&loudest), "{loudest}");
+        let waves = last
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        assert!((499..=501).contains(&waves), "{waves} in half a second");
+        assert_eq!(audio.underrun_frames.load(Ordering::Relaxed), 0);
+        assert!(audio.pace().unwrap().0 < 30.0);
+    }
+
+    /// A camera's own microphone is read only while its scene is on the View.
+    /// There again, or for the first time, it is heard as it is now: nothing
+    /// of what was said meanwhile, and no later than the show's microphone.
+    #[test]
+    fn a_microphone_comes_back_with_what_is_said_now() {
+        const N: usize = 1_600 * crate::audio::CHANNELS;
+        for (was_heard, away_s) in [(true, 1), (true, 5), (false, 1), (false, 5)] {
+            let (audio, producer) = LiveAudio::new();
+            let mut takes = takes_a_device(48_000.0, 1, producer, audio.clone());
+            // Hundredths of a second, as a device brings them.
+            let mut brings = |n: usize, v: f32| (0..n).for_each(|_| takes(&[v; 480]));
+            let at = std::cell::Cell::new(0u64);
+            let hears = || {
+                let mut out = vec![0.0f32; N];
+                audio.mix_into(&mut out, 1.0, at.replace(at.get() + 1));
+                out
+            };
+            let case = format!("heard before: {was_heard}, away {away_s} s");
+            if was_heard {
+                brings(20, 0.1);
+                assert!((0..3).any(|_| hears().iter().any(|v| *v > 0.09)), "{case}");
+            }
+            // Said meanwhile, to nobody.
+            at.set(at.get() + away_s * 30);
+            brings(away_s as usize * 100, 0.5);
+            brings(10, -0.25);
+
+            let mut now_from = None;
+            for block in 0..30 {
+                let heard = hears();
+                let old = heard.iter().filter(|v| **v > 0.01).count();
+                assert_eq!(old, 0, "{case}, block {block}");
+                if heard.iter().all(|v| (*v + 0.25).abs() < 0.01) {
+                    now_from = now_from.or(Some(block));
+                } else {
+                    assert_eq!(now_from, None, "{case}: a hole at block {block}");
+                }
+                // A thirtieth of a second is 3 1/3 of the device's chunks.
+                brings(3 + usize::from(block % 3 == 2), -0.25);
+            }
+            assert!(now_from.is_some_and(|b| b <= 3), "{case}: {now_from:?}");
+            let (waits, _) = audio.pace().unwrap();
+            assert!(waits < 60.0, "{case}: {waits} ms late");
+        }
     }
 
     /// SPEC v0.4.46 row 39: a camera that is being opened beside the one that
