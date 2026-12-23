@@ -296,6 +296,7 @@ impl DirectiveHandler {
             "view.tbar" => self.on_tbar(d)?,
             "guest.connect" => self.on_guest_connect(d)?,
             "guest.disconnect" => self.on_guest_disconnect(d),
+            "input.set" => self.on_input_set(d)?,
             "browser.open" => self.on_browser_open(d)?,
             "browser.control" => self.on_browser_control(d)?,
             "browser.close" => self.on_browser_close(d)?,
@@ -357,6 +358,10 @@ impl DirectiveHandler {
             patches: given_patches(d)?,
         };
         let graphics = read_given(d, "sceneGraphics")?;
+        // v0.4.46 row 39: before a device is opened.
+        if let Some(inputs) = read_given(d, "inputs")? {
+            self.state.live.devices.set_all(inputs);
+        }
         let result = self.load_package(path);
         // v0.4.46 row 38: nothing of it is on the air yet to have it off.
         self.state
@@ -584,20 +589,73 @@ impl DirectiveHandler {
     /// camera. The ids are read once it is this call's turn, and a load
     /// publishes its package before it asks, so the last to run always leaves
     /// the devices of the show there is. A show forgotten meanwhile leaves
-    /// none on.
+    /// none on. One that is to have another device than it runs on is given it
+    /// aside (v0.4.46 row 39).
     fn sync_cameras(&self, on_air: bool) {
         let live = &self.state.live;
-        let _turn = live.cameras_turn.locked();
+        let turn = live.cameras_turn.locked();
         let since = live.stops();
         let ids = {
             let pkg = self.state.package.locked();
             pkg.as_ref().map(crate::scene::PackageIndex::camera_ids)
         };
-        if let Some(ids) = ids {
-            live.ensure_mics(&ids, since);
-            self.mic_into_graph();
-            live.ensure_cameras(&ids, on_air, since);
+        let Some(ids) = ids else { return };
+        let mic = live.ensure_mics(&ids, since, &|| self.mic_into_graph());
+        let mut changes = live.ensure_cameras(&ids, on_air, since, &|| self.report_devices());
+        drop(turn);
+        self.report_devices();
+        changes.extend(mic);
+        for change in changes {
+            let handler = self.clone();
+            let started = std::thread::Builder::new()
+                .name("nbe-device-change".into())
+                .spawn(move || handler.change_device(&change, since));
+            if let Err(e) = started {
+                tracing::error!(err = %e, "the thread that opens a device did not start");
+            }
         }
+    }
+
+    fn change_device(&self, change: &crate::live::Change, since: u64) {
+        let live = &self.state.live;
+        if change.input == crate::devices::MIC {
+            live.change_mic(change, since, &|| self.mic_into_graph());
+        } else {
+            live.change_camera(change, since);
+        }
+        self.report_devices();
+    }
+
+    /// The cameras and microphones there are, and what each input has, to the
+    /// control plane.
+    fn report_devices(&self) {
+        self.outgoing.push(self.state.live.devices.frame());
+    }
+
+    /// What is connected to this Mac now ([`crate::devices::watch`]). An input
+    /// whose device has come back has it again.
+    pub fn on_connected(&self, connected: crate::devices::Connected) {
+        if self.state.live.devices.connect(connected) {
+            self.report_devices();
+            self.sync_cameras(true);
+        }
+    }
+
+    /// `input.set` (v0.4.46 row 39): the operator chose an input's device, or
+    /// how its picture stands. Nothing waits for the device.
+    fn on_input_set(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let bad = |why: String| DirectiveError::Invalid(format!("E_BAD_PAYLOAD: input.set: {why}"));
+        let Some(input) = d.payload.get("input").and_then(|v| v.as_str()) else {
+            return Err(bad("no `input`".into()));
+        };
+        let setting: nbe_protocol::InputSetting =
+            serde_json::from_value(d.payload.clone()).map_err(|e| bad(e.to_string()))?;
+        let live = &self.state.live;
+        live.devices
+            .set(input, setting)
+            .map_err(|why| DirectiveError::Invalid(format!("E_NOT_FOUND: {why}")))?;
+        self.sync_devices_aside();
+        Ok(())
     }
 
     /// The audio graph has the show's microphone as it is now: open, another
@@ -637,9 +695,12 @@ impl DirectiveHandler {
             let pkg = self.state.package.locked();
             pkg.as_ref().map(crate::scene::PackageIndex::camera_ids)
         };
-        if ids.is_none_or(|ids| self.state.live.runs_exactly(&ids)) {
-            return;
+        if ids.is_some_and(|ids| !self.state.live.runs_exactly(&ids)) {
+            self.sync_devices_aside();
         }
+    }
+
+    fn sync_devices_aside(&self) {
         let handler = self.clone();
         let started = std::thread::Builder::new()
             .name("nbe-cameras".into())
@@ -2642,6 +2703,8 @@ impl DirectiveHandler {
         // v0.4.46 row 34: the graphics given to items, and the ones up over
         // every scene.
         let scene_graphics = read_given(d, "sceneGraphics")?;
+        // v0.4.46 row 39: what the operator set of the inputs.
+        let inputs = read_given(d, "inputs")?;
         let held_graphics = read_given::<Vec<HeldGraphic>>(d, "graphics")?;
         let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
         // v0.4.46 row 38: the faders and the mutes, and the library's level in
@@ -2712,6 +2775,9 @@ impl DirectiveHandler {
         // the Preview name one of them.
         if let Some(added) = added_items.filter(|_| self.holds_a_package()) {
             self.set_added(added, changes)?;
+        }
+        if let Some(inputs) = inputs {
+            self.state.live.devices.set_all(inputs);
         }
         let (handler, pages) = (self.clone(), snapshot.get("browserPages").cloned());
         let named = move |id: &str| pages.as_ref().is_some_and(|p| p.get(id).is_some());
@@ -2916,6 +2982,7 @@ impl DirectiveHandler {
         // View: whoever gave the file up found nothing on it to say so for.
         let given_up = self.state.media.shelf.locked().failed();
         given_up.iter().for_each(|id| self.missing_on_air(id));
+        self.report_devices();
         // v0.4.46 row 11: a resync ends talkback. The control plane that sent
         // it believes no one is talking (state.ts `resyncSnapshot`), so a
         // control plane that restarted cannot leave the mic off the air.

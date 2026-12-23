@@ -482,6 +482,30 @@ pub fn copy_rows_apart(
     }
 }
 
+/// [`copy_rows_apart`] for four-byte pixels, each row from its other end: the
+/// picture as a mirror shows it.
+pub fn copy_rows_mirrored(
+    view: &mut wgpu::BufferViewMut,
+    pixels: &[u8],
+    apart: u32,
+    block: Block,
+    stride: u32,
+) {
+    let (row, height) = (block.across as usize, block.down as usize);
+    // Turned in ordinary memory first: the staging buffer's own may only be
+    // written, and in order.
+    let mut turned = vec![0u8; row];
+    let rows = pixels.chunks(apart as usize).take(height);
+    for (y, src) in rows.enumerate() {
+        let from = src[..row].as_chunks::<4>().0.iter().rev();
+        for (to, from) in turned.as_chunks_mut::<4>().0.iter_mut().zip(from) {
+            *to = *from;
+        }
+        let at = y * stride as usize;
+        view.slice(at..at + row).copy_from_slice(&turned);
+    }
+}
+
 /// Staging buffers for uploads in the frame path (SPEC §12.8.1's read-ahead),
 /// bounded and reused.
 ///

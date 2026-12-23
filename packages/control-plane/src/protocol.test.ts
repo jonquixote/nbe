@@ -121,6 +121,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "guest.link": { guestId: "remote_1", ttlSec: 900, maxUses: 2 },
   "guest.revokeLink": { jti: "6f1c1b62-3f5a-4c55-9a7e-2a5bb7a1c0d4" },
   "browser.open": { browserId: "web", url: "https://example.test/story" },
+  "input.set": { input: "camera:main", device: "0x1420000005ac8600", mirror: true },
   "browser.control": { browserId: "web", action: "back" },
   "browser.close": { browserId: "web" },
   "automation.enable": { ruleId: "rule_1" },

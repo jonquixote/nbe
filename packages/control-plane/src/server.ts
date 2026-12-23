@@ -2097,6 +2097,12 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
             state.bump();
             broadcastStateChange(state.stateVersion, ["rundown"]);
           }
+        } else if (frame.kind === "devices") {
+          // v0.4.46 row 39: a camera or a microphone came, went, or opened.
+          // That is this Mac's news and changes nothing of the show: with a
+          // version of its own it would have a key's command refused that
+          // was sent on what was seen just before (`baseStateVersion`).
+          if (state.noteDevices(frame)) broadcastStateChange(state.stateVersion, ["devices"]);
         } else if (frame.kind === "audioLevels") {
           // v0.4.46 row 26: a picture of the moment, to whoever asked for it.
           const levels = { ...frame, kind: "levels" };

@@ -2866,10 +2866,17 @@ impl RenderLoop {
         // Every running video source: the package's cameras, and guests that
         // joined by command (PR D).
         let ids: Vec<String> = self.state.live.video_source_ids();
-        self.live_uploaders.retain(|k, _| ids.contains(k));
-        self.live_sync.retain(|k, _| ids.contains(k));
-        self.live_unseen.retain(|k, _| ids.contains(k));
-        self.live_now.retain(|k, _| ids.contains(k));
+        // One whose source was stopped and is there again reads a mailbox
+        // nothing comes into any more.
+        let current = |k: &str, up: &crate::live::LiveUploader| {
+            let mailbox = self.state.live.mailbox(k);
+            mailbox.is_some_and(|m| std::sync::Arc::ptr_eq(&m, &up.mailbox))
+        };
+        self.live_uploaders.retain(|k, up| current(k, up));
+        let kept = |k: &String| self.live_uploaders.contains_key(k);
+        self.live_sync.retain(|k, _| kept(k));
+        self.live_unseen.retain(|k, _| kept(k));
+        self.live_now.retain(|k, _| kept(k));
         for id in ids {
             if self.live_uploaders.contains_key(&id) {
                 continue;
@@ -2953,13 +2960,10 @@ impl RenderLoop {
                     tex
                 }
             };
-            match shown {
-                Some(tex) => {
-                    self.live_now.insert(id.clone(), tex);
-                }
-                None => {
-                    self.live_now.remove(id);
-                }
+            // None before its first picture, and while one of another size is
+            // on its way up (another camera): the last one stays until then.
+            if let Some(tex) = shown {
+                self.live_now.insert(id.clone(), tex);
             }
             published.push((id.clone(), (sync.clone(), up.ring.clone())));
         }

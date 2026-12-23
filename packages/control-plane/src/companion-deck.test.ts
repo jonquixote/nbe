@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -311,4 +311,15 @@ test("connections: plan and verify print the warning and keep their exit codes",
   const v = await run(["verify", "--spec", SPEC, "--package", PKG, "--companion", url, "--state", state]);
   assert.ok(v.out.some((l) => /^deck: WARNING: page 2: the page's keys use 2 connections/.test(l)), v.out.join("\n"));
   assert.equal(v.code, 0, "the keys still match the spec key for key");
+});
+
+test("a show's own key does not choose a microphone (v0.4.46 row 39)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nbe-show-keys-"));
+  const manifest = JSON.parse(readFileSync(join(PKG, "manifest.json"), "utf8")) as Record<string, unknown>;
+  const bindings = [
+    { id: "wave", action: "input.set", payload: { input: "mic", device: "auto" } },
+    { id: "go", action: "stream.start", payload: { delaySeconds: 5 } },
+  ];
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, control: { bindings } }));
+  assert.deepEqual(packageShow(dir).bindings.map((b) => b.id), ["go"]);
 });

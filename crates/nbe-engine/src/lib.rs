@@ -16,6 +16,7 @@ pub mod autolevel;
 pub mod channel;
 pub mod clock;
 pub mod compressor;
+pub mod devices;
 /// Hardware decode lives in its own crate so `nbe-preflight` can use it
 /// without pulling in wgpu. Re-exported here so engine paths read the same.
 pub use nbe_decode as decode;

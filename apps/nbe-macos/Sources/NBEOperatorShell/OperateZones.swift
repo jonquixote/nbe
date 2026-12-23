@@ -102,6 +102,11 @@ struct InputRowView: View {
             if let bus = row.fader {
                 FaderView(model: model, bus: bus, title: row.name).padding(.leading, 29)
             }
+            if let device = row.device, let (words, trouble) = InputDevices.note(device) {
+                Text(words).font(.system(size: 10.5, weight: .medium)).foregroundStyle(trouble ? Color.core(.amber) : Color.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 29)
+            }
             if row.kind == .guest, let link {
                 GuestLinkLine(guestId: String(row.id.dropFirst("guest:".count)), link: link)
             }
@@ -127,7 +132,13 @@ struct InputRowView: View {
             Mark(symbol, size: 15, strength: row.role == .done ? 0.5 : 1, light: lamp, tinted: lamp != nil).frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 name
-                Text(row.detail).font(.system(size: 10, weight: .medium)).foregroundStyle(lamp.map(Color.core) ?? Color.faint).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(row.detail).font(.system(size: 10, weight: .medium)).foregroundStyle(lamp.map(Color.core) ?? Color.faint).lineLimit(1)
+                        .layoutPriority(1)
+                    if let device = row.device, let all = model.show?.devices {
+                        DeviceMenu(model: model, input: device, all: all)
+                    }
+                }
             }
             // Room for a plain name; a longer one takes what there is.
             .frame(minWidth: 0, idealWidth: 84, alignment: .leading)
@@ -223,6 +234,40 @@ struct InputRowView: View {
             .disabled(!model.may(.guestLink(guestId: g)))
             .help("A new invite for this guest (click). A trusted guest: the arrow")
         }
+    }
+}
+
+/// The device a camera or the microphone has, by its name (v0.4.46 row 39): a
+/// click has the others. The one that is on stays on until the chosen one is
+/// there.
+struct DeviceMenu: View {
+    @ObservedObject var model: ShellModel
+    let input: Devices.Input
+    let all: Devices
+
+    var body: some View {
+        Menu {
+            ForEach(InputDevices.menu(input, all), id: \.first!.id) { section in
+                Section {
+                    ForEach(section) { choice in
+                        Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in model.run(choice.command) }))
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(InputDevices.label(input)).font(.system(size: 10, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
+            }
+            .foregroundStyle(Color.faint)
+            // A line of small type, a hand's worth to click.
+            .padding(.vertical, 5).padding(.trailing, 8).contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .padding(.vertical, -5)
+        .disabled(!model.may(.inputSet(input: input.input, device: "auto")))
+        .help("\(InputDevices.label(input)). Click for another: this one stays on until the other is there")
     }
 }
 

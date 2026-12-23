@@ -72,6 +72,9 @@ public enum ShellCommand: Equatable, Sendable {
     case browserOpen(browserId: String, url: String)
     case browserControl(browserId: String, action: PageAction)
     case browserClose(browserId: String)
+    /// 16.9b (v0.4.46 row 39): the camera or the microphone an input has
+    /// (a device's id, `auto`, `none`), or whether its picture is mirrored.
+    case inputSet(input: String, device: String? = nil, mirror: Bool? = nil)
 
     // 16.4a the running order (v0.4.46 row 30). `before` is the item it goes
     // in front of; nil is the end.
@@ -266,6 +269,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserOpen: "browser.open"
         case .browserControl: "browser.control"
         case .browserClose: "browser.close"
+        case .inputSet: "input.set"
         case .rundownMove: "rundown.move"
         case .rundownSkip: "rundown.skip"
         case .rundownAdd: "rundown.add"
@@ -320,6 +324,8 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserOpen(let id, let url): ["browserId": .string(id), "url": .string(url)]
         case .browserControl(let id, let action): ["browserId": .string(id), "action": .string(action.rawValue)]
         case .browserClose(let id): ["browserId": .string(id)]
+        case .inputSet(let input, let device, let mirror):
+            ["input": .string(input), "device": device.map { .string($0) }, "mirror": mirror.map { .bool($0) }].compactMapValues { $0 }
         case .rundownMove(let id, let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
         case .rundownSkip(let id, let skip): ["itemId": .string(id), "skip": .bool(skip)]
         case .rundownAdd(let what, let before, let graphic):
@@ -422,6 +428,7 @@ public enum ShellCommand: Equatable, Sendable {
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
         .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
+        .inputSet(input: "mic", device: "auto"), .inputSet(input: "camera:main", device: "0x1420000005ac8600", mirror: false), .inputSet(input: "camera:main", mirror: true),
         .rundownMove(itemId: "B1", before: "A2"), .rundownMove(itemId: "B1", before: nil), .rundownSkip(itemId: "B1", skip: true),
         .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
         .rundownAdd(.file("storm-1.mp4", name: "Storm"), before: "A2"),

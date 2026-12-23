@@ -9,14 +9,17 @@
 //! buffers starves the capture pool). Late frames are discarded by the
 //! output, not queued: a live picture wants the newest frame, not every one.
 
-use objc2::rc::Retained;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
 use objc2_av_foundation::{
-    AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureOutput, AVCaptureSession,
-    AVCaptureSessionPreset1280x720, AVCaptureVideoDataOutput,
-    AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
+    AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput,
+    AVCaptureDevicePosition, AVCaptureDeviceTypeBuiltInWideAngleCamera,
+    AVCaptureDeviceTypeContinuityCamera, AVCaptureDeviceTypeDeskViewCamera,
+    AVCaptureDeviceTypeExternal, AVCaptureOutput, AVCaptureSession, AVCaptureSessionPreset1280x720,
+    AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
 };
+use objc2_core_foundation::CFRunLoop;
 use objc2_core_media::CMSampleBuffer;
 use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVReturnSuccess, CVPixelBufferGetBaseAddress,
@@ -24,7 +27,7 @@ use objc2_core_video::{
     CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
     CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `kCVPixelFormatType_32BGRA`.
@@ -145,6 +148,56 @@ impl Drop for CameraSession {
     }
 }
 
+/// The cameras connected to this Mac, as (unique id, name): built in, on USB,
+/// an iPhone's, and the virtual ones other programs provide.
+///
+/// macOS brings the list up to date through the main thread's run loop
+/// ([`serve_main_loop`]): a process that does not run it is told of the
+/// cameras there were when it first asked, for ever.
+pub fn cameras() -> Vec<(String, String)> {
+    // A pool of its own: this is asked again and again on a thread that has none.
+    // SAFETY: AVFoundation calls with valid, retained arguments; the media
+    // type and the device types are static NSStrings.
+    autoreleasepool(|_| unsafe {
+        let kinds = NSArray::from_slice(&[
+            AVCaptureDeviceTypeBuiltInWideAngleCamera,
+            AVCaptureDeviceTypeExternal,
+            AVCaptureDeviceTypeContinuityCamera,
+            AVCaptureDeviceTypeDeskViewCamera,
+        ]);
+        AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
+            &kinds,
+            AVMediaTypeVideo,
+            AVCaptureDevicePosition::Unspecified,
+        )
+        .devices()
+        .iter()
+        .map(|d| (d.uniqueID().to_string(), d.localizedName().to_string()))
+        .collect()
+    })
+}
+
+/// The unique id of the camera macOS gives a program that asks for none by
+/// name.
+pub fn default_camera() -> Option<String> {
+    // SAFETY: an AVFoundation class method with a static media type.
+    autoreleasepool(|_| unsafe {
+        let device = AVCaptureDevice::defaultDeviceWithMediaType(AVMediaTypeVideo?)?;
+        Some(device.uniqueID().to_string())
+    })
+}
+
+/// Run the main thread's run loop for as long as the process lives. Called on
+/// the main thread, which then does nothing else: AVFoundation learns there
+/// that a camera was plugged in or unplugged.
+pub fn serve_main_loop() -> ! {
+    loop {
+        CFRunLoop::run();
+        // It ends at once when it has nothing to wait for.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Open a camera: `"default"` for the system's default video device, else a
 /// device unique id (`AVCaptureDevice.uniqueID`). Starts it and returns once
 /// the session is running; frames then arrive on `on_frame`.
@@ -162,13 +215,9 @@ pub fn open_camera(device: &str, on_frame: FrameCallback) -> Result<CameraSessio
         } else {
             AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(device))
         }
-        .ok_or_else(|| format!("no camera device {device:?}"))?;
-        let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&dev).map_err(|e| {
-            format!(
-                "camera {device:?} would not open: {}",
-                e.localizedDescription()
-            )
-        })?;
+        .ok_or("It is not connected.")?;
+        let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&dev)
+            .map_err(|e| format!("macOS would not start it: {}", e.localizedDescription()))?;
 
         let session = AVCaptureSession::new();
         session.beginConfiguration();
@@ -176,7 +225,7 @@ pub fn open_camera(device: &str, on_frame: FrameCallback) -> Result<CameraSessio
             session.setSessionPreset(AVCaptureSessionPreset1280x720);
         }
         if !session.canAddInput(&input) {
-            return Err(format!("camera {device:?}: the session refused its input"));
+            return Err("macOS would not start it: the session refused its input".into());
         }
         session.addInput(&input);
 
@@ -193,13 +242,13 @@ pub fn open_camera(device: &str, on_frame: FrameCallback) -> Result<CameraSessio
             Some(&queue),
         );
         if !session.canAddOutput(&output) {
-            return Err(format!("camera {device:?}: the session refused its output"));
+            return Err("macOS would not start it: the session refused its output".into());
         }
         session.addOutput(&output);
         session.commitConfiguration();
         session.startRunning();
         if !session.isRunning() {
-            return Err(format!("camera {device:?}: the session did not start"));
+            return Err("macOS did not start it.".into());
         }
         Ok(CameraSession {
             session,

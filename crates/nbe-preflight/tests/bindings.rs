@@ -153,3 +153,26 @@ fn trigger_and_payload_rules_fail_by_name() {
         );
     }
 }
+
+/// v0.4.46 row 39: a show can come from anyone, and its keys can be labelled
+/// anything. None may choose a microphone.
+#[test]
+fn a_shows_key_may_not_do_what_its_rules_may_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        serde_json::json!([
+            { "id": "k-mic", "action": "input.set", "payload": { "input": "mic", "device": "auto" } },
+            { "id": "k-start", "action": "stream.start", "payload": { "delaySeconds": 5 } },
+        ]),
+    );
+    let (code, report) = run(tmp.path());
+    assert_eq!(code, 2);
+    let errors = report_errors(&report);
+    let (id, why) = ("k-mic", "may not run input.set");
+    assert!(
+        errors.iter().any(|e| e.contains(id) && e.contains(why)),
+        "{errors:?}"
+    );
+    assert!(!errors.iter().any(|e| e.contains("k-start")), "{errors:?}");
+}

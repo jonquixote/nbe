@@ -159,7 +159,7 @@ private struct AddToSceneKey: View {
 
     var body: some View {
         Menu {
-            AddSourceLines(model: model, add: { model.run(AddMenu.put($0, in: scene, rows: rows)) },
+            AddSourceLines(model: model, add: { s in Task { await model.runSequence(AddMenu.adding(s, AddMenu.put(s, in: scene, rows: rows))) } },
                            file: { FileDropping.pick("to put in \(scene.name)", bring) })
         } label: {
             RowEndKey(symbol: "plus", word: "ADD")

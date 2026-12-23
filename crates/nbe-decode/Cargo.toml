@@ -67,6 +67,7 @@ capture = [
     "objc2-av-foundation/AVCaptureOutputBase",
     "objc2-av-foundation/AVCaptureVideoDataOutput",
     "objc2-av-foundation/dispatch2",
+    "objc2-core-foundation/CFRunLoop",
 ]
 
 [lints]

@@ -919,6 +919,76 @@ fn rust_and_typescript_agree_on_the_media_fields() {
     }
 }
 
+/// v0.4.46 row 39: the `devices` frame as it travels, and the TypeScript
+/// schema that reads it.
+#[test]
+fn rust_and_typescript_agree_on_the_device_fields() {
+    let device = |id: &str, name: &str| nbe_protocol::InputDevice {
+        id: id.into(),
+        name: name.into(),
+    };
+    let value = serde_json::to_value(EngineFrame::Devices {
+        v: PROTOCOL_VERSION.into(),
+        cameras: vec![device("cam", "A camera")],
+        microphones: vec![device("mic", "A microphone")],
+        inputs: vec![
+            nbe_protocol::InputReport {
+                input: "camera:main".into(),
+                device: Some("cam".into()),
+                name: Some("A camera".into()),
+                state: nbe_protocol::InputState::Failed,
+                runs: true,
+                reason: Some("words".into()),
+            },
+            nbe_protocol::InputReport {
+                input: "mic".into(),
+                device: None,
+                name: None,
+                state: nbe_protocol::InputState::Off,
+                runs: false,
+                reason: None,
+            },
+        ],
+    })
+    .unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": PROTOCOL_VERSION, "kind": "devices",
+        "cameras": [{"id": "cam", "name": "A camera"}],
+        "microphones": [{"id": "mic", "name": "A microphone"}],
+        "inputs": [
+            {"input": "camera:main", "device": "cam", "name": "A camera", "state": "failed", "runs": true, "reason": "words"},
+            {"input": "mic", "state": "off", "runs": false},
+        ]})
+    );
+    let ts = ts_protocol();
+    let start = ts
+        .find("DevicesFrameSchema = z")
+        .expect("TypeScript has a DevicesFrameSchema");
+    let block = &ts[start
+        ..start
+            + ts[start..]
+                .find("\n  .strict()")
+                .expect("schema terminates")];
+    for field in value["inputs"][0].as_object().unwrap().keys() {
+        assert!(
+            block.contains(&format!("{field}:")),
+            "TypeScript devices has no `{field}` field"
+        );
+    }
+    let states = block
+        .split_once("z.enum([")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .expect("the states")
+        .0;
+    use nbe_protocol::InputState as S;
+    let ours: Vec<String> = [S::Opening, S::On, S::Unplugged, S::Failed, S::Off]
+        .iter()
+        .map(|s| serde_json::to_string(s).unwrap())
+        .collect();
+    assert_eq!(states, ours.join(", "));
+}
+
 #[test]
 fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
     let ts = ts_protocol();
@@ -939,6 +1009,7 @@ fn rust_and_typescript_agree_on_the_engine_frame_kinds() {
         "directiveRefused",
         "audioLevels",
         "media",
+        "devices",
     ]
     .into_iter()
     .filter(|k| ts.contains(&format!("z.literal(\"{k}\")")))

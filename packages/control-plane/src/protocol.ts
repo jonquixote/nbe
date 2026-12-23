@@ -164,6 +164,16 @@ const givenName = z.string().trim().min(1).max(200);
 
 /** v0.4.46 row 37: an id that a command makes something of, as the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
 const madeId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(128);
+/** v0.4.46 row 39: an input of the show: its microphone, or one of its cameras. */
+const inputId = z
+  .string()
+  .max(135)
+  .regex(/^(mic|camera:[A-Za-z0-9][A-Za-z0-9_.-]*)$/, { message: "an input is `mic` or `camera:<cameraId>`" });
+/** One of this Mac's cameras or microphones by its id, `auto` for the one macOS would give, or `none`. */
+const deviceId = z.string().min(1).max(256);
+/** What the operator set of an input. No `device`: the one the render node was started with. */
+export const InputSettingSchema = z.object({ device: deviceId.optional(), mirror: z.boolean() }).strict();
+export type InputSetting = z.infer<typeof InputSettingSchema>;
 /** Where an element is, the whole View being 0 to 1 each way: the manifest's ranges. */
 export const ElementBoxSchema = z
   .object({ x: z.number().min(-2).max(3), y: z.number().min(-2).max(3), w: z.number().min(0).max(3), h: z.number().min(0).max(3) })
@@ -521,6 +531,13 @@ export const CommandPayloadSchemas = {
     })
     .strict(),
   "browser.close": z.object({ browserId: id }).strict(),
+
+  // 16.9b the show's inputs (v0.4.46 row 39)
+  "input.set": z
+    .object({ input: inputId, device: deviceId.optional(), mirror: z.boolean().optional() })
+    .strict()
+    .refine((p) => p.device !== undefined || p.mirror !== undefined, { message: "input.set needs a device or a mirror" })
+    .refine((p) => p.mirror === undefined || p.input !== "mic", { message: "a microphone has no picture to mirror" }),
 
   // 16.4a the running order (v0.4.46 row 30). `beforeItemId` is the item it
   // goes in front of; null is the end.
@@ -1157,6 +1174,34 @@ export const MediaReportFrameSchema = z
 export type MediaReport = z.infer<typeof MediaReportFrameSchema>["media"][number];
 
 /**
+ * SPEC v0.4.46 row 39: this Mac's cameras and microphones, and the device each
+ * input of the show has. Sent at each change and after a resync. The names
+ * are the operator's own ("Ana's iPhone"): only who may choose one sees them.
+ */
+const InputDeviceSchema = z.object({ id: z.string(), name: z.string() }).strict();
+export const DevicesFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("devices"),
+    cameras: z.array(InputDeviceSchema),
+    microphones: z.array(InputDeviceSchema),
+    inputs: z.array(
+      z
+        .object({
+          input: z.string(),
+          device: z.string().optional(),
+          name: z.string().optional(),
+          state: z.enum(["opening", "on", "unplugged", "failed", "off"]),
+          runs: z.boolean(),
+          reason: z.string().optional(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export type DevicesFrame = z.infer<typeof DevicesFrameSchema>;
+
+/**
  * Review4 step 7a (the user's ruling of 2026-11-16 23:45): `engineHello`'s
  * package, the load identity §5.9.4's resync compares. Mirrored by
  * `nbe_protocol::HelloPackage` (the mirror audit reads this block).
@@ -1239,6 +1284,7 @@ export const EngineFrameSchema = z.union([
     AudioLevelCrossingFrameSchema,
     AudioLevelsFrameSchema,
     MediaReportFrameSchema,
+    DevicesFrameSchema,
     EngineHelloFrameSchema,
   ]),
 ]);
