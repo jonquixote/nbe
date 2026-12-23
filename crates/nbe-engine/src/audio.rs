@@ -484,6 +484,10 @@ pub struct AudioGraph {
     house_frame_rate: u32,
     /// Samples rendered since the graph started, for drift measurement.
     rendered_samples: u64,
+    /// The number of the block being rendered. A live input is read by it: its
+    /// place in the show says nothing before START, when every block is due at
+    /// the same one.
+    block: u64,
     underruns: u64,
     /// Content swaps waiting for silence (§8.7.1).
     pending_swaps: Vec<PendingSwap>,
@@ -568,6 +572,7 @@ impl AudioGraph {
             ducker: Ducker::default(),
             house_frame_rate,
             rendered_samples: 0,
+            block: 0,
             underruns: 0,
             pending_swaps: Vec::with_capacity(8),
             scratch: vec![0.0; 8192],
@@ -1188,6 +1193,8 @@ impl AudioGraph {
         self.service_pending_swaps();
         out.fill(0.0);
         let frames = out.len() / CHANNELS;
+        self.block += 1;
+        let block = self.block;
 
         // Destructured so each field is borrowed independently. The previous
         // version collected key vectors and cloned source lists every call,
@@ -1264,7 +1271,7 @@ impl AudioGraph {
             }
             scratch.fill(0.0);
             if let Some(bus_sources) = bus_sources {
-                render_sources(bus_sources, scratch, base, *house_frame_rate);
+                render_sources(bus_sources, scratch, base, block, *house_frame_rate);
             }
             if with_voices {
                 // The voices' sum, kept for the guests' returns
@@ -1387,7 +1394,7 @@ impl AudioGraph {
             };
             let buf = &mut buf[..out.len()];
             buf.fill(0.0);
-            render_sources(guest_sources, buf, base, *house_frame_rate);
+            render_sources(guest_sources, buf, base, block, *house_frame_rate);
             let traced = bus.trace.len() >= frames;
             for f in 0..frames {
                 let g = bus.next_gain();
@@ -1477,6 +1484,9 @@ impl AudioGraph {
         }
         self.next_out_pos = pos + (out.len() / CHANNELS) as i64;
         self.rendered_samples += (out.len() / CHANNELS) as u64;
+        // A block no live input was read for: what came in it is not heard
+        // late.
+        self.block += 1;
     }
 
     /// Render guest G's mix-minus return (SPEC §8.6).
@@ -1491,12 +1501,13 @@ impl AudioGraph {
     }
 
     /// [`Self::render_guest_return`] at an explicit sample position: the
-    /// position the program block was just rendered at, so live sources
-    /// return the same samples (`live::LiveAudio`'s block cache) and the
-    /// buses apply the gains the program traced.
+    /// position the program block was just rendered at, so the buses apply
+    /// the gains the program traced. A live input gives what that block had
+    /// of it (`live::LiveAudio`'s block cache).
     pub fn render_guest_return_at(&mut self, guest_id: &str, out: &mut [f32], base: i64) {
         out.fill(0.0);
         let frames = out.len() / CHANNELS;
+        let block = self.block;
 
         let Self {
             buses,
@@ -1540,7 +1551,7 @@ impl AudioGraph {
             }
             scratch.fill(0.0);
             if let Some(bus_sources) = bus_sources {
-                render_sources(bus_sources, scratch, base, *house_frame_rate);
+                render_sources(bus_sources, scratch, base, block, *house_frame_rate);
             }
             if let (true, Some(vsum)) = (with_voices, voices) {
                 for (s, v) in scratch.iter_mut().zip(vsum.iter()) {
@@ -1583,7 +1594,7 @@ impl AudioGraph {
             };
             let buf = &mut buf[..out.len()];
             buf.fill(0.0);
-            render_sources(guest_sources, buf, base, *house_frame_rate);
+            render_sources(guest_sources, buf, base, block, *house_frame_rate);
             for f in 0..frames {
                 let g = bus.return_gain(f, frames);
                 for c in 0..CHANNELS {
@@ -1736,8 +1747,15 @@ impl AudioGraph {
     }
 }
 
-/// Sum a bus's sources into `out`, reading each at its master-clock offset.
-fn render_sources(sources: &[Source], out: &mut [f32], base_sample: i64, house_rate: u32) {
+/// Sum a bus's sources into `out`, reading each at its master-clock offset,
+/// and a live input by the block's number.
+fn render_sources(
+    sources: &[Source],
+    out: &mut [f32],
+    base_sample: i64,
+    block: u64,
+    house_rate: u32,
+) {
     let frames = out.len() / CHANNELS;
     for source in sources {
         match source {
@@ -1772,7 +1790,7 @@ fn render_sources(sources: &[Source], out: &mut [f32], base_sample: i64, house_r
                     }
                 }
             }
-            Source::Live { input, gain } => input.mix_into(out, *gain, base_sample),
+            Source::Live { input, gain } => input.mix_into(out, *gain, block),
             Source::Tone { hz, amplitude } => {
                 for f in 0..frames {
                     let n = base_sample + f as i64;

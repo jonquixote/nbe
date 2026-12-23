@@ -552,9 +552,12 @@ final class BoardHandsTests: XCTestCase {
         let broken = files.clip.deletingLastPathComponent().appendingPathComponent("Broken.mp4")
         try Data("not a video".utf8).write(to: broken)
         // Over the left end of the row, on the Preview's foot, is where a word
-        // about the scenes stands; at the right are SLATE and TO BLACK.
-        let words = CGRect(x: layout.tilesFrame.minX + 10, y: layout.tilesFrame.minY - 27, width: 200, height: 18)
+        // about the scenes stands; at the right are SLATE and TO BLACK. The box
+        // keeps off the Preview's own edge, which is lit while a file is held
+        // over it, and as red as the screen's colours make it.
+        let words = CGRect(x: layout.previewFrame.minX + 12, y: layout.tilesFrame.minY - 27, width: 200, height: 12)
         let slate = CGRect(x: layout.previewFrame.maxX + 12, y: words.minY, width: 120, height: 18)
+        XCTAssertTrue(layout.previewFrame.insetBy(dx: 4, dy: 4).contains(words))
         let (drag, does) = carry([broken], to: middle(layout.previewFrame))
         XCTAssertEqual(does, .copy, "a video by its name")
         let (before, button) = (light(in: words), light(in: slate))
