@@ -101,6 +101,84 @@ public struct LevelsFrame: Decodable, Equatable, Sendable {
     }
 }
 
+/// A server-push `chat` frame (v0.4.46 row 48), to a client that subscribed
+/// with `chat`: what the viewers wrote and what a moderator took away.
+public struct ChatFrame: Decodable, Equatable, Sendable {
+    public struct Message: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        /// Its place among the messages and what was taken away.
+        public let n: Int
+        public let place: String
+        public let author: String
+        public let name: String
+        public let text: String
+        /// `host`, `moderator`, `vip` or `member`.
+        public let role: String?
+        /// What the viewer paid to say it, as the platform writes it.
+        public let paid: String?
+
+        public init(id: String, n: Int, place: String = "twitch", author: String, name: String, text: String, role: String? = nil, paid: String? = nil) {
+            self.id = id
+            self.n = n
+            self.place = place
+            self.author = author
+            self.name = name
+            self.text = text
+            self.role = role
+            self.paid = paid
+        }
+    }
+
+    public struct Room: Decodable, Equatable, Sendable {
+        public let place: String
+        public let channel: String
+        /// `joining`, `open` or `away`.
+        public let state: String
+        public let why: String?
+
+        public init(place: String = "twitch", channel: String, state: String, why: String? = nil) {
+            self.place = place
+            self.channel = channel
+            self.state = state
+            self.why = why
+        }
+    }
+
+    /// Taken away: a message, an author's, or a whole place's (`twitch:*`),
+    /// as far as they came before it.
+    public struct Gone: Decodable, Equatable, Sendable {
+        public let key: String
+        public let n: Int
+
+        public init(key: String, n: Int) {
+            self.key = key
+            self.n = n
+        }
+
+        public func takes(_ m: Message) -> Bool { m.n < n && [m.id, m.author, m.place + ":*"].contains(key) }
+    }
+
+    public let v: String
+    /// `add` is all there is.
+    public let fresh: Bool
+    public let rooms: [Room]
+    /// The key for YouTube's chat is kept, and need not be given again.
+    public let keyed: Bool
+    public let add: [Message]
+    public let gone: [Gone]
+
+    public init(v: String = "0.3", fresh: Bool = false, rooms: [Room], keyed: Bool = false, add: [Message] = [], gone: [Gone] = []) {
+        self.v = v
+        self.fresh = fresh
+        self.rooms = rooms
+        self.keyed = keyed
+        self.add = add
+        self.gone = gone
+    }
+
+    public func takes(_ m: Message) -> Bool { gone.contains { $0.takes(m) } }
+}
+
 /// Everything the server sends a client, told apart as §5.4.1 says: a frame
 /// with a `requestId` is a response; a server-initiated frame has a `kind`.
 public enum InboundFrame: Equatable, Sendable {
@@ -109,6 +187,7 @@ public enum InboundFrame: Equatable, Sendable {
     case telemetry(TelemetryFrame)
     case itemStatus(ItemStatusFrame)
     case levels(LevelsFrame)
+    case chat(ChatFrame)
     /// A server-initiated frame of a kind this shell does not read yet.
     case unknown(kind: String)
 
@@ -122,6 +201,7 @@ public enum InboundFrame: Equatable, Sendable {
         case "telemetry"?: return .telemetry(try JSONDecoder().decode(TelemetryFrame.self, from: data))
         case "itemStatus"?: return .itemStatus(try JSONDecoder().decode(ItemStatusFrame.self, from: data))
         case "levels"?: return .levels(try JSONDecoder().decode(LevelsFrame.self, from: data))
+        case "chat"?: return .chat(try JSONDecoder().decode(ChatFrame.self, from: data))
         case let kind?: return .unknown(kind: kind)
         case nil:
             throw DecodingError.dataCorrupted(

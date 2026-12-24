@@ -25,7 +25,11 @@ public final class ShellModel: ObservableObject {
         didSet {
             // v0.4.46 row 13: a show's kept graphics come with its package.
             let path = status.package?.path
-            if path != oldValue.package?.path { graphicPages = GraphicPages.load(packagePath: path, from: pageDefaults) }
+            if path != oldValue.package?.path {
+                graphicPages = GraphicPages.load(packagePath: path, from: pageDefaults)
+                fromChat = ChatUse.load(packagePath: path, from: pageDefaults)
+                moderated()
+            }
         }
     }
     @Published public var telemetry = Telemetry()
@@ -38,8 +42,14 @@ public final class ShellModel: ObservableObject {
     public private(set) var frames = FrameLog()
     /// The sound as it moves, for the lines it lights and nothing else.
     public let sound = LiveLevels()
+    /// What the viewers write (v0.4.46 row 48), apart for the same reason.
+    public let chat = ChatLog()
+    @Published public private(set) var chatGlance = ChatGlance()
+    private var readingChat = false
+    private var fromChat: [ChatUse] = []
+    private var takingDown = false
     /// From `show.getState` (finding 1's proposal); nil until it answers.
-    @Published public var show: ShowStateView?
+    @Published public var show: ShowStateView? { didSet { takeDown() } }
     @Published public var showNote: String?
     /// The last refusal or failure, as the server or the catalog worded it.
     @Published public var lastProblem: String?
@@ -255,6 +265,9 @@ public final class ShellModel: ObservableObject {
                             GraphicPage(templateId: "tpl_name", values: ["name": "Cy Laurent", "role": "Live from the harbour"])]
             // One over every scene, one that comes in with the guest.
             show = Fixture.graphics
+        case .chatting:
+            loadFixture()
+            heard(Fixture.chat)
         case .delayed:
             loadFixture()
             status.streamDelaySeconds = 7
@@ -319,7 +332,12 @@ public final class ShellModel: ObservableObject {
         note(Self.sent(command))
         if case .fixture = connection {
             fixtureSent.append(command)
-            if case .sceneSet(let scene, let name, let elements) = command { show?.set(scene: scene, name: name, elements: elements) }
+            switch command {
+            case .sceneSet(let scene, let name, let elements): show?.set(scene: scene, name: name, elements: elements)
+            case .graphicHide(let templateId): show?.graphics?.removeAll { $0.templateId == templateId }
+            case .rundownGraphic(let item, let templateId, .none, _): show?.takeOff(templateId, from: item)
+            default: break
+            }
             return
         }
         guard let session else { return }
@@ -533,6 +551,9 @@ public final class ShellModel: ObservableObject {
         case .levels(let l):
             contact.received(at: Date())
             sound.heard(l, at: Date())
+        case .chat(let c):
+            contact.received(at: Date())
+            heard(c)
         case .itemStatus:
             // v0.4.21 row 1: an item the render node ended, or found MISSING
             // or in ERROR, sends no stateChange; this frame is the only word.
@@ -540,6 +561,74 @@ public final class ShellModel: ObservableObject {
             reader.soon()
         case .response, .unknown: break
         }
+    }
+
+    func heard(_ frame: ChatFrame) {
+        let new = chat.heard(frame) && !readingChat
+        if !frame.gone.isEmpty { moderated() }
+        let glance = ChatGlance(rooms: chat.rooms, new: !chat.messages.isEmpty && (chatGlance.new || new))
+        if glance != chatGlance { chatGlance = glance }
+    }
+
+    /// What a moderator took away on the platform is kept no longer, and
+    /// leaves the air and the scenes it was given to.
+    private func moderated() {
+        let new = fromChat.indices.filter { !fromChat[$0].gone && chat.took(fromChat[$0].message) }
+        if !new.isEmpty {
+            for i in new { fromChat[i].gone = true }
+            ChatUse.save(fromChat, packagePath: status.package?.path, to: pageDefaults)
+        }
+        for use in fromChat where use.gone && graphicPages.contains(where: { $0.id == use.page.id }) { removePage(use.page.id) }
+        takeDown()
+    }
+
+    /// The show as it is now is looked at each time it is read, so what was
+    /// taken away goes again when it comes back: by a press that was on its
+    /// way, by an undo, or while this board was closed or cut off.
+    private func takeDown() {
+        guard !takingDown, !stillUp().isEmpty else { return }
+        takingDown = true
+        Task {
+            let down = await TakeDown.until({ self.stillUp() }) { command in
+                if case .fixture = self.connection {
+                    self.run(command)
+                    return true
+                }
+                guard let r = await self.request(command) else { return false }
+                // Refused: perhaps it is down already, and the show was read before.
+                if !r.ok { await self.refreshShow() }
+                return true
+            }
+            takingDown = false
+            if !down { lastProblem = "A message a moderator removed is still up: take it down" }
+        }
+    }
+
+    /// What takes it down. Without a connection nothing can: the show is read
+    /// again when there is one.
+    private func stillUp() -> [ShellCommand] {
+        switch connection {
+        case .connected, .fixture: fromChat.filter(\.gone).flatMap { $0.page.takeAway(show) }
+        default: []
+        }
+    }
+
+    /// The operator has the chat open, or no more.
+    public func readChat(_ open: Bool) {
+        readingChat = open
+        if open, chatGlance.new { chatGlance.new = false }
+    }
+
+    /// `message` is about to be put up, given to a scene or kept, as `page`:
+    /// when a moderator takes it away, that goes too. False when one has.
+    public func using(_ message: ChatFrame.Message, as page: GraphicPage) -> Bool {
+        guard chat.mayUse(message) else { return false }
+        let use = ChatUse(message: message, page: page)
+        if !fromChat.contains(use) {
+            fromChat = (fromChat + [use]).suffix(ChatLog.held)
+            ChatUse.save(fromChat, packagePath: status.package?.path, to: pageDefaults)
+        }
+        return true
     }
 
     /// A tick. Ten come each second and the engine reports once, so most
@@ -572,6 +661,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case stopped
     /// The mic talking to Ana, off the air (v0.4.46 row 11).
     case talking
+    /// Viewers writing (v0.4.46 row 48).
+    case chatting
     /// Three kept graphics, Ana's name up (v0.4.46 row 13).
     case kept
     /// The stream live 7 s behind, DUMP ready (v0.4.46 row 14).
@@ -609,6 +700,20 @@ public enum Fixture {
     """
 
     public static let telemetryWithAlerts: Telemetry = telemetry(alerts: alerts)
+
+    /// Viewers writing, as `chat` brings them (v0.4.46 row 48).
+    public static let chat = ChatFrame(fresh: true, rooms: [
+        .init(place: "youtube", channel: "@TheEveningShow", state: "open"), .init(place: "twitch", channel: "the_evening_show", state: "open"),
+    ], keyed: true, add: [
+        ("youtube", "Marta K", "good evening from Porto", nil, nil), ("twitch", "Theo", "is the sound a little low or is it me?", nil, nil),
+        ("twitch", "NadiaMods", "Sound is fine here. Links are off tonight, please keep it friendly", "moderator", nil),
+        ("twitch", "oskar77", "what a view \u{1F30A}\u{1F30A}", nil, nil),
+        ("youtube", "Marta K", "Could you ask Ana how the harbour has changed since the storm last winter?", nil, nil),
+        ("youtube", "Priya", "first time here, love it", "member", "\u{20AC}5.00"), ("twitch", "\u{1F680}\u{1F680}", "\u{1F525}\u{1F525}\u{1F525}", nil, nil),
+        ("twitch", "Theo", "better now, thanks", nil, nil),
+    ].enumerated().map { i, m in
+        .init(id: "\(m.0):m\(i + 1)", n: 100 + i, place: m.0, author: "\(m.0):@\(m.1)", name: m.1, text: m.2, role: m.3, paid: m.4)
+    })
 
     static func telemetry(alerts: String) -> Telemetry {
         let json = """
@@ -705,6 +810,7 @@ public enum Fixture {
                          {"id":"slide","kind":"slide","durationFrames":20},{"id":"dip","kind":"dip","durationFrames":30}],
          "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug"],
          "templates":[{"id":"tpl_name","kind":"lowerThirdName","fields":[{"name":"name","label":"Name"},{"name":"role","label":"Role / location"}]},
+                      {"id":"tpl_headline","kind":"lowerThirdHeadline","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
                       {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
                       {"id":"tpl_ticker","kind":"ticker","fields":[{"name":"text","label":"Item text"}]}],
          "graphics":[{"elementId":"rt_tpl_name","templateId":"tpl_name"}],"breakingVisible":false,"ftbActive":false,

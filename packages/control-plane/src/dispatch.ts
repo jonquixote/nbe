@@ -27,6 +27,7 @@ import {
 import type { RenderBridge } from "./render-bridge.js";
 import type { BoundDecision } from "./package.js";
 import type { ControlPlaneState, OnAirCapture } from "./state.js";
+import type { Chat } from "./chat.js";
 import type { StreamPlaces } from "./stream-places.js";
 
 export interface PersistHooks {
@@ -98,6 +99,8 @@ export interface DispatchDeps {
   recordBoundDecision?: (d: BoundDecision) => void;
   /** v0.4.46 row 42: where the stream goes, and the keys to it. Supplied by the server. */
   streamPlaces?: StreamPlaces;
+  /** v0.4.46 row 48: what the viewers write. Supplied by the server. */
+  chat?: Chat;
   /**
    * Waits for the render node's acknowledgement of EXACTLY `stateVersion`
    * (SPEC §5.9.5, v0.4.8 row 6): `show.stop` waits for its own
@@ -282,6 +285,8 @@ const OPERATOR_COMMANDS = new Set([
   "stream.dump",
   // v0.4.46 row 42: where the stream goes, and the keys to it.
   "stream.place.set",
+  // v0.4.46 row 48: whose chat the board shows.
+  "chat.set",
   // `plugin.reload` is admin-only (SPEC §16.0): it loads code, which makes it
   // a configuration action rather than a live one.
 ]);
@@ -463,6 +468,7 @@ import { guestHandlers } from "./commands/guest.js";
 import { browserHandlers } from "./commands/browser.js";
 import { inputHandlers } from "./commands/input.js";
 import { rundownHandlers } from "./commands/rundown.js";
+import { chatHandlers } from "./commands/chat.js";
 import { outputHandlers } from "./commands/output.js";
 import { stateHandlers } from "./commands/state.js";
 import { systemHandlers } from "./commands/system.js";
@@ -484,6 +490,7 @@ export function buildRegistry(deps: DispatchDeps): CommandRegistry {
     inputHandlers,
     rundownHandlers,
     outputHandlers,
+    chatHandlers,
     stateHandlers,
     systemHandlers,
   ]) {

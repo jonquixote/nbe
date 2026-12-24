@@ -9,6 +9,7 @@ import { parseListen, whepConfig } from "./whep.js";
 import { guestPortalConfig } from "./guest-portal.js";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { Chat } from "./chat.js";
 import { StreamPlaces } from "./stream-places.js";
 
 async function main(): Promise<void> {
@@ -66,6 +67,8 @@ async function main(): Promise<void> {
       process.env.NBE_STREAM_URL_FILE ?? null,
       (m) => console.warn(m),
     ),
+    // v0.4.46 row 48: what the viewers write, of the channel set on the board.
+    chat: new Chat(process.env.NBE_CHAT_FILE ?? join(stateDir, "chat.json"), undefined, (m) => console.warn(m)),
     // AC-5: a show's dropped-frame record, written to the run folder.
     showRecordDir: process.env.NBE_SHOW_RECORD_DIR ?? join(stateDir, "shows"),
     // v0.4.46 row 36: the files the operator puts into a show.

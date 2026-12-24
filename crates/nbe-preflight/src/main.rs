@@ -284,6 +284,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "stream.stop",
     "stream.dump",
     "stream.place.set",
+    "chat.set",
     "system.status",
     "system.telemetry.subscribe",
     "system.telemetry.unsubscribe",
@@ -336,6 +337,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "browser.close" => &["browserId"],
         "input.set" => &["input"],
         "stream.place.set" => &["place"],
+        "chat.set" => &["place", "channel"],
         "automation.enable" | "automation.disable" => &["ruleId"],
         "snapshot.save" | "snapshot.recall" | "marker.add" => &["name"],
         "caption.cue" => &["text"],
@@ -347,9 +349,9 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
 
 /// Commands that are the operator's alone. A show can come from anyone and
 /// brings its rules and its deck keys with it, each under any label: none may
-/// open a camera or a microphone (v0.4.46 row 39), or say where the operator's
-/// stream goes (row 42).
-const NOT_FOR_A_SHOW: &[&str] = &["input.set", "stream.place.set"];
+/// open a camera or a microphone (v0.4.46 row 39), say where the operator's
+/// stream goes (row 42), or whose chat their Mac reads (row 48).
+const NOT_FOR_A_SHOW: &[&str] = &["input.set", "stream.place.set", "chat.set"];
 
 /// Asking macOS to let a web page be heard (v0.4.46 row 45) puts its question
 /// on the operator's screen: theirs alone too, though a show may steer a page.

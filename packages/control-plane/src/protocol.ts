@@ -638,6 +638,11 @@ export const CommandPayloadSchemas = {
     .strict()
     .refine((p) => p.on !== undefined || p.key !== undefined || p.url !== undefined, { message: "stream.place.set needs on, a key or an address" }),
 
+  // 16.14a: the viewers' chat (v0.4.46 row 48). An empty channel leaves it.
+  "chat.set": z
+    .object({ place: z.enum(["youtube", "twitch"]), channel: z.string().max(200), key: z.string().max(200).regex(/^[\x21-\x7e]*$/).optional() })
+    .strict(),
+
   // 16.15 system
   "system.status": z.object({}).strict(),
   "system.telemetry.subscribe": z
@@ -645,6 +650,8 @@ export const CommandPayloadSchemas = {
       intervalMs: z.number().int().min(100).max(60000).default(1000),
       // v0.4.46 row 26: a `levels` frame as well, each time the engine sends one.
       levels: z.boolean().default(false),
+      // v0.4.46 row 48: and the `chat` frames.
+      chat: z.boolean().default(false),
     })
     .strict(),
   "system.telemetry.unsubscribe": z.object({}).strict(),

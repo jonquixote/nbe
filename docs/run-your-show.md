@@ -64,7 +64,7 @@ the pointer over one to read how it is and what a press does.
 | Person | Red for each guest on air; a dot for each guest here | Mutes the guests, or opens them |
 | Camera | Red on air, green next, one part for each camera | Says how each camera is |
 | Loudspeaker | The program's level | Shows its spectrum, low notes at the left; again, the level |
-| Speech bubble | Dark: no chat is connected yet | Says so |
+| Speech bubble | White while there is something you have not read, amber when a chat is away; dark: no chat is connected | Opens your viewers' chat |
 | Ring | Red while recording; the line is the room left, an hour a part | Starts; twice stops |
 | Waves | Blue while you are live | Goes live; twice ends it |
 | Gear | The engine: the ring is how busy it is, the line its last two minutes, amber for a late frame, red for a dropped one | Opens the numbers |
@@ -426,6 +426,36 @@ your clips. While viewers hear the page, this Mac does not play it as well.
 
 What you sign in to and the cookie choices you make are kept on this Mac from
 show to show, apart from Safari's.
+
+## Your viewers' chat
+
+Open **Chat** in the library (or press the bubble on the top bar) and say whose
+chat it is. It is only read, and kept for the next show. YouTube's and Twitch's
+come as one list; the **CHATS** key at its foot brings the two back.
+
+- **Twitch:** your channel's name. No account and no key.
+- **YouTube:** your channel's name (it begins with @) and, once, a key of your
+  own from Google. It is free. On console.cloud.google.com make a project,
+  switch on **YouTube Data API v3**, then **Credentials**, **Create
+  credentials**, **API key**, and paste it into the board, never into a message
+  to anybody. It is kept on this Mac alone, can read what is public and can
+  write nothing. It gives about five hours of chat a day.
+- YouTube's chat begins with your stream: until then the board says that it
+  waits. For a stream that is not public, give the stream's own address in place
+  of the channel.
+
+Then:
+
+- **Press a message** and it is on the air as a headline, with the writer's
+  name under it. Press it again and it is gone. **Drag it onto a scene** and it
+  comes in with that scene. A right click keeps it in **Graphics**.
+- The list stands still while your hand is over it; the key at its foot says
+  how many wait, and brings the newest.
+- What a moderator removes goes from the list, and from the air.
+- A message somebody paid for says how much, in green.
+- Emoji are left out on the air. A message in letters your show's font does not
+  have is dim: it cannot be shown.
+- The bubble on the top bar is lit while there is something you have not read.
 
 ## Did the show drop frames?
 

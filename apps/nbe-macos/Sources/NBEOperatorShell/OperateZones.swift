@@ -426,7 +426,7 @@ struct FaderView: View {
 // MARK: - The library
 
 enum LibraryTab: String, CaseIterable {
-    case scene, sounds, graphics, overlays
+    case scene, sounds, graphics, overlays, chat
 
     var title: String {
         switch self {
@@ -434,6 +434,7 @@ enum LibraryTab: String, CaseIterable {
         case .sounds: "Sounds"
         case .graphics: "Graphics"
         case .overlays: "Overlays"
+        case .chat: "Chat"
         }
     }
 }
@@ -454,11 +455,12 @@ struct LibraryPanel: View {
             HStack(spacing: 0) {
                 ForEach(LibraryTab.allCases, id: \.self) { t in
                     Button { tab = t } label: {
-                        Text(t.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                        // As wide as its word at least: a short one gives way.
+                        Text(t.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).fixedSize()
                             .padding(.bottom, 5)
                             .frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
                     }
-                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t))
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t, inset: 4))
                 }
             }
             VStack(alignment: .leading, spacing: 9) {
@@ -468,6 +470,7 @@ struct LibraryPanel: View {
                 case .sounds: SoundsPane(model: model).layoutPriority(1)
                 case .graphics: GraphicsPane(model: model, holding: holding, drop: drop)
                 case .overlays: OverlaysPane(model: model)
+                case .chat: ChatPane(model: model, chat: model.chat, holding: holding, drop: drop).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -633,18 +636,28 @@ struct GraphicsPane: View {
                 }
                 HStack(spacing: 6) {
                     WithSceneKey(model: model, page: page, home: home, seconds: seconds)
-                    Button { timed.toggle() } label: {
-                        HStack(spacing: 0) {
-                            Mark("timer", size: 10).padding(.leading, 6).padding(.bottom, 5)
-                            KeyWord("\(Int(Self.time)) S").padding(.leading, -8)
-                        }
-                    }
-                        .buttonStyle(LatchKeyStyle(latched: timed))
-                        .help(timed ? "What you put up goes by itself after \(Int(Self.time)) seconds. Press to have it stay"
-                              : "What you put up stays until you take it down. Press to have it go by itself after \(Int(Self.time)) seconds")
+                    TimedKey()
                 }
             }
         }
+    }
+}
+
+/// Whether what is put up goes by itself: one switch, wherever it is put up from.
+struct TimedKey: View {
+    @AppStorage(GraphicsPane.timedKey) private var timed = false
+
+    var body: some View {
+        let time = Int(GraphicsPane.time)
+        Button { timed.toggle() } label: {
+            HStack(spacing: 0) {
+                Mark("timer", size: 10).padding(.leading, 6).padding(.bottom, 5)
+                KeyWord("\(time) S").padding(.leading, -8)
+            }
+        }
+        .buttonStyle(LatchKeyStyle(latched: timed))
+        .help(timed ? "What you put up goes by itself after \(time) seconds. Press to have it stay"
+              : "What you put up stays until you take it down. Press to have it go by itself after \(time) seconds")
     }
 }
 
