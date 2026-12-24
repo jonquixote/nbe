@@ -6,6 +6,9 @@
 //! later and later behind the picture, and a slow one has holes. [`Retimer`]
 //! reads it at the show's pace instead. And an interface has the microphone
 //! on one of its inputs, with nothing on the other: [`OneVoice`].
+//!
+//! A web page's sound comes by the clock of whatever this Mac plays through,
+//! and is read the same way, both its sides (v0.4.46 row 45).
 
 use crate::audio::{CHANNELS, SAMPLE_RATE};
 use crate::audio_ring::RingConsumer;
@@ -21,6 +24,8 @@ const KAISER_BETA: f64 = 8.0;
 /// What is left waiting after a read, at the least, in seconds: a device
 /// brings its sound every 10 ms or so.
 const MARGIN_S: f64 = 0.010;
+/// And of a web page's sound, which comes through another process.
+const PAGE_MARGIN_S: f64 = 0.030;
 /// How much faster or slower the sound may be read, at the most: 7 hundredths
 /// of a semitone.
 const MAX_BEND: f64 = 0.004;
@@ -96,8 +101,9 @@ pub struct Retimer {
     /// Device frames to one of the show's, by the device's own word.
     step: f64,
     margin: u64,
-    /// Device frames in use, mono, and where in them the next sample is.
-    held: Vec<f32>,
+    /// Device frames in use, of one side or of both, and where in them the
+    /// next sample is.
+    held: Vec<Vec<f32>>,
     at: f64,
     popped: Vec<f32>,
     /// It has sound, and the margin was there when it began.
@@ -110,14 +116,24 @@ pub struct Retimer {
 }
 
 impl Retimer {
+    /// A microphone's: one voice, on both sides.
     pub fn new(rate: f64) -> Self {
+        Self::of(1, rate, MARGIN_S)
+    }
+
+    /// A web page's: its two sides.
+    pub fn of_a_page(rate: f64) -> Self {
+        Self::of(CHANNELS, rate, PAGE_MARGIN_S)
+    }
+
+    fn of(sides: usize, rate: f64, margin_s: f64) -> Self {
         let step = rate / f64::from(SAMPLE_RATE);
         let filter = Filter::new(step);
         let before = filter.taps / 2 - 1;
         Self {
             step,
-            margin: (MARGIN_S * rate) as u64,
-            held: vec![0.0; before],
+            margin: (margin_s * rate) as u64,
+            held: vec![vec![0.0; before]; sides],
             at: before as f64,
             popped: Vec::with_capacity(16_384 * CHANNELS),
             running: false,
@@ -151,15 +167,17 @@ impl Retimer {
             ring.skip_frames(u64::MAX);
         }
         let before = self.filter.taps / 2 - 1;
-        self.held.clear();
-        self.held.resize(before, 0.0);
+        for side in &mut self.held {
+            side.clear();
+            side.resize(before, 0.0);
+        }
         self.at = before as f64;
         self.running = false;
         (self.least, self.since) = (u64::MAX, 0);
     }
 
-    /// The next `out.len()` samples, both sides the same. Returns how many
-    /// there were; the rest of `out` is as it was.
+    /// The next `out.len()` samples. Returns how many there were; the rest of
+    /// `out` is as it was.
     pub fn read(&mut self, ring: &mut RingConsumer, out: &mut [f32]) -> usize {
         let want = out.len() / CHANNELS;
         if want == 0 {
@@ -168,7 +186,7 @@ impl Retimer {
         let half = self.filter.taps / 2;
         let step = self.step * (1.0 + self.bend);
         let last = self.at + (want - 1) as f64 * step;
-        let missing = (last as usize + half + 1).saturating_sub(self.held.len()) as u64;
+        let missing = (last as usize + half + 1).saturating_sub(self.held[0].len()) as u64;
         let begins = !self.running;
         if begins {
             let waits = ring.fill_frames();
@@ -179,22 +197,25 @@ impl Retimer {
             self.running = true;
         }
         self.take(ring, missing);
-        let got = if last as usize + half < self.held.len() {
+        let holds = self.held[0].len();
+        let got = if last as usize + half < holds {
             want
         } else {
             // Nothing more came: what there is, and then none until there is
             // enough again.
             self.running = false;
-            let room = (self.held.len() as f64 - half as f64 - self.at) / step;
+            let room = (holds as f64 - half as f64 - self.at) / step;
             (room.ceil().max(0.0) as usize).min(want)
         };
         for frame in out.as_chunks_mut::<CHANNELS>().0.iter_mut().take(got) {
             let i = self.at as usize;
             let from = i + 1 - half;
-            let v = self
-                .filter
-                .at(&self.held[from..from + 2 * half], self.at - i as f64);
-            frame.fill(v);
+            let within = self.at - i as f64;
+            let of = |side: &Vec<f32>| self.filter.at(&side[from..from + 2 * half], within);
+            match self.held.as_slice() {
+                [voice] => frame.fill(of(voice)),
+                sides => frame.iter_mut().zip(sides).for_each(|(v, s)| *v = of(s)),
+            }
             self.at += step;
         }
         if begins {
@@ -210,8 +231,10 @@ impl Retimer {
                 frame.iter_mut().for_each(|v| *v *= n as f32 / edge as f32);
             }
         }
-        let used = (self.at as usize + 1 - half).min(self.held.len());
-        self.held.drain(..used);
+        let used = (self.at as usize + 1 - half).min(holds);
+        for side in &mut self.held {
+            side.drain(..used);
+        }
         self.at -= used as f64;
         self.keep_pace(ring.fill_frames(), want);
         got * CHANNELS
@@ -222,8 +245,10 @@ impl Retimer {
         let n = frames.min(ring.fill_frames()) as usize;
         self.popped.resize(n * CHANNELS, 0.0);
         let got = ring.pop_into(&mut self.popped);
-        let left = self.popped[..got].as_chunks::<CHANNELS>().0;
-        self.held.extend(left.iter().map(|f| f[0]));
+        for (n, side) in self.held.iter_mut().enumerate() {
+            let frames = self.popped[..got].as_chunks::<CHANNELS>().0;
+            side.extend(frames.iter().map(|f| f[n]));
+        }
     }
 
     /// Once a second: read a little faster when more is left waiting than the
@@ -433,6 +458,35 @@ mod tests {
             }
             let found = heard.retimer.bend();
             assert!((found - apart).abs() < 1.5e-4, "{apart}: found {found}");
+        }
+    }
+
+    /// A web page's two sides stay two, each as it was.
+    #[test]
+    fn a_page_is_heard_on_both_its_sides() {
+        let (mut producer, mut consumer) = ring(96_000);
+        let mut retimer = Retimer::of_a_page(44_100.0);
+        let tone = |hz: f64, n: usize| 0.5 * (2.0 * PI * hz * n as f64 / 44_100.0).sin() as f32;
+        let frames: Vec<f32> = (0..44_100)
+            .flat_map(|n| [tone(300.0, n), tone(4_000.0, n)])
+            .collect();
+        producer.push(&frames);
+        let mut out = vec![0.0; 24_000 * CHANNELS];
+        assert_eq!(retimer.read(&mut consumer, &mut out), out.len());
+        for (side, hz, other) in [(0, 300.0, 4_000.0), (1, 4_000.0, 300.0)] {
+            // The second half: whole turns of both tones.
+            let of = |hz: f64| {
+                let at = |n: usize| 2.0 * PI * hz * n as f64 / 48_000.0;
+                let (mut s, mut c) = (0.0, 0.0);
+                for n in 12_000..24_000 {
+                    let v = f64::from(out[n * CHANNELS + side]);
+                    (s, c) = (s + v * at(n).sin(), c + v * at(n).cos());
+                }
+                (s.hypot(c)) / 6_000.0
+            };
+            let (own, stray) = (of(hz), of(other));
+            assert!((own - 0.5).abs() < 0.01, "side {side}: {own}");
+            assert!(stray < 0.001, "side {side} has the other's: {stray}");
         }
     }
 

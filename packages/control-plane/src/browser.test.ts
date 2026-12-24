@@ -64,10 +64,11 @@ function makeDeps(...ids: string[]): { deps: DispatchDeps; bridge: MockRenderBri
   return { deps: { state, bridge, persistence: noPersist }, bridge, state };
 }
 
-async function run(d: DispatchDeps, command: string, payload: Record<string, unknown>) {
+async function run(d: DispatchDeps, command: string, payload: Record<string, unknown>, byRule = false) {
   return dispatch(d, buildRegistry(d), {
     connectionId: "c1",
     role: "operator" as never,
+    byRule,
     envelope: { v: "0.3", id: "00000000-0000-0000-0000-000000000000", command, payload },
   });
 }
@@ -134,6 +135,70 @@ test("a resync carries every open page, where its links have led", async () => {
   assert.deepEqual(state.resyncSnapshot().browserPages, { WEB: "https://news.example/next" });
 });
 
+/** SPEC v0.4.46 row 45: a page's own level, kept while it is open. */
+const level = (browserId: string, what: Record<string, unknown>) => ({ bus: "clip", browserId, ...what });
+
+test("a page has its own level and mute, for as long as it is open", async () => {
+  const { deps, bridge, state } = makeDeps("WEB", "WEB2");
+  await assert.rejects(run(deps, "audio.bus.set", level("WEB", { gainDb: -6 })), { code: "E_FORBIDDEN_STATE" });
+  await assert.rejects(run(deps, "audio.bus.set", level("OTHER", { gainDb: -6 })), { code: "E_NOT_FOUND" });
+  await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  for (const no of [{ bus: "mic", browserId: "WEB", gainDb: 0 }, level("WEB", { gainDb: 0, guestId: "g1" })]) {
+    await assert.rejects(run(deps, "audio.bus.set", no), { code: "E_BAD_PAYLOAD" }, JSON.stringify(no));
+  }
+  assert.deepEqual([...state.audioBuses.keys()], [], "nothing is kept of what was refused");
+  sent(bridge);
+
+  await run(deps, "audio.bus.set", level("WEB", { gainDb: -6 }));
+  await run(deps, "audio.bus.set", level("WEB", { muted: true }));
+  assert.deepEqual(sent(bridge), [
+    { command: "audio.bus.set", payload: level("WEB", { gainDb: -6 }) },
+    { command: "audio.bus.set", payload: level("WEB", { muted: true }) },
+  ]);
+  assert.deepEqual([...state.audioBuses], [["browser:WEB", { gainDb: -6, muted: true }]], "and the clips' bus is as it was");
+  const buses = (state.statusSnapshot() as { audioBuses: Record<string, unknown> }).audioBuses;
+  assert.deepEqual(buses["browser:WEB"], { gainDb: -6, muted: true }, "the board has it");
+
+  // Another address in the page that is open is the same page, as loud.
+  await run(deps, "browser.open", { browserId: "WEB", url: "https://other.example/" });
+  assert.ok(state.audioBuses.has("browser:WEB"));
+  // Closed, the next one starts at 0 dB, as the engine's does.
+  await run(deps, "browser.close", { browserId: "WEB" });
+  assert.deepEqual([...state.audioBuses.keys()], []);
+});
+
+test("a resync carries the pages' levels with the pages, and not among the buses", async () => {
+  const { deps, state } = makeDeps("WEB", "WEB2");
+  assert.deepEqual(state.resyncSnapshot().browserLevels, {}, "present and empty: every page at 0 dB");
+  await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  await run(deps, "browser.open", { browserId: "WEB2", url: NEWS });
+  await run(deps, "audio.bus.set", level("WEB", { muted: true }));
+  await run(deps, "audio.bus.set", { bus: "clip", gainDb: -3 });
+  const r = state.resyncSnapshot();
+  assert.deepEqual(r.browserLevels, { WEB: { muted: true } });
+  assert.deepEqual(r.audioBuses, { clip: { gainDb: -3, muted: false } });
+  // A load keeps the level of a page it keeps, and forgets the others'.
+  state.loadPackage(showWith("WEB"));
+  assert.deepEqual(state.resyncSnapshot().browserLevels, { WEB: { muted: true } });
+  state.loadPackage(showWith("WEB2"));
+  assert.deepEqual(state.resyncSnapshot().browserLevels, {});
+  await run(deps, "browser.open", { browserId: "WEB2", url: NEWS });
+  await run(deps, "audio.bus.set", level("WEB2", { gainDb: -9 }));
+  state.unloadPackage();
+  assert.deepEqual([...state.audioBuses.keys()], ["clip"]);
+});
+
+test("a rule may steer a page, but not ask for it to be heard: macOS asks the operator", async () => {
+  const { deps, bridge } = makeDeps("WEB");
+  await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  const ask = { browserId: "WEB", action: "hear" };
+  sent(bridge);
+  await assert.rejects(run(deps, "browser.control", ask, true), { code: "E_AUTH" });
+  await run(deps, "browser.control", { browserId: "WEB", action: "reload" }, true);
+  await run(deps, "browser.control", ask);
+  assert.deepEqual(sent(bridge).map((d) => d.payload.action), ["reload", "hear"]);
+});
+
 test("a load keeps the pages the new show has, as the engine does; an unload closes them all", async () => {
   const { deps, state } = makeDeps("WEB", "WEB2");
   await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
@@ -147,6 +212,7 @@ test("a load keeps the pages the new show has, as the engine does; an unload clo
 test("the journal keeps the open pages for a control plane that takes over", async () => {
   const { deps, state } = makeDeps("WEB", "WEB2");
   await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
+  await run(deps, "audio.bus.set", level("WEB", { muted: true }));
   const journal = JSON.parse(JSON.stringify(journalOf(state))) as Record<string, unknown>;
   assert.deepEqual(journal.pages, { WEB: NEWS });
   const adopted = new ControlPlaneState();
@@ -170,10 +236,15 @@ test("the journal keeps the open pages for a control plane that takes over", asy
   adopted.adopt(
     showWith("WEB", "WEB2"),
     hello as never,
-    { ...journal, pages: { WEB: NEWS, GONE: NEWS, WEB2: "file:///etc/passwd" } },
+    {
+      ...journal,
+      pages: { WEB: NEWS, GONE: NEWS, WEB2: "file:///etc/passwd" },
+      audioBuses: { ...(journal.audioBuses as Record<string, unknown>), "browser:GONE": { muted: true } },
+    },
     Date.now(),
   );
   assert.deepEqual(adopted.resyncSnapshot().browserPages, { WEB: NEWS });
+  assert.deepEqual(adopted.resyncSnapshot().browserLevels, { WEB: { muted: true } });
 });
 
 test("the board is told the show's pages, what each starts from, and which are on a bus", () => {
@@ -217,7 +288,7 @@ test("the tick carries the engine's word on each page while it is fresh; a malfo
     degradationRung: 0,
     ...(browsers === undefined ? {} : { browsers }),
   });
-  const parsed = EngineTelemetryFrameSchema.safeParse(frame([line, { ...line, browserId: "B", error: "No site has that address." }]));
+  const parsed = EngineTelemetryFrameSchema.safeParse(frame([line, { ...line, browserId: "B", error: "No site has that address.", sound: "ask", playing: true }]));
   assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
   const world = newWorldTelemetry();
   const now = Date.now();
@@ -226,6 +297,7 @@ test("the tick carries the engine's word on each page while it is fresh; a malfo
   assert.deepEqual(buildTick(state, world, now + ENGINE_TELEMETRY_TTL_MS + 1).browsers, [], "stale: not claimed");
   assert.ok(!EngineTelemetryFrameSchema.safeParse(frame([{ ...line, restarts: -1 }])).success);
   assert.ok(!EngineTelemetryFrameSchema.safeParse(frame([{ ...line, extra: 1 }])).success);
+  assert.ok(!EngineTelemetryFrameSchema.safeParse(frame([{ ...line, sound: "loud" }])).success);
 });
 
 test("the index finds a page in a scene or an overlay once, with the first address the show gives it", () => {

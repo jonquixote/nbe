@@ -12,20 +12,23 @@
 #[path = "common/page_helper.rs"]
 mod page_helper;
 
+use nbe_engine::audio_control::AudioCommand;
 use nbe_engine::directive::DirectiveHandler;
-use nbe_engine::live::{browser_source_id, loss_takes_the_slate};
-use nbe_engine::page::PageAct;
+use nbe_engine::live::{browser_source_id, live_audio, loss_takes_the_slate, page_audio_id};
+use nbe_engine::page::{PageAct, PageLevel};
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{command::RESYNC, BrowserLine, DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 use page_helper::{until, Helper};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const NEWS: &str = "https://news.example/story?id=4";
 
 fn open(state: &EngineState, helper: &Helper, id: &str, url: &str) {
-    state.live.open_page(id, url, helper.program(), 30);
+    let level = PageLevel::default();
+    state.live.open_page(id, url, helper.program(), 30, level);
 }
 
 fn line(state: &EngineState, id: &str) -> Option<BrowserLine> {
@@ -84,6 +87,7 @@ echo end >> "$LOG""#,
             "start 30",
             r#"{"do":"open","url":"https://news.example/story?id=4"}"#,
             r#"{"do":"watched","on":false}"#,
+            r#"{"do":"air","on":false}"#,
             r#"{"do":"fill","on":true}"#,
             r#"{"do":"open","url":"https://example.com/next"}"#,
         ],
@@ -95,6 +99,65 @@ echo end >> "$LOG""#,
     helper.wait_for("end");
     assert!(state.live.page_lines().is_empty());
     assert!(state.live.mailbox(&browser_source_id("WEB")).is_none());
+}
+
+/// A line of what a page plays: `frames` of the same left and right.
+fn sound_line(frame: [f32; 2], frames: usize) -> String {
+    use base64::prelude::{Engine, BASE64_STANDARD};
+    let bytes: Vec<u8> = std::iter::repeat_n(frame, frames)
+        .flatten()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let pcm = BASE64_STANDARD.encode(bytes);
+    format!(r#"{{"on":"sound","rate":48000,"pcm":"{pcm}"}}"#)
+}
+
+/// SPEC v0.4.46 row 45: what the page plays is in the show, no louder than a
+/// loudspeaker plays anything, and its helper is told when it is.
+#[test]
+fn what_a_page_plays_is_heard_and_its_helper_is_told_when() {
+    let helper = Helper::new(&format!(
+        r#"ready
+say '{{"on":"sound","rate":0,"pcm":"AAAAAAAAAAA="}}'
+say '{{"on":"sound","rate":48000,"pcm":"AAAAAA=="}}'
+say '{{"on":"sound","rate":48000,"pcm":"not sound"}}'
+say '{loud}'
+say '{none}'
+while read -r line; do echo "$line" >> "$LOG"; say '{{"on":"alive"}}'; done"#,
+        loud = sound_line([7.0, -0.25], 9_600),
+        none = sound_line([f32::NAN, f32::INFINITY], 8),
+    ));
+    let state = EngineState::new(30);
+    open(&state, &helper, "PLAYS", NEWS);
+    let id = page_audio_id("PLAYS");
+    let sound = live_audio(&id).expect("there from the moment the page is");
+    until("the sound", || {
+        (sound.frames_in.load(Ordering::Relaxed) >= 9_608).then_some(())
+    });
+    assert_eq!(sound.frames_in.load(Ordering::Relaxed), 9_608);
+    let off = r#"{"do":"air","on":false}"#;
+    let told = |line: &str| helper.log().iter().filter(|l| *l == line).count();
+    helper.wait_for(off);
+    assert_eq!(told(r#"{"do":"air","on":true}"#), 0, "nobody hears it yet");
+
+    let mut heard = vec![0.0f32; 2 * 3_200];
+    let (first, second) = heard.split_at_mut(3_200);
+    sound.mix_into(first, 0.5, 0);
+    sound.mix_into(second, 0.5, 1);
+    assert!(heard.iter().all(|v| v.is_finite()), "never not a number");
+    let frame = [heard[3_198], heard[3_199]];
+    let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+    assert!(near(frame[0], 0.5) && near(frame[1], -0.125), "{frame:?}");
+    // The meter has the page as it is, before the clips' own fader.
+    let peaks = state.live.page_peaks();
+    assert_eq!(peaks.len(), 1);
+    assert!(peaks[0].0 == "PLAYS" && near(peaks[0].1, 1.0), "{peaks:?}");
+    assert!(state.live.page_peaks().is_empty(), "not read since");
+
+    helper.wait_for(r#"{"do":"air","on":true}"#);
+    until("told it is off the air", || (told(off) == 2).then_some(()));
+    state.live.close_pages(|_| false);
+    assert!(live_audio(&id).is_none(), "closed, it is not looked for");
 }
 
 #[test]
@@ -142,11 +205,15 @@ while :; do say '{"on":"alive"}'; sleep 0.2; done"#,
     assert_eq!(line(&state, "WEB").unwrap().restarts, 0);
 }
 
-/// The page still moves, and its pictures still come, while the helper takes
-/// no orders (2026-12-22: stuck behind a question nobody could see).
+/// The page still moves and plays, and its pictures and its sound still come,
+/// while the helper takes no orders (2026-12-22: stuck behind a question
+/// nobody could see).
 #[test]
-fn a_helper_that_sends_only_pictures_is_replaced() {
-    replaced_when_stuck(r#"while :; do say '{"on":"frame","slot":0,"seq":1}'; sleep 0.2; done"#);
+fn a_helper_that_sends_only_pictures_and_sound_is_replaced() {
+    let sound = sound_line([0.1, 0.1], 48);
+    replaced_when_stuck(&format!(
+        r#"while :; do say '{{"on":"frame","slot":0,"seq":1}}'; say '{sound}'; sleep 0.2; done"#
+    ));
 }
 
 /// The first helper gets stuck, `stuck`; the next one answers.
@@ -336,7 +403,47 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
     }
     assert!(show.open_pages().is_empty(), "nothing opened");
 
+    // Opened on the air (row 45), it is heard: the View took its item before
+    // there was a page to hear. Off the air nothing is touched, and neither is
+    // an item that is stopped.
+    let played = |show: &Show| -> Vec<Vec<String>> {
+        let sent = std::mem::take(&mut *show.state.audio_commands.lock().unwrap());
+        sent.into_iter()
+            .filter_map(|c| match c {
+                AudioCommand::TakeItem { sources, .. } => {
+                    Some(sources.into_iter().map(|e| e.asset_id).collect())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let close = serde_json::json!({ "browserId": "WEB" });
+    let starts = |h: &Helper| h.log().iter().filter(|l| *l == "start 30").count();
+    // One closed before it began has nothing to say in the log.
+    let begun = |n: usize| until("a helper's start", || (starts(&helper) == n).then_some(()));
+    played(&show);
     show.send("browser.open", open("WEB", NEWS)).await.unwrap();
+    assert!(played(&show).is_empty(), "nothing is on the View");
+    begun(1);
+    show.send("browser.close", close.clone()).await.unwrap();
+    show.state.set_view_item(Some("A".into()));
+    show.send("browser.open", open("WEB", NEWS)).await.unwrap();
+    assert_eq!(played(&show), [["live:browser:WEB"]]);
+    show.send("browser.open", open("WEB", NEWS)).await.unwrap();
+    assert!(played(&show).is_empty(), "the page that is there goes on");
+    begun(2);
+    show.send("browser.close", close).await.unwrap();
+    show.state.failed_items.lock().unwrap().insert("A".into());
+    show.send("browser.open", open("WEB", NEWS)).await.unwrap();
+    assert!(played(&show).is_empty(), "a failed item stays silent");
+    show.state.failed_items.lock().unwrap().clear();
+    show.state.set_view_item(None);
+    until("the pages before it gone", || {
+        let log = helper.log();
+        let count = |w: &str| log.iter().filter(|l| *l == w).count();
+        (count("start 30") == 3 && count("end") == 2).then_some(())
+    });
+
     show.send(
         "browser.control",
         serde_json::json!({ "browserId": "WEB", "action": "reload" }),
@@ -344,9 +451,42 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
     .await
     .unwrap();
     helper.wait_for(r#"{"do":"open","url":"https://news.example/story?id=4"}"#);
+    // Its own level: the page's, and nothing for the clips' bus (row 45).
+    let level = |show: &Show, id: &str| {
+        let l = show.state.live.page(id).expect("open").level();
+        (l.gain_db, l.muted, (l.linear() * 100.0).round())
+    };
+    let set = |id: &str, what: serde_json::Value| {
+        let mut p = serde_json::json!({ "bus": "clip", "browserId": id });
+        p.as_object_mut()
+            .unwrap()
+            .extend(what.as_object().unwrap().clone());
+        p
+    };
+    assert_eq!(level(&show, "WEB"), (0.0, false, 100.0));
+    show.state.audio_commands.lock().unwrap().clear();
+    for (what, is) in [
+        (serde_json::json!({ "gainDb": -6 }), (-6.0, false, 50.0)),
+        (serde_json::json!({ "muted": true }), (-6.0, true, 0.0)),
+        (serde_json::json!({ "gainDb": 40 }), (12.0, true, 0.0)),
+    ] {
+        show.send("audio.bus.set", set("WEB", what)).await.unwrap();
+        assert_eq!(level(&show, "WEB"), is);
+    }
+    assert!(show.state.audio_commands.lock().unwrap().is_empty());
+    let e = show
+        .send(
+            "audio.bus.set",
+            set("CHAT", serde_json::json!({ "gainDb": 0 })),
+        )
+        .await
+        .expect_err("not open");
+    assert!(e.contains("E_FORBIDDEN_STATE"), "{e}");
+
     // A page in an overlay is a page of the show too.
     show.send("browser.open", open("CHAT", NEWS)).await.unwrap();
     assert_eq!(show.open_pages(), ["CHAT", "WEB"]);
+    begun(4);
     show.send("browser.close", serde_json::json!({ "browserId": "CHAT" }))
         .await
         .unwrap();
@@ -354,10 +494,7 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
 
     // A resync is the whole set: what is open stays as it is, what is
     // missing opens, and what is not in it closes.
-    let starts = |h: &Helper| h.log().iter().filter(|l| *l == "start 30").count();
-    let before = until("both helpers' starts", || {
-        (starts(&helper) == 2).then_some(2)
-    });
+    let before = 4;
     let resync = |show: &Show, pages: Option<serde_json::Value>| {
         let mut s = serde_json::json!({
             "showState": "LOADED",
@@ -368,6 +505,7 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
         });
         if let Some(p) = pages {
             s["browserPages"] = p;
+            s["browserLevels"] = serde_json::json!({ "CHAT": { "gainDb": -9, "muted": true } });
         }
         s
     };
@@ -379,6 +517,16 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
     );
     show.send(RESYNC, s).await.unwrap();
     assert_eq!(show.open_pages(), ["CHAT", "WEB"]);
+    assert_eq!(
+        level(&show, "CHAT"),
+        (-9.0, true, 0.0),
+        "from its first sound"
+    );
+    assert_eq!(
+        level(&show, "WEB"),
+        (0.0, false, 100.0),
+        "as the set has it"
+    );
     until("CHAT's helper", || {
         (starts(&helper) == before + 1).then_some(())
     });

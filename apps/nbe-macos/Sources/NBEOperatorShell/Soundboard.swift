@@ -93,10 +93,17 @@ private struct FloatAbove: NSViewRepresentable {
 /// Opens the soundboard (or brings it forward): the Sounds tab's button.
 struct OpenSoundboardButton: View {
     @Environment(\.openWindow) private var openWindow
+    /// In a sound's place: how many more there are.
+    var more: Int?
 
     var body: some View {
         Button { openWindow(id: SoundboardWindow.id) } label: {
-            KeyWord("SOUNDBOARD")
+            if let more {
+                Text("\(more) more\u{2026}").font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: SoundTiles.height, alignment: .leading).contentShape(Rectangle())
+            } else {
+                KeyWord("SOUNDBOARD")
+            }
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
         .help("Open the soundboard in its own window (⇧⌘S)")

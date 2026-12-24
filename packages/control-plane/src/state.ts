@@ -451,6 +451,10 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   airings: { get: (s) => s.airings, set: (s, v: Airing[]) => void (s.airings = v) },
 };
 
+/** A web page's own level is kept beside the buses' (v0.4.46 row 45), as a guest's is, by this and the page's id. */
+const PAGE_LEVEL = "browser:";
+export const pageLevelKey = (browserId: string): string => PAGE_LEVEL + browserId;
+
 export class ControlPlaneState {
   stateVersion = 0;
 
@@ -998,7 +1002,21 @@ export class ControlPlaneState {
 
   /** A load keeps the pages the new show has and forgets the rest, as the engine does. */
   private keepPagesInShow(): void {
-    for (const id of [...this.pages.keys()]) if (!this.pkg?.browsers?.has(id)) this.pages.delete(id);
+    this.closePages((id) => this.pkg?.browsers?.has(id) === true);
+  }
+
+  /** Close every page `keep` does not want. A page's own level (v0.4.46 row 45) goes with it. */
+  closePages(keep: (browserId: string) => boolean): void {
+    for (const id of [...this.pages.keys()]) if (!keep(id)) this.pages.delete(id);
+    for (const key of [...this.audioBuses.keys()]) {
+      if (key.startsWith(PAGE_LEVEL) && !this.pages.has(key.slice(PAGE_LEVEL.length))) this.audioBuses.delete(key);
+    }
+  }
+
+  /** The open pages' own levels, for a resync: one it does not name is at 0 dB. */
+  private pageLevels(): Record<string, { gainDb?: number; muted: boolean }> {
+    const own = [...this.audioBuses].filter(([key]) => key.startsWith(PAGE_LEVEL));
+    return Object.fromEntries(own.map(([key, level]) => [key.slice(PAGE_LEVEL.length), level]));
   }
 
   /**
@@ -1407,7 +1425,9 @@ export class ControlPlaneState {
       libraryLevels: Object.fromEntries(this.libraryLevels),
       // v0.4.46 row 28: the open web pages, the whole set. The engine leaves
       // one it has where it is, opens one it lacks, and closes any other.
+      // Row 45: and how loud each is.
       browserPages: Object.fromEntries(this.pages),
+      browserLevels: this.pageLevels(),
       // v0.4.46 row 39: the devices the operator chose, the whole set.
       inputs: Object.fromEntries(this.inputSettings),
       fallbackActive: this.fallbackActive,
@@ -2226,7 +2246,7 @@ export class ControlPlaneState {
     this.elementPatches.clear();
     this.libraryLevels.clear();
     this.showLength = null;
-    this.pages.clear();
+    this.closePages(() => false);
     this.takeGraphicsDown();
     this.visibleOverlays.clear();
     this.overlayAnimation.clear();

@@ -2341,8 +2341,15 @@ jobs:
   #
   # The artifact upload stays: engine.log, telemetry.jsonl and timings.json are
   # why a failure here is debuggable rather than merely red.
+  #
+  # WHERE IT RUNS (operator, 2026-12-23): on main, and at the head of a stack of
+  # pull requests, which contains the ones below it. One that is not the head
+  # says so with the words `Dress: at the head of the stack` in its body; without
+  # them it runs, so leaving them out costs a runner and never a gate. The words
+  # count on a branch of this repository only: on anyone else's it always runs.
   dress-rehearsal:
     name: dress rehearsal
+    if: "${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository || !contains(github.event.pull_request.body, 'Dress: at the head of the stack') }}"
     runs-on: macos-15
     timeout-minutes: 30
     env:

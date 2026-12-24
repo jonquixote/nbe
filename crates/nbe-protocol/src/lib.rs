@@ -969,11 +969,23 @@ pub struct BrowserLine {
     /// Why the page did not open, in plain words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Whether what the page plays is in the show while it is on the View
+    /// (v0.4.46 row 45), one of [`Self::SOUNDS`]. Absent until the helper has
+    /// said, and from one that cannot hear its page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
+    /// The page plays something now, in the show or not.
+    #[serde(default)]
+    pub playing: bool,
     /// How many times its helper has been started again.
     pub restarts: u64,
 }
 
 impl BrowserLine {
+    /// `"heard"`; `"ask"`, when macOS has not been asked yet whether the
+    /// helper may hear its page; `"refused"`, when it has said no.
+    pub const SOUNDS: [&str; 3] = ["heard", "ask", "refused"];
+
     pub fn opening(browser_id: &str) -> Self {
         Self {
             browser_id: browser_id.to_string(),

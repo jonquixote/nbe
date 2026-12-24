@@ -3,6 +3,8 @@
 import { CpError } from "../protocol.js";
 import { randomUUID } from "node:crypto";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
+import { pageLevelKey } from "../state.js";
+import { mustBeOpen } from "./browser.js";
 
 export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   reg.set("soundboard.play", {
@@ -65,7 +67,11 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       if (bus === "guest" && guestId !== undefined && payload.muted !== undefined) {
         throw new CpError("E_BAD_PAYLOAD", `guest ${guestId}'s own mute is guest.mute`);
       }
-      const key = perGuest ? `${bus}:${guestId}` : bus;
+      // v0.4.46 row 45: a web page's own level lasts as long as the page is
+      // open: the engine starts each page at 0 dB.
+      const browserId = payload.browserId as string | undefined;
+      if (browserId !== undefined) mustBeOpen(ctx.state, browserId);
+      const key = browserId !== undefined ? pageLevelKey(browserId) : perGuest ? `${bus}:${guestId}` : bus;
       const existing = ctx.state.audioBuses.get(key) ?? { muted: false };
       ctx.state.audioBuses.set(key, {
         ...existing,

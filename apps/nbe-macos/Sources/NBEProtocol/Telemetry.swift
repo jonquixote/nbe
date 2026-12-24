@@ -37,6 +37,12 @@ public struct LiveInput: Decodable, Equatable, Sendable {
     public let micUnderrunFrames: Int?
 }
 
+/// macOS's word on whether a web page may be heard in the show: it is, macOS
+/// has not asked the operator yet, or the operator has said no.
+public enum PageSoundWord: String, Decodable, Sendable {
+    case heard, ask, refused
+}
+
 /// One open web page (`browsers`, v0.4.46 row 28): where it is and what it is
 /// doing, as the engine reports it.
 public struct BrowserLine: Decodable, Equatable, Sendable {
@@ -54,6 +60,11 @@ public struct BrowserLine: Decodable, Equatable, Sendable {
     public let controlsShown: Bool?
     /// Why it did not open, in plain words.
     public let error: String?
+    /// Whether viewers hear what the page plays while it is on the View
+    /// (v0.4.46 row 45); nil from a helper that cannot say.
+    public let sound: PageSoundWord?
+    /// The page plays something now, in the show or not.
+    public let playing: Bool?
     public let restarts: Int?
 }
 

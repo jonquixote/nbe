@@ -456,10 +456,13 @@ export const CommandPayloadSchemas = {
     .object({
       bus: z.enum(["mic", "clip", "music", "sfx", "guest", "master", "guestReturn", "ifb"]),
       guestId: id.optional(),
+      // v0.4.46 row 45: one web page's own level, under the clips' (its bus).
+      browserId: id.optional(),
       gainDb: gainDb.optional(),
       muted: z.boolean().optional(),
     })
-    .strict(),
+    .strict()
+    .refine((p) => p.browserId === undefined || (p.bus === "clip" && p.guestId === undefined), { message: "a web page's own level is on the clip bus" }),
   // v0.4.46 row 17: the library's (the soundboard's) own level in one item,
   // or null to return that item to the shared level.
   "audio.sceneLevel.set": z.object({ itemId: id, bus: z.literal("sfx"), gainDb: gainDb.nullable() }).strict(),
@@ -529,7 +532,7 @@ export const CommandPayloadSchemas = {
   "browser.control": z
     .object({
       browserId: id,
-      action: z.enum(["back", "forward", "reload", "fill", "unfill", "bigger", "smaller", "showControls", "hideControls"]),
+      action: z.enum(["back", "forward", "reload", "fill", "unfill", "bigger", "smaller", "showControls", "hideControls", "hear"]),
     })
     .strict(),
   "browser.close": z.object({ browserId: id }).strict(),
@@ -740,6 +743,10 @@ export const BrowserLineSchema = z
     filled: z.boolean(),
     controlsShown: z.boolean(),
     error: z.string().optional(),
+    /** v0.4.46 row 45: whether viewers hear what the page plays: "heard", "ask" (macOS has not been asked) or "refused". */
+    sound: z.enum(["heard", "ask", "refused"]).optional(),
+    /** The page plays something now, in the show or not. */
+    playing: z.boolean().optional(),
     restarts: z.number().int().nonnegative(),
   })
   .strict();

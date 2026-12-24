@@ -865,7 +865,12 @@ impl AudioDriver {
             .store(drift.to_bits(), Ordering::SeqCst);
         // The block's own peaks, read once: the crossing check wants THIS
         // block (render cadence, B1), the telemetry window wants them merged.
-        let block_peaks = self.graph.bus_peaks();
+        let mut block_peaks = self.graph.bus_peaks();
+        // v0.4.46 row 45: and each page's, as loud as viewers have it from it.
+        for (id, peak) in self.state.live.page_peaks() {
+            let level = f64::from(crate::audio::linear_to_db(peak));
+            block_peaks.insert(crate::live::browser_source_id(&id), level);
+        }
         self.detect_crossings(&block_peaks, master_frame);
         // U7's meter: the program's loudness now, and its true peak merged
         // by max until the tick takes it.

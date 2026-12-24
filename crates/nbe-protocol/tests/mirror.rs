@@ -281,6 +281,8 @@ fn render_channel_frames_round_trip() {
                 filled: true,
                 controls_shown: true,
                 error: Some("No site has that address.".into()),
+                sound: Some("heard".into()),
+                playing: true,
                 restarts: 1,
             }],
             // GUI PR 4: a voice playing, sampled with values.

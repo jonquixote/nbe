@@ -302,7 +302,7 @@ final class BoardHandsTests: XCTestCase {
         UserDefaults.standard.set("graphics", forKey: "operate.library")
         model.loadFixture(state: .kept)
         turn(0.3)
-        return (CGPoint(x: 150, y: 503), CGPoint(x: 150, y: 567))
+        return (CGPoint(x: 150, y: 533), CGPoint(x: 150, y: 597))
     }
 
     func testAKeptGraphicIsPressedOffTheAirAndDraggedOntoTheSceneItComesWith() {
@@ -590,7 +590,7 @@ final class BoardHandsTests: XCTestCase {
         UserDefaults.standard.set("scene", forKey: "operate.library")
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.3)
-        return { CGPoint(x: 130, y: 555 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
+        return { CGPoint(x: 130, y: 585 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
     }
 
     /// What was last asked to be in a scene, the lowest first.

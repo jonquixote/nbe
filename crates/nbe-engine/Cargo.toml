@@ -44,6 +44,9 @@ fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rustls-platform-verifier = "0.7"
+# What a web page plays, in its helper's lines (v0.4.46 row 45). Already in the
+# lockfile through nbe-core's jsonschema -> reqwest: an edge and no crate.
+base64 = "0.22"
 
 # Device audio (the device-audio design record, D1 and D7): program audio to
 # the default output device, macOS only. cpal is safe over coreaudio-rs and

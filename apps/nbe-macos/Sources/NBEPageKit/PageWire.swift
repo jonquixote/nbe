@@ -19,6 +19,10 @@ public enum PageOrder: Equatable, Sendable {
     /// Whether the page is on the View or in the Preview: when it is on
     /// neither, its pictures come slowly.
     case watched(Bool)
+    /// Whether the show plays the page's sound.
+    case air(Bool)
+    /// Let the viewers hear the page: macOS asks the operator.
+    case hear
 
     /// One line from the render node. A line that is not an order, or an
     /// address that is not on the web, is nil.
@@ -39,6 +43,8 @@ public enum PageOrder: Equatable, Sendable {
         case "smaller": self = .smaller
         case "controls": self = .controls(on)
         case "watched": self = .watched(on)
+        case "air": self = .air(on)
+        case "hear": self = .hear
         default: return nil
         }
     }
@@ -53,6 +59,11 @@ public struct PageReport: Equatable, Sendable, Codable {
     public var forward = false
     public var filled = false
     public var controls = false
+    /// Whether the viewers can hear the page: `heard`, `ask` (macOS has not
+    /// been asked) or `refused`; nil where this Mac does not say.
+    public var sound: String?
+    /// It plays something now, heard or not.
+    public var playing = false
     /// Why the last address did not open, in plain words.
     public var error: String?
 
@@ -66,6 +77,8 @@ public enum PageSays: Equatable, Sendable {
     /// Picture `seq` is complete in `slot`.
     case frame(slot: Int, seq: UInt64)
     case page(PageReport)
+    /// Some of what the page plays: left and right in turn.
+    case sound(rate: Double, samples: [Float])
     /// The page's thread runs, whether or not the page has changed.
     case alive
 
@@ -80,6 +93,9 @@ public enum PageSays: Equatable, Sendable {
             e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             let body = (try? e.encode(report)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
             return "{\"on\":\"page\",\"page\":\(body)}"
+        case let .sound(rate, samples):
+            let bytes = samples.withUnsafeBytes { Data($0) }
+            return "{\"on\":\"sound\",\"rate\":\(rate),\"pcm\":\"\(bytes.base64EncodedString())\"}"
         case .alive:
             return "{\"on\":\"alive\"}"
         }

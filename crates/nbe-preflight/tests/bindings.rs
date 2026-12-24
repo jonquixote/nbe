@@ -166,6 +166,8 @@ fn a_shows_key_may_not_do_what_its_rules_may_not() {
             { "id": "k-place", "action": "stream.place.set", "payload": { "place": "custom", "on": true } },
             { "id": "k-elsewhere", "action": "stream.start", "payload": { "url": "rtmp://elsewhere.example/live/k" } },
             { "id": "k-start", "action": "stream.start", "payload": { "delaySeconds": 5 } },
+            { "id": "k-hear", "action": "browser.control", "payload": { "browserId": "w", "action": "hear" } },
+            { "id": "k-reload", "action": "browser.control", "payload": { "browserId": "w", "action": "reload" } },
         ]),
     );
     let (code, report) = run(tmp.path());
@@ -175,14 +177,17 @@ fn a_shows_key_may_not_do_what_its_rules_may_not() {
         ("k-mic", "may not run input.set"),
         ("k-place", "may not run stream.place.set"),
         ("k-elsewhere", "not say where it goes"),
+        ("k-hear", "may not ask for a page to be heard"),
     ] {
         assert!(
             errors.iter().any(|e| e.contains(id) && e.contains(why)),
             "{id}: {errors:?}"
         );
     }
-    assert!(
-        !errors.iter().any(|e| e.contains("k-start")),
-        "it may start it: {errors:?}"
-    );
+    for id in ["k-start", "k-reload"] {
+        assert!(
+            !errors.iter().any(|e| e.contains(id)),
+            "{id} it may: {errors:?}"
+        );
+    }
 }

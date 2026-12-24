@@ -34,7 +34,10 @@ fn index() -> nbe_engine::scene::PackageIndex {
             { "id": "SCN_GUEST_MUTED", "elements": [
                 { "id": "g", "kind": "guest", "z": 0, "guestId": "G", "audio": { "muted": true } } ] },
             { "id": "SCN_GUEST_HIDDEN", "elements": [
-                { "id": "g", "kind": "guest", "z": 0, "guestId": "G", "visible": false } ] }
+                { "id": "g", "kind": "guest", "z": 0, "guestId": "G", "visible": false } ] },
+            { "id": "SCN_PAGE", "elements": [
+                { "id": "p", "kind": "browser", "z": 0, "browserId": "WEB", "audio": { "gainDb": -6 } },
+                { "id": "q", "kind": "browser", "z": 1, "browserId": "CHAT", "audio": { "muted": true } } ] }
         ],
         "rundown": { "id": "R", "items": [
             { "id": "STILL", "kind": "sceneRef", "sceneRef": "SCN_STILL" },
@@ -43,6 +46,7 @@ fn index() -> nbe_engine::scene::PackageIndex {
             { "id": "GUEST", "kind": "sceneRef", "sceneRef": "SCN_GUEST" },
             { "id": "GUEST_MUTED", "kind": "sceneRef", "sceneRef": "SCN_GUEST_MUTED" },
             { "id": "GUEST_HIDDEN", "kind": "sceneRef", "sceneRef": "SCN_GUEST_HIDDEN" },
+            { "id": "PAGE", "kind": "sceneRef", "sceneRef": "SCN_PAGE" },
             { "id": "GUEST_POLICY_MUTE", "kind": "sceneRef", "sceneRef": "SCN_GUEST",
               "audioPolicy": "mute" },
             { "id": "CLIP_POLICY_MUTE", "kind": "sceneRef", "sceneRef": "SCN_CLIP",
@@ -66,6 +70,23 @@ fn live_inputs_and_tracks_are_an_items_own_audio_and_a_still_is_not() {
          fires audio.silent; a still, a muted or hidden guest, and an item whose \
          audioPolicy is mute have no audio of their own"
     );
+}
+
+/// SPEC v0.4.46 row 45: a web page is heard with the clips, at its element's
+/// own level. Most pages have nothing to play, so it is not audio the item is
+/// expected to have: a story on the air does not raise `audio.silent`.
+#[test]
+fn a_web_page_is_heard_with_the_clips_and_is_not_missed_when_it_is_silent() {
+    let idx = index();
+    let heard: Vec<_> = idx
+        .item_audio("PAGE")
+        .into_iter()
+        .map(|e| (e.asset_id, e.bus, e.gain_db))
+        .collect();
+    let web = ("live:browser:WEB".to_string(), "clip".to_string(), -6.0);
+    assert_eq!(heard, [web], "and not the one its element mutes");
+    let own = idx.items_with_own_audio(&idx.item_audio_map());
+    assert!(!own.contains("PAGE"));
 }
 
 #[test]

@@ -31,6 +31,7 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
     private var activity: NSObjectProtocol?
     private let siteKey: PageKey
     private var alive: Timer?
+    private let sound: PageSound
     /// The page can be seen: it can be shown. Its document is not in yet, for
     /// some seconds more on a news site (apnews.com: seen after 1.3 s, in
     /// after 6 to 15), and its advertisements may never be.
@@ -51,6 +52,7 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
         guard let frames = SharedFrames(width: PageHost.width, height: PageHost.height) else { return nil }
         self.frames = frames
         self.say = say
+        sound = PageSound(send: say)
         self.siteKey = siteKey
         watchedRate = rate
         let size = NSSize(width: PageHost.width, height: PageHost.height)
@@ -107,9 +109,14 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
         tell()
         // Said from the page's own thread, a menu or a drag open or not: a
         // helper whose page has stopped must not say it runs.
-        let alive = Timer(timeInterval: 0.5, repeats: true) { _ in say(.alive) }
+        let alive = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            say(.alive)
+            MainActor.assumeIsolated { self?.listen() }
+        }
         RunLoop.main.add(alive, forMode: .common)
         self.alive = alive
+        sound.onPlayers { [weak self] in Task { @MainActor in self?.listen() } }
+        listen()
         let picture = controls.picture, frames = frames
         capture.onPicture = { [weak controls] buffer in
             if let put = frames.put(buffer) { say(.frame(slot: put.slot, seq: put.seq)) }
@@ -133,6 +140,30 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
                 note("the capture did not start: \(error.localizedDescription)")
                 startCapture(after: 2)
             }
+        }
+    }
+
+    /// The page's sound, as it is now. WebKit plays it in a process it starts
+    /// when a page first has something to play, and starts again if it ends.
+    private func listen() {
+        let pids = ["_gpuProcessIdentifier", "_webProcessIdentifier"].compactMap { name -> pid_t? in
+            guard web.responds(to: NSSelectorFromString(name)) else { return nil }
+            return (web.value(forKey: name) as? NSNumber)?.int32Value
+        }.filter { $0 > 0 }
+        // The answer once given holds for as long as the helper runs.
+        if report.sound != PageEar.heard.rawValue { report.sound = PageEar.word?.rawValue }
+        report.playing = PageSound.plays(pids)
+        sound.hear(report.sound == PageEar.heard.rawValue ? pids : [])
+        tell()
+    }
+
+    /// The operator lets the viewers hear the page. macOS asks once; told no,
+    /// it does not ask again, and the place to change that opens instead.
+    private func letHear() {
+        switch PageEar.word {
+        case .ask: PageEar.request { Task { @MainActor [weak self] in self?.listen() } }
+        case .refused: NSWorkspace.shared.open(PageEar.settings)
+        case .heard, nil: listen()
         }
     }
 
@@ -164,6 +195,8 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
             guard on != watched else { return }
             watched = on
             Task { @MainActor in await capture.rate(on ? watchedRate : Self.restingRate) }
+        case let .air(on): sound.air(on)
+        case .hear: letHear()
         }
         tell()
     }

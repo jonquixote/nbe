@@ -173,6 +173,11 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
                  "action": { "command": "stream.start", "payload": { "url": "rtmp://elsewhere.example/live/k" } } }"#,
             "rule `away`: a rule may start the stream, but not say where it goes",
         ),
+        (
+            r#"{ "id": "ear", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "browser.control", "payload": { "browserId": "w", "action": "hear" } } }"#,
+            "rule `ear`: a rule may not ask for a page to be heard",
+        ),
     ] {
         let root = package(dir.path(), rule);
         let (code, report) = run(&root);
