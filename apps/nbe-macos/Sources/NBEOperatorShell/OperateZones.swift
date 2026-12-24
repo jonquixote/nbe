@@ -112,6 +112,9 @@ struct InputRowView: View {
             }
             if row.kind == .page {
                 WebAddressLine(model: model, row: row)
+                if let line = model.telemetry.browsers?.first(where: { $0.browserId == WebPages.id(of: row) }) {
+                    WebPageSound(model: model, row: row, line: line)
+                }
             }
         }
         .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 14)
@@ -460,9 +463,9 @@ struct LibraryPanel: View {
             }
             VStack(alignment: .leading, spacing: 9) {
                 switch tab {
-                // It counts the rows that fit, so it is given all the room.
+                // These count what fits, so they are given all the room.
                 case .scene: ScenePane(model: model, hands: hands, inputs: inputs, join: join).layoutPriority(1)
-                case .sounds: SoundsPane(model: model)
+                case .sounds: SoundsPane(model: model).layoutPriority(1)
                 case .graphics: GraphicsPane(model: model, holding: holding, drop: drop)
                 case .overlays: OverlaysPane(model: model)
                 }
@@ -475,9 +478,13 @@ struct LibraryPanel: View {
     }
 }
 
+/// The show's sounds, as many as there is room for: the fader and STOP ALL
+/// are always there, and the Soundboard has every sound.
 struct SoundsPane: View {
     @ObservedObject var model: ShellModel
-    @Environment(\.sayMissing) private var sayMissing
+
+    /// The fader's row, the keys' and the space above each.
+    private static let foot = 78.0
 
     var body: some View {
         let sounds = model.show?.sounds ?? []
@@ -485,36 +492,50 @@ struct SoundsPane: View {
         if sounds.isEmpty {
             Text("No sounds in this show").font(.system(size: 13)).foregroundStyle(Color.faint)
         } else {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0)], spacing: 0) {
-                ForEach(sounds, id: \.self) { a in
-                    let on = playing.contains(a)
-                    let missing = MissingFiles.of(a, model.show)
-                    Button { if let missing { sayMissing(missing) } else { model.run(.soundboardPlay(assetId: a)) } } label: {
-                        HStack(spacing: 6) {
-                            if missing != nil { StateMark(role: .fault, size: 9) } else { Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 9.5)) }
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(SoundName.of(a)).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                                if missing != nil { Text("missing").font(.system(size: 9.5, weight: .medium)).foregroundStyle(Color.ink(.fault)) }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
+            GeometryReader { g in
+                let shown = SoundTiles.shown(sounds.count, in: Double(g.size.height) - Self.foot)
+                VStack(alignment: .leading, spacing: 9) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0)], spacing: 0) {
+                        ForEach(sounds.prefix(shown), id: \.self) { SoundTile(model: model, asset: $0, on: playing.contains($0)) }
+                        if shown < sounds.count { OpenSoundboardButton(more: sounds.count - shown) }
                     }
-                    .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on))
-                    .disabled(!model.may(.soundboardPlay(assetId: a)))
-                    .help(missing.map { MissingFiles.words($0) } ?? "Play \(SoundName.of(a))")
+                    HStack(spacing: 8) {
+                        SceneScopeKey(model: model)
+                        FaderView(model: model, bus: "sfx", title: "All sounds", sceneItem: model.status.viewItem)
+                    }
+                    HStack(spacing: 6) {
+                        RowButton(model: model, title: "STOP ALL", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
+                        Spacer(minLength: 0)
+                        OpenSoundboardButton()
+                    }
                 }
             }
-            HStack(spacing: 8) {
-                SceneScopeKey(model: model)
-                FaderView(model: model, bus: "sfx", title: "All sounds", sceneItem: model.status.viewItem)
-            }
-            HStack(spacing: 6) {
-                RowButton(model: model, title: "STOP ALL", command: .soundboardStopAll, role: .onAir, enabled: !playing.isEmpty)
-                Spacer(minLength: 0)
-                OpenSoundboardButton()
-            }
         }
+    }
+}
+
+private struct SoundTile: View {
+    @ObservedObject var model: ShellModel
+    let asset: String
+    let on: Bool
+    @Environment(\.sayMissing) private var sayMissing
+
+    var body: some View {
+        let missing = MissingFiles.of(asset, model.show)
+        Button { if let missing { sayMissing(missing) } else { model.run(.soundboardPlay(assetId: asset)) } } label: {
+            HStack(spacing: 6) {
+                if missing != nil { StateMark(role: .fault, size: 9) } else { Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 9.5)) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(SoundName.of(asset)).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                    if missing != nil { Text("missing").font(.system(size: 9.5, weight: .medium)).foregroundStyle(Color.ink(.fault)) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: SoundTiles.height).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on))
+        .disabled(!model.may(.soundboardPlay(assetId: asset)))
+        .help(missing.map { MissingFiles.words($0) } ?? "Play \(SoundName.of(asset))")
     }
 }
 

@@ -186,7 +186,10 @@ export function packageBindings(packageDir: string): ControlBinding[] {
  */
 function ofAnyShow(b: ControlBinding): boolean {
   const payload = (b.payload ?? {}) as Record<string, unknown>;
-  return b.action !== "input.set" && b.action !== "stream.place.set" && !(b.action === "stream.start" && "url" in payload);
+  if (b.action === "input.set" || b.action === "stream.place.set") return false;
+  if (b.action === "stream.start") return !("url" in payload);
+  // v0.4.46 row 45: it puts macOS's question on the operator's screen.
+  return !(b.action === "browser.control" && payload.action === "hear");
 }
 
 /** A show package's bindings and its catalog (rundown items, sounds, assets). */

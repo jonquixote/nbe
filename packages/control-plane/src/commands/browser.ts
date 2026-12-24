@@ -1,9 +1,9 @@
 //! Section 16.9a — web pages (v0.4.46 row 28).
 //!
 //! A `browser` element shows a real web page, which the render node keeps in
-//! a helper of its own. The control plane holds one thing about it: where the
-//! page is, so a render node that restarts opens it again (`resyncSnapshot`'s
-//! `browserPages`). What the page is doing (its title, whether it loads, why
+//! a helper of its own. The control plane holds where the page is and how loud
+//! it is, so a render node that restarts opens it again as it was
+//! (`resyncSnapshot`'s `browserPages` and `browserLevels`). What the page is doing (its title, whether it loads, why
 //! it did not) is the render node's to say, on the tick's `browsers`.
 
 import { CpError } from "../protocol.js";
@@ -13,6 +13,13 @@ import type { ControlPlaneState } from "../state.js";
 function mustBeInTheShow(state: ControlPlaneState, browserId: string): void {
   if (!state.hasPage(browserId)) {
     throw new CpError("E_NOT_FOUND", `the show has no web page ${browserId}`);
+  }
+}
+
+export function mustBeOpen(state: ControlPlaneState, browserId: string): void {
+  mustBeInTheShow(state, browserId);
+  if (!state.pages.has(browserId)) {
+    throw new CpError("E_FORBIDDEN_STATE", `the web page ${browserId} is not open`);
   }
 }
 
@@ -31,10 +38,9 @@ export function browserHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     forward: true,
     handler: (ctx, payload): HandlerOutput => {
       const browserId = String(payload.browserId);
-      mustBeInTheShow(ctx.state, browserId);
-      if (!ctx.state.pages.has(browserId)) {
-        throw new CpError("E_FORBIDDEN_STATE", `the web page ${browserId} is not open`);
-      }
+      // v0.4.46 row 45: it puts macOS's own question on the operator's screen.
+      if (ctx.byRule && payload.action === "hear") throw new CpError("E_AUTH", "a rule may not ask for a page to be heard");
+      mustBeOpen(ctx.state, browserId);
       return {};
     },
   });
@@ -45,7 +51,7 @@ export function browserHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     handler: (ctx, payload): HandlerOutput => {
       const browserId = String(payload.browserId);
       mustBeInTheShow(ctx.state, browserId);
-      ctx.state.pages.delete(browserId);
+      ctx.state.closePages((id) => id !== browserId);
       return {};
     },
   });

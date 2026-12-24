@@ -270,6 +270,9 @@ final class OperateDesignTests: XCTestCase {
                        ["bus": .string("guest"), "gainDb": .number(-6), "guestId": .string("g1")],
                        "a guest's own level, not the shared guest bus")
         XCTAssertEqual(ShellCommand.level("guest:g:2", gainDb: 0).payload["guestId"], .string("g:2"), "the id is all after the first colon")
+        XCTAssertEqual(ShellCommand.level("browser:web", gainDb: -6).payload,
+                       ["bus": .string("clip"), "gainDb": .number(-6), "browserId": .string("web")],
+                       "a page's own level, not every clip's")
     }
 
     // MARK: Talkback (v0.4.46 row 11)
@@ -857,5 +860,10 @@ final class LibraryLevelTests: XCTestCase {
         s.apply(change)
         XCTAssertEqual(s.libraryLevels, ["B3": -3], "B2 back on every scene's level")
         XCTAssertEqual(s.viewItem, "B2", "the rest kept")
+    }
+
+    func testSoundsThatDoNotFitAreCountedAndTheKeysBelowThemStay() {
+        XCTAssertEqual([(3, 76.0), (4, 76), (5, 76), (9, 80), (3, 40), (2, 40), (5, -20), (0, 100)].map { SoundTiles.shown($0.0, in: $0.1) },
+                       [3, 4, 3, 3, 1, 2, 1, 0])
     }
 }

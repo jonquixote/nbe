@@ -615,12 +615,14 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// has; nil for any other row, and where the control plane does not say.
     public var device: Devices.Input? = nil
 
-    /// Its line: a voice's level as it moves, a playing sound's progress (as
-    /// a scene's tile shows its own), a camera's or a page's tally.
+    /// Its line: a voice's level as it moves, and a page's while viewers have
+    /// its sound; a playing sound's progress (as a scene's tile shows its
+    /// own); a camera's or a page's tally.
     public var line: LampLine {
         if muted { return .dark }
         switch kind {
         case .microphone, .guest: return .sound(bus: id, dbfs: level)
+        case .page where level != nil: return .sound(bus: id, dbfs: level)
         case .camera, .page:
             let quiet = role == .neutral || role == .preparing
             return .each([quiet ? nil : Lamp.of(role)])
@@ -1116,5 +1118,17 @@ public enum DownOnQuit {
         } catch {
             return .failed("\(error)")
         }
+    }
+}
+
+/// The library's sounds, two in a row, whole ones only.
+public enum SoundTiles {
+    public static let height = 38.0
+
+    /// How many of `count` are shown in `room`: when not all fit, the last
+    /// place says how many more there are.
+    public static func shown(_ count: Int, in room: Double) -> Int {
+        let places = max(1, Int(room / height)) * 2
+        return count <= places ? count : places - 1
     }
 }

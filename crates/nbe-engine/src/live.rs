@@ -36,7 +36,7 @@ use crate::gpu::{copy_rows_apart, copy_rows_mirrored, Block, Staging, UploadPool
 use crate::lock::LockExt;
 use nbe_protocol::InputDevice;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -316,7 +316,18 @@ pub struct LiveAudio {
     pub frames_in: AtomicU64,
     pub underrun_frames: AtomicU64,
     pub trimmed_frames: AtomicU64,
+    /// Blocks the programme has read: one that is on the air goes on counting.
+    pub blocks_read: AtomicU64,
+    /// Its own level under the bus's (a web page's, v0.4.46 row 45), linear.
+    level: AtomicU32,
+    /// The loudest sample the programme had of it since `take_peak`, linear;
+    /// not a number while it had none.
+    peak: AtomicU32,
 }
+
+/// The most a level of its own moves in one sample: from nothing to unity in
+/// 10 ms.
+const LEVEL_STEP: f32 = 1.0 / 480.0;
 
 /// The consumer end and the last block read from it, kept so every reader
 /// of the same block — the program mix and each guest's mix-minus return —
@@ -328,6 +339,8 @@ struct LiveAudioBlock {
     cached: Option<(u64, usize)>,
     /// How much of `scratch` holds samples (the rest of the block is silence).
     got: usize,
+    /// Where its own level is, on its way to `LiveAudio::level`.
+    gain: f32,
     /// Of a device that runs on a clock of its own: the ring has its frames as
     /// they came.
     retimer: Option<crate::voice::Retimer>,
@@ -353,11 +366,15 @@ impl LiveAudio {
                     scratch: vec![0.0; 48_000 * crate::audio::CHANNELS],
                     cached: None,
                     got: 0,
+                    gain: 1.0,
                     retimer: None,
                 }),
                 frames_in: AtomicU64::new(0),
                 underrun_frames: AtomicU64::new(0),
                 trimmed_frames: AtomicU64::new(0),
+                blocks_read: AtomicU64::new(0),
+                level: AtomicU32::new(1.0f32.to_bits()),
+                peak: AtomicU32::new(f32::NAN.to_bits()),
             }),
             producer,
         )
@@ -366,8 +383,25 @@ impl LiveAudio {
     /// What goes into the ring is a device's, `rate` frames a second by its
     /// own clock (v0.4.46 row 41). Before the first of it.
     fn on_its_own_clock(&self, rate: f64) {
-        let retimer = crate::voice::Retimer::new(rate);
+        self.is_read_by(crate::voice::Retimer::new(rate));
+    }
+
+    /// How what is in the ring is read, from the next block on.
+    pub fn is_read_by(&self, retimer: crate::voice::Retimer) {
         self.inner.locked().retimer = Some(retimer);
+    }
+
+    /// Its own level, linear: it moves there without a click.
+    pub fn set_level(&self, level: f32) {
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The loudest sample the programme had of it since this was last asked;
+    /// none when it did not read it.
+    pub fn take_peak(&self) -> Option<f32> {
+        let none = f32::NAN.to_bits();
+        let peak = f32::from_bits(self.peak.swap(none, Ordering::Relaxed));
+        (!peak.is_nan()).then_some(peak)
     }
 
     /// Of a device on its own clock: how much of its sound waits to be heard,
@@ -389,6 +423,7 @@ impl LiveAudio {
         let b = &mut *inner;
         let want = out.len().min(b.scratch.len());
         if b.cached != Some((block, want)) {
+            self.blocks_read.fetch_add(1, Ordering::Relaxed);
             let goes_on = b.cached.is_some_and(|(last, _)| last + 1 == block);
             if let (false, Some(r)) = (goes_on, b.retimer.as_mut()) {
                 // Nobody heard it until now: what was said meanwhile is not
@@ -411,6 +446,19 @@ impl LiveAudio {
                     Ordering::Relaxed,
                 );
             }
+            let level = f32::from_bits(self.level.load(Ordering::Relaxed));
+            if !goes_on {
+                b.gain = level;
+            }
+            let mut loudest = f32::from_bits(self.peak.load(Ordering::Relaxed)).max(0.0);
+            for frame in b.scratch[..got].chunks_mut(crate::audio::CHANNELS) {
+                b.gain += (level - b.gain).clamp(-LEVEL_STEP, LEVEL_STEP);
+                for v in frame {
+                    *v *= b.gain;
+                    loudest = loudest.max(v.abs());
+                }
+            }
+            self.peak.store(loudest.to_bits(), Ordering::Relaxed);
             b.got = got;
             b.cached = Some((block, want));
         }
@@ -753,6 +801,14 @@ pub fn camera_source_id(camera_id: &str) -> String {
 /// The layer id a web page element's pictures are drawn from.
 pub fn browser_source_id(browser_id: &str) -> String {
     format!("browser:{browser_id}")
+}
+
+/// What every web page's live audio id begins with.
+pub const PAGE_AUDIO: &str = "live:browser:";
+
+/// The id a web page's sound is resolved by at a take (v0.4.46 row 45).
+pub fn page_audio_id(browser_id: &str) -> String {
+    format!("{PAGE_AUDIO}{browser_id}")
 }
 
 /// The layer id a guest element's frames are drawn from.
@@ -1162,15 +1218,27 @@ impl LiveInputs {
     }
 
     /// Open an address in the page `browser_id`: the one that is there, or a
-    /// new one in `program`.
-    pub fn open_page(&self, browser_id: &str, url: &str, program: std::path::PathBuf, rate: u32) {
+    /// new one in `program`, heard at `level`. Whether it is a new one: its
+    /// sound is then new to whatever is on the View.
+    pub fn open_page(
+        &self,
+        browser_id: &str,
+        url: &str,
+        program: std::path::PathBuf,
+        rate: u32,
+        level: crate::page::PageLevel,
+    ) -> bool {
         if let Some(page) = self.page(browser_id) {
             page.open(url);
-            return;
+            return false;
         }
         let mailbox = Arc::new(FrameMailbox::default());
         let (session, page) =
             crate::page::PageSession::start(browser_id, program, rate, url, mailbox.clone());
+        page.set_level(level);
+        live_audio_registry()
+            .locked()
+            .insert(page_audio_id(browser_id), page.sound());
         let open = {
             let mut pages = self.pages.locked();
             pages.insert(browser_id.to_string(), page);
@@ -1178,6 +1246,19 @@ impl LiveInputs {
         };
         self.pages_open.store(open, Ordering::SeqCst);
         self.add_video_source(browser_source_id(browser_id), mailbox, Box::new(session));
+        true
+    }
+
+    /// The loudest each page has been in the programme since this was last
+    /// asked, linear, by its id. For the audio thread: it waits for nobody.
+    pub fn page_peaks(&self) -> Vec<(String, f32)> {
+        let Ok(pages) = self.pages.try_lock() else {
+            return Vec::new();
+        };
+        let heard = |(id, page): (&String, &Arc<crate::page::Page>)| {
+            Some((id.clone(), page.sound().take_peak()?))
+        };
+        pages.iter().filter_map(heard).collect()
     }
 
     /// The open page `browser_id`, if it is open.
@@ -1197,6 +1278,7 @@ impl LiveInputs {
             gone
         };
         for id in gone {
+            live_audio_registry().locked().remove(&page_audio_id(&id));
             self.remove_video_source(&browser_source_id(&id));
         }
     }
@@ -2245,6 +2327,43 @@ mod tests {
             let (waits, _) = audio.pace().unwrap();
             assert!(waits < 60.0, "{case}: {waits} ms late");
         }
+    }
+
+    /// SPEC v0.4.46 row 45: a level of its own is reached without a click, in
+    /// blocks of any length, and the meter has what the programme has of it.
+    #[test]
+    fn a_level_of_its_own_moves_without_a_click() {
+        let (audio, mut producer) = LiveAudio::new();
+        producer.push(&vec![0.5f32; 48_000 * crate::audio::CHANNELS]);
+        assert_eq!(audio.take_peak(), None, "nobody has read it");
+        let mut n = 0;
+        let mut hears = |frames: usize| {
+            let mut out = vec![0.0f32; frames * crate::audio::CHANNELS];
+            audio.mix_into(&mut out, 1.0, n);
+            n += 1;
+            out
+        };
+        assert!(hears(1_600).iter().all(|v| *v == 0.5));
+        assert_eq!(audio.take_peak(), Some(0.5));
+        for (level, frames) in [(0.25, 480), (0.0, 480), (2.0, 960)] {
+            audio.set_level(level);
+            let mut heard = hears(96);
+            heard.extend(hears(frames));
+            let left = heard.iter().step_by(crate::audio::CHANNELS);
+            let steps = left.clone().zip(left.skip(1)).map(|(a, b)| (a - b).abs());
+            let most = steps.fold(0.0f32, f32::max);
+            assert!(most < 0.6 * LEVEL_STEP, "to {level}: a step of {most}");
+            let last = heard[heard.len() - 1];
+            assert!((last - 0.5 * level).abs() < 1e-3, "to {level}: {last}");
+        }
+        assert!((audio.take_peak().unwrap() - 1.0).abs() < 1e-3);
+        assert_eq!(audio.take_peak(), None, "each peak is told once");
+        // Set while nobody hears it, it begins there.
+        audio.set_level(0.5);
+        n += 5;
+        let mut out = vec![0.0f32; 96 * crate::audio::CHANNELS];
+        audio.mix_into(&mut out, 1.0, n);
+        assert!(out.iter().all(|v| *v == 0.25), "{:?}", &out[..4]);
     }
 
     /// SPEC v0.4.46 row 39: a camera that is being opened beside the one that

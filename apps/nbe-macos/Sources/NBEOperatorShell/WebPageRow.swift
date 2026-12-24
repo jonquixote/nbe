@@ -25,6 +25,29 @@ struct WebPageKeys: View {
     }
 }
 
+/// A web page's sound: its key, as a browser's own tab has one, and its
+/// fader (v0.4.46 row 45). The key is lit while the page plays: green when
+/// viewers can hear it, amber when they cannot.
+struct WebPageSound: View {
+    @ObservedObject var model: ShellModel
+    let row: InputRow
+    let line: BrowserLine
+
+    var body: some View {
+        let s = WebPages.sound(line, status: model.status)
+        HStack(spacing: 9) {
+            if let press = s.press {
+                RowButton(model: model, title: !s.open ? "Let viewers hear it" : s.heard ? "Mute the page" : "Unmute the page",
+                          symbol: s.heard ? "speaker.wave.2" : "speaker.slash", command: press, role: s.heard ? .ready : .warning,
+                          lit: s.playing || (s.open && !s.heard), tip: s.says)
+            } else {
+                Mark("speaker.slash", size: 11, strength: 0.6).frame(width: 20).help(s.says).accessibilityLabel(s.says)
+            }
+            FaderView(model: model, bus: row.id, title: row.name).disabled(!s.open).opacity(s.open ? 1 : 0.4)
+        }
+    }
+}
+
 /// A web page's address, as in any browser: type or paste an address, or
 /// words to search for, and press Return or GO. A link dropped on it opens.
 struct WebAddressLine: View {
@@ -45,9 +68,6 @@ struct WebAddressLine: View {
         let command = WebPages.go(id, text)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                // Under the page's own mark: what cannot be seen from here.
-                Mark("speaker.slash", size: 11, strength: 0.6).frame(width: 20).padding(.trailing, 5)
-                    .opacity(line == nil ? 0 : 1).help("Viewers see the page; they do not hear it yet")
                 TextField("An address, or words to search for", text: Binding(get: { text }, set: { new in
                     guard new != text else { return }
                     typed = new
@@ -66,9 +86,10 @@ struct WebAddressLine: View {
                 .help(row.role == .onAir ? "Open this on the page that is on the air" : "Open this, off the air")
             }
             if refused {
-                Text("That is not a web address").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.core(.amber)).lineLimit(1).padding(.leading, 29)
+                Text("That is not a web address").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.core(.amber)).lineLimit(1)
             }
         }
+        .padding(.leading, 29)
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: WebAddress.isWeb) else { return false }
             open(url.absoluteString)

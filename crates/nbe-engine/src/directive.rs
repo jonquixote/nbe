@@ -4,6 +4,7 @@
 
 use crate::lock::LockExt;
 use crate::media::{GivenMedia, Landing, Picture};
+use crate::page::PageLevel;
 use crate::render::{VIEW_H, VIEW_W};
 use crate::state::{FallbackSlate, RecordState, SharedEngineState, SharedOutgoing, StreamState};
 use nbe_protocol::{DirectiveFrame, EngineFrame, ItemEvent, ResyncViewItemEnd, TakePayload};
@@ -1871,6 +1872,13 @@ impl DirectiveHandler {
     /// Audio directives (SPEC §16.8). The graph lives on the audio thread; the
     /// directive path only publishes intent, which is why this never blocks.
     fn on_audio(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        // v0.4.46 row 45: a web page's own level is the page's.
+        if d.payload.get("browserId").is_some() {
+            let id = self.browser_id(d)?;
+            let page = self.open_page_of(id)?;
+            page.set_level(page.level().with(&d.payload));
+            return Ok(());
+        }
         // H2: a refusal (the queue full, the audio thread stopped) is counted
         // and logged in the state; the reply is unchanged.
         self.state
@@ -3009,7 +3017,7 @@ impl DirectiveHandler {
         // v0.4.46 row 28: the open web pages, the whole set, once the package
         // that has them is there.
         if let Some(pages) = snapshot.get("browserPages").and_then(|v| v.as_object()) {
-            self.reconcile_pages(pages);
+            self.reconcile_pages(pages, snapshot.get("browserLevels"));
         }
         // SPEC v0.4.8 row 5: the package the snapshot names is not loaded, so
         // the on-air item cannot render. Say so through the surface the
@@ -4000,7 +4008,7 @@ impl DirectiveHandler {
     /// Open `url` in the web page `id` (v0.4.46 row 28). Never blocks: the
     /// helper starts and the page loads on their own time, and the telemetry
     /// line says how it goes.
-    fn open_page(&self, id: &str, url: &str) -> Result<(), DirectiveError> {
+    fn open_page(&self, id: &str, url: &str, level: PageLevel) -> Result<(), DirectiveError> {
         if !crate::page::is_web_address(url) {
             // The address is not repeated: it may hold a private link.
             return Err(DirectiveError::Invalid(
@@ -4013,10 +4021,32 @@ impl DirectiveHandler {
                     .into(),
             )
         })?;
-        self.state
-            .live
-            .open_page(id, url, program, self.state.house_rate());
+        let rate = self.state.house_rate();
+        if self.state.live.open_page(id, url, program, rate, level) {
+            self.hear_page(id);
+        }
         Ok(())
+    }
+
+    /// The page `id` has a new helper, and its sound with it: a View that
+    /// plays the page takes it up (v0.4.46 row 45). A held or failed item
+    /// stays silent.
+    fn hear_page(&self, id: &str) {
+        let sound = crate::live::page_audio_id(id);
+        let Some(item) = self.state.view_item.locked().clone() else {
+            return;
+        };
+        let plays = {
+            let audio = self.state.item_audio.locked();
+            let of = audio.get(&item);
+            of.is_some_and(|a| a.iter().any(|e| e.asset_id == sound))
+        };
+        let held = self.state.view_hold.locked().is_some();
+        let failed = self.state.failed_items.locked().contains(&item);
+        if plays && !held && !failed {
+            let t0 = self.state.view_item_start_frame.load(Ordering::SeqCst);
+            self.hear_view_item(true, t0);
+        }
     }
 
     /// `browser.open` (SPEC §16.9a, v0.4.46 row 28).
@@ -4027,7 +4057,7 @@ impl DirectiveHandler {
             .get("url")
             .and_then(|v| v.as_str())
             .ok_or_else(|| DirectiveError::Invalid("browser.open missing url".into()))?;
-        self.open_page(id, url)
+        self.open_page(id, url, PageLevel::default())
     }
 
     /// `browser.control`: back, forward, fill and the rest, in the page that
@@ -4044,11 +4074,15 @@ impl DirectiveHandler {
                     "E_BAD_PAYLOAD: browser.control names no action a web page has".into(),
                 )
             })?;
-        let page = self.state.live.page(id).ok_or_else(|| {
-            DirectiveError::ForbiddenState(format!("the web page {id} is not open"))
-        })?;
-        page.act(act);
+        self.open_page_of(id)?.act(act);
         Ok(())
+    }
+
+    fn open_page_of(&self, id: &str) -> Result<Arc<crate::page::Page>, DirectiveError> {
+        self.state
+            .live
+            .page(id)
+            .ok_or_else(|| DirectiveError::ForbiddenState(format!("the web page {id} is not open")))
     }
 
     /// `browser.close`: the page and its helper end; its layer draws nothing.
@@ -4061,8 +4095,13 @@ impl DirectiveHandler {
     /// A resync's `browserPages` (v0.4.46 row 28): the whole set of open
     /// pages, id to address. A page this engine has stays where its links
     /// have led; one it lacks opens; one the snapshot lacks closes. A page
-    /// that cannot open is logged and does not refuse the resync.
-    fn reconcile_pages(&self, pages: &serde_json::Map<String, serde_json::Value>) {
+    /// that cannot open is logged and does not refuse the resync. Each is as
+    /// loud as `levels` has it, a new one from its first sound (row 45).
+    fn reconcile_pages(
+        &self,
+        pages: &serde_json::Map<String, serde_json::Value>,
+        levels: Option<&serde_json::Value>,
+    ) {
         self.state.live.close_pages(|id| pages.contains_key(id));
         for (id, url) in pages {
             let known = self
@@ -4071,10 +4110,16 @@ impl DirectiveHandler {
                 .locked()
                 .as_ref()
                 .is_some_and(|p| p.has_browser(id));
-            if !known || self.state.live.page(id).is_some() {
+            let given = levels.and_then(|l| l.get(id));
+            let level = given.map_or_else(PageLevel::default, |l| PageLevel::default().with(l));
+            if let Some(page) = self.state.live.page(id) {
+                page.set_level(level);
                 continue;
             }
-            if let Err(e) = self.open_page(id, url.as_str().unwrap_or_default()) {
+            if !known {
+                continue;
+            }
+            if let Err(e) = self.open_page(id, url.as_str().unwrap_or_default(), level) {
                 tracing::warn!(page = %id, error = %e, "show.resync: a web page did not open again");
             }
         }

@@ -15,13 +15,20 @@
 //!   page it had. The layer holds its last picture meanwhile: a page on air
 //!   stands still for a moment and the slate never goes up for it
 //!   ([`crate::live::loss_takes_the_slate`]).
+//! - **What it plays** comes the same way, as `sound` lines, once macOS lets
+//!   the helper hear its page (v0.4.46 row 45). The programme reads it as it
+//!   does a microphone, and the helper is told when it does: the page is then
+//!   no longer heard on this Mac beside the show.
 //! - **Nobody watching**: when the page is on neither bus the helper sends
 //!   two pictures a second, so an open page costs next to nothing.
 //!
 //! An address may hold a private link: the log names a page's site alone.
 
-use crate::live::{CaptureHandle, FrameMailbox, FramePixels, LiveFrame};
+use crate::audio::CHANNELS;
+use crate::audio_ring::RingProducer;
+use crate::live::{CaptureHandle, FrameMailbox, FramePixels, LiveAudio, LiveFrame};
 use crate::lock::LockExt;
+use base64::prelude::{Engine, BASE64_STANDARD};
 use nbe_decode::surface::SharedPicture;
 use nbe_protocol::BrowserLine;
 use std::io::{BufRead, BufReader, Write};
@@ -47,6 +54,8 @@ const RAN_WELL: Duration = Duration::from_secs(20);
 /// A page whose layer was drawn this recently is being watched. Longer than
 /// any gap between two frames, so a slow frame does not slow the page.
 const WATCHED_FOR: Duration = Duration::from_millis(400);
+/// The rates an audio device of this Mac may have, in samples a second.
+const SOUND_RATES: std::ops::RangeInclusive<f64> = 8_000.0..=384_000.0;
 /// The most of a page's title that travels.
 const TITLE_MAX: usize = 200;
 
@@ -68,6 +77,8 @@ pub enum PageAct {
     Bigger,
     Smaller,
     Controls(bool),
+    /// Let the viewers hear the page: macOS asks the operator once.
+    Hear,
 }
 
 impl PageAct {
@@ -83,6 +94,7 @@ impl PageAct {
             "smaller" => Self::Smaller,
             "showControls" => Self::Controls(true),
             "hideControls" => Self::Controls(false),
+            "hear" => Self::Hear,
             _ => return None,
         })
     }
@@ -96,6 +108,7 @@ impl PageAct {
             Self::Bigger => ("bigger", None),
             Self::Smaller => ("smaller", None),
             Self::Controls(on) => ("controls", Some(on)),
+            Self::Hear => ("hear", None),
         };
         match on {
             Some(on) => serde_json::json!({ "do": what, "on": on }),
@@ -125,6 +138,19 @@ pub fn site(url: &str) -> &str {
     authority.rsplit('@').next().unwrap_or("")
 }
 
+/// What a page plays, on its way to the programme.
+struct Sound {
+    into: RingProducer,
+    /// The rate it comes at, once some of it has.
+    rate: Option<f64>,
+}
+
+impl std::fmt::Debug for Sound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Sound({:?})", self.rate)
+    }
+}
+
 /// One page, shared by its session's threads and by the commands.
 #[derive(Debug)]
 pub struct Page {
@@ -147,6 +173,44 @@ pub struct Page {
     line: Mutex<BrowserLine>,
     /// Pictures taken in, over every helper this page has had.
     pictures: AtomicU64,
+    /// What the page plays: the programme's end of it, and this one's.
+    sound: Arc<LiveAudio>,
+    played: Mutex<Sound>,
+    /// The programme reads it: the page is on the View, and heard.
+    on_air: AtomicBool,
+    level: Mutex<PageLevel>,
+}
+
+/// The operator's level of one page, under the clips' (`audio.bus.set` with a
+/// `browserId`). A page opens at 0 dB.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PageLevel {
+    pub gain_db: f32,
+    pub muted: bool,
+}
+
+impl PageLevel {
+    /// This level with what `given` (a directive's payload, or the page's part
+    /// of a resync's `browserLevels`) says of it.
+    pub fn with(self, given: &serde_json::Value) -> Self {
+        let gain = given.get("gainDb").and_then(|v| v.as_f64());
+        Self {
+            gain_db: gain.map_or(self.gain_db, |db| (db as f32).clamp(-60.0, 12.0)),
+            muted: given
+                .get("muted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(self.muted),
+        }
+    }
+
+    /// What its sound is multiplied by.
+    pub fn linear(self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            crate::audio::db_to_linear(self.gain_db)
+        }
+    }
 }
 
 impl Page {
@@ -172,6 +236,21 @@ impl Page {
         let drawn = self.drawn_at.load(Ordering::SeqCst);
         let now = self.began.elapsed().as_millis() as u64 + 1;
         drawn > 0 && now.saturating_sub(drawn) < WATCHED_FOR.as_millis() as u64
+    }
+
+    /// How loud the programme has it.
+    pub fn level(&self) -> PageLevel {
+        *self.level.locked()
+    }
+
+    pub fn set_level(&self, level: PageLevel) {
+        *self.level.locked() = level;
+        self.sound.set_level(level.linear());
+    }
+
+    /// What the page plays, as the programme reads it.
+    pub fn sound(&self) -> Arc<LiveAudio> {
+        self.sound.clone()
     }
 
     /// The telemetry line.
@@ -230,9 +309,9 @@ impl Page {
             return;
         };
         let on = news.get("on").and_then(|v| v.as_str());
-        // Pictures alone are not an answer: the capture goes on sending a page
-        // that moves while the thread that takes the orders is stuck.
-        if on != Some("frame") {
+        // Pictures and sound alone are not an answer: they go on coming from a
+        // page that moves while the thread that takes the orders is stuck.
+        if !matches!(on, Some("frame" | "sound")) {
             *self.heard.locked() = (Instant::now(), SILENT_IS_STUCK);
         }
         match on {
@@ -272,8 +351,49 @@ impl Page {
                     self.note(page);
                 }
             }
+            Some("sound") => self.play(&news),
             _ => {}
         }
+    }
+
+    /// Some of what the page plays: both sides, 32-bit floats, at the rate of
+    /// whatever this Mac plays through.
+    fn play(&self, news: &serde_json::Value) {
+        let rate = news.get("rate").and_then(|v| v.as_f64());
+        let Some(rate) = rate.filter(|r| SOUND_RATES.contains(r)) else {
+            return;
+        };
+        let pcm = news.get("pcm").and_then(|v| v.as_str()).unwrap_or("");
+        let Ok(bytes) = BASE64_STANDARD.decode(pcm) else {
+            return;
+        };
+        if bytes.len() % (CHANNELS * 4) != 0 {
+            return;
+        }
+        // A page can work out any number at all; a loudspeaker plays none
+        // beyond full scale.
+        let samples: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .map(|v| {
+                if v.is_finite() {
+                    v.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut sound = self.played.locked();
+        if sound.rate != Some(rate) {
+            sound.rate = Some(rate);
+            self.sound
+                .is_read_by(crate::voice::Retimer::of_a_page(rate));
+        }
+        sound.into.push(&samples);
+        let frames = (samples.len() / CHANNELS) as u64;
+        self.sound.frames_in.fetch_add(frames, Ordering::Relaxed);
     }
 
     fn note(&self, page: &serde_json::Value) {
@@ -303,6 +423,12 @@ impl Page {
                 .get("error")
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
+            sound: page
+                .get("sound")
+                .and_then(|v| v.as_str())
+                .filter(|s| BrowserLine::SOUNDS.contains(s))
+                .map(str::to_string),
+            playing: on("playing"),
             restarts: line.restarts,
         };
     }
@@ -325,6 +451,7 @@ impl Page {
                         self.act(PageAct::Controls(true));
                     }
                     self.say(&watched_line(self.watched()));
+                    self.say(&air_line(self.on_air.load(Ordering::SeqCst)));
                     let mut surfaces = Vec::new();
                     for line in BufReader::new(out).lines() {
                         let Ok(line) = line else { break };
@@ -357,15 +484,24 @@ impl Page {
     }
 
     /// The second thread: tells the helper when the page goes on or off a
-    /// bus, and ends a helper that has gone silent.
+    /// bus and on or off the air, and ends a helper that has gone silent.
     fn mind(&self) {
         let mut told = self.watched();
+        let mut read = (self.sound.blocks_read.load(Ordering::Relaxed), None);
         while !self.stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(40));
             let watched = self.watched();
             if watched != told {
                 told = watched;
                 self.say(&watched_line(watched));
+            }
+            let blocks = self.sound.blocks_read.load(Ordering::Relaxed);
+            if blocks != read.0 {
+                read = (blocks, Some(Instant::now()));
+            }
+            let on_air = read.1.is_some_and(|at| at.elapsed() < WATCHED_FOR);
+            if on_air != self.on_air.swap(on_air, Ordering::SeqCst) {
+                self.say(&air_line(on_air));
             }
             let (heard, patience) = *self.heard.locked();
             if heard.elapsed() > patience {
@@ -387,6 +523,10 @@ fn watched_line(on: bool) -> String {
     serde_json::json!({ "do": "watched", "on": on }).to_string()
 }
 
+fn air_line(on: bool) -> String {
+    serde_json::json!({ "do": "air", "on": on }).to_string()
+}
+
 /// A page's helper and the two threads that keep it. Dropping it closes the
 /// page.
 #[derive(Debug)]
@@ -405,6 +545,7 @@ impl PageSession {
         url: &str,
         mailbox: Arc<FrameMailbox>,
     ) -> (Self, Arc<Page>) {
+        let (sound, into) = LiveAudio::new();
         let page = Arc::new(Page {
             id: browser_id.to_string(),
             program,
@@ -419,6 +560,10 @@ impl PageSession {
             want: Mutex::new(url.to_string()),
             line: Mutex::new(BrowserLine::opening(browser_id)),
             pictures: AtomicU64::new(0),
+            sound,
+            played: Mutex::new(Sound { into, rate: None }),
+            on_air: AtomicBool::new(false),
+            level: Mutex::default(),
         });
         tracing::info!(page = %browser_id, site = %site(url), "a web page opens in a new helper");
         for (name, body) in [
@@ -493,6 +638,7 @@ mod tests {
             ("smaller", r#"{"do":"smaller"}"#),
             ("showControls", r#"{"do":"controls","on":true}"#),
             ("hideControls", r#"{"do":"controls","on":false}"#),
+            ("hear", r#"{"do":"hear"}"#),
         ] {
             assert_eq!(PageAct::named(name).expect(name).line(), line);
         }

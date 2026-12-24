@@ -110,6 +110,14 @@
               "type": "string"
             }
           },
+          "browserId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
           "gainDb": {
             "required": false,
             "hasDefault": false,
@@ -547,7 +555,8 @@
                 "bigger",
                 "smaller",
                 "showControls",
-                "hideControls"
+                "hideControls",
+                "hear"
               ]
             }
           }

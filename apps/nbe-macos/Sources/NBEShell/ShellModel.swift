@@ -368,8 +368,8 @@ public final class ShellModel: ObservableObject {
         }
     }
 
-    /// A fader's level (sheet 2 A1). `bus` is the fader's key: `mic`, or
-    /// `guest:g1` for a guest's own level.
+    /// A fader's level (sheet 2 A1). `bus` is the fader's key: `mic`,
+    /// `guest:g1` for a guest's own level, or `browser:web` for a page's.
     public func setLevel(bus: String, gainDb: Double) {
         hold("level/\(bus)", .level(bus, gainDb: gainDb))
     }
@@ -628,7 +628,7 @@ public enum Fixture {
          "liveInputs":[{"source":"camera:main","framesIn":900,"skips":0,"ageMs":20,"mic":false,"micUnderrunFrames":0},
                        {"source":"guest:g1","framesIn":880,"skips":2,"ageMs":40,"mic":true,"micUnderrunFrames":0},
                        {"source":"guest:g2","framesIn":120,"skips":40,"ageMs":3200,"mic":true,"micUnderrunFrames":480}],
-         "browsers":[{"browserId":"web","state":"open","url":"https://apnews.com/hub/politics","title":"Politics: AP News","loading":false,"canGoBack":true,"canGoForward":false,"filled":false,"controlsShown":true,"restarts":0}],
+         "browsers":[{"browserId":"web","state":"open","url":"https://apnews.com/hub/politics","title":"Politics: AP News","loading":false,"canGoBack":true,"canGoForward":false,"filled":false,"controlsShown":true,"sound":"heard","playing":true,"restarts":0}],
          "alerts":\(alerts)}
         """
         return (try? JSONDecoder().decode(Telemetry.self, from: Data(json.utf8))) ?? Telemetry()
@@ -721,7 +721,7 @@ public enum Fixture {
         {"showState":"RUNNING","package":{"path":"/shows/dress"},"preflightPassed":true,"masterClockState":"RUNNING",
          "stateVersion":413,"viewItem":"B2","viewItemStartFrame":53640,"previewItem":"B3",
          "viewSources":["camera:main","guest:g1"],"previewSources":[],
-         "audioBuses":{"mic":{"muted":false,"gainDb":null}},
+         "audioBuses":{"mic":{"muted":false,"gainDb":null},"browser:web":{"muted":false,"gainDb":-6}},
          "guests":[{"guestId":"g1","displayName":"Ana","muted":false},{"guestId":"g2","displayName":"Ben","muted":true},
                    {"guestId":"g3","displayName":"Cy","muted":false}],"visibleOverlays":["lt1"],"fallbackActive":false,
          "recordState":"recording","streamState":"live","automationHold":false,"qualityProfile":"consumer",

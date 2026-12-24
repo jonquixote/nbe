@@ -799,7 +799,8 @@ impl PackageIndex {
     /// shows. Then, all of:
     ///
     /// - the item is not `audioPolicy: "mute"` (SPEC §17);
-    /// - the element is a `clip` or a `videoLoop` (a loop loops its audio);
+    /// - the element is a `clip` or a `videoLoop` (a loop loops its audio), a
+    ///   `camera` (its microphone) or a `browser` (what its page plays);
     /// - it does not declare `audio.muted` (SPEC §7.4);
     /// - its asset can carry audio: `video`, `alphaVideo` or `audio`. A
     ///   picture with no track, or an asset the load never made resident,
@@ -828,15 +829,21 @@ impl PackageIndex {
         }
         self.drawn_elements(item_ref)
             .into_iter()
-            .filter(|e| e.kind == "clip" || e.kind == "videoLoop" || e.kind == "camera")
+            .filter(|e| matches!(e.kind.as_str(), "clip" | "videoLoop" | "camera" | "browser"))
             .filter(|e| !e.audio_muted)
             .filter_map(|e| {
                 // A camera's mic (PR C): a live input, keyed by the camera's
-                // source id, on the element's bus (`mic` unless it says).
-                if e.kind == "camera" {
+                // source id, on the element's bus (`mic` unless it says). And
+                // a web page's sound (v0.4.46 row 45), with the clips'.
+                let live = match e.kind.as_str() {
+                    "camera" => Some(crate::live::live_audio_id(e.camera_id.as_deref()?)),
+                    "browser" => Some(crate::live::page_audio_id(e.browser_id.as_deref()?)),
+                    _ => None,
+                };
+                if let Some(asset_id) = live {
                     return Some(ElementAudio {
                         element_id: e.id.clone(),
-                        asset_id: crate::live::live_audio_id(e.camera_id.as_deref()?),
+                        asset_id,
                         bus: e.audio_bus.clone(),
                         gain_db: e.audio_gain_db,
                         looping: false,
@@ -858,7 +865,8 @@ impl PackageIndex {
     /// `audio.silent`): every item with item audio (a clip or loop whose
     /// asset can carry a track, or a camera's mic), and every item that
     /// draws an unmuted guest, whose voice is a live input on its own bus.
-    /// An item whose `audioPolicy` is `mute` has none.
+    /// An item whose `audioPolicy` is `mute` has none. A web page is not
+    /// expected to play anything: most only have something to read.
     pub fn items_with_own_audio(
         &self,
         item_audio: &std::collections::BTreeMap<String, Vec<ElementAudio>>,
@@ -866,12 +874,15 @@ impl PackageIndex {
         self.item_scene
             .keys()
             .filter(|item| {
-                item_audio.contains_key(*item)
-                    || (self.item_audio_policy.get(*item).map(String::as_str) != Some("mute")
-                        && self
-                            .drawn_elements(item)
-                            .iter()
-                            .any(|e| e.kind == "guest" && !e.audio_muted))
+                item_audio.get(*item).is_some_and(|plays| {
+                    plays
+                        .iter()
+                        .any(|e| !e.asset_id.starts_with(crate::live::PAGE_AUDIO))
+                }) || (self.item_audio_policy.get(*item).map(String::as_str) != Some("mute")
+                    && self
+                        .drawn_elements(item)
+                        .iter()
+                        .any(|e| e.kind == "guest" && !e.audio_muted))
             })
             .cloned()
             .collect()

@@ -20,6 +20,26 @@ let outLock = NSLock()
     }
 }
 
+/// macOS asks about a program in the name of the one that started it, and a
+/// Terminal has no words for why a page should be heard. So the helper starts
+/// over in its own place (the same process, the same pipes) as nobody's.
+func standAlone() {
+    let mark = "NBE_PAGE_ALONE"
+    typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+    var attributes: posix_spawnattr_t?
+    guard getenv(mark) == nil,
+          let own = Bundle.main.executablePath,
+          let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim"),
+          posix_spawnattr_init(&attributes) == 0,
+          posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETEXEC)) == 0,
+          unsafeBitCast(f, to: Disclaim.self)(&attributes, 1) == 0 else { return }
+    setenv(mark, "1", 1)
+    // It comes back from this only when it did not work.
+    let why = posix_spawn(nil, own, nil, &attributes, CommandLine.unsafeArgv, environ)
+    note("the page's sound may not be allowed: \(String(cString: strerror(why)))")
+}
+
+standAlone()
 signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)

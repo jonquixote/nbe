@@ -351,6 +351,12 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
 /// stream goes (row 42).
 const NOT_FOR_A_SHOW: &[&str] = &["input.set", "stream.place.set"];
 
+/// Asking macOS to let a web page be heard (v0.4.46 row 45) puts its question
+/// on the operator's screen: theirs alone too, though a show may steer a page.
+fn asks_to_hear(action: &str, value: Option<&serde_json::Value>) -> bool {
+    action == "browser.control" && value.and_then(|v| v.as_str()) == Some("hear")
+}
+
 /// The files a show can be opened without (v0.4.46 row 44): what they show or
 /// sound is not there, and the rest of the show is as written. Without a font
 /// the words would be other than they were set, and without its slate a show
@@ -745,6 +751,14 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
             ));
             continue;
         }
+        if asks_to_hear(action, payload.and_then(|p| p.get("action"))) {
+            had_errors = true;
+            report.push_error(format!(
+                "automationRule: automation rule `{}`: a rule may not ask for a page to be heard (SPEC §16.9a)",
+                rule.id
+            ));
+            continue;
+        }
         for key in required_payload_keys(action) {
             if !rule
                 .action
@@ -1124,6 +1138,14 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                 had_errors = true;
                 report.push_error(format!(
                     "invalidBinding: binding \"{id}\": a show's key may start the stream, but not say where it goes (SPEC §16.14)"
+                ));
+            }
+            if canonical.is_some_and(|a| {
+                asks_to_hear(a, binding.get("payload").and_then(|p| p.get("action")))
+            }) {
+                had_errors = true;
+                report.push_error(format!(
+                    "invalidBinding: binding \"{id}\": a show's key may not ask for a page to be heard (SPEC §16.9a)"
                 ));
             }
             // Absent payload counts as `{}`: required keys are required.

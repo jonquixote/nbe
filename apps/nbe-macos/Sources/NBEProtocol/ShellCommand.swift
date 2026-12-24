@@ -174,7 +174,7 @@ public enum ShellCommand: Equatable, Sendable {
 
     /// What `browser.control` asks of a page.
     public enum PageAction: String, CaseIterable, Equatable, Sendable {
-        case back, forward, reload, fill, unfill, bigger, smaller, showControls, hideControls
+        case back, forward, reload, fill, unfill, bigger, smaller, showControls, hideControls, hear
     }
 
     /// The uses a board-minted guest link carries (`LINK_USES_MAX`).
@@ -197,11 +197,18 @@ public enum ShellCommand: Equatable, Sendable {
     /// nil puts the item back on every scene's level.
     case audioSceneLevel(itemId: String, gainDb: Double?)
 
+    /// v0.4.46 row 45: one web page's own level, dB, and its mute. Both last
+    /// as long as the page is open.
+    case audioPageGain(browserId: String, gainDb: Double)
+    case audioPageMute(browserId: String, muted: Bool)
+
     /// A fader's key as its level command: `mic` is the mic bus, `guest:g1`
-    /// guest g1's own level, the key the control plane keeps it under.
+    /// guest g1's own level and `browser:web` that page's, the key the
+    /// control plane keeps it under.
     public static func level(_ key: String, gainDb: Double) -> ShellCommand {
         guard let colon = key.firstIndex(of: ":") else { return .audioBusGain(bus: key, gainDb: gainDb) }
-        return .audioBusGain(bus: String(key[..<colon]), gainDb: gainDb, guestId: String(key[key.index(after: colon)...]))
+        let (of, id) = (String(key[..<colon]), String(key[key.index(after: colon)...]))
+        return of == "browser" ? .audioPageGain(browserId: id, gainDb: gainDb) : .audioBusGain(bus: of, gainDb: gainDb, guestId: id)
     }
     /// v0.4.32: the operator's one-click switch for a master dynamics
     /// processor, `compressor` (off is a bypass) or `autoLevel`.
@@ -308,7 +315,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .soundboardStopAll: "soundboard.stopAll"
         case .soundboardStop: "soundboard.stop"
         case .audioBusMute: "audio.bus.set"
-        case .audioBusGain: "audio.bus.set"
+        case .audioBusGain, .audioPageGain, .audioPageMute: "audio.bus.set"
         case .audioSceneLevel: "audio.sceneLevel.set"
         case .dynamicsSet: "audio.dynamics.set"
         case .compressorSet: "audio.compressor.set"
@@ -399,6 +406,8 @@ public enum ShellCommand: Equatable, Sendable {
         case .audioBusMute(let bus, let muted): ["bus": .string(bus), "muted": .bool(muted)]
         case .audioBusGain(let bus, let gainDb, let guestId):
             ["bus": .string(bus), "gainDb": .number(gainDb)].merging(guestId.map { ["guestId": .string($0)] } ?? [:]) { a, _ in a }
+        case .audioPageGain(let id, let gainDb): ["bus": .string("clip"), "browserId": .string(id), "gainDb": .number(gainDb)]
+        case .audioPageMute(let id, let muted): ["bus": .string("clip"), "browserId": .string(id), "muted": .bool(muted)]
         case .elementToggle(let id, let scope, let visible):
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
@@ -451,6 +460,7 @@ public enum ShellCommand: Equatable, Sendable {
         .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false),
         .audioBusGain(bus: "mic", gainDb: -6.5), .audioBusGain(bus: "master", gainDb: 12), .audioBusGain(bus: "sfx", gainDb: -60),
         .audioBusGain(bus: "guest", gainDb: -6, guestId: "g1"),
+        .audioPageGain(browserId: "web", gainDb: -12), .audioPageMute(browserId: "web", muted: true),
         .audioSceneLevel(itemId: "A1", gainDb: -6), .audioSceneLevel(itemId: "A1", gainDb: nil),
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,

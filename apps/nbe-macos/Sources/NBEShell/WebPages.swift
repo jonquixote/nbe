@@ -15,10 +15,11 @@ public enum WebPages {
         let pages = show?.browsers ?? []
         return pages.enumerated().map { n, page in
             let source = prefix + page.browserId
-            let (role, detail) = says(t.browsers?.first { $0.browserId == page.browserId }, source: source, status: status)
+            let line = t.browsers?.first { $0.browserId == page.browserId }
+            let (role, detail) = says(line, source: source, status: status)
             let plain = pages.count == 1 ? "Web page" : "Web page \(n + 1)"
-            return InputRow(id: source, kind: .page, name: names[source] ?? plain, detail: detail, role: role, level: nil,
-                            muted: false, defaultName: plain)
+            return InputRow(id: source, kind: .page, name: names[source] ?? plain, detail: detail, role: role,
+                            level: line == nil ? nil : t.busPeakDbfs?[source] ?? nil, muted: false, defaultName: plain)
         }
     }
 
@@ -35,7 +36,9 @@ public enum WebPages {
         default: break
         }
         let called = [line.title, line.url.map(WebAddress.site)].compactMap { $0 }.first { !$0.isEmpty }
-        let word = line.loading == true ? (live ? "on air, loading" : "loading") : role == .ready ? "ready" : place
+        // A clip no viewer hears is known only here: in the room it plays.
+        let silent = !live || line.playing != true ? nil : line.sound != .heard ? "on air, no sound" : muted(line, status) ? "on air, muted" : nil
+        let word = line.loading == true ? (live ? "on air, loading" : "loading") : silent ?? (role == .ready ? "ready" : place)
         return (role, called.map { "\(word): \($0)" } ?? word)
     }
 
@@ -54,6 +57,38 @@ public enum WebPages {
     public static func go(_ browserId: String, _ text: String) -> ShellCommand? {
         guard let url = WebAddress.resolve(text) else { return nil }
         return .browserOpen(browserId: browserId, url: url.absoluteString)
+    }
+
+    // MARK: Its sound
+
+    /// Whether viewers hear the page, for the key beside its fader.
+    public struct Sound: Equatable, Sendable {
+        /// Its sound can be heard, and its level set.
+        public let open: Bool
+        /// Viewers hear it, whenever it plays on the View.
+        public let heard: Bool
+        public let playing: Bool
+        public let says: String
+        /// Its mute, as a browser's own tab has one; before macOS lets it be
+        /// heard, macOS's question, or the place its answer is changed.
+        public let press: ShellCommand?
+    }
+
+    public static func sound(_ line: BrowserLine, status: StatusSnapshot) -> Sound {
+        let hear = ShellCommand.browserControl(browserId: line.browserId, action: .hear)
+        let (open, off) = (line.sound == .heard, muted(line, status))
+        let mute = ShellCommand.audioPageMute(browserId: line.browserId, muted: !off)
+        let (says, press): (String, ShellCommand?) = switch line.sound {
+        case .heard: (off ? "Muted: viewers do not hear this page. Press to let them" : "Viewers hear this page while it is on the View. Press to mute it", mute)
+        case .ask: ("Viewers do not hear this page yet. Press to let them: macOS asks you once", hear)
+        case .refused: ("macOS was told not to let viewers hear web pages. Press to change that in System Settings", hear)
+        case nil: ("Viewers see the page; they do not hear it", nil)
+        }
+        return Sound(open: open, heard: open && !off, playing: line.playing == true, says: says, press: press)
+    }
+
+    private static func muted(_ line: BrowserLine, _ status: StatusSnapshot) -> Bool {
+        status.audioBuses?[prefix + line.browserId]?.muted == true
     }
 
     // MARK: Its keys

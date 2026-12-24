@@ -414,7 +414,16 @@ whole picture.
    - **The cross** closes the page. Its scene is empty until you open another.
 
 While the page is on the air, **GO** is red: the viewers would see the page
-change. Viewers do not hear a page yet; the struck speaker on its row says so.
+change.
+
+**Its sound.** Viewers hear what the page plays while it is on the air. The
+first time, macOS has to be told that they may: the speaker on the page's row
+is amber and struck. Press it, and macOS asks whether **NBE Web Page** may
+record this Mac's sound; it hears only its own page. Press **Allow** and that
+is done (macOS asks again after an update of the app). From then on the speaker
+is the page's mute, with its own fader beside it: sites are often louder than
+your clips. While viewers hear the page, this Mac does not play it as well.
+
 What you sign in to and the cookie choices you make are kept on this Mac from
 show to show, apart from Safari's.
 

@@ -1,8 +1,10 @@
 import AppKit
+import CoreAudio
 import Network
 import XCTest
 @testable import NBEPageKit
 @testable import NBEProtocol
+@testable import NBEShell
 
 /// SPEC v0.4.46 row 28: what an operator types into the address field.
 final class WebAddressTests: XCTestCase {
@@ -45,6 +47,8 @@ final class PageWireTests: XCTestCase {
         XCTAssertEqual(PageOrder(line: #"{"do":"fill"}"#), .fill(true))
         XCTAssertEqual(PageOrder(line: #"{"do":"controls","on":true}"#), .controls(true))
         XCTAssertEqual(PageOrder(line: #"{"do":"watched","on":false}"#), .watched(false))
+        XCTAssertEqual(PageOrder(line: #"{"do":"air","on":false}"#), .air(false))
+        XCTAssertEqual(PageOrder(line: #"{"do":"hear"}"#), .hear)
         for (word, order) in [("back", PageOrder.back), ("forward", .forward), ("reload", .reload), ("bigger", .bigger), ("smaller", .smaller)] {
             XCTAssertEqual(PageOrder(line: "{\"do\":\"\(word)\"}"), order)
         }
@@ -71,6 +75,47 @@ final class PageWireTests: XCTestCase {
         XCTAssertEqual(page["title"] as? String, r.title)
         XCTAssertEqual(page["back"] as? Bool, true)
         XCTAssertNil(page["error"])
+        XCTAssertNil(page["sound"], "nothing is claimed where macOS does not say")
+        r.sound = PageEar.ask.rawValue
+        XCTAssertTrue(PageSays.page(r).line.contains(#""sound":"ask""#))
+        // Left 1, right -0.5, as the render node reads them: little-endian floats.
+        XCTAssertEqual(PageSays.sound(rate: 44100, samples: [1, -0.5]).line, #"{"on":"sound","rate":44100.0,"pcm":"AACAPwAAAL8="}"#)
+    }
+
+    /// A page is quiet most of the time: its silence is not sent, but the end
+    /// of a word, and a breath in it, are.
+    func testSilenceIsNotSentButAPauseIs() {
+        var gate = SoundGate()
+        let quiet = [Float](repeating: 0, count: 960), loud = quiet.dropLast() + [0.001]
+        XCTAssertFalse(gate.lets(quiet, rate: 48000), "nothing has played")
+        XCTAssertTrue(gate.lets(Array(loud), rate: 48000))
+        let sent = (0..<200).map { _ in gate.lets(quiet, rate: 48000) }
+        XCTAssertEqual(sent.filter { $0 }.count, 49, "half a second of it, 10 ms at a time")
+        XCTAssertEqual(sent.lastIndex(of: true), 48, "and then no more")
+        XCTAssertTrue(gate.lets(Array(loud), rate: 48000), "it plays again")
+    }
+
+    @available(macOS 14.4, *)
+    func testLeftAndRightHoweverADeviceLaysThemOut() {
+        func both(_ sides: [[Float]], channels: UInt32) -> [Float] {
+            let list = AudioBufferList.allocate(maximumBuffers: max(1, sides.count))
+            list.count = sides.count
+            defer { free(list.unsafeMutablePointer) }
+            let held = sides.map { s -> UnsafeMutableBufferPointer<Float> in
+                let b = UnsafeMutableBufferPointer<Float>.allocate(capacity: s.count)
+                _ = b.initialize(from: s)
+                return b
+            }
+            defer { held.forEach { $0.deallocate() } }
+            for (n, b) in held.enumerated() {
+                list[n] = AudioBuffer(mNumberChannels: channels, mDataByteSize: UInt32(b.count * 4), mData: UnsafeMutableRawPointer(b.baseAddress))
+            }
+            return PageSound.both(list.unsafePointer)
+        }
+        XCTAssertEqual(both([[1, 2, 3, 4]], channels: 2), [1, 2, 3, 4], "in turn")
+        XCTAssertEqual(both([[1, 3], [2, 4]], channels: 1), [1, 2, 3, 4], "each its own")
+        XCTAssertEqual(both([[1, 2]], channels: 1), [1, 1, 2, 2], "one for both")
+        XCTAssertEqual(both([], channels: 2), [])
     }
 
     func testAPictureNeverGoesInASurfaceSomeoneHolds() {
@@ -106,6 +151,84 @@ final class PageWireTests: XCTestCase {
         XCTAssertEqual(e(NSURLErrorServerCertificateUntrusted), "The site's security certificate is not trusted, so it was not opened.")
         XCTAssertNil(e(NSURLErrorCancelled), "a load replaced by another is not a failure")
         XCTAssertEqual(PageTrouble.words(NSError(domain: "Other", code: 7)), "That page did not open.")
+    }
+}
+
+/// SPEC v0.4.46 row 45: the board says whether viewers hear a page, and what
+/// to press when they do not.
+final class WebPageSoundTests: XCTestCase {
+    private func line(_ more: String) throws -> BrowserLine {
+        try JSONDecoder().decode(BrowserLine.self, from: Data(#"{"browserId":"web","state":"open","url":"https://news.example/a","title":"A story"\#(more)}"#.utf8))
+    }
+
+    private func status(muted: Bool? = nil, onAir: Bool = false) throws -> StatusSnapshot {
+        let view = onAir ? #","viewSources":["browser:web"]"# : ""
+        let own = muted.map { #","audioBuses":{"clip":{"muted":false,"gainDb":null},"browser:web":{"muted":\#($0),"gainDb":-6}}"# } ?? ""
+        return try JSONDecoder().decode(StatusSnapshot.self, from: Data(#"{"stateVersion":1,"showState":"RUNNING"\#(view)\#(own)}"#.utf8))
+    }
+
+    func testAPageThatIsNotHeardIsOnePressFromBeingHeard() throws {
+        let press = ShellCommand.browserControl(browserId: "web", action: .hear)
+        let ask = WebPages.sound(try line(#","sound":"ask","playing":true"#), status: try status())
+        XCTAssertEqual(ask.press, press)
+        XCTAssertFalse(ask.heard || ask.open)
+        XCTAssertTrue(ask.playing)
+        XCTAssertEqual(WebPages.sound(try line(#","sound":"refused""#), status: try status()).press, press)
+        // A helper from before row 45 cannot be asked.
+        XCTAssertNil(WebPages.sound(try line(""), status: try status()).press)
+    }
+
+    /// Once it is heard its key is a mute, as a browser's own tab has one.
+    func testAPageThatIsHeardIsMutedAndUnmutedByTheSameKey() throws {
+        let heard = try line(#","sound":"heard","playing":false"#)
+        for state in [try status(), try status(muted: false)] {
+            let open = WebPages.sound(heard, status: state)
+            XCTAssertTrue(open.heard && open.open)
+            XCTAssertEqual(open.press, .audioPageMute(browserId: "web", muted: true))
+        }
+        let off = WebPages.sound(heard, status: try status(muted: true))
+        XCTAssertFalse(off.heard)
+        XCTAssertTrue(off.open, "its fader is still its own")
+        XCTAssertEqual(off.press, .audioPageMute(browserId: "web", muted: false))
+        // Muted here and not let by macOS: that comes first.
+        XCTAssertEqual(WebPages.sound(try line(#","sound":"ask""#), status: try status(muted: true)).press,
+                       .browserControl(browserId: "web", action: .hear))
+    }
+
+    /// Its line is its sound while viewers have it, and its tally otherwise.
+    func testAPagesLineIsItsSoundWhileItIsHeard() throws {
+        func row(_ peaks: String, page: Bool = true) throws -> InputRow {
+            let line = page ? #"{"browserId":"web","state":"open","title":"A story"}"# : ""
+            let t = try JSONDecoder().decode(Telemetry.self, from: Data(#"{"browsers":[\#(line)],"busPeakDbfs":{\#(peaks)}}"#.utf8))
+            let show = try JSONDecoder().decode(ShowStateView.self, from: Data(#"{"browsers":[{"browserId":"web","url":null}]}"#.utf8))
+            return try XCTUnwrap(WebPages.rows(status: try status(onAir: true), telemetry: t, show: show, names: [:]).first)
+        }
+        XCTAssertEqual(try row(#""browser:web":-12"#).line, .sound(bus: "browser:web", dbfs: -12))
+        XCTAssertEqual(try row(#""clip":-12"#).line, .each([.red]), "on the air, and nothing is heard of it")
+        XCTAssertNil(try row(#""browser:web":-12"#, page: false).level, "closed, it has no sound")
+    }
+
+    /// In the room a clip in a page plays either way, so its row says when
+    /// the viewers have it without its sound; a page that is only read has
+    /// nothing missing.
+    func testAClipOnTheAirWithoutItsSoundSaysSo() throws {
+        func says(_ more: String, onAir: Bool, muted: Bool? = nil) throws -> String {
+            let json = #"{"browsers":[{"browserId":"web","state":"open","url":"https://news.example/a","title":"A story"\#(more)}]}"#
+            let t = try JSONDecoder().decode(Telemetry.self, from: Data(json.utf8))
+            let show = try JSONDecoder().decode(ShowStateView.self, from: Data(#"{"browsers":[{"browserId":"web","url":null}]}"#.utf8))
+            return try XCTUnwrap(WebPages.rows(status: try status(muted: muted, onAir: onAir), telemetry: t, show: show, names: [:]).first).detail
+        }
+        XCTAssertEqual(try says(#","sound":"ask","playing":true"#, onAir: true), "on air, no sound: A story")
+        XCTAssertEqual(try says(#","playing":true"#, onAir: true), "on air, no sound: A story")
+        for heardOrQuiet in [#","sound":"heard","playing":true"#, #","sound":"ask","playing":false"#] {
+            XCTAssertEqual(try says(heardOrQuiet, onAir: true), "on air: A story")
+        }
+        XCTAssertFalse(try says(#","sound":"ask","playing":true"#, onAir: false).contains("no sound"), "off the air nobody misses it")
+        let heard = #","sound":"heard","playing":true"#
+        XCTAssertEqual(try says(heard, onAir: true, muted: true), "on air, muted: A story")
+        XCTAssertEqual(try says(heard, onAir: true, muted: false), "on air: A story")
+        XCTAssertEqual(try says(#","sound":"heard","playing":false"#, onAir: true, muted: true), "on air: A story", "nothing plays")
+        XCTAssertFalse(try says(heard, onAir: false, muted: true).contains("muted"))
     }
 }
 
