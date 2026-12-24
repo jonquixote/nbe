@@ -259,6 +259,24 @@ pub(crate) fn transport_token(
     }
 }
 
+/// v0.4.46 row 42: each place that was given by its id, as its own publisher
+/// has it.
+fn stream_places(
+    session: &crate::record::stream::StreamSession,
+) -> Vec<nbe_protocol::StreamPlaceLine> {
+    let places = session.places();
+    places
+        .iter()
+        .filter(|p| p.id != crate::record::places::OF_THE_COMMAND)
+        .map(|p| nbe_protocol::StreamPlaceLine {
+            id: p.id.clone(),
+            state: p.publisher().publisher_state().as_str().to_string(),
+            trouble: p.publisher().trouble().map(|t| t.as_str().to_string()),
+            dropped: p.missed(),
+        })
+        .collect()
+}
+
 pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> EngineFrame {
     // Read the tap selection ONCE, before the struct literal. Locking twice
     // inside it deadlocks: struct-literal temporaries live until the end of the
@@ -295,7 +313,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     // never waits on the socket. `streamTransportState` (§10.1, v0.4.6) is
     // read in the same scope: the publisher's own view of the socket, which
     // `streamState` ("as commanded") deliberately does not follow (§9.5).
-    let (stream_buffer_ms, transport, stream_base_frame, stream_delay) = {
+    let (stream_buffer_ms, transport, stream_base_frame, stream_delay, stream_places) = {
         let session = state.stream_session.locked();
         (
             session
@@ -315,6 +333,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
                         s.stats().dumps.load(std::sync::atomic::Ordering::SeqCst),
                     )
                 }),
+            session.as_ref().map(stream_places).unwrap_or_default(),
         )
     };
     // No session: `"closed"` once any stream has opened (the socket is gone),
@@ -372,6 +391,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
                 .saturating_duration_since(std::time::Instant::now())
                 .as_millis() as u64
         }),
+        stream_places,
         record_space_mib: state.record_space.read(record_dir),
         master_clock_drift_ms: 0.0,
         fallback_active: state.fallback_active(),

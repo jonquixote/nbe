@@ -250,6 +250,14 @@ View's clock counts a scene down to its planned length, then up past it
   unplug its disk. A copy nothing plays any more is cleared away after a
   week.
 
+  **A file is missing.** A show opens also when some of its files have been
+  moved or renamed. Under **START** the board says which, with **FIND** beside
+  it: pick the file, and the show has it again. If others are missing too, the
+  ones in the same place are found with it. A scene that was only that file has
+  a red tile, **MISSING**; you can drop the file on that tile instead. The rest
+  of the show is as ever, so **START** still works (it asks once more), and you
+  can find a file while you are on the air.
+
   Your order, your scenes and where you put the pictures are kept for this
   show, also when you start it another day. **SCENE > Put the Show Back as
   Written** returns to the show as it was made, and **⌘Z** right after
@@ -428,24 +436,44 @@ the show. If any of
 those failed, the line says "NOT proven" and why; the count is still there.
 The `.json` file beside it is the evidence.
 
-## Streaming to a platform
+## Streaming to YouTube, to Twitch, or to a server of your own
 
-START STREAM goes to the local media server unless you give it a platform.
-Keep the platform's key out of the show package. Put the full publish URL,
-with its key, in a file only you can read:
+The STREAM panel has three keys: **YouTube**, **Twitch** and **Custom**. The
+stream goes to every one that is lit, at the same time.
 
-```
-printf '%s\n' 'rtmps://<server>/<app>/<your stream key>' > ~/.nbe/stream-url
-chmod 600 ~/.nbe/stream-url
-```
+1. Press **YouTube**. The first time, it asks for your stream key: YouTube
+   Studio has it under Go live, Stream. Paste it and press Return. The key
+   lights green: *ready*. Twitch is the same; its key is in the Creator
+   Dashboard, under Settings, Stream (Primary Stream key).
+2. Press **START STREAM** once the show runs. Each key turns blue and says
+   *live* when that platform is taking the stream.
 
-`scripts/nbe up` picks the file up and says so. It never shows what's in it.
-START STREAM, on the board or the deck, then goes to that platform. If the
-file can be read by others, or doesn't hold an `rtmp://` or `rtmps://` URL, it
-is refused with a warning in `~/.nbe/run/cp.log`, and the stream goes to the
-package's own target. To stream locally again, move the file away. While the
-show goes to a platform, the board's ON AIR picture (it plays the local feed)
-stays dark.
+You give a key once; it is kept for the next show. **KEYS**, at the top of the
+panel, opens the fields again: paste a new key over an old one, or **Forget**
+one. A key you gave is never shown again, not on the board and not in a log. It
+is in `~/.nbe/stream-places.json`, which only your account can read.
+
+- **During the show** a press adds a place, and its viewers join with a clean
+  picture. To leave a place that is live, press it twice: its audience loses
+  the show. The others notice nothing either way. The last one stays on until
+  you press END STREAM.
+- **A key turns amber** when its platform is not taking the stream, and the
+  notices at the foot of the column say why. *refused*: it did not take your
+  stream key, so paste the key again under KEYS. *no contact*: it cannot be
+  reached. *lost*: the connection dropped. Each is tried again by itself.
+- **Custom** is any other server that takes RTMP. Under KEYS, give its address
+  (`rtmp://` or `rtmps://`) and, if it is not part of that, its key.
+- **With no key lit**, the panel says where START STREAM would go: *stays on
+  this Mac* is the local media server, for a rehearsal.
+- **The picture is as good as the least of them takes.** Twitch takes 6 Mbps,
+  so with Twitch lit YouTube gets 6 Mbps too. Your uplink carries the stream
+  once for each place.
+
+The View on a phone or a browser in the house keeps playing while the stream
+goes out. DUMP and END STREAM are for all of them.
+
+A `~/.nbe/stream-url` file from before still works: it is the Custom key until
+you give Custom an address on the board.
 
 ## Stop
 

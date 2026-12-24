@@ -29,10 +29,13 @@ public struct FileDrag: Equatable, Sendable {
         return names.count == 1 ? first : "\(first) and \(names.count - 1) more"
     }
 
-    public func target(in layout: OperateLayout, count: Int, previewOn: Bool) -> SceneDrag.Target {
+    public func target(in layout: OperateLayout, items: [ShowStateView.Item], show: ShowStateView?, previewOn: Bool) -> SceneDrag.Target {
         guard cannot == nil else { return .nowhere }
-        if count == 0, layout.tilesFrame.contains(at) { return .gap(0) }
-        return SceneDrag(item: "", at: at).target(in: layout, count: count, previewOn: previewOn)
+        if items.isEmpty, layout.tilesFrame.contains(at) { return .gap(0) }
+        // On the tile of a scene whose file is missing, it is that file.
+        if let i = items.indices.first(where: { SceneGrid.frame($0, count: items.count, in: layout.tilesFrame).contains(at) }),
+           MissingFiles.of(items[i].media?.id, show).map(MissingFiles.canFind) == true { return .missing(i) }
+        return SceneDrag(item: "", at: at).target(in: layout, count: items.count, previewOn: previewOn)
     }
 
     /// The item they go in front of: where the light is, and from a monitor
@@ -47,6 +50,7 @@ public struct FileDrag: Equatable, Sendable {
         switch target {
         case .view: "Let go: ON AIR as soon as it is ready"
         case .preview: "Let go: into the Preview"
+        case .missing: "Let go: this is the missing file"
         case .gap, .nowhere: nil
         }
     }
@@ -99,12 +103,13 @@ public final class MediaDesk: ObservableObject {
     }
 
     /// `file` in the show's media folder: its name there, or why it is not.
-    public func fetch(_ file: URL, model: ShellModel) async -> (there: String?, why: String?) {
+    /// `sound`: for a sound's place.
+    public func fetch(_ file: URL, sound: Bool = false, model: ShellModel) async -> (there: String?, why: String?) {
         guard let folder = model.show?.mediaFolder else { return (nil, "Open a show first") }
         let id = UUID()
         let name = MediaFiles.name(file)
         let copy = Task.detached(priority: .userInitiated) {
-            try await MediaFiles.bring(file, into: URL(fileURLWithPath: folder, isDirectory: true)) { part in
+            try await MediaFiles.bring(file, into: URL(fileURLWithPath: folder, isDirectory: true), sound: sound) { part in
                 Task { @MainActor [weak self] in self?.heard(id, name, part) }
             }
         }

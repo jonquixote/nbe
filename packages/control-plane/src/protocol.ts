@@ -155,6 +155,8 @@ const graphicZ = z.number().int().min(-100_000).max(100_000).optional();
 /** The words of a graphic given to a scene: journaled with the running order, so of a bounded size. */
 /** v0.4.46 row 36: a file's name in a show's media folder: one plain name of a kind the show can play. */
 export const MEDIA_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.(mp4|mov|m4v|png)$/;
+/** v0.4.46 row 44: and a sound's, which stands in for one the show is without. */
+export const SOUND_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.(wav|mp3|m4a|aif|aiff)$/;
 
 const sceneGraphicFields = z.record(z.unknown()).refine((f) => JSON.stringify(f).length <= 4_000, { message: "the words of one graphic are at most 4000 characters" });
 
@@ -545,6 +547,10 @@ export const CommandPayloadSchemas = {
   "rundown.skip": z.object({ itemId: id, skip: z.boolean() }).strict(),
   // Another airing of an item, or of a scene, or a file of the show's media
   // folder as a scene of its own (row 36), by the name it is to have.
+  // v0.4.46 row 44: files of the media folder in the place of ones the package is without.
+  "asset.set": z
+    .object({ files: z.array(z.object({ assetId: id, file: z.string().regex(/./).refine((f) => MEDIA_FILE.test(f) || SOUND_FILE.test(f), { message: "not the name of a video, a picture or a sound" }), name: givenName }).strict()).min(1).max(100) })
+    .strict(),
   "rundown.add": z
     .object({
       itemId: id.optional(),
@@ -617,6 +623,17 @@ export const CommandPayloadSchemas = {
   "stream.stop": z.object({}).strict(),
   // v0.4.46 row 14: DUMP. What the stream's delay holds never reaches the audience.
   "stream.dump": z.object({}).strict(),
+  // v0.4.46 row 42: where the stream goes. `key` is a credential: it is kept
+  // apart (`stream-places.ts`), and nothing gives it back.
+  "stream.place.set": z
+    .object({
+      place: z.enum(["youtube", "twitch", "custom"]),
+      on: z.boolean().optional(),
+      key: z.string().max(512).optional(),
+      url: z.string().max(2048).optional(),
+    })
+    .strict()
+    .refine((p) => p.on !== undefined || p.key !== undefined || p.url !== undefined, { message: "stream.place.set needs on, a key or an address" }),
 
   // 16.15 system
   "system.status": z.object({}).strict(),
@@ -847,6 +864,10 @@ export const EngineTelemetryFrameSchema = z
     streamDumps: z.number().int().nonnegative().optional(),
     // v0.4.46 row 15: a stopped delayed stream still sending its audience the end.
     streamDrainLeftMs: z.number().int().nonnegative().optional(),
+    // v0.4.46 row 42: each place the live stream goes to, as its own connection has it.
+    streamPlaces: z
+      .array(z.object({ id: z.string(), state: z.string(), trouble: z.string().optional(), dropped: z.number().int().nonnegative().default(0) }))
+      .optional(),
     recordSpaceMib: z.number(),
     masterClockDriftMs: z.number(),
     fallbackActive: z.boolean(),

@@ -29,6 +29,7 @@ pub mod captions;
 pub mod delay;
 pub mod feed;
 pub mod markers;
+pub mod places;
 pub mod pool;
 pub mod preview_publish;
 pub mod rtmp;

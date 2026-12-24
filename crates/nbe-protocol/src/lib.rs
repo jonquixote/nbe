@@ -266,6 +266,7 @@ pub mod command {
         "rundown.move",
         "rundown.skip",
         "rundown.add",
+        "asset.set",
         "rundown.remove",
         "rundown.graphic",
         "scene.set",
@@ -334,6 +335,7 @@ pub mod command {
         "stream.start",
         "stream.stop",
         "stream.dump",
+        "stream.place.set",
         // 16.15 system
         "system.status",
         "system.telemetry.subscribe",
@@ -1028,6 +1030,11 @@ pub struct EngineTelemetry {
     /// the end, ms until it closes. Absent when no drain runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_drain_left_ms: Option<u64>,
+    /// v0.4.46 row 42: how each place the live stream goes to is doing, in
+    /// the order given. Absent with no stream, and for one that was given an
+    /// address of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stream_places: Vec<StreamPlaceLine>,
     pub record_space_mib: f64,
     pub master_clock_drift_ms: f64,
     pub fallback_active: bool,
@@ -1634,6 +1641,23 @@ pub struct InputReport {
     pub runs: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// One place the live stream goes to (`streamPlaces`, v0.4.46 row 42).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPlaceLine {
+    pub id: String,
+    /// `live`, `reconnecting` or `closed`: this place's own connection.
+    pub state: String,
+    /// What was last wrong, until it has had the stream for a while:
+    /// `unreachable`, `refused` (it answered, and did not take the stream) or
+    /// `lost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<String>,
+    /// Pictures it had no room for while it was live.
+    #[serde(default)]
+    pub dropped: u64,
 }
 
 /// What the operator set of an input (`input.set`).

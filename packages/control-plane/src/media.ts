@@ -9,13 +9,20 @@
 
 import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { CpError, MEDIA_FILE } from "./protocol.js";
+import { CpError, MEDIA_FILE, SOUND_FILE } from "./protocol.js";
 
-export type MediaKind = "video" | "image";
+export type MediaKind = "video" | "image" | "audio";
 
-export function mediaKind(file: string): MediaKind {
+/** What a file that makes a scene shows. */
+export function pictureKind(file: string): "video" | "image" {
   return file.endsWith(".png") ? "image" : "video";
 }
+
+export function mediaKind(file: string): MediaKind {
+  return SOUND_FILE.test(file) ? "audio" : pictureKind(file);
+}
+
+const isOurs = (file: string): boolean => MEDIA_FILE.test(file) || SOUND_FILE.test(file);
 
 /** Where a show's files are: under `root`, by the show's id, which is any text. */
 export function mediaFolder(root: string, showId: string): string {
@@ -36,7 +43,7 @@ export function openFolder(folder: string, inUse: ReadonlySet<string>, now = Dat
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     for (const file of readdirSync(folder)) {
-      if (inUse.has(file) || !(MEDIA_FILE.test(file) || file.startsWith("."))) continue;
+      if (inUse.has(file) || !(isOurs(file) || file.startsWith("."))) continue;
       const facts = lstatSync(join(folder, file));
       // A copy keeps its file's own dates; when it came here is its `ctime`.
       if (facts.isFile() && facts.ctimeMs < now - KEPT_MS) rmSync(join(folder, file));
@@ -48,7 +55,7 @@ export function openFolder(folder: string, inUse: ReadonlySet<string>, now = Dat
 
 /** Refuses a name that is not a file of the show's folder: a link, a folder, nothing. */
 export function mustBeInFolder(folder: string, file: string): void {
-  if (!MEDIA_FILE.test(file)) throw new CpError("E_BAD_PAYLOAD", `${file} is not the name of a video or a picture`);
+  if (!isOurs(file)) throw new CpError("E_BAD_PAYLOAD", `${file} is not the name of a video, a picture or a sound`);
   let isFile = false;
   try {
     isFile = lstatSync(join(folder, file)).isFile();

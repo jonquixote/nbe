@@ -8,6 +8,7 @@ import {
   loadPackage,
   preflightBound,
   runPreflight,
+  verdictOf,
   type PreflightResult,
 } from "../package.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
@@ -22,8 +23,13 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   reg.set("show.getState", {
     forward: false,
     // v0.4.46 row 39: the devices' names are for who may choose one.
+    // Row 42: and where the stream goes, for who may say so; never a key.
     handler: (ctx): HandlerOutput => ({
-      data: { ...ctx.state.showStateView(), ...(ctx.may?.("input.set") ? { devices: ctx.state.devicesView() } : {}) },
+      data: {
+        ...ctx.state.showStateView(),
+        ...(ctx.may?.("input.set") ? { devices: ctx.state.devicesView() } : {}),
+        ...(deps.streamPlaces !== undefined && ctx.may?.("stream.place.set") ? { streamPlaces: deps.streamPlaces.view(), streamOwn: ctx.state.pkg?.streamOwn ?? null } : {}),
+      },
     }),
   });
 
@@ -59,7 +65,7 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       state.loadPackage(loaded.pkg);
       // SPEC §16.1: loading a warnings-only package is fine; going to air on
       // one is an explicit decision. `airReady` stays true only at exit 0.
-      state.preflightPassed = loaded.exitCode === 0;
+      state.preflightPassed = loaded.passed;
       state.preflightWarnings = loaded.warnings;
       return {
         // The load generation (SPEC v0.4.8 row 5): the stateVersion the
@@ -78,8 +84,8 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
         data: {
           packagePath: loaded.pkg.packagePath,
           showId: loaded.pkg.showId,
-          airReady: loaded.exitCode === 0,
-          warnings: loaded.warnings,
+          airReady: state.airReady(),
+          warnings: state.startWarnings(),
         },
       };
     },
@@ -98,18 +104,19 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       deps.recordBoundDecision?.(
         boundDecision(pkg.packagePath, preBound, result.timedOut ? "refused" : "ran"),
       );
-      if (result.exitCode === 2) {
+      if (result.exitCode === 2 && result.report?.canOpen !== true) {
         ctx.state.preflightPassed = false;
         ctx.state.lastError = "preflight failed";
         throw new CpError("E_PREFLIGHT_FAILED", result.report?.errors.join("; ") ?? "preflight failed");
       }
-      if (result.exitCode !== 0 && result.exitCode !== 1) {
+      if (![0, 1, 2].includes(result.exitCode)) {
         throw new CpError("E_PREFLIGHT_FAILED", `preflight could not run (exit ${result.exitCode})`);
       }
-      ctx.state.preflightPassed = result.exitCode === 0;
-      ctx.state.preflightWarnings = result.report?.warnings ?? [];
+      const { passed, warnings } = verdictOf(result, pkg);
+      ctx.state.preflightPassed = passed;
+      ctx.state.preflightWarnings = warnings;
       ctx.state.lastError = null;
-      return { data: { airReady: result.exitCode === 0, warnings: ctx.state.preflightWarnings } };
+      return { data: { airReady: ctx.state.airReady(), warnings: ctx.state.startWarnings() } };
     },
   });
 
@@ -123,15 +130,18 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       const waiting = state.engineNotLoaded();
       if (waiting) throw new CpError("E_FORBIDDEN_STATE", waiting.message);
       // SPEC §16.1 warnings policy: exit 0 starts; exit 1 (warnings only)
-      // starts only with an explicit allowWarnings; exit 2 never loaded.
-      if (!state.preflightPassed) {
-        if (!state.preflightWarnings.length) {
+      // starts only with an explicit allowWarnings; exit 2 never loaded, but
+      // for files that are missing, which are warnings until they are found
+      // (v0.4.46 row 44).
+      if (!state.airReady()) {
+        const warnings = state.startWarnings();
+        if (!warnings.length) {
           throw new CpError("E_FORBIDDEN_STATE", "preflight has not passed for the loaded package");
         }
         if (payload.allowWarnings !== true) {
           throw new CpError(
             "E_FORBIDDEN_STATE",
-            `preflight passed with ${state.preflightWarnings.length} warning(s); pass allowWarnings: true to go to air anyway`,
+            `${warnings.join("; ")}: pass allowWarnings: true to go to air anyway`,
           );
         }
       }

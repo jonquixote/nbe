@@ -113,6 +113,55 @@ fn missing_asset_exits_2() {
     );
 }
 
+/// v0.4.46 row 44: files that are missing are said by name, and whether they
+/// are all that is wrong, and the show can be opened without them.
+#[test]
+fn a_show_can_be_opened_without_some_of_its_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path();
+    std::fs::create_dir_all(pkg.join("media")).unwrap();
+    let run = |assets: serde_json::Value, slate: bool| {
+        let mut manifest = minimal_manifest_with_asset("fallback", "media/fallback.png");
+        let all = manifest["assets"].as_array_mut().unwrap();
+        all.extend(assets.as_array().unwrap().iter().cloned());
+        write_manifest(pkg, manifest);
+        let _ = std::fs::remove_file(pkg.join("media/fallback.png"));
+        if slate {
+            std::fs::write(pkg.join("media/fallback.png"), "png").unwrap();
+        }
+        (run_preflight(pkg, &[]).code, read_report(pkg))
+    };
+    let gone = |id: &str, kind: &str, file: &str| serde_json::json!({ "id": id, "kind": kind, "source": format!("media/{file}") });
+
+    let (code, report) = run(serde_json::json!([]), true);
+    assert_eq!((code, &report["canOpen"]), (0, &true.into()));
+    assert_eq!(report["missing"], serde_json::json!([]));
+
+    let away = serde_json::json!([
+        gone("storm", "video", "storm.mp4"),
+        gone("map", "image", "map.png"),
+        gone("horn", "audio", "horn.wav"),
+        gone("bug", "alphaVideo", "bug.mov"),
+    ]);
+    let (code, report) = run(away.clone(), true);
+    assert_eq!((code, &report["canOpen"]), (2, &true.into()));
+    assert_eq!(report["airReady"], false);
+    assert_eq!(report["missing"], away);
+
+    // Its words, its slate, and anything else that is wrong.
+    let (_, report) = run(serde_json::json!([gone("bold", "font", "bold.ttf")]), true);
+    assert_eq!(report["canOpen"], false, "a font");
+    let (_, report) = run(away.clone(), false);
+    assert_eq!(report["canOpen"], false, "the slate");
+    std::fs::write(pkg.join("media/broken.mp4"), "not a video").unwrap();
+    let mut worse = away;
+    let broken = gone("broken", "video", "broken.mp4");
+    worse.as_array_mut().unwrap().push(broken);
+    let (_, report) = run(worse, true);
+    assert_eq!(report["canOpen"], false, "one that is there, and broken");
+    assert_eq!(report["missing"].as_array().unwrap().len(), 4);
+}
+
 #[test]
 fn v02_manifest_exits_2_with_migration_guidance() {
     let tmp = tempfile::tempdir().unwrap();

@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import WebSocket from "ws";
 
@@ -18,6 +18,7 @@ import { indexPackage } from "./package.js";
 import { PROTOCOL_VERSION } from "./protocol.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
+import { StreamPlaces } from "./stream-places.js";
 import { tempDir } from "./test-tmp.js";
 
 const ADMIN = "admin-token";
@@ -69,7 +70,7 @@ const hello = (engineInstanceId: string) => ({
   streamTransportState: "none",
 });
 
-async function rig(t: { after: (fn: () => void | Promise<void>) => void }, extra: { reissueWaitMs?: number } = {}) {
+async function rig(t: { after: (fn: () => void | Promise<void>) => void }, extra: { reissueWaitMs?: number; streamPlaces?: StreamPlaces } = {}) {
   const pkgPath = makePackage();
   const auditPath = join(tempDir("nbe-reissue-audit-"), "audit.jsonl");
   const state = new ControlPlaneState();
@@ -266,6 +267,46 @@ test("7c: an engine restarted mid-show is re-sent the take and the stream, after
   assert.ok(rows.some((x) => x.event === "record.reissued"), "the take's re-issue is audited");
   assert.ok(rows.some((x) => x.event === "stream.reissued"), "the stream's re-issue is audited");
   assert.ok(!r.auditText().includes("secret-stream-key"), "the stream key never reaches the audit log");
+});
+
+test("row 42: a stream to the operator's places is re-sent to where they are now, also when its start had a blank address", async (t) => {
+  for (const start of [{}, { url: " " }]) {
+    const streamPlaces = new StreamPlaces(null);
+    streamPlaces.set({ place: "youtube", key: "secret-first", on: true });
+    const r = await rig(t, { streamPlaces });
+    const e1 = await r.engine("engine-1");
+    const admin = await r.admin();
+    assert.equal((await send(admin, "stream.start", start)).status, "ok");
+    const ids = (e: { directives: Array<Record<string, unknown>> }) => {
+      const d = e.directives.find((x) => x.command === "stream.start");
+      return ((d?.payload as { places?: Array<{ id: string }> } | undefined)?.places ?? []).map((p) => p.id);
+    };
+    assert.ok(await until(() => ids(e1).length === 1), JSON.stringify(start));
+    assert.equal((await send(admin, "stream.place.set", { place: "twitch", key: "secret-second", on: true })).status, "ok");
+    await closed(e1.ws);
+    const e2 = await r.engine("engine-2");
+    assert.ok(await until(() => ids(e2).length > 0), `re-sent to a place: ${JSON.stringify(start)}`);
+    assert.deepEqual(ids(e2), ["youtube", "twitch"], JSON.stringify(start));
+    assert.ok(!r.auditText().includes("secret-"), "no key reaches the audit log");
+  }
+});
+
+test("row 42: a stream to a key file's place goes back there after a restart, also when the file is gone: never on to the show's own address", async (t) => {
+  const file = join(tempDir("nbe-reissue-key-"), "stream-url");
+  writeFileSync(file, "rtmp://live.example.com/app/secret-key\n", { mode: 0o600 });
+  const r = await rig(t, { streamPlaces: new StreamPlaces(null, file) });
+  const e1 = await r.engine("engine-1");
+  const admin = await r.admin();
+  assert.equal((await send(admin, "stream.start")).status, "ok");
+  const to = (e: { directives: Array<Record<string, unknown>> }) => (e.directives.find((x) => x.command === "stream.start")?.payload as Record<string, unknown> | undefined)?.["places"];
+  const there = [{ id: "custom", url: "rtmp://live.example.com/app/secret-key" }];
+  assert.ok(await until(() => to(e1) !== undefined));
+  assert.deepEqual(to(e1), there);
+  rmSync(file);
+  await closed(e1.ws);
+  const e2 = await r.engine("engine-2");
+  assert.ok(await until(() => commands(e2.directives).includes("stream.start")));
+  assert.deepEqual(to(e2), there);
 });
 
 test("7c: a reconnect of the same engine is re-sent nothing (it still holds its take)", async (t) => {

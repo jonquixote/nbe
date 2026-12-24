@@ -198,3 +198,76 @@ fn a_take_of_n_handed_off_frames_has_n_in_the_file() {
         "every frame handed off before the stop is in the file"
     );
 }
+
+/// v0.4.46 row 42: a place that takes less is switched on in the middle of a
+/// show. The same session goes on with fewer bits: no frame lost, no second set
+/// of headers for the places that are already watching.
+#[test]
+fn a_running_encoder_takes_another_bit_rate_and_goes_on() {
+    if !encoder_or_skip() {
+        return;
+    }
+    const EACH: u32 = 90;
+    const BLOCK: u32 = 8;
+    let (w, h) = (1280u32, 720u32);
+    // Flat blocks, new ones each frame: hard work, and not past what fewer bits
+    // can say (noise in every pixel is).
+    let frame = |i: u32| {
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h / BLOCK {
+            let mut line = Vec::with_capacity((w * 4) as usize);
+            for x in 0..w / BLOCK {
+                let mut v = x.wrapping_mul(0x9E37_79B1)
+                    ^ y.wrapping_mul(0x85EB_CA77)
+                    ^ i.wrapping_mul(0xC2B2_AE3D);
+                v = (v ^ (v >> 15)).wrapping_mul(0x2C1B_3C6D);
+                v ^= v >> 12;
+                let pixel = [v as u8, (v >> 8) as u8, (v >> 16) as u8, 255];
+                line.extend_from_slice(&pixel.repeat(BLOCK as usize));
+            }
+            out.extend_from_slice(&line.repeat(BLOCK as usize));
+        }
+        out
+    };
+    let second_to = |units: &[nbe_engine::encode::EncodedUnit], end: u32| {
+        let there = |u: &&nbe_engine::encode::EncodedUnit| {
+            (end - 30..end).contains(&((u.pts_seconds * 30.0).round() as u32))
+        };
+        units
+            .iter()
+            .filter(there)
+            .map(|u| u.data.len() * 8)
+            .sum::<usize>()
+    };
+    let run = |first: u32, then: Option<u32>| {
+        let mut session = EncodeSession::open(w, h, 30, first).expect("open");
+        for i in 0..EACH {
+            session.encode_rgba(&frame(i)).expect("encode");
+        }
+        let headers = session.parameter_sets().expect("headers");
+        if let Some(rate) = then {
+            session.set_bitrate(rate).expect("another rate");
+        }
+        for i in EACH..2 * EACH {
+            session.encode_rgba(&frame(i)).expect("encode");
+        }
+        assert_eq!(
+            session.parameter_sets().expect("headers"),
+            headers,
+            "nobody needs new ones"
+        );
+        let units = session.finish().expect("finish");
+        assert_eq!(units.len(), 2 * EACH as usize, "every frame came out");
+        // The last second of each half, when the rate control has settled.
+        (second_to(&units, EACH), second_to(&units, 2 * EACH))
+    };
+    let (full, stays) = run(24_000_000, None);
+    let (before, after) = run(24_000_000, Some(8_000_000));
+    let (_, low) = run(8_000_000, None);
+    println!("the last second, bits: {full} and {stays} left alone; {before} then {after} changed; {low} from the start");
+    assert!(
+        low * 3 / 2 < stays,
+        "the picture can be told in fewer: {low} of {stays}"
+    );
+    assert!(after * 3 / 2 < stays, "{after} of {stays}");
+}

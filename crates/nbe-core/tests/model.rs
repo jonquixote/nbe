@@ -80,6 +80,12 @@ fn preflight_report_shape_matches_spec_19_2() {
         air_ready: true,
         errors: vec![],
         warnings: vec![],
+        missing: vec![nbe_core::MissingAsset {
+            id: "A2".into(),
+            kind: Some("image".into()),
+            source: Some("media/a2.png".into()),
+        }],
+        can_open: true,
         assets: vec![nbe_core::AssetReport {
             id: "A1".into(),
             kind: Some("video".into()),
@@ -136,6 +142,8 @@ fn preflight_report_shape_matches_spec_19_2() {
         "airReady",
         "errors",
         "warnings",
+        "missing",
+        "canOpen",
         "assets",
         "loops",
         "scenes",
@@ -153,6 +161,12 @@ fn preflight_report_shape_matches_spec_19_2() {
     assert_eq!(
         v["resources"]["residencyNote"],
         nbe_core::loop_cache::LOOP_RESIDENCY_NOTE
+    );
+
+    // SPEC §19.2 (v0.4.46 row 44): a missing file, by the asset's own words.
+    assert_eq!(
+        v["missing"][0],
+        serde_json::json!({ "id": "A2", "kind": "image", "source": "media/a2.png" })
     );
 
     let asset = &v["assets"][0];

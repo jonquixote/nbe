@@ -2,10 +2,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readStreamUrlFile, streamUrlFrom } from "./stream-url.js";
+import { isThisMac, ownStreamUrl, readStreamUrlFile, streamHost } from "./stream-url.js";
 
 const KEY = "live_123456789_abcdefghijklmnopqrstuvwxyz";
 const dir = mkdtempSync(path.join(tmpdir(), "nbe-stream-url-"));
@@ -38,14 +38,19 @@ test("what is not an rtmp(s) target is refused without its contents", () => {
   assert.equal(readStreamUrlFile(path.join(dir, "absent")).url, null);
 });
 
-test("the reader warns once per refusal and reads the file anew at each start", () => {
-  const p = file("live", "not a url\n");
-  const warned: string[] = [];
-  const read = streamUrlFrom(p, (m) => warned.push(m));
-  assert.equal(read(), null);
-  assert.equal(read(), null);
-  assert.equal(warned.length, 1, "once, not at every press");
-  file("live", `rtmp://live.example.com/app/${KEY}\n`);
-  assert.equal(read(), `rtmp://live.example.com/app/${KEY}`, "a new key needs no restart");
-  assert.ok(warned.every((w) => !w.includes(KEY)));
+// The render node reads the same list (`prompt10_rtmp.rs`): what the board says
+// of an address is what is dialled.
+test("an address is read as the render node reads it, and this Mac is told by its address, never by how a name begins", () => {
+  const list = new URL("../../../crates/nbe-protocol/tests/fixtures/stream_targets.json", import.meta.url);
+  const { targets } = JSON.parse(readFileSync(list, "utf8")) as { targets: Array<{ url: string; host: string | null; thisMac: boolean }> };
+  assert.ok(targets.length > 40);
+  for (const t of targets) {
+    assert.equal(streamHost(t.url), t.host, JSON.stringify(t.url));
+    assert.equal(isThisMac(t.url), t.thisMac, JSON.stringify(t.url));
+  }
+});
+
+test("a blank address of a start's own is none, wherever it is asked", () => {
+  for (const payload of [{}, { url: "" }, { url: "  " }, { url: 7 }]) assert.equal(ownStreamUrl(payload), null, JSON.stringify(payload));
+  assert.equal(ownStreamUrl({ url: "rtmp://a.example/live/k" }), "rtmp://a.example/live/k");
 });

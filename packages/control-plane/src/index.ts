@@ -9,7 +9,7 @@ import { parseListen, whepConfig } from "./whep.js";
 import { guestPortalConfig } from "./guest-portal.js";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { streamUrlFrom } from "./stream-url.js";
+import { StreamPlaces } from "./stream-places.js";
 
 async function main(): Promise<void> {
   const tokensRaw = process.env.NBE_TOKENS;
@@ -59,8 +59,13 @@ async function main(): Promise<void> {
   }
 
   const server = await createControlPlaneServer({
-    // SPEC v0.4.45 row 6: START STREAM's target from the operator's key file.
-    ...(process.env.NBE_STREAM_URL_FILE ? { streamUrl: streamUrlFrom(process.env.NBE_STREAM_URL_FILE, (m) => console.warn(m)) } : {}),
+    // v0.4.46 row 42: where START STREAM goes, as set on the board; the
+    // operator's key file (v0.4.45 row 6) is one of them.
+    streamPlaces: new StreamPlaces(
+      process.env.NBE_STREAM_PLACES_FILE ?? join(stateDir, "stream-places.json"),
+      process.env.NBE_STREAM_URL_FILE ?? null,
+      (m) => console.warn(m),
+    ),
     // AC-5: a show's dropped-frame record, written to the run folder.
     showRecordDir: process.env.NBE_SHOW_RECORD_DIR ?? join(stateDir, "shows"),
     // v0.4.46 row 36: the files the operator puts into a show.

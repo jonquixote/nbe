@@ -108,7 +108,7 @@ test("a clip dropped is a scene of its own at once, and the render node gets the
       payload: { added: [{ id: itemId, of: null, sceneRef: id }], graphics: [], media: [{ id, file: join(folder, "storm-1.mp4"), kind: "video" }], scenes: [] },
     },
   ]);
-  assert.deepEqual(item(state, itemId).media, { name: "Storm clip (1).MP4", file: "storm-1.mp4", state: "loading", reason: null });
+  assert.deepEqual(item(state, itemId).media, { id, name: "Storm clip (1).MP4", file: "storm-1.mp4", state: "loading", reason: null });
   assert.equal(item(state, itemId).clip, true, "the Preview can play it");
   assert.equal(view(state).scenes.at(-1)!.name, "Storm clip (1).MP4");
 

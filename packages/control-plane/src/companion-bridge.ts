@@ -180,12 +180,13 @@ export function packageBindings(packageDir: string): ControlBinding[] {
 }
 
 /**
- * What a show's own keys may not do, as its rules may not (SPEC §16.9b): a show
- * can come from anyone, and a key can be labelled anything. Preflight refuses
- * such a show; a bridge started with one has no such key.
+ * What a show's own keys may not do, as its rules may not (SPEC §16.9b,
+ * §16.14): a show can come from anyone, and a key can be labelled anything.
+ * Preflight refuses such a show; a bridge started with one has no such key.
  */
 function ofAnyShow(b: ControlBinding): boolean {
-  return b.action !== "input.set";
+  const payload = (b.payload ?? {}) as Record<string, unknown>;
+  return b.action !== "input.set" && b.action !== "stream.place.set" && !(b.action === "stream.start" && "url" in payload);
 }
 
 /** A show package's bindings and its catalog (rundown items, sounds, assets). */
@@ -195,7 +196,7 @@ export function packageShow(packageDir: string): { bindings: ControlBinding[]; s
   };
   const all = manifest.control?.bindings ?? [];
   const bindings = all.filter(ofAnyShow);
-  for (const b of all) if (!bindings.includes(b)) console.warn(`companion bridge: the show's key ${b.id} is left out: a show may not run ${b.action}`);
+  for (const b of all) if (!bindings.includes(b)) console.warn(`companion bridge: the show's key ${b.id} is left out: a show may not run ${b.action} so`);
   return { bindings, show: showCatalog(manifest) };
 }
 

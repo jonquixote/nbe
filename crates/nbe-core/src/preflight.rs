@@ -13,6 +13,15 @@ pub struct PreflightReport {
     pub errors: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// The files the package names and does not have (v0.4.46 row 44), each of
+    /// them an error too.
+    #[serde(default)]
+    pub missing: Vec<MissingAsset>,
+    /// Whether the show can be opened as it is (SPEC §6.6, v0.4.46 row 44):
+    /// nothing is wrong with it but files that are missing, and it can be
+    /// played without them. It is not `airReady`.
+    #[serde(default)]
+    pub can_open: bool,
     #[serde(default)]
     pub assets: Vec<AssetReport>,
     #[serde(default)]
@@ -56,6 +65,15 @@ pub struct ResourceReport {
     /// as null otherwise, for the same reason as `declared_house_rate`.
     #[serde(default)]
     pub residency_note: Option<String>,
+}
+
+/// A file the package names and does not have.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingAsset {
+    pub id: String,
+    pub kind: Option<String>,
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

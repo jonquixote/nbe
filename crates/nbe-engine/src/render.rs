@@ -86,6 +86,17 @@ pub struct BusScene {
     pub clip: Option<[f32; 4]>,
 }
 
+impl BusScene {
+    /// The `t0` a video layer reads.
+    fn layer_t0(&self, looping: bool) -> u64 {
+        if looping {
+            self.t0
+        } else {
+            self.clip_t0
+        }
+    }
+}
+
 /// One video asset's resident frames, indexed by ring slot (SPEC §12.7).
 struct VideoRing {
     textures: Vec<wgpu::Texture>,
@@ -301,6 +312,17 @@ impl ClipRing {
             retry_at: None,
             failed: false,
             delivered: false,
+        }
+    }
+
+    /// The source frame that shows on `bus` at master frame `at.0`, read from
+    /// `at.1`: a plain clip's, or a loop's round and round. `rates`: the
+    /// source's, the house's.
+    fn index_on(&self, bus: Bus, looping: bool, at: (u64, u64), rates: (u32, u32)) -> Option<u64> {
+        if looping {
+            crate::decode::loop_source_index(at.0, at.1, self.length, rates.0, rates.1)
+        } else {
+            clip_index_on(bus, at.0, at.1, self.length, rates.0, rates.1)
         }
     }
 
@@ -1202,39 +1224,37 @@ impl RenderLoop {
         let walk_started = Instant::now();
         let mut wanted: HashMap<String, u64> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
+        let mut shown: Vec<(Bus, String, bool, u64)> = Vec::new();
         for bus in [Bus::View, Bus::Preview] {
             for bus_scene in self.scene_for(bus, frame) {
                 for layer in &bus_scene.scene.layers {
-                    let LayerSource::Video {
-                        asset_id,
-                        looping: false,
-                    } = &layer.source
-                    else {
-                        continue;
-                    };
-                    if wanted.contains_key(asset_id) {
-                        continue;
-                    }
-                    let Some(ring) = self.video_rings.get(asset_id) else {
-                        continue;
-                    };
-                    let Some(clip) = ring.clip.as_ref() else {
-                        continue;
-                    };
-                    // What the draw path shows, held last frame included, so a
-                    // clip held past its end keeps that frame resident.
-                    if let Some(i) = clip_index_on(
-                        bus,
-                        frame,
-                        bus_scene.clip_t0,
-                        clip.length,
-                        ring.source_frame_rate,
-                        self.house_rate,
-                    ) {
-                        wanted.insert(asset_id.clone(), i);
-                        order.push(asset_id.clone());
+                    if let LayerSource::Video { asset_id, looping } = &layer.source {
+                        let t0 = bus_scene.layer_t0(*looping);
+                        shown.push((bus, asset_id.clone(), *looping, t0));
                     }
                 }
+            }
+        }
+        // An overlay's loop is streamed when its file was found (row 44).
+        for (asset_id, looping, t0) in self.overlay_videos() {
+            shown.push((Bus::View, asset_id, looping, t0));
+        }
+        for (bus, asset_id, looping, t0) in shown {
+            if wanted.contains_key(&asset_id) {
+                continue;
+            }
+            let Some(ring) = self.video_rings.get(&asset_id) else {
+                continue;
+            };
+            let Some(clip) = ring.clip.as_ref() else {
+                continue;
+            };
+            // What the draw path shows, held last frame included, so a clip
+            // held past its end keeps that frame resident.
+            let rate = ring.source_frame_rate;
+            if let Some(i) = clip.index_on(bus, looping, (frame, t0), (rate, self.house_rate)) {
+                wanted.insert(asset_id.clone(), i);
+                order.push(asset_id);
             }
         }
         // On-air clips spend the budget first; resting clips re-prime after.
@@ -2391,15 +2411,15 @@ impl RenderLoop {
             ));
         } else {
             for bus_scene in self.scene_for(bus, frame) {
-                for layer in bus_scene.scene.layers {
+                for layer in &bus_scene.scene.layers {
                     let first = draws.len();
                     // A plain clip reads its cue's clock (`clip_t0`); live
                     // inputs and loops always run.
                     let t0 = match layer.source {
-                        LayerSource::Video { looping: false, .. } => bus_scene.clip_t0,
+                        LayerSource::Video { looping, .. } => bus_scene.layer_t0(looping),
                         _ => bus_scene.t0,
                     };
-                    self.push_layer(bus, &layer, bus_scene.alpha, frame, t0, &mut draws);
+                    self.push_layer(bus, layer, bus_scene.alpha, frame, t0, &mut draws);
                     if let Some(clip) = bus_scene.clip {
                         for (_, u) in &mut draws[first..] {
                             u.clip = clip;
@@ -2713,24 +2733,18 @@ impl RenderLoop {
             // View counts it, and nothing waits on the decoder. At the clip's
             // end it holds its last frame on the View and is not drawn on the
             // Preview (rule 5, `clip_index_on`).
-            LayerSource::Video {
-                asset_id,
-                looping: false,
-            } if self
-                .video_rings
-                .get(asset_id)
-                .is_some_and(|r| r.clip.is_some()) =>
+            // A file found for a missing loop is streamed too, and goes round
+            // (v0.4.46 row 44).
+            LayerSource::Video { asset_id, looping }
+                if self
+                    .video_rings
+                    .get(asset_id)
+                    .is_some_and(|r| r.clip.is_some()) =>
             {
                 let ring = self.video_rings.get(asset_id)?;
                 let clip = ring.clip.as_ref()?;
-                let i = clip_index_on(
-                    bus,
-                    frame,
-                    t0,
-                    clip.length,
-                    ring.source_frame_rate,
-                    self.house_rate,
-                )?;
+                let rates = (ring.source_frame_rate, self.house_rate);
+                let i = clip.index_on(bus, *looping, (frame, t0), rates)?;
                 let shown = if clip.resident(i) {
                     i
                 } else {
@@ -2831,6 +2845,34 @@ impl RenderLoop {
             }
         }
         Ok(px)
+    }
+
+    /// The videos the overlays on air show: each one's asset, whether it
+    /// loops, and the frame it reads from.
+    fn overlay_videos(&self) -> Vec<(String, bool, u64)> {
+        let on_air: Vec<(String, u64)> = {
+            let overlays = self.state.overlays.locked();
+            overlays
+                .iter()
+                .map(|(id, rt)| (id.clone(), rt.anim_start))
+                .collect()
+        };
+        if on_air.is_empty() {
+            return Vec::new();
+        }
+        let index = self.state.package.locked();
+        let Some(index) = index.as_ref() else {
+            return Vec::new();
+        };
+        let mut videos = Vec::new();
+        for (id, t0) in on_air {
+            for layer in index.resolve_overlay(&id).layers {
+                if let LayerSource::Video { asset_id, looping } = layer.source {
+                    videos.push((asset_id, looping, t0));
+                }
+            }
+        }
+        videos
     }
 
     /// The on-air overlay draws for this frame, appended after the transition

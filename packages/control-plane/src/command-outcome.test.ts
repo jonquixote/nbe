@@ -24,6 +24,7 @@ import { createControlPlaneServer, COMMAND_OUTCOME_WAIT_MS, type ControlPlaneSer
 import { buildRegistry, dispatch, OUTCOME_EXEMPT, type DirectiveOutcome, type DispatchDeps } from "./dispatch.js";
 import { indexPackage } from "./package.js";
 import { MockRenderBridge, type RenderDirective } from "./render-bridge.js";
+import { StreamPlaces } from "./stream-places.js";
 import { NO_PREFLIGHT } from "./test-preflight.js";
 import { tempDir } from "./test-tmp.js";
 
@@ -577,21 +578,26 @@ test("only the last unconfirmed commands are kept: a refusal of one dropped from
   assert.ok(await eventually(() => auditRows().some((r) => r["event"] === "directive.refusedLate")), "the kept one is");
 });
 
-// SPEC v0.4.45 row 6: the stream key file. A stream.start with no url takes
-// the operator's target; one that names its own keeps it.
+// SPEC v0.4.45 row 6 and v0.4.46 row 42: the stream key file is the custom
+// place until one is set. A stream.start with no url goes to it; one that
+// names its own keeps it.
 test("a stream.start with no url carries the key file's target to the engine; one with its own url keeps it", { skip: NO_PREFLIGHT }, async () => {
-  await start({ streamUrl: () => "rtmps://live.example.com/app/the-key" });
+  const keyFile = join(tempDir("nbe-stream-url-"), "stream-url");
+  writeFileSync(keyFile, "rtmps://live.example.com/app/the-key\n", { mode: 0o600 });
+  await start({ streamPlaces: new StreamPlaces(null, keyFile) });
   const node = await renderNode();
   const admin = await open("admin", ADMIN);
   assert.equal((await send(admin, "show.load", { packagePath: makePackage() }))["status"], "ok");
   assert.equal((await send(admin, "show.start", {}))["status"], "ok");
   assert.equal((await send(admin, "stream.start", {}))["status"], "ok");
   assert.ok(await eventually(() => node.seen.some((d) => d.command === "stream.start")));
-  assert.equal(node.seen.find((d) => d.command === "stream.start")?.payload["url"], "rtmps://live.example.com/app/the-key");
+  assert.deepEqual(node.seen.find((d) => d.command === "stream.start")?.payload["places"], [{ id: "custom", url: "rtmps://live.example.com/app/the-key" }]);
   assert.equal((await send(admin, "stream.stop", {}))["status"], "ok");
   assert.equal((await send(admin, "stream.start", { url: "rtmp://127.0.0.1:1935/live/own" }))["status"], "ok");
   assert.ok(await eventually(() => node.seen.filter((d) => d.command === "stream.start").length === 2));
-  assert.equal(node.seen.filter((d) => d.command === "stream.start")[1]?.payload["url"], "rtmp://127.0.0.1:1935/live/own");
+  const own = node.seen.filter((d) => d.command === "stream.start")[1]?.payload;
+  assert.equal(own?.["url"], "rtmp://127.0.0.1:1935/live/own");
+  assert.equal(own?.["places"], undefined, "and goes nowhere else");
 });
 
 // AC-5 (the operator's rulings of 2026-12-18): the show's dropped-frame record.

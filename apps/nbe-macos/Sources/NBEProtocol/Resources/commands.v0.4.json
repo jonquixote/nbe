@@ -3,6 +3,58 @@
   "source": "packages/control-plane/src/protocol.ts CommandPayloadSchemas; dispatch.ts roleAllowed",
   "commands": [
     {
+      "name": "asset.set",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "files": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "keys": {
+                  "assetId": {
+                    "required": true,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "file": {
+                    "required": true,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "name": {
+                    "required": true,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "strict": true
+              }
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "audio.analyzer.set",
       "roles": [
         "operator",
@@ -2846,6 +2898,56 @@
       "payload": {
         "type": "object",
         "keys": {},
+        "strict": true
+      }
+    },
+    {
+      "name": "stream.place.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "place": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "youtube",
+                "twitch",
+                "custom"
+              ]
+            }
+          },
+          "on": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "key": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
         "strict": true
       }
     },

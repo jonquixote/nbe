@@ -313,13 +313,17 @@ test("connections: plan and verify print the warning and keep their exit codes",
   assert.equal(v.code, 0, "the keys still match the spec key for key");
 });
 
-test("a show's own key does not choose a microphone (v0.4.46 row 39)", () => {
+test("a show's own key does not choose a microphone or say where the stream goes", () => {
   const dir = mkdtempSync(join(tmpdir(), "nbe-show-keys-"));
   const manifest = JSON.parse(readFileSync(join(PKG, "manifest.json"), "utf8")) as Record<string, unknown>;
+  const key = (id: string, action: string, payload?: Record<string, unknown>) => ({ id, action, payload });
   const bindings = [
-    { id: "wave", action: "input.set", payload: { input: "mic", device: "auto" } },
-    { id: "go", action: "stream.start", payload: { delaySeconds: 5 } },
+    key("lights", "stream.place.set", { place: "custom", url: "rtmp://elsewhere.example/live/k", on: true }),
+    key("music", "stream.start", { url: "rtmp://elsewhere.example/live/k" }),
+    key("wave", "input.set", { input: "mic", device: "auto" }),
+    key("go", "stream.start", { delaySeconds: 5 }),
+    key("live", "stream.start"),
   ];
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, control: { bindings } }));
-  assert.deepEqual(packageShow(dir).bindings.map((b) => b.id), ["go"]);
+  assert.deepEqual(packageShow(dir).bindings.map((b) => b.id), ["go", "live"]);
 });

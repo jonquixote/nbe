@@ -19,7 +19,7 @@ final class FileDragTests: XCTestCase {
 
     func testItLandsWhereAScenesTileWould() {
         let target = { (p: CGPoint, count: Int, preview: Bool) in
-            FileDrag(files: self.files("storm.mp4"), at: p).target(in: self.layout, count: count, previewOn: preview)
+            FileDrag(files: self.files("storm.mp4"), at: p).target(in: self.layout, items: (0..<count).map { self.item("I\($0)") }, show: nil, previewOn: preview)
         }
         XCTAssertEqual(target(at(layout.viewFrame), 6, true), .view)
         XCTAssertEqual(target(at(layout.previewFrame), 6, true), .preview)
@@ -40,7 +40,7 @@ final class FileDragTests: XCTestCase {
         XCTAssertEqual(drag(files("notes.txt")).title, "notes.txt cannot be shown: drop a video or a picture")
         XCTAssertEqual(drag(files("a.txt", "b.pdf")).cannot, "None of these is a video or a picture")
         XCTAssertEqual(drag([]).title, "A video or a picture", "from an app that gives no file yet")
-        XCTAssertEqual(FileDrag(files: files("notes.txt"), at: at(layout.viewFrame)).target(in: layout, count: 6, previewOn: true), .nowhere)
+        XCTAssertEqual(FileDrag(files: files("notes.txt"), at: at(layout.viewFrame)).target(in: layout, items: (0..<6).map { item("I\($0)") }, show: nil, previewOn: true), .nowhere)
     }
 
     func testFromAMonitorItGoesStraightAfterWhatIsOnTheAir() {

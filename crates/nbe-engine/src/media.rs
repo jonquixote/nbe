@@ -9,7 +9,8 @@
 //!
 //! A file is a scene of its own: one element, one asset, all three by the
 //! file's one id (`PackageIndex::add_media`), so an item shows it as it shows
-//! any scene.
+//! any scene. One found for a file the package was loaded without (row 44) has
+//! that asset's id and its place in the package's scenes, and no scene of its own.
 
 use crate::decode::{DecodeError, DecodedFrame, Normalized};
 use crate::gpu::{make_frame_texture, make_texture, UploadPool};
@@ -51,6 +52,8 @@ const ROOM: f64 = 0.9;
 pub enum MediaKind {
     Video,
     Image,
+    /// Only in the place of a sound the package was loaded without (row 44).
+    Audio,
 }
 
 impl MediaKind {
@@ -59,6 +62,7 @@ impl MediaKind {
         match self {
             Self::Video => "video",
             Self::Image => "image",
+            Self::Audio => "audio",
         }
     }
 }
@@ -294,6 +298,8 @@ impl Media {
 pub enum Picture {
     Clip(Box<VideoAsset>),
     Still(DecodedImage),
+    /// A sound has none.
+    None,
 }
 
 /// A file ready to join the show.
@@ -333,6 +339,15 @@ pub fn prepare(
             ready.transform = Some(fitted(img.width, img.height));
             (Picture::Still(img), None, Vec::new())
         }
+        MediaKind::Audio => {
+            let sound = nbe_decode::decode_audio(&given.file).map_err(|e| {
+                tracing::error!(media = %given.id, err = %e, "a sound for the show did not decode");
+                "This sound cannot be played.".to_string()
+            })?;
+            let track = sound.ok_or("There is no sound in this file.")?;
+            ready.has_audio = true;
+            (Picture::None, Some(Arc::new(track.samples)), Vec::new())
+        }
         MediaKind::Video => {
             let to = Normalized {
                 rate: house_rate,
@@ -370,6 +385,7 @@ pub fn prepare(
     let mut textures = Vec::new();
     if let Some((device, queue)) = card {
         match &picture {
+            Picture::None => {}
             Picture::Still(img) => {
                 let bytes = u64::from(img.width) * u64::from(img.height) * 4;
                 room_for(device, bytes)?;

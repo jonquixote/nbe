@@ -22,9 +22,11 @@
 #   --view PORT       the board's View thumbnails (loopback only; default
 #                     8472, so the View is visible with no stream running)
 #   --no-view         no View thumbnails (the View is seen only while streaming)
-#   --stream-url-file FILE  START STREAM's target: a 0600 file holding the
-#                     platform's rtmp(s):// URL with its key (default
-#                     ~/.nbe/stream-url when it exists; else the package's)
+#   --stream-url-file FILE  the board's Custom stream place, until one is set
+#                     there: a 0600 file holding an rtmp(s):// URL with its
+#                     key (default ~/.nbe/stream-url when it exists). The
+#                     stream keys given on the board are in
+#                     ~/.nbe/stream-places.json, 0600
 #   --no-build        never build, even when the engine is older than its sources
 #   --no-mediamtx     do not start the local stream target (MediaMTX)
 #   --lan             serve the program and the Preview over WHEP to this
@@ -55,8 +57,10 @@ set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 CP_DIR=$REPO/packages/control-plane
 NBE_HOME=${NBE_HOME:-$HOME/.nbe}
-# START STREAM's target, kept out of the repository: one line, the platform's
-# complete rtmp(s):// URL with its key, in a 0600 file (v0.4.45 row 6).
+# Where the stream goes, kept out of the repository: what is set on the board
+# (v0.4.46 row 42), and a file written by hand (v0.4.45 row 6): one line, a
+# complete rtmp(s):// URL with its key, 0600.
+STREAM_PLACES_FILE=$NBE_HOME/stream-places.json
 STREAM_URL_FILE=$NBE_HOME/stream-url
 RUN=$NBE_HOME/run
 TOK=$NBE_HOME/tokens
@@ -372,11 +376,12 @@ up() {
       [ "$MEDIAMTX" = 1 ] && export NBE_GUEST_LISTEN="127.0.0.1:$GUEST_PORT" NBE_GUEST_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
       [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
       [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
-      # START STREAM's target from the operator's key file (v0.4.45 row 6),
-      # when there is one; the control plane reads it, never this script.
+      # Where the stream goes: the control plane reads and writes these,
+      # never this script.
+      export NBE_STREAM_PLACES_FILE="$STREAM_PLACES_FILE"
       if [ -n "$STREAM_URL_FILE" ] && [ -e "$STREAM_URL_FILE" ]; then
         export NBE_STREAM_URL_FILE="$STREAM_URL_FILE"
-        echo "  stream target: the key file $STREAM_URL_FILE (its contents are never shown)"
+        echo "  stream: the key file $STREAM_URL_FILE is the Custom place until one is set on the board (its contents are never shown)"
       else unset NBE_STREAM_URL_FILE; fi
       start cp 'listening on' node --import tsx src/index.ts )
   }

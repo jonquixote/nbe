@@ -89,7 +89,8 @@ enum OpenShow {
 /// (`cacheDisplay`), so controls draw as they do in a window: a look at it
 /// with no window and no control plane. `--snapshot <path.png>`: the sample
 /// show (with `--stale N`, as last heard N seconds ago; `--alerts`; `--state
-/// <name>`); `--snapshot-soundboard <path.png>`; `--snapshot-all <dir>`:
+/// <name>`); `--snapshot-soundboard <path.png>`; `--snapshot-stream-keys
+/// <path.png>`; `--snapshot-all <dir>`:
 /// every sample state, one picture each. `--size WxH`, `--scale 2`.
 @MainActor
 enum Snapshot {
@@ -119,6 +120,11 @@ enum Snapshot {
             let model = ShellModel()
             fixture(model)
             render(SoundboardWindow(model: model), size: NSSize(width: 660, height: 400), to: URL(fileURLWithPath: path))
+        } else if let path = value("--snapshot-stream-keys") {
+            let model = ShellModel()
+            fixture(model)
+            let lines = StreamPlaces.lines(model.show?.streamPlaces, model.telemetry.streamPlaces, stream: model.telemetry.streamState) ?? []
+            render(StreamKeyFields(model: model, lines: lines, streaming: true), size: NSSize(width: 340, height: 420), to: URL(fileURLWithPath: path))
         } else if let path = value("--snapshot-all") {
             let dir = URL(fileURLWithPath: path, isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

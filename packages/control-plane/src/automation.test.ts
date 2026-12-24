@@ -1193,6 +1193,8 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["rundown.graphic", { itemId: "A2", templateId: "TPL", fields: null }],
     // v0.4.46 row 37: something more in a scene.
     ["scene.set", { sceneId: "SCN", elements: [{ id: "main" }, { source: { kind: "camera", id: "main" } }] }],
+    // v0.4.46 row 44: nothing of this show is missing: refused.
+    ["asset.set", { files: [{ assetId: "a_img", file: "storm.png", name: "Storm" }] }],
     ["edit.undo", {}],
     ["edit.redo", {}],
     ["rundown.restore", {}],
@@ -1215,6 +1217,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     // v0.4.46 row 28: a web page opened, steered and closed (this show has none: refused).
     ["browser.open", { browserId: "w", url: "https://page.invalid/" }],
     ["input.set", { input: "mic", device: "auto" }],
+    ["stream.place.set", { place: "twitch", on: false }],
     ["browser.control", { browserId: "w", action: "reload" }],
     ["browser.close", { browserId: "w" }],
     ["automation.disable", { ruleId: "idle" }],

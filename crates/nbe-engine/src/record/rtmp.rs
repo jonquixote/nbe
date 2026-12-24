@@ -40,7 +40,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -124,7 +124,9 @@ pub struct RtmpUrl {
     pub key: String,
 }
 
-/// Parse an RTMP publish URL. Empty segments refuse loudly, never silently.
+/// Parse an RTMP publish URL. Empty segments refuse loudly, never silently,
+/// and never with the URL: its last part is a stream key, and a refusal is
+/// logged and shown (v0.4.46 row 42).
 /// The scheme matches case-insensitively (`RTMP://` is the same target);
 /// `rtmps://` is RTMP over TLS (build order B1).
 pub fn parse_rtmp_url(url: &str) -> Result<RtmpUrl, RtmpError> {
@@ -137,36 +139,46 @@ pub fn parse_rtmp_url(url: &str) -> Result<RtmpUrl, RtmpError> {
     } else if scheme("rtmp://") {
         (&url[7..], false)
     } else {
-        return Err(RtmpError::Parse(format!(
-            "not an rtmp:// or rtmps:// URL: {url}"
-        )));
+        return Err(RtmpError::Parse("not an rtmp:// or rtmps:// URL".into()));
     };
+    // What the control plane reads otherwise it would name wrongly on the
+    // board (`stream-url.ts`; the same list proves both).
+    if !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(RtmpError::Parse(
+            "rtmp URL has a space or a character no address has".into(),
+        ));
+    }
     let (host_port, path) = rest
         .split_once('/')
-        .ok_or_else(|| RtmpError::Parse(format!("rtmp URL has no app/key path: {url}")))?;
+        .ok_or_else(|| RtmpError::Parse("rtmp URL has no app/key path".into()))?;
     if host_port.is_empty() {
-        return Err(RtmpError::Parse(format!("rtmp URL has no host: {url}")));
+        return Err(RtmpError::Parse("rtmp URL has no host".into()));
+    }
+    if host_port.contains(['@', '?', '#']) {
+        return Err(RtmpError::Parse(
+            "rtmp URL has something other than a server's name before its path".into(),
+        ));
     }
     let (host, port) = match host_port.split_once(':') {
         Some((h, p)) => {
-            let port: u16 = p
-                .parse()
-                .map_err(|_| RtmpError::Parse(format!("rtmp URL has a bad port: {url}")))?;
+            let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+            let port = p.parse::<u16>().ok().filter(|_| digits);
+            let port = port.ok_or_else(|| RtmpError::Parse("rtmp URL has a bad port".into()))?;
             (h.to_string(), port)
         }
         None => (host_port.to_string(), if tls { 443 } else { 1935 }),
     };
     if host.is_empty() {
-        return Err(RtmpError::Parse(format!("rtmp URL has no host: {url}")));
+        return Err(RtmpError::Parse("rtmp URL has no host".into()));
     }
     let path = path.trim_matches('/');
     let (app, key) = path
         .split_once('/')
-        .ok_or_else(|| RtmpError::Parse(format!("rtmp URL has no stream key: {url}")))?;
+        .ok_or_else(|| RtmpError::Parse("rtmp URL has no stream key".into()))?;
     if app.is_empty() || key.is_empty() {
-        return Err(RtmpError::Parse(format!(
-            "rtmp URL needs a non-empty app and key: {url}"
-        )));
+        return Err(RtmpError::Parse(
+            "rtmp URL needs a non-empty app and key".into(),
+        ));
     }
     Ok(RtmpUrl {
         host,
@@ -252,10 +264,44 @@ impl PublisherState {
     }
 }
 
+/// What is wrong with a place that is not taking the stream (v0.4.46 row 42).
+/// A word and never the error's own text, which can have the address in it,
+/// and so the stream key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// No connection: the name, the network, or the certificate.
+    Unreachable,
+    /// It answered, and did not take the stream, or let go of it at once: as
+    /// a platform does with a key it does not know.
+    Refused,
+    /// It had the stream for a while, and the connection went.
+    Lost,
+}
+
+impl Trouble {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Trouble::Unreachable => "unreachable",
+            Trouble::Refused => "refused",
+            Trouble::Lost => "lost",
+        }
+    }
+}
+
+/// How long a place has had the stream before it counts as having taken it.
+const TAKEN_AFTER: Duration = Duration::from_secs(5);
+
+/// A publisher's trouble, and since when it is live.
+#[derive(Debug, Default)]
+struct Standing {
+    trouble: Option<Trouble>,
+    live_since: Option<Instant>,
+}
+
 /// First media payload of a kind + its wire type, shared between the
 /// feeder-side handle (caches at send time) and the publisher task (replays
 /// after every dialog).
-type SeqCache = Arc<Mutex<Option<(u8, Vec<u8>)>>>;
+type SeqCache = Arc<Mutex<Option<(u8, Arc<Vec<u8>>)>>>;
 /// One media message for the publisher task, stamped with its MEDIA time.
 ///
 /// `ts_ms` is the frame's position on the stream's own timeline — the video
@@ -267,11 +313,11 @@ type SeqCache = Arc<Mutex<Option<(u8, Vec<u8>)>>>;
 #[derive(Debug)]
 struct PublishFrame {
     kind: u8,
-    payload: Vec<u8>,
+    payload: Arc<Vec<u8>>,
     ts_ms: u32,
 }
 
-fn video_frame(payload: Vec<u8>, ts_ms: u32) -> PublishFrame {
+fn video_frame(payload: Arc<Vec<u8>>, ts_ms: u32) -> PublishFrame {
     PublishFrame {
         kind: MSG_VIDEO,
         payload,
@@ -279,7 +325,7 @@ fn video_frame(payload: Vec<u8>, ts_ms: u32) -> PublishFrame {
     }
 }
 
-fn audio_frame(payload: Vec<u8>, ts_ms: u32) -> PublishFrame {
+fn audio_frame(payload: Arc<Vec<u8>>, ts_ms: u32) -> PublishFrame {
     PublishFrame {
         kind: MSG_AUDIO,
         payload,
@@ -298,6 +344,7 @@ pub struct PublisherHandle {
     /// Frames shed while the channel was full (live edge: drop-new, counted).
     shed: Arc<AtomicU64>,
     state: Arc<Mutex<PublisherState>>,
+    standing: Arc<Mutex<Standing>>,
     shutdown: Arc<tokio::sync::Notify>,
     /// Level-triggered shutdown, set BEFORE every notify: `Notify` only wakes
     /// waiters registered at that instant, so a stop landing between the
@@ -323,14 +370,14 @@ pub struct PublisherHandle {
 impl PublisherHandle {
     /// Queue one FLV video payload stamped at `ts_ms` on the stream's media
     /// timeline. Never blocks; false = shed (channel full) or shut.
-    pub fn try_publish_video(&self, payload: Vec<u8>, ts_ms: u32) -> bool {
-        self.send(video_frame(payload, ts_ms))
+    pub fn try_publish_video(&self, payload: impl Into<Arc<Vec<u8>>>, ts_ms: u32) -> bool {
+        self.send(video_frame(payload.into(), ts_ms))
     }
 
     /// Queue one FLV audio payload stamped at `ts_ms`. Never blocks; false =
     /// shed (channel full) or shut.
-    pub fn try_publish_audio(&self, payload: Vec<u8>, ts_ms: u32) -> bool {
-        self.send(audio_frame(payload, ts_ms))
+    pub fn try_publish_audio(&self, payload: impl Into<Arc<Vec<u8>>>, ts_ms: u32) -> bool {
+        self.send(audio_frame(payload.into(), ts_ms))
     }
 
     fn send(&self, frame: PublishFrame) -> bool {
@@ -410,6 +457,13 @@ impl PublisherHandle {
     /// Current transport liveness.
     pub fn publisher_state(&self) -> PublisherState {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What was last wrong here, until it has had the stream for a while.
+    pub fn trouble(&self) -> Option<Trouble> {
+        let s = self.standing.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = s.live_since.is_some_and(|t| t.elapsed() >= TAKEN_AFTER);
+        s.trouble.filter(|_| !taken)
     }
 
     /// Signal shutdown and wait (bounded) for the task to exit and the socket
@@ -495,6 +549,7 @@ fn spawn_publisher_inner(
     let buffered = Arc::new(AtomicUsize::new(0));
     let shed = Arc::new(AtomicU64::new(0));
     let state = Arc::new(Mutex::new(PublisherState::Reconnecting));
+    let standing = Arc::new(Mutex::new(Standing::default()));
     let shutdown = Arc::new(tokio::sync::Notify::new());
     let closed = Arc::new(AtomicBool::new(false));
     let cached_video_seq: SeqCache = Arc::new(Mutex::new(None));
@@ -507,6 +562,7 @@ fn spawn_publisher_inner(
         buffered: buffered.clone(),
         shed: shed.clone(),
         state: state.clone(),
+        standing: standing.clone(),
         shutdown: shutdown.clone(),
         closed: closed.clone(),
         cached_video_seq: cached_video_seq.clone(),
@@ -519,6 +575,7 @@ fn spawn_publisher_inner(
         buffered,
         shed,
         state,
+        standing,
         shutdown,
         closed,
         task: Mutex::new(Some(handle)),
@@ -540,6 +597,7 @@ struct PublisherTaskArgs {
     buffered: Arc<AtomicUsize>,
     shed: Arc<AtomicU64>,
     state: Arc<Mutex<PublisherState>>,
+    standing: Arc<Mutex<Standing>>,
     shutdown: Arc<tokio::sync::Notify>,
     closed: Arc<AtomicBool>,
     cached_video_seq: SeqCache,
@@ -591,6 +649,7 @@ async fn publisher_task(
         buffered,
         shed,
         state,
+        standing,
         shutdown,
         closed,
         cached_video_seq,
@@ -604,6 +663,13 @@ async fn publisher_task(
         if !closed.load(Ordering::SeqCst) {
             *state.lock().unwrap_or_else(|e| e.into_inner()) = s;
         }
+    };
+    let stands = |s: Standing| *standing.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    let in_trouble = |what: Trouble| {
+        stands(Standing {
+            trouble: Some(what),
+            live_since: None,
+        })
     };
     let mut pause = INITIAL_RECONNECT_PAUSE;
     loop {
@@ -624,6 +690,7 @@ async fn publisher_task(
         } {
             Ok(s) => s,
             _ => {
+                in_trouble(Trouble::Unreachable);
                 sleep_or_shutdown(&shutdown, &closed, pause).await;
                 if closed.load(Ordering::SeqCst) {
                     break;
@@ -705,14 +772,27 @@ async fn publisher_task(
                         }
                     }
                 }
+                let mut taken = false;
                 if ok {
                     set_state(PublisherState::Live);
+                    let since = Instant::now();
+                    let trouble = standing.lock().unwrap_or_else(|e| e.into_inner()).trouble;
+                    stands(Standing {
+                        trouble,
+                        live_since: Some(since),
+                    });
                     let outcome =
                         live_loop(&mut live, &mut rx, &buffered, &shutdown, &closed).await;
                     if outcome == LoopEnd::Shutdown {
                         break;
                     }
+                    taken = since.elapsed() >= TAKEN_AFTER;
                 }
+                in_trouble(if taken {
+                    Trouble::Lost
+                } else {
+                    Trouble::Refused
+                });
                 // Write failure or EOF: redial (backoff continues below).
                 sleep_or_shutdown(&shutdown, &closed, pause).await;
                 if closed.load(Ordering::SeqCst) {
@@ -721,6 +801,7 @@ async fn publisher_task(
                 pause = (pause * 2).min(MAX_RECONNECT_PAUSE);
             }
             Err(_) => {
+                in_trouble(Trouble::Refused);
                 sleep_or_shutdown(&shutdown, &closed, pause).await;
                 if closed.load(Ordering::SeqCst) {
                     break;

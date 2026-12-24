@@ -25,7 +25,7 @@ public enum RunningOrder {
     /// Why an item cannot go on air, in a word or two; nil when it can.
     static func cannot(_ item: ShowStateView.Item) -> String? {
         switch (item.state, item.media?.state) {
-        case ("MISSING", _): "missing"
+        case ("MISSING", _), (_, "missing"): "missing"
         case ("ERROR", _): "broken"
         case (_, "loading"): "getting ready"
         case (_, "failed"): "cannot be shown"
@@ -33,10 +33,12 @@ public enum RunningOrder {
         }
     }
 
-    /// What to say when a file put into the show (v0.4.46 row 36) is asked on
-    /// air before it can go; nil for one that is ready, and for the show's own.
+    /// What to say when a file put into the show (v0.4.46 row 36), or one the
+    /// show was opened without (row 44), is asked on air before it can go; nil
+    /// for one that is ready, and for the show's own.
     static func notYet(_ item: ShowStateView.Item) -> String? {
         guard let m = item.media, m.state != "ready" else { return nil }
+        if m.state == "missing" { return "\(m.name) is missing" }
         return m.state == "loading" ? "\(m.name) is still getting ready" : "\(m.name) cannot be shown. \(m.reason ?? "")".trimmingCharacters(in: .whitespaces)
     }
 
@@ -78,6 +80,7 @@ public enum RunningOrder {
         case "layers": "Rearrange"
         case "rename": "Rename"
         case "scene": "Change"
+        case "find": "Find Missing Files"
         default: "Put the Show Back"
         }
         let element = edit.elementId.map { id in
@@ -108,6 +111,8 @@ public struct SceneDrag: Equatable, Sendable {
         case gap(Int)
         case preview
         case view
+        /// On the tile of a scene whose file is missing: a file is for it.
+        case missing(Int)
         case nowhere
     }
 
@@ -136,7 +141,7 @@ public struct SceneDrag: Equatable, Sendable {
     ) -> SceneClick? {
         let items = show?.rundown?.items ?? []
         switch target {
-        case .nowhere: return nil
+        case .nowhere, .missing: return nil
         case .gap(let gap):
             guard let at = items.firstIndex(where: { $0.id == item.id }), gap != at, gap != at + 1 else { return nil }
             return .send([.rundownMove(itemId: item.id, before: items.indices.contains(gap) ? items[gap].id : nil)])
@@ -160,7 +165,7 @@ public struct SceneDrag: Equatable, Sendable {
         case .view:
             "Let go: ON AIR, " + (TransitionSwitches.pair(to: item, from: viewItem, show: show) ?? transition).label(rate: rate)
         case .preview: "Let go: into the Preview"
-        case .gap, .nowhere: nil
+        case .gap, .missing, .nowhere: nil
         }
     }
 }
