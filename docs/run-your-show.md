@@ -306,6 +306,13 @@ it.
 The Stream Deck still works beside the board. The deck's keys and the board
 send the same commands.
 
+## The Mac stays awake
+
+While a show runs, streams or records, and while a web page is open, the Mac
+does not go to sleep and its display does not turn off, on battery too. None
+of its settings are changed. Closing the lid still puts it to sleep, and a
+battery still runs out: plug it in for a show.
+
 ## Another show
 
 **File > Open Show…** (**⌘O**) opens another show package: pick its folder.

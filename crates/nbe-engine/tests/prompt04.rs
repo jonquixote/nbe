@@ -355,7 +355,8 @@ async fn one_frame_late_by_one_and_a_half_budgets_does_not_trip_the_watchdog() {
 // itself is asserted on the normative machine only.
 
 /// A late frame's lateness in frames, as the deadline arm counts it for the
-/// watchdog (`render.rs`): `ceil(late / budget)`, at least 1.
+/// watchdog (`render.rs`): `ceil(late / budget)`, at least 1. `late` is
+/// without the time in which the engine stood still.
 fn frames_late(late: Duration, budget: Duration) -> u64 {
     ((late.as_secs_f64() / budget.as_secs_f64()).ceil() as u64).max(1)
 }
@@ -393,7 +394,10 @@ fn late_frames(
             0,
             "a render alone counts no dropped frame; the loop counts them against the clock (SPEC §10.2): frame {frame}"
         );
-        counts.push(frames_late(late, budget));
+        counts.push(frames_late(
+            late.saturating_sub(report.view_stood_still),
+            budget,
+        ));
         let sum: u64 = counts.iter().sum();
         assert_eq!(
             state.fallback_active(),
@@ -454,8 +458,9 @@ async fn a_stalled_late_frame_moves_the_trip_to_where_the_frames_counted_say() {
     let (state, _h, mut render) = loaded_engine(dir.path()).await;
     *state.view_item.lock().unwrap() = Some("A1".into());
 
-    // A runner's stall, emulated: the second frame carries 400 ms more work,
-    // so it is late by at least 410 ms and counts at least 3 — the shape of
+    // A long frame: the second one carries 600 ms more work, so it is late by
+    // at least 610 ms of its own (by 510 when a standstill begins just as it
+    // ends, which is known from 100 ms on) and counts at least 3 — the shape of
     // every CI sighting of R15. The trip comes by the second frame, where the
     // counts put it. A watchdog fed a constant instead of the measured count
     // would sum 2 there and not trip.
@@ -466,11 +471,11 @@ async fn a_stalled_late_frame_moves_the_trip_to_where_the_frames_counted_say() {
         budget,
         &[
             Duration::from_millis(210),
-            Duration::from_millis(610),
+            Duration::from_millis(810),
             Duration::from_millis(210),
         ],
     );
-    assert!(counts[1] >= 3, "late by at least 410 ms: {counts:?}");
+    assert!(counts[1] >= 3, "late by at least 610 ms: {counts:?}");
     assert!(state.fallback_active());
 }
 

@@ -93,7 +93,8 @@ impl FontBook {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextSpec {
     pub text: String,
-    /// Pixel height of one line.
+    /// Pixel height of one line: the most it is. Words that run over their box
+    /// at this height are made smaller until they do not.
     pub size_px: f32,
     /// RGBA, straight (not premultiplied), 0..1.
     pub color: [f32; 4],
@@ -179,8 +180,7 @@ impl TextRaster {
 
         let family = book.families.first().ok_or(TextRefusal::Nothing)?.clone();
         let attrs = Attrs::new().family(Family::Name(&family));
-        let metrics = Metrics::new(spec.size_px, spec.size_px * 1.25);
-        let mut buffer = Buffer::new(&mut book.system, metrics);
+        let mut buffer = Buffer::new(&mut book.system, line_of(spec.size_px));
 
         // A ticker item is one unwrapped line; everything else wraps to its box.
         //
@@ -194,12 +194,15 @@ impl TextRaster {
         } else {
             Some(spec.width_px as f32)
         };
-        buffer.set_size(layout_width, Some(spec.height_px as f32));
+        buffer.set_size(layout_width, Some(looked_at(spec.size_px, spec.height_px)));
         // `Shaping::Advanced` is what makes RTL and joined scripts correct
         // rather than a left-to-right run of isolated forms (AC-15). It is the
         // whole reason a shaping engine is here instead of a glyph table.
         buffer.set_text(&spec.text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut book.system, false);
+        if !spec.grow_to_text {
+            fit(&mut buffer, &mut book.system, spec);
+        }
 
         // How wide the text ran, measured from the shaped runs.
         let mut text_width_f: f32 = 0.0;
@@ -278,6 +281,46 @@ impl TextRaster {
             text_width,
         })
     }
+}
+
+fn line_of(size_px: f32) -> Metrics {
+    Metrics::new(size_px, size_px * 1.25)
+}
+
+/// How far down lines are laid out: one past the box, so that `fit` sees that
+/// there is more, and no further, however long the text.
+fn looked_at(size_px: f32, height_px: u32) -> f32 {
+    height_px as f32 + line_of(size_px).line_height
+}
+
+/// The least a line is made, in pixels: `text_prep::spec_for`'s own.
+const LEAST_PX: f32 = 6.0;
+
+/// SPEC v0.4.46 row 46: words that wrap to more lines than their box holds
+/// lost what did not fit: a long headline aired as its first few words. They
+/// are made smaller instead, as little as shows them all.
+fn fit(buffer: &mut Buffer, system: &mut FontSystem, spec: &TextSpec) {
+    let mut fits = |size_px: f32| {
+        let (width, height) = (spec.width_px as f32, looked_at(size_px, spec.height_px));
+        buffer.set_metrics_and_size(line_of(size_px), Some(width), Some(height));
+        buffer.shape_until_scroll(system, false);
+        let used: f32 = buffer.layout_runs().map(|run| run.line_height).sum();
+        used <= spec.height_px as f32 + 0.01
+    };
+    if spec.size_px <= LEAST_PX || fits(spec.size_px) {
+        return;
+    }
+    // The words are shaped once; each try lays the same shapes out anew.
+    let (mut least, mut most) = (LEAST_PX, spec.size_px);
+    for _ in 0..7 {
+        let size = (least + most) / 2.0;
+        if fits(size) {
+            least = size;
+        } else {
+            most = size;
+        }
+    }
+    fits(least);
 }
 
 /// What the shaper did, for tests that must assert on shaping rather than on ink.

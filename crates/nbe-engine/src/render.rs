@@ -459,6 +459,9 @@ pub struct FrameReport {
     pub phases: RenderPhases,
     pub rendered_preview: bool,
     pub view_late_by: Option<Duration>,
+    /// Of a late View frame: how long the whole engine stood still in it,
+    /// which the watchdog does not count (§10.3; v0.4.46 row 43).
+    pub view_stood_still: Duration,
     pub preview_failed: bool,
     /// The read-ahead's share of this frame (SPEC §12.8.1): its window
     /// uploads and their submission. Outside the View's measured draw, so it
@@ -688,7 +691,9 @@ pub struct RenderLoop {
     /// The clean pass's uniform slots (v0.4.22 row 1).
     uniforms_clean: wgpu::Buffer,
     sampler: wgpu::Sampler,
-    /// Test seam: extra work per View frame, to drive the deadline path.
+    /// Test seam: extra work per View frame, to drive the deadline path. As
+    /// long as it says, whatever the machine does meanwhile
+    /// ([`crate::stood_still::work`]).
     pub injected_view_delay: Option<Duration>,
     /// Test seam: a stall in each Preview frame, to show it cannot make the
     /// View late (2026-11-29).
@@ -788,6 +793,7 @@ pub struct RenderLoop {
 
 impl RenderLoop {
     pub async fn new(state: Arc<EngineState>) -> anyhow::Result<Self> {
+        crate::stood_still::watch();
         let gpu = Gpu::init().await?;
         // SPEC v0.4.27 row 1: which GPU, on the tick.
         *state.gpu_line.locked() = gpu.line.clone();
@@ -1756,7 +1762,7 @@ impl RenderLoop {
         let started = Instant::now();
         let view_cpu = thread_cpu_time();
         if let Some(d) = self.injected_view_delay {
-            std::thread::sleep(d);
+            crate::stood_still::work(d);
         }
         let view = self.render_bus(Bus::View, frame, &mut phases.view);
         phases.cpu.view = thread_cpu_time().saturating_sub(view_cpu);
@@ -1863,10 +1869,15 @@ impl RenderLoop {
         // constant (§10.3, unchanged). A dropped frame is the loop's to count
         // against the master clock, not this render's duration (§10.2, the
         // user's ruling of 2026-10-28: `tick.rs`).
+        let mut view_stood_still = Duration::ZERO;
         let view_late_by = match deadline {
             Some(budget) if elapsed > budget => {
                 let late = elapsed - budget;
-                let frames_missed = (late.as_secs_f64() / budget.as_secs_f64()).ceil() as u64;
+                // Not the time in which the whole engine stood still, this
+                // frame with it (§10.3; v0.4.46 row 43).
+                view_stood_still = crate::stood_still::between(started, started + elapsed);
+                let own = late.saturating_sub(view_stood_still);
+                let frames_missed = (own.as_secs_f64() / budget.as_secs_f64()).ceil() as u64;
                 self.watchdog.report_frame(frames_missed.max(1));
                 Some(late)
             }
@@ -1882,6 +1893,7 @@ impl RenderLoop {
             phases,
             rendered_preview: preview_due && !preview_failed,
             view_late_by,
+            view_stood_still,
             preview_failed,
             read_ahead,
             read_ahead_uploads,

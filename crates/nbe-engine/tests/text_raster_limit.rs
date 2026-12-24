@@ -19,8 +19,8 @@
 
 use nbe_engine::directive::DirectiveHandler;
 use nbe_engine::state::{EngineState, OutgoingQueue};
-use nbe_engine::text::MAX_TEXT_RASTER_PX;
-use nbe_engine::text_prep::{make_texture_checked, PrepOutcome, TextBox, TextPrep};
+use nbe_engine::text::{FontBook, TextRaster, TextSpec, MAX_TEXT_RASTER_PX};
+use nbe_engine::text_prep::{make_texture_checked, spec_for, PrepOutcome, TextBox, TextPrep};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -74,6 +74,96 @@ fn the_limit_is_the_devices_default_2d_texture_limit() {
         MAX_TEXT_RASTER_PX,
         wgpu::Limits::default().max_texture_dimension_2d
     );
+}
+
+/// What `words` look like in `rect` of a 1080p picture.
+fn drawn(words: &str, rect: [f32; 4]) -> TextRaster {
+    let mut book = FontBook::from_packaged(vec![font_bytes()]);
+    let spec = spec_for(words, WHITE, false, 1920, 1080, rect);
+    TextRaster::rasterize_checked(&mut book, &spec).expect("words are drawn")
+}
+
+/// The lines of the raster with any ink in them: the first and the last.
+fn inked(r: &TextRaster) -> (usize, usize) {
+    let row = r.width as usize * 4;
+    let has = |y: &usize| {
+        r.rgba[y * row..(y + 1) * row]
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .any(|a| *a > 40)
+    };
+    let mut rows = (0..r.height as usize).filter(has);
+    let first = rows.next().expect("ink");
+    (first, rows.next_back().unwrap_or(first))
+}
+
+/// SPEC v0.4.46 row 46: a graphic's box is sized for as many lines as were
+/// typed, and words that wrapped to one more were cut off on the air: a
+/// headline of its full 120 characters aired as its first thirty or so. Its
+/// last word is seen whatever its length, as large as the box allows.
+#[test]
+fn a_graphic_shows_its_last_word() {
+    let of = |n: usize| -> String {
+        let words = "THE COUNCIL VOTES TONIGHT ON THE NEW HARBOUR ";
+        words.repeat(n / words.len() + 1).chars().take(n).collect()
+    };
+    // Letters alone, so that the lowest ink is the last line's foot.
+    let name = [0.05, 0.72, 0.5, 0.1];
+    for (rect, lengths) in [
+        (LOWER_THIRD, vec![60, 120, 300, 500]),
+        (name, vec![40, 80, 200]),
+    ] {
+        let mut feet = Vec::new();
+        for n in lengths {
+            let one = drawn(&format!("{} END", of(n)), rect);
+            let other = drawn(&format!("{} HUM", of(n)), rect);
+            assert_ne!(
+                one.rgba, other.rgba,
+                "{n} characters: the last word is not seen"
+            );
+            let (_, foot) = inked(&one);
+            assert!(
+                foot + 2 < one.height as usize,
+                "{n}: cut through at the foot"
+            );
+            feet.push(foot as f32 / one.height as f32);
+        }
+        assert!(
+            feet.iter().all(|f| *f > 0.6),
+            "no smaller than they must be: {feet:?}"
+        );
+    }
+    // Two lines typed, the second too long for one: both are whole.
+    let two = |last: &str| drawn(&format!("ANA RIVERA\n{} {last}", of(150)), LOWER_THIRD);
+    assert_ne!(two("END").rgba, two("HUM").rgba);
+}
+
+/// Words that fit are as large as they were.
+#[test]
+fn a_graphic_that_fits_is_as_it_was() {
+    let r = drawn("HEADLINE", LOWER_THIRD);
+    // The ticker's way draws at the size asked for, whatever the box.
+    let mut book = FontBook::from_packaged(vec![font_bytes()]);
+    let as_asked = TextSpec {
+        grow_to_text: true,
+        ..spec_for("HEADLINE", WHITE, false, 1920, 1080, LOWER_THIRD)
+    };
+    let asked = TextRaster::rasterize_checked(&mut book, &as_asked).expect("words are drawn");
+    let row = |t: &TextRaster, y: usize| {
+        let (from, wide) = (y * t.width as usize * 4, asked.width as usize * 4);
+        t.rgba[from..from + wide].to_vec()
+    };
+    assert!((0..asked.height as usize).all(|y| row(&r, y) == row(&asked, y)));
+    let (top, foot) = inked(&r);
+    // One line at 0.9 / 1.25 of a box of 130 pixels; Amiri's capitals are
+    // about two thirds of that.
+    let tall = (foot - top) as f32 / (130.0 * 0.72);
+    assert!(
+        (0.55..0.8).contains(&tall),
+        "capitals of {tall} of the line"
+    );
+    assert_eq!((r.width, r.height), (1728, 130));
 }
 
 #[tokio::test]
