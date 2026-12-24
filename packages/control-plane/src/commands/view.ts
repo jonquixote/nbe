@@ -269,6 +269,13 @@ export function resolveTransition(
     transition = "cut";
     durationFrames = undefined;
   }
+  // v0.4.46 row 44: a sting whose clip the show is without, or has a picture
+  // in the place of, is the cut under it.
+  const sting = payload.stingAssetId ?? base.stingAssetId;
+  if (transition === "sting" && typeof sting === "string" && state.hasNoClip(sting)) {
+    transition = "cut";
+    durationFrames = undefined;
+  }
   const audio = (payload.audio ?? base.audio ?? {}) as Record<string, unknown>;
   const audioTransition = audio.transition ?? "follow";
   const resolved: Record<string, unknown> = { transition, audio: { ...audio, transition: audioTransition } };

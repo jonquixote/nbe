@@ -15,6 +15,20 @@ use nbe_protocol::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+/// v0.4.46 row 42: one place in trouble and one that is not.
+fn stream_places() -> Vec<StreamPlaceLine> {
+    let line = |id: &str, state: &str, trouble: Option<&str>, dropped| StreamPlaceLine {
+        id: id.into(),
+        state: state.into(),
+        trouble: trouble.map(str::to_string),
+        dropped,
+    };
+    vec![
+        line("youtube", "live", None, 0),
+        line("twitch", "reconnecting", Some("refused"), 12),
+    ]
+}
+
 fn repo_root() -> PathBuf {
     // crates/nbe-protocol -> repo root
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -203,6 +217,7 @@ fn render_channel_frames_round_trip() {
             stream_delay_ms: Some(7000),
             stream_dumps: Some(1),
             stream_drain_left_ms: Some(4000),
+            stream_places: stream_places(),
             record_space_mib: 512000.0,
             master_clock_drift_ms: 0.2,
             fallback_active: false,
@@ -567,6 +582,7 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         stream_delay_ms: Some(7000),
         stream_dumps: Some(1),
         stream_drain_left_ms: Some(4000),
+        stream_places: stream_places(),
         record_space_mib: 0.0,
         master_clock_drift_ms: 0.0,
         fallback_active: false,

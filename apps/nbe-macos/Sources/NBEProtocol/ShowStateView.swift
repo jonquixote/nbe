@@ -41,19 +41,23 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// v0.4.46 row 34: the graphics that come in with it and go with it.
         /// Nil from an older control plane.
         public var graphics: [ItemGraphic]?
-        /// v0.4.46 row 36: the file put into the running show that it plays;
-        /// nil for the show's own, and from an older control plane.
+        /// v0.4.46 row 36: the file put into the running show that it plays,
+        /// or (row 44) one of the show's own that it waits for; nil for a
+        /// scene that has all it shows, and from an older control plane.
         public var media: Media?
 
         /// That file: what it is called, its name in the show's media folder,
         /// and how far the render node has come with it.
         public struct Media: Decodable, Equatable, Sendable {
+            /// v0.4.46 row 44: what an element that shows it names: its asset.
+            public var id: String?
             public let name: String
             public let file: String
-            /// loading, ready, failed.
+            /// loading, ready, failed; missing, for one of the show's own.
             public let state: String
             public let reason: String?
-            public init(name: String, file: String, state: String, reason: String? = nil) {
+            public init(id: String? = nil, name: String, file: String, state: String, reason: String? = nil) {
+                self.id = id
                 self.name = name
                 self.file = file
                 self.state = state
@@ -195,6 +199,35 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
     /// input has. Nil for a role that may not choose, and from an older
     /// control plane.
     public var devices: Devices?
+    /// v0.4.46 row 42: where the stream goes, without a key. Nil for a role
+    /// that has no say in it, and from an older control plane.
+    public var streamPlaces: [StreamPlace]?
+    /// The show's own address, where a stream goes with no place on: its
+    /// server's name, and whether that is this Mac. Nil without one.
+    public var streamOwn: StreamOwn?
+    public struct StreamOwn: Decodable, Equatable, Sendable {
+        public let host: String
+        public let thisMac: Bool
+        public init(host: String, thisMac: Bool) {
+            self.host = host
+            self.thisMac = thisMac
+        }
+    }
+    public struct StreamPlace: Decodable, Equatable, Sendable {
+        /// `youtube`, `twitch` or `custom`.
+        public let place: String
+        public let on: Bool
+        /// It has what it needs: a key, or (custom) an address.
+        public let ready: Bool
+        /// Custom's server, by its name alone.
+        public let host: String?
+        public init(_ place: String, on: Bool = false, ready: Bool = false, host: String? = nil) {
+            self.place = place
+            self.on = on
+            self.ready = ready
+            self.host = host
+        }
+    }
     public struct Devices: Decodable, Equatable, Sendable {
         public struct Device: Decodable, Equatable, Sendable {
             public let id: String
@@ -273,6 +306,33 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.state = state
         }
     }
+    /// v0.4.46 row 44: the files the show was opened without. Nil without a
+    /// show and from an older control plane.
+    public var missing: [Missing]?
+    public struct Missing: Decodable, Equatable, Sendable, Identifiable {
+        /// Its asset.
+        public let id: String
+        /// video, alphaVideo, image, audio.
+        public let kind: String
+        /// Where the show has it, from its own folder.
+        public let source: String
+        /// What was found for it is called; nil when nothing was.
+        public let found: String?
+        /// missing; then loading, ready, failed.
+        public let state: String
+        public let reason: String?
+        public init(id: String, kind: String, source: String, found: String? = nil, state: String = "missing", reason: String? = nil) {
+            self.id = id
+            self.kind = kind
+            self.source = source
+            self.found = found
+            self.state = state
+            self.reason = reason
+        }
+    }
+    /// v0.4.46 row 44: what there is to know before the show starts, in words;
+    /// with any, `show.start` is refused unless it says to start all the same.
+    public var warnings: [String]?
     /// Board v3 (2026-12-19): each scene by its own name, in manifest order;
     /// nil from an older control plane.
     public var scenes: [Scene]?

@@ -512,6 +512,19 @@ impl EncodeSession {
         }
     }
 
+    /// Another average bit rate from here on, while it runs: no new session,
+    /// so no gap and no new parameter sets (SPEC v0.4.46 row 42). The encoder
+    /// eases into it: from 8 to 4 Mbps took it about ten seconds here.
+    pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), EncodeError> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| no_hardware("the session is finished"))?;
+        let rate = i32::try_from(bits_per_second)
+            .map_err(|_| no_hardware(format!("refusing encode bit rate {bits_per_second}")))?;
+        unsafe { set_number_property(session, kVTCompressionPropertyKey_AverageBitRate, rate) }
+    }
+
     /// Feed one tightly packed RGBA frame. Returns the access units that
     /// arrived since the previous call — often empty, since encode runs
     /// asynchronously. Units are also retained: [`Self::finish`] replays the

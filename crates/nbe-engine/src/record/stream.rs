@@ -78,11 +78,11 @@ use std::time::{Duration, Instant};
 use nbe_decode::encode::{EncodeSession, EncodedUnit};
 use nbe_decode::zerocopy::{SharedSurface, SurfacePool};
 
+use super::places::{Place, Places, StreamPlace, OF_THE_COMMAND};
 use super::rtmp::{
-    parse_rtmp_url, spawn_publisher_with_envelope, PublisherHandle, PublisherState,
-    AUDIO_BITRATE_BPS, PREVIEW_BITRATE_BPS, VIDEO_BITRATE_BPS,
+    PublisherHandle, PublisherState, AUDIO_BITRATE_BPS, PREVIEW_BITRATE_BPS, VIDEO_BITRATE_BPS,
 };
-use crate::record::delay::{DelayLine, Kind as DelayKind};
+use crate::record::delay::{DelayLine, Dumped, Kind as DelayKind};
 use crate::record::tap_path::Selection;
 use crate::record::{encode_after_draw, AudioTap, AwaitDraw, CountSkip, DrawDone, SkipPath};
 
@@ -296,7 +296,10 @@ pub struct StreamParams {
     /// encoder's timebase and keyframe interval, and the rate the stream's
     /// timestamps advance at.
     pub fps: u32,
+    /// What the show asks for; [`Self::video_bps`] is what it gets.
     pub video_bitrate_bps: u32,
+    /// The most the places it goes to take (v0.4.46 row 42).
+    pub most_video_bps: u32,
     pub audio_bitrate_bps: u32,
     /// No audio track: the AAC converter is never opened and no audio is
     /// published. The Preview publish (v0.4.42 row 6) is a picture only.
@@ -316,6 +319,7 @@ impl StreamParams {
             height,
             fps: fps.max(1),
             video_bitrate_bps: VIDEO_BITRATE_BPS as u32,
+            most_video_bps: u32::MAX,
             audio_bitrate_bps: AUDIO_BITRATE_BPS as u32,
             video_only: false,
             delay_ms: 0,
@@ -342,6 +346,18 @@ impl StreamParams {
         self
     }
 
+    /// No more video than `kbps`, the least of what the places it goes to
+    /// take (v0.4.46 row 42).
+    pub fn with_most_video_kbps(mut self, kbps: Option<u32>) -> Self {
+        self.most_video_bps = kbps.map_or(u32::MAX, |k| k.saturating_mul(1000));
+        self
+    }
+
+    /// What the video is encoded at.
+    pub fn video_bps(&self) -> u32 {
+        self.video_bitrate_bps.min(self.most_video_bps)
+    }
+
     /// The Preview publish's parameters (v0.4.42 row 6): video only, at a
     /// monitor's bitrate (2.5 Mbps: a picture to watch, not to distribute).
     pub fn preview(width: u32, height: u32, fps: u32) -> Self {
@@ -355,7 +371,7 @@ impl StreamParams {
 
     /// Video + audio bits per second: what `streamBufferMs` divides by.
     pub fn envelope_bps(&self) -> u64 {
-        self.video_bitrate_bps as u64 + self.audio_bitrate_bps as u64
+        self.video_bps() as u64 + self.audio_bitrate_bps as u64
     }
 }
 
@@ -521,6 +537,8 @@ pub struct StreamStats {
     /// AudioToolbox, not echoed from the request): proof the manifest's
     /// `audioBitrateKbps` reached the codec.
     pub aac_bit_rate: AtomicU64,
+    /// What the video encoder was last told to make, bits per second.
+    pub video_bps: AtomicU64,
     pub video_frames_encoded: AtomicU64,
     /// Total encode-call time on the thread, µs.
     pub encode_us_total: AtomicU64,
@@ -575,7 +593,7 @@ impl StreamStats {
     }
 }
 
-/// A live stream: the publish target, the selection, the publisher, and the
+/// A live stream: the publish targets, the selection, the publishers, and the
 /// stream thread's endpoints. Deliberately `Send` so engine state can hold
 /// it; the `!Send` half lives on the stream thread.
 pub struct StreamSession {
@@ -583,11 +601,13 @@ pub struct StreamSession {
     selection: Selection,
     params: StreamParams,
     closed: bool,
-    /// The RTMP publisher: spawned at open (background dial, never blocking
-    /// the directive path). Shared with the stream thread, which feeds it.
-    /// `None` when there is no runtime (sync unit tests) or the endpoint is
-    /// not an RTMP publish target.
-    publisher: Option<Arc<PublisherHandle>>,
+    /// The RTMP publishers, one for each place: spawned at open (background
+    /// dial, never blocking the directive path). Shared with the stream
+    /// thread, which feeds them. `None` when there is no runtime (sync unit
+    /// tests) or no endpoint is an RTMP publish target.
+    places: Option<Arc<Places>>,
+    /// The first of them, as opened.
+    first: Option<Arc<Place>>,
     tap: Arc<AudioTap>,
     frame_tx: Option<SyncSender<StreamMsg>>,
     control_tx: Option<Sender<StreamControl>>,
@@ -613,7 +633,17 @@ impl StreamSession {
         params: StreamParams,
         skipped: Arc<dyn CountSkip>,
     ) -> Self {
-        Self::open_inner(endpoint, selection, params, skipped, Duration::ZERO)
+        Self::open_inner(alone(endpoint), selection, params, skipped, Duration::ZERO)
+    }
+
+    /// [`Self::open`] on several places at once (v0.4.46 row 42).
+    pub fn open_places(
+        places: Vec<StreamPlace>,
+        selection: Selection,
+        params: StreamParams,
+        skipped: Arc<dyn CountSkip>,
+    ) -> Self {
+        Self::open_inner(places, selection, params, skipped, Duration::ZERO)
     }
 
     /// [`Self::open`] with a thread that lingers `exit_delay` in its exit path
@@ -628,18 +658,18 @@ impl StreamSession {
         skipped: Arc<dyn CountSkip>,
         exit_delay: Duration,
     ) -> Self {
-        Self::open_inner(endpoint, selection, params, skipped, exit_delay)
+        Self::open_inner(alone(endpoint), selection, params, skipped, exit_delay)
     }
 
     fn open_inner(
-        endpoint: impl Into<String>,
+        places: Vec<StreamPlace>,
         selection: Selection,
         params: StreamParams,
         skipped: Arc<dyn CountSkip>,
         exit_delay: Duration,
     ) -> Self {
-        let endpoint = endpoint.into();
-        let publisher = maybe_spawn_publisher(&endpoint, params.envelope_bps()).map(Arc::new);
+        let endpoint = places.first().map(|p| p.url.clone()).unwrap_or_default();
+        let places = Places::open(&places, params.envelope_bps());
         let tap = Arc::new(AudioTap::with_capacity(STREAM_TAP_CAPACITY_SAMPLES));
         let stats = Arc::new(StreamStats::default());
         stats
@@ -650,7 +680,8 @@ impl StreamSession {
             selection,
             params,
             closed: false,
-            publisher,
+            first: places.as_ref().map(|p| p.now()[0].clone()),
+            places,
             tap,
             frame_tx: None,
             control_tx: None,
@@ -659,13 +690,13 @@ impl StreamSession {
             surface_pool: None,
             stats,
         };
-        if let Some(publisher) = session.publisher.clone() {
+        if let Some(places) = session.places.clone() {
             let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(STREAM_CHANNEL_BOUND);
             let (control_tx, control_rx) = std::sync::mpsc::channel();
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             let args = StreamThreadArgs {
                 params,
-                publisher,
+                places,
                 tap: session.tap.clone(),
                 frame_rx,
                 control_rx,
@@ -719,12 +750,33 @@ impl StreamSession {
 
     /// True while the session owns a live publisher.
     pub fn has_publisher(&self) -> bool {
-        self.publisher.is_some()
+        self.places.is_some()
     }
 
-    /// The transport (tests drive it directly with synthetic payloads).
+    /// The first place's transport (tests drive it directly with synthetic
+    /// payloads).
     pub fn publisher(&self) -> Option<&PublisherHandle> {
-        self.publisher.as_deref()
+        self.first.as_deref().map(Place::publisher)
+    }
+
+    /// Every place it goes to (v0.4.46 row 42).
+    pub fn places(&self) -> Arc<[Arc<Place>]> {
+        self.places
+            .as_ref()
+            .map_or_else(|| Arc::from([]), |p| p.now())
+    }
+
+    /// The places from here on, while it runs. False for one that has none, or
+    /// that was started on an address of its own.
+    pub fn change_places(&self, to: &[StreamPlace], most_video_kbps: Option<u32>) -> bool {
+        let Some(places) = &self.places else {
+            return false;
+        };
+        let its_own = places.now().iter().any(|p| p.id == OF_THE_COMMAND);
+        if !its_own {
+            places.change(to, most_video_kbps);
+        }
+        !its_own
     }
 
     /// The stream's audio tap (published to the audio driver at start).
@@ -755,19 +807,13 @@ impl StreamSession {
 
     /// Bytes the transport currently holds (accepted, unwritten).
     pub fn buffered_bytes(&self) -> usize {
-        self.publisher
-            .as_ref()
-            .map(|p| p.buffered_bytes())
-            .unwrap_or(0)
+        self.places.as_ref().map_or(0, |p| p.buffered_bytes())
     }
 
     /// `streamBufferMs`, honest: the transport's buffered bytes through this
     /// stream's envelope bitrate; 0.0 with no transport.
     pub fn stream_buffer_ms(&self) -> f64 {
-        self.publisher
-            .as_ref()
-            .map(|p| p.buffer_ms())
-            .unwrap_or(0.0)
+        self.places.as_ref().map_or(0.0, |p| p.buffer_ms())
     }
 
     /// Transport liveness (`Live` / `Reconnecting` / `Closed`). The engine's
@@ -780,10 +826,9 @@ impl StreamSession {
     }
 
     pub fn publisher_state(&self) -> PublisherState {
-        self.publisher
+        self.places
             .as_ref()
-            .map(|p| p.publisher_state())
-            .unwrap_or(PublisherState::Closed)
+            .map_or(PublisherState::Closed, |p| p.state())
     }
 
     /// Close gracefully: the stream thread has exited and the transport is
@@ -832,7 +877,8 @@ impl StreamSession {
         }
         // Thread first, so nothing is published into a closing transport.
         let thread_exited = self.stop_thread(first, bound).await;
-        let transport_closed = match self.publisher.take() {
+        self.first = None;
+        let transport_closed = match self.places.take() {
             Some(p) => p.shutdown_and_wait(PublisherHandle::stop_timeout()).await,
             None => true,
         };
@@ -870,7 +916,8 @@ impl StreamSession {
         self.done_rx.take();
         // Dropping the handle detaches: the thread exits on the signal.
         self.handle.take();
-        if let Some(p) = self.publisher.take() {
+        self.first = None;
+        if let Some(p) = self.places.take() {
             p.shutdown_signal();
         }
         self.surface_pool = None;
@@ -883,7 +930,7 @@ impl StreamSession {
         (
             self.stats.video_units_published.load(Ordering::SeqCst),
             self.stats.audio_packets_published.load(Ordering::SeqCst),
-            self.publisher.as_ref().map_or(0, |p| p.buffered_bytes()),
+            self.buffered_bytes(),
         )
     }
 
@@ -960,15 +1007,12 @@ impl Drop for StreamSession {
     }
 }
 
-/// Spawn the publisher for `endpoint`, if one can exist here: a tokio runtime
-/// must be running (the directive path always has one; sync unit tests do
-/// not) and the endpoint must parse as an RTMP publish target.
-fn maybe_spawn_publisher(endpoint: &str, envelope_bps: u64) -> Option<PublisherHandle> {
-    if tokio::runtime::Handle::try_current().is_err() {
-        return None;
-    }
-    let url = parse_rtmp_url(endpoint).ok()?;
-    Some(spawn_publisher_with_envelope(url, envelope_bps))
+/// The one place of a stream that was given an address of its own.
+fn alone(endpoint: impl Into<String>) -> Vec<StreamPlace> {
+    vec![StreamPlace {
+        id: String::new(),
+        url: endpoint.into(),
+    }]
 }
 
 /// The loop's whole stream cost: one bounded `try_send` of the drawn
@@ -1047,7 +1091,7 @@ fn encode_when_drawn<R>(
 
 struct StreamThreadArgs {
     params: StreamParams,
-    publisher: Arc<PublisherHandle>,
+    places: Arc<Places>,
     tap: Arc<AudioTap>,
     frame_rx: Receiver<StreamMsg>,
     control_rx: Receiver<StreamControl>,
@@ -1105,9 +1149,15 @@ struct StreamThread {
     seq_sent: bool,
     priming_to_skip: u64,
     audio_packets: u64,
-    /// Every payload passes here on its way to the publisher (spec v0.4.46
-    /// row 14); with no delay it goes straight through.
-    line: DelayLine,
+    /// The places it goes to, as this thread has them, and a line for each, in
+    /// their order. Every payload passes there on its way to the publisher
+    /// (spec v0.4.46 row 14); with no delay it goes straight through. One for
+    /// each (row 42): a place with no room holds up nobody else.
+    places: Arc<[Arc<Place>]>,
+    lines: Vec<DelayLine>,
+    /// The codecs' own headers, for a place that comes later.
+    headers: Vec<(DelayKind, Arc<Vec<u8>>)>,
+    last_ts: u32,
     /// One silent AAC frame as an FLV tag, what a dump puts in place of the
     /// held audio; built only for a delayed stream with audio.
     silent_audio: Option<Vec<u8>>,
@@ -1123,7 +1173,7 @@ impl StreamThread {
             None
         } else {
             let started = Instant::now();
-            match EncodeSession::open(p.width, p.height, p.fps, p.video_bitrate_bps) {
+            match EncodeSession::open(p.width, p.height, p.fps, p.video_bps()) {
                 Ok(mut enc) => {
                     // A stream consumes its units as they arrive: the session
                     // must not keep the whole compressed stream in memory.
@@ -1131,6 +1181,9 @@ impl StreamThread {
                     a.stats
                         .encoder_open_us
                         .store(started.elapsed().as_micros() as u64, Ordering::SeqCst);
+                    a.stats
+                        .video_bps
+                        .store(p.video_bps() as u64, Ordering::SeqCst);
                     a.stats.encoder_ready.store(true, Ordering::SeqCst);
                     Some(enc)
                 }
@@ -1140,11 +1193,19 @@ impl StreamThread {
                 }
             }
         };
+        let mut headers = Vec::new();
         let aac = if p.video_only {
             None
         } else {
-            Self::open_aac(a, *p)
+            Self::open_aac(a, *p).map(|(aac, header)| {
+                headers.push((DelayKind::Audio, header));
+                aac
+            })
         };
+        let places = a.places.now();
+        for place in places.iter() {
+            Self::introduce(place, &headers, 0);
+        }
         let silent_audio = if p.delay_ms > 0 && aac.is_some() {
             silent_aac_tag(p.audio_bitrate_bps)
         } else {
@@ -1157,9 +1218,82 @@ impl StreamThread {
             seq_sent: false,
             priming_to_skip: AAC_PRIMING_TRIM_PACKETS,
             audio_packets: 0,
-            line: DelayLine::new(Duration::from_millis(p.delay_ms as u64)),
+            lines: places
+                .iter()
+                .map(|_| DelayLine::new(Duration::from_millis(p.delay_ms as u64)))
+                .collect(),
+            places,
+            headers,
+            last_ts: 0,
             silent_audio,
             want_keyframe: false,
+        }
+    }
+
+    /// One payload into every place's line. False: made after a dump, before
+    /// its keyframe, and dropped (they were all dumped together).
+    fn push(
+        &mut self,
+        kind: DelayKind,
+        payload: impl Into<Arc<Vec<u8>>>,
+        ts_ms: u32,
+        made: Instant,
+    ) -> bool {
+        let payload: Arc<Vec<u8>> = payload.into();
+        self.last_ts = self.last_ts.max(ts_ms);
+        let mut taken = false;
+        for line in &mut self.lines {
+            taken |= line.push(kind, payload.clone(), ts_ms, made);
+        }
+        taken
+    }
+
+    /// The codecs' headers, which the publisher keeps and says again after
+    /// every dial.
+    fn introduce(place: &Place, headers: &[(DelayKind, Arc<Vec<u8>>)], ts_ms: u32) {
+        for (kind, header) in headers {
+            let to = place.publisher();
+            match kind {
+                DelayKind::Video => to.try_publish_video(header.clone(), ts_ms),
+                DelayKind::Audio => to.try_publish_audio(header.clone(), ts_ms),
+            };
+        }
+    }
+
+    /// The places were changed while the stream runs: each that stays keeps
+    /// what it has yet to be sent, and one that comes begins with a keyframe.
+    fn follow(&mut self, a: &StreamThreadArgs) {
+        let now = a.places.now();
+        if Arc::ptr_eq(&now, &self.places) {
+            return;
+        }
+        let before = std::mem::replace(&mut self.places, now);
+        // One encoder makes it for all of them, at what the least takes.
+        let most = a.places.most_video_kbps();
+        let bps = a.params.with_most_video_kbps(most).video_bps();
+        match self.encoder.as_mut().map(|enc| enc.set_bitrate(bps)) {
+            Some(Ok(())) => a.stats.video_bps.store(bps as u64, Ordering::SeqCst),
+            Some(Err(e)) => {
+                tracing::warn!(err = %e, "stream thread: the video's rate stays as it was")
+            }
+            None => {}
+        }
+        let mut lines: Vec<_> = before.iter().zip(self.lines.drain(..)).collect();
+        for place in self.places.iter() {
+            let had = lines.iter().position(|(p, _)| Arc::ptr_eq(p, place));
+            self.lines.push(match had {
+                Some(i) => lines.swap_remove(i).1,
+                None => {
+                    Self::introduce(place, &self.headers, self.last_ts);
+                    DelayLine::from_a_keyframe(Duration::from_millis(a.params.delay_ms as u64))
+                }
+            });
+        }
+    }
+
+    fn flush(&mut self, a: &StreamThreadArgs) {
+        for (line, place) in self.lines.iter_mut().zip(self.places.iter()) {
+            Self::flush_to(line, place, a);
         }
     }
 
@@ -1167,33 +1301,37 @@ impl StreamThread {
     /// direct publish was: a unit out, or a shed. A delayed stream's payload
     /// waits in the line while the publisher is live and has no room, until
     /// it is [`CATCH_UP`] past its time.
-    fn flush(&mut self, a: &StreamThreadArgs) {
+    fn flush_to(line: &mut DelayLine, place: &Place, a: &StreamThreadArgs) {
+        let publisher = place.publisher();
         let now = Instant::now();
-        while let Some(due) = self.line.next_due(now) {
-            if !self.line.delay().is_zero()
+        while let Some(due) = line.next_due(now) {
+            if !line.delay().is_zero()
                 && now < due + CATCH_UP
-                && a.publisher.publisher_state() == PublisherState::Live
-                && !a.publisher.has_room()
+                && publisher.publisher_state() == PublisherState::Live
+                && !publisher.has_room()
             {
                 return;
             }
-            let Some(h) = self.line.pop_due(now) else {
+            let Some(h) = line.pop_due(now) else {
                 return;
             };
             match h.kind {
                 DelayKind::Video => {
                     let header =
                         h.payload.len() >= 2 && h.payload[0] == 0x17 && h.payload[1] == 0x00;
-                    if a.publisher.try_publish_video(h.payload, h.ts_ms) {
+                    if publisher.try_publish_video(h.payload, h.ts_ms) {
                         if !header {
                             a.stats.video_units_published.fetch_add(1, Ordering::SeqCst);
                         }
                     } else {
+                        if place.is_live() {
+                            place.missed_one();
+                        }
                         Self::drop_frame(a, SkipPath::Shed, 1);
                     }
                 }
                 DelayKind::Audio => {
-                    if a.publisher.try_publish_audio(h.payload, h.ts_ms) {
+                    if publisher.try_publish_audio(h.payload, h.ts_ms) {
                         a.stats
                             .audio_packets_published
                             .fetch_add(1, Ordering::SeqCst);
@@ -1206,7 +1344,14 @@ impl StreamThread {
     /// DUMP: the held pictures go, the held sound becomes silence in its
     /// place, and the next picture made is a keyframe.
     fn dump(&mut self, a: &StreamThreadArgs) {
-        let d = self.line.dump(self.silent_audio.as_deref());
+        let mut d = Dumped::default();
+        for line in &mut self.lines {
+            let of = line.dump(self.silent_audio.as_deref());
+            // The same was held for each, but for what a slow one has yet to take.
+            d.video_dropped = d.video_dropped.max(of.video_dropped);
+            d.audio_silenced = d.audio_silenced.max(of.audio_silenced);
+            d.audio_dropped = d.audio_dropped.max(of.audio_dropped);
+        }
         self.want_keyframe = true;
         a.stats.dumps.fetch_add(1, Ordering::SeqCst);
         a.stats
@@ -1223,9 +1368,12 @@ impl StreamThread {
         );
     }
 
-    /// The stream's AAC converter, its AudioSpecificConfig published at the
-    /// head of the audio timeline; `None` leaves the stream video-only.
-    fn open_aac(a: &StreamThreadArgs, p: StreamParams) -> Option<nbe_decode::aac::AacEncoder> {
+    /// The stream's AAC converter, and its AudioSpecificConfig for the head of
+    /// the audio timeline; `None` leaves the stream video-only.
+    fn open_aac(
+        a: &StreamThreadArgs,
+        p: StreamParams,
+    ) -> Option<(nbe_decode::aac::AacEncoder, Arc<Vec<u8>>)> {
         match nbe_decode::aac::AacEncoder::with_bitrate(p.audio_bitrate_bps) {
             Ok(enc) => match enc.bare_audio_specific_config() {
                 Some(asc) => {
@@ -1235,9 +1383,8 @@ impl StreamThread {
                     // The codec's own ASC, at the head of the audio timeline.
                     let mut seq = vec![0xAF, 0x00];
                     seq.extend_from_slice(&asc);
-                    let _ = a.publisher.try_publish_audio(seq, 0);
                     a.stats.aac_ready.store(true, Ordering::SeqCst);
-                    Some(enc)
+                    Some((enc, Arc::new(seq)))
                 }
                 None => {
                     tracing::error!("stream thread: AAC cookie holds no AudioSpecificConfig; stream is video-only");
@@ -1261,6 +1408,7 @@ impl StreamThread {
             std::thread::sleep(Duration::from_millis(
                 THREAD_STALL_MS.swap(0, Ordering::SeqCst),
             ));
+            self.follow(a);
             let word = if frames_ended {
                 a.control_rx.recv_timeout(AUDIO_POLL).map_err(|e| match e {
                     RecvTimeoutError::Timeout => TryRecvError::Empty,
@@ -1333,10 +1481,10 @@ impl StreamThread {
             self.flush(a);
             // A publisher that lost its peer drops what it queued when it
             // comes back, so there is nothing to wait for.
-            if self.line.held() == 0
-                && (a.publisher.buffered_bytes() == 0
-                    || a.publisher.publisher_state() != PublisherState::Live)
-            {
+            let mut each = self.lines.iter().zip(self.places.iter());
+            if each.all(|(line, place)| {
+                line.held() == 0 && (place.publisher().buffered_bytes() == 0 || !place.is_live())
+            }) {
                 return;
             }
             match a.control_rx.recv_timeout(DRAIN_POLL) {
@@ -1426,7 +1574,9 @@ impl StreamThread {
             };
             // Cached at send time even if shed, so a redial re-announces it
             // (through the delay line, in order: it goes out first).
-            self.line.push(
+            let seq = Arc::new(seq);
+            self.headers.push((DelayKind::Video, seq.clone()));
+            self.push(
                 DelayKind::Video,
                 seq,
                 media_ts_ms(units[0].pts_seconds),
@@ -1435,7 +1585,7 @@ impl StreamThread {
             self.seq_sent = true;
         }
         for u in units {
-            if !self.line.push(
+            if !self.push(
                 DelayKind::Video,
                 flv_video_tag(u),
                 media_ts_ms(u.pts_seconds),
@@ -1473,7 +1623,7 @@ impl StreamThread {
                     tag.extend_from_slice(&[0xAF, 0x01]);
                     tag.extend_from_slice(&f.data);
                     let made = made.unwrap_or_else(Instant::now);
-                    self.line.push(DelayKind::Audio, tag, ts, made);
+                    self.push(DelayKind::Audio, tag, ts, made);
                 }
             }
             Err(e) => {

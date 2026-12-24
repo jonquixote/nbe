@@ -238,8 +238,12 @@ pub struct PackageIndex {
     /// The items above that the operator added to the show (v0.4.46 row 30),
     /// by id: the rest are the package's own.
     added_items: std::collections::HashSet<String>,
-    /// The scenes above that are files put into the running show (row 36).
+    /// The scenes above that are files put into the running show (row 36), and
+    /// the assets below that were found for missing ones (row 44).
     added_media: std::collections::HashSet<String>,
+    /// The assets the package was loaded without (v0.4.46 row 44), each with
+    /// the kind it is declared to be.
+    missing: HashMap<String, String>,
     /// The scenes that are not as written (v0.4.46 row 37), by id.
     changed_scenes: HashMap<String, Changed>,
     /// Each ready file's picture in the whole View, and whether it has sound.
@@ -1181,7 +1185,17 @@ impl PackageIndex {
     /// fills the frame until [`Self::place_media`] says what shape it is.
     /// `false`, and nothing changed, when the package has a scene or an asset
     /// of that id: what it declares never changes.
+    ///
+    /// One found for an asset the package was loaded without (row 44) is that
+    /// asset, where the package shows it, and makes no scene.
     pub fn add_media(&mut self, id: &str, kind: crate::media::MediaKind) -> bool {
+        if self.loaded_without(id) {
+            self.added_media.insert(id.to_string());
+            self.asset_kind
+                .insert(id.to_string(), kind.as_str().to_string());
+            self.media_shapes.remove(id);
+            return true;
+        }
         let made_here = matches!(self.changed_scenes.get(id), Some(c) if c.written.is_none());
         let taken =
             (self.scenes.contains_key(id) && !made_here) || self.asset_kind.contains_key(id);
@@ -1211,6 +1225,7 @@ impl PackageIndex {
     pub fn place_media(&mut self, id: &str, rect: [f32; 4], has_audio: bool) {
         self.media_shapes.insert(id.to_string(), (rect, has_audio));
         let own = match self.changed_scenes.get_mut(id) {
+            _ if self.missing.contains_key(id) => None,
             Some(changed) => changed.written.as_mut(),
             None => self.scenes.get_mut(id),
         };
@@ -1229,6 +1244,10 @@ impl PackageIndex {
         self.asset_kind.remove(id);
         self.images.remove(id);
         self.media_shapes.remove(id);
+        if let Some(kind) = self.missing.get(id) {
+            self.asset_kind.insert(id.to_string(), kind.clone());
+            return true;
+        }
         match self.changed_scenes.get_mut(id) {
             Some(changed) => changed.written = None,
             None => {
@@ -1238,13 +1257,33 @@ impl PackageIndex {
         true
     }
 
+    /// The package is loaded without these of its files (v0.4.46 row 44), as
+    /// the control plane found it: one that has come back since is not read.
+    pub fn load_without(&mut self, ids: &[String]) {
+        for id in ids {
+            self.images.remove(id);
+            if let Some(kind) = self.asset_kind.get(id) {
+                self.missing.insert(id.clone(), kind.clone());
+            }
+        }
+    }
+
+    /// Whether the package was loaded without `id`, found since or not.
+    pub fn loaded_without(&self, id: &str) -> bool {
+        self.missing.contains_key(id)
+    }
+
     /// Whether any item's scene is `scene_id`.
     pub fn is_shown_by_an_item(&self, scene_id: &str) -> bool {
         self.item_scene.values().any(|s| s == scene_id)
     }
 
     /// Whether the file `id` is in the scene of any item, its own or another.
+    /// Not one found for a missing one: that asset's scenes stay without it.
     pub fn is_media_shown_by_an_item(&self, id: &str) -> bool {
+        if self.loaded_without(id) {
+            return false;
+        }
         self.item_scene
             .values()
             .any(|s| s == id || self.assets_in(s).any(|a| a == id))
@@ -1254,7 +1293,8 @@ impl PackageIndex {
     pub fn waits_whole(&self, scene_id: &str) -> bool {
         let waits = |e: &ElementSpec| {
             let file = e.asset_id.as_ref();
-            file.is_some_and(|a| self.added_media.contains(a) && !self.media_shapes.contains_key(a))
+            let ours = |a: &str| self.added_media.contains(a) || self.loaded_without(a);
+            file.is_some_and(|a| ours(a) && !self.media_shapes.contains_key(a))
         };
         self.scenes
             .get(scene_id)

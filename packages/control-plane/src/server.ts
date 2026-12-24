@@ -56,6 +56,8 @@ import { describeTarget, LoudnessTargetWatch } from "./loudness-target.js";
 import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, PeakCursor, type WorldTelemetry } from "./telemetry.js";
 import { ALERT, AlertLane, OperatorSignals } from "./alerts.js";
 import { ShowRecords } from "./show-record.js";
+import type { StreamPlaces, StreamTargets } from "./stream-places.js";
+import { ownStreamUrl } from "./stream-url.js";
 import { expireTickerItems, tickerDirectiveItems } from "./commands/ticker.js";
 
 // ---------------------------------------------------------------------------
@@ -255,11 +257,10 @@ export interface ControlPlaneServer {
 
 export interface ServerOptions {
   /**
-   * The operator's stream target, read from a key file (`NBE_STREAM_URL_FILE`,
-   * `stream-url.ts`): used by a `stream.start` that names no url. Absent or
-   * null: the package's `outputs.stream.url`, as before.
+   * Where a `stream.start` that names no url goes (v0.4.46 row 42). Absent, or
+   * with no place on: to the package's `outputs.stream.url`.
    */
-  streamUrl?: () => string | null;
+  streamPlaces?: StreamPlaces;
   port?: number;
   host?: string;
   auth: AuthConfig;
@@ -706,17 +707,28 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   const lastStart: {
     record: Record<string, unknown> | null;
     stream: Record<string, unknown> | null;
+    /** Where that stream goes (v0.4.46 row 42), with its keys: held here
+     * only. Null for one on an address of its own, or on the show's. */
+    places: StreamTargets | null;
     /** Each connected guest's `guest.connect` payload, by guest id: its
      * `whipUrl` is held here only, never journaled, served or logged. */
     guests: Map<string, Record<string, unknown>>;
   } = {
     record: null,
     stream: null,
+    places: null,
     guests: new Map(),
   };
+  const streamPlacesNow = (start: Record<string, unknown>): StreamTargets | null =>
+    ownStreamUrl(start) === null ? (opts.streamPlaces?.targets() ?? null) : null;
   function rememberOutputStart(command: string, payload: Record<string, unknown>): void {
     if (command === "record.start") lastStart.record = { ...payload };
-    else if (command === "stream.start") lastStart.stream = { ...payload };
+    else if (command === "stream.start") {
+      lastStart.stream = { ...payload };
+      lastStart.places = streamPlacesNow(payload);
+    } else if (command === "stream.place.set" && lastStart.stream !== null) {
+      lastStart.places = streamPlacesNow(lastStart.stream) ?? lastStart.places;
+    }
     else if (command === "record.stop") lastStart.record = null;
     else if (command === "stream.stop") lastStart.stream = null;
     else if (command === "guest.connect") lastStart.guests.set(String(payload["guestId"]), { ...payload });
@@ -754,7 +766,12 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       const before = state.stateVersion;
       const sv = state.bump();
       opts.persistence.onDirty();
-      bridge.send({ command, target: {}, payload, stateVersion: sv });
+      // v0.4.46 row 42: a stream goes where the operator has it go now, unless
+      // it was given an address of its own. With nothing to go by now (the key
+      // file was taken away), where it went: never on to the show's address.
+      const own = ownStreamUrl(payload) !== null;
+      const targets = command === "stream.start" ? (streamPlacesNow(payload) ?? lastStart.places) : null;
+      bridge.send({ command, target: {}, payload: { ...payload, ...targets }, stateVersion: sv });
       signals.onAccepted(command, sv);
       try {
         audit.record({
@@ -765,7 +782,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
             reason: "the engine restarted",
             outputId: (payload["outputId"] as string | undefined) ?? null,
             // Never the URL itself: it can carry a stream key.
-            ...(command === "stream.start" ? { url: payload["url"] === undefined ? null : "(set; not logged)" } : {}),
+            ...(command === "stream.start" ? { url: own ? "(set; not logged)" : null } : {}),
           },
           stateVersionBefore: before,
           stateVersionAfter: sv,
@@ -1126,6 +1143,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     // and without asking anyone, how long a load may take. `warn` for a
     // refusal, `info` for a run: a refusal is an operator-visible outcome, a
     // run is a fact you want to be able to count afterwards.
+    ...(opts.streamPlaces !== undefined && { streamPlaces: opts.streamPlaces }),
     recordBoundDecision: (d) => {
       audit.record({
         kind: "preflight",
@@ -1215,16 +1233,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   }
 
   async function runInTurn(run: CommandRun, release: () => void): Promise<CommandResult> {
-    let { envelope } = run;
-    // The stream target from a key file outside the repository (v0.4.45 row
-    // 6): a `stream.start` that names no url of its own takes the file's, so
-    // a platform's key is in neither the package nor a command. The file is
-    // read at each start; nothing here logs or serves it (the payload is
-    // held in `lastStart` only, as a command's url always was).
-    if ((resolveCommand(envelope.command)?.command ?? envelope.command) === "stream.start" && opts.streamUrl && envelope.payload["url"] === undefined) {
-      const url = opts.streamUrl();
-      if (url) envelope = { ...envelope, payload: { ...envelope.payload, url } };
-    }
+    const { envelope } = run;
     const before = state.stateVersion;
     const snapBefore = snapshot(state);
     const keys = state.captureKeys();
@@ -1292,7 +1301,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       // the response's stateVersion and observable no later than it. It names
       // the state's keys that changed, never the command (v0.4.46 row 31): a
       // client reads again only what it draws.
-      broadcastStateChange(out.stateVersion, state.keysChangedSince(keys));
+      const changed = state.keysChangedSince(keys);
+      // Kept apart from the state, as they come with keys (v0.4.46 row 42).
+      if (command === "stream.place.set") changed.push("streamPlaces");
+      broadcastStateChange(out.stateVersion, changed);
       afterAccepted(command, snapBefore, snapAfter ?? snapshot(state), run.automation?.cause ?? NO_CAUSE);
       rememberOutputStart(command, envelope.payload);
       if (command === "show.load" || command === "show.unload" || command === "show.adopt") releaseHeldHandshakes(command);

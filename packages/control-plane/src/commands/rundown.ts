@@ -10,8 +10,8 @@ import { CpError, ELEMENT_PATCHES_DIRECTIVE, RUNDOWN_ITEMS_DIRECTIVE, type Asked
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
 import type { ControlPlaneState, Edit } from "../state.js";
 import { asked, asWas, sceneIdFor, sceneNow, whatChanged, type ShowScene, type Wanted } from "../scenes.js";
-import { mustBeInFolder } from "../media.js";
-import { adding, asWritten, moved, removing, skipping, withGraphic, withMedia, withNewScene, withoutGraphic, withScene, type RundownPlan, type SceneGraphic } from "../rundown.js";
+import { mediaKind, mustBeInFolder } from "../media.js";
+import { adding, asWritten, moved, removing, skipping, withFound, withGraphic, withMedia, withNewScene, withoutGraphic, withScene, type RundownPlan, type SceneGraphic } from "../rundown.js";
 
 export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   /** What the render node is sent: the added items, the items' graphics, the files put into the show and the scenes that are not as written, each the whole set. */
@@ -21,8 +21,9 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
    * Run `change`, which puts `next` in force, and tell the render node if what
    * it knows of the running order is not what it was. A graphic of the item on
    * the View, or of the one a transition is taking off it, is on air, and so is
-   * what is in its scene. To change one takes the right to put one there: a
-   * producer may ready a scene and may not touch the picture (§16.0).
+   * what is in its scene, and a file found for one that was missing, there or
+   * in an overlay. To change one takes the right to put one there: a producer
+   * may ready a scene and may not touch the picture (§16.0).
    */
   const changing = (ctx: HandlerCtx, next: RundownPlan, change: () => Record<string, unknown> | void): HandlerOutput => {
     const { state } = ctx;
@@ -31,6 +32,12 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     const graphics = (plan: RundownPlan) => JSON.stringify(plan.graphics.filter((g) => onAir.includes(g.itemId)));
     const elements = (plan: RundownPlan) => JSON.stringify(scenes.map((id) => id && sceneNow(plan.scenes, state.writtenScenes(), id)?.elements));
     const was = state.rundownPlan()!;
+    // One that is found comes into a picture that is on the air. One that goes
+    // may be heard, or be the clip of a transition, with nothing showing it.
+    const seen = state.filesOnAir();
+    const not = (a: RundownPlan, b: RundownPlan) => a.found.filter((f) => !b.found.some((o) => o.id === f.id && o.file === f.file));
+    const onTheAir = not(next, was).some((f) => seen.includes(f.id)) || (state.showState === "RUNNING" && not(was, next).length > 0);
+    if (onTheAir && ctx.may?.("element.set") !== true) throw new CpError("E_AUTH", "it may be on the air: this role may not change what is");
     if ((graphics(next) !== graphics(was) && ctx.may?.("graphic.show") !== true) || (elements(next) !== elements(was) && ctx.may?.("element.set") !== true)) {
       throw new CpError("E_AUTH", `${onAir.join(" and ")} on the View: this role may not change what is on the air`);
     }
@@ -60,11 +67,15 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       ctx.state.changeRundown(did, itemId === null ? {} : { itemId }, next);
       return data;
     });
-  /** With `file` of the show's media folder put into the show, and the id it has there. */
-  const withFile = (state: ControlPlaneState, plan: RundownPlan, file: string, name: string) => {
+  /** Refuses a file that the show's media folder does not have. */
+  const mustHaveFile = (state: ControlPlaneState, file: string): void => {
     const folder = state.mediaFolder();
     if (folder === null) throw new CpError("E_FORBIDDEN_STATE", "this control plane keeps no media folder");
     mustBeInFolder(folder, file);
+  };
+  /** With `file` of the show's media folder put into the show, and the id it has there. */
+  const withFile = (state: ControlPlaneState, plan: RundownPlan, file: string, name: string) => {
+    mustHaveFile(state, file);
     return withMedia(plan, state.declared(), file, name);
   };
   /** What a command asks to be in a scene, `now` being what is in it; and the plan with the files among it. */
@@ -154,6 +165,27 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     },
   });
 
+  // v0.4.46 row 44: a file in the place of each one the package is without.
+  reg.set("asset.set", {
+    forward: false,
+    sends: true,
+    handler: (ctx, payload) => {
+      const { state } = ctx;
+      const plan = planOf(state);
+      const files = (payload.files as Array<{ assetId: string; file: string; name: string }>).map(({ assetId, file, name }) => {
+        const gone = state.pkg!.missing?.get(assetId);
+        if (!gone) throw new CpError("E_NOT_FOUND", `the show is not without ${assetId}`);
+        // What stands in is decoded as any file is, and is seen whole: over a picture it would hide it.
+        if (gone.kind === "alphaVideo") throw new CpError("E_FORBIDDEN_STATE", `${gone.source} is a see-through video: put it back in the show's folder and open the show again`);
+        const kind = mediaKind(file);
+        if ((gone.kind === "audio") !== (kind === "audio")) throw new CpError("E_BAD_PAYLOAD", gone.kind === "audio" ? `${gone.source} is a sound: choose a sound` : `${gone.source} is not a sound: choose a video or a picture`);
+        mustHaveFile(state, file);
+        return { id: assetId, file, name, kind };
+      });
+      return put(ctx, "find", null, withFound(plan, files));
+    },
+  });
+
   reg.set("rundown.remove", {
     forward: false,
     sends: true,
@@ -182,7 +214,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     sends: true,
     handler: (ctx) => {
       if (Object.keys(planOf(ctx.state).patches).length > 0) mayChangeElements(ctx, "the show as written has its elements as written");
-      return put(ctx, "restore", null, asWritten(ctx.state.itemsAsWritten()));
+      return put(ctx, "restore", null, asWritten(ctx.state.itemsAsWritten(), planOf(ctx.state).found));
     },
   });
 

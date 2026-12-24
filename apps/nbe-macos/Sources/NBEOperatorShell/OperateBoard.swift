@@ -23,6 +23,8 @@ struct OperateBoard: View {
     @AppStorage("operate.transition") private var picked = ""
     @State private var armed = ArmedStops()
     @State private var notice: String?
+    /// The missing file that word is of (v0.4.46 row 44).
+    @State private var finding: String?
     @StateObject private var dragging = SceneDragFeed()
     @StateObject private var hands = ElementHands()
     @StateObject private var holding = GraphicDragFeed()
@@ -65,12 +67,12 @@ struct OperateBoard: View {
                 .coordinateSpace(name: BoardSpace.name)
                 .onDrop(of: FileDropping.types, delegate: FileDropping(
                     feed: filing, may: { model.may(.rundownAdd(.scene(""), before: nil)) },
-                    target: { $0.target(in: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn) }, drop: put))
+                    target: { $0.target(in: l, items: model.show?.rundown?.items ?? [], show: model.show, previewOn: previewOn) }, drop: put))
                 .overlay {
                     SceneDragView(feed: dragging, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                   running: showState == "RUNNING", transition: transition)
                     GraphicDragView(feed: holding, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
-                    FileDragView(feed: filing, layout: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn, running: showState == "RUNNING")
+                    FileDragView(feed: filing, layout: l, show: model.show, previewOn: previewOn, running: showState == "RUNNING")
                 }
                 // A graphic in the hand may be for any scene, and a file may go
                 // between any two: they are in sight.
@@ -89,6 +91,7 @@ struct OperateBoard: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        .environment(\.sayMissing) { say(MissingFiles.words($0), find: $0) }
         .background(KeyCatcher { press($0) })
     }
 
@@ -133,14 +136,24 @@ struct OperateBoard: View {
             .frame(width: l.viewWidth + 2 * OperateLayout.air, alignment: .leading)
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
             .background(GlassTile(line: nil))
-            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, dragging: dragging,
+            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
                        media: media, breaking: $breaking, breakingOpen: $breakingOpen, previewOn: previewOn, goBreaking: goBreaking,
                        bring: { files in put(on: .gap(model.show?.rundown?.items.count ?? 0)) { files } }, click: click) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
     }
 
+    /// The Mac's own window for the missing file; what is picked goes in its place.
+    private func find(_ file: MissingFiles.File) {
+        FileDropping.find(file, show: model.status.package?.path) { put(in: file.id, $0) }
+    }
+
+    private func put(in asset: String, _ files: [URL]) {
+        Task { if let why = await media.find(files, for: asset, model: model) { say(why) } }
+    }
+
     private func click(_ item: ShowStateView.Item) {
+        if let file = MissingFiles.of(item.media?.id, model.show) { return say(MissingFiles.words(file), find: file) }
         let pair = TransitionSwitches.pair(to: item, from: viewItem, show: model.show)
         act(SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition, pair: pair))
     }
@@ -167,6 +180,11 @@ struct OperateBoard: View {
     /// Files let go over the board (v0.4.46 row 36), one after the other from
     /// where the light was; the first goes where the hand put it.
     private func put(on target: SceneDrag.Target, files: @escaping () async -> [URL]) {
+        if case .missing(let i) = target {
+            guard let items = model.show?.rundown?.items, items.indices.contains(i), let asset = items[i].media?.id else { return }
+            Task { put(in: asset, await files()) }
+            return
+        }
         if target == .view, showState != "RUNNING" { return say("Start the show first: then a video or a picture can go on air") }
         let before = FileDrag.before(target, items: model.show?.rundown?.items ?? [], viewItem: viewItem)
         let aired = viewItem
@@ -248,11 +266,13 @@ struct OperateBoard: View {
         }
     }
 
-    /// A word under the scenes for three seconds: why nothing happened.
-    private func say(_ why: String) {
+    /// A word over the scenes for three seconds: why nothing happened. With a
+    /// file to be found, the key that finds it, and longer to reach it.
+    private func say(_ why: String, find file: MissingFiles.File? = nil) {
         notice = why
+        finding = file?.id
         Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(file == nil ? 3 : 8))
             if notice == why { notice = nil }
         }
     }
@@ -281,7 +301,11 @@ struct OperateBoard: View {
             durationFrames: onAirItem?.durationFrames, plannedFrames: onAirItem?.plannedFrames, rate: boardRate)
         let step = ShowStep.of(showState)
         let ready = step == .open ? model.mayOpenShow : model.may(.showStart) && !ShowStep.isWaiting(showState)
-        let go = { if step == .open { OpenShow.choose(model) } else { model.run(.showStart) } }
+        let start = ShowStep.start(model.show)
+        let go = {
+            if step == .open { return OpenShow.choose(model) }
+            if !ArmedStops.needsArming(start) || armed.press(start.name, now: Date()) { model.run(start) }
+        }
         return Monitor(
             role: fallback ? .fallback : running ? .onAir : .done,
             tag: fallback ? "VIEW · SLATE" : running ? "VIEW · ON AIR" : "VIEW",
@@ -294,15 +318,25 @@ struct OperateBoard: View {
             // Principle 3: a monitor is a switch. With the show not running,
             // the View is the way to start it, or to open one.
             if step != .stop {
-                Button(action: go) {
-                    Label(step.title, systemImage: step == .open ? "folder.fill" : "play.fill")
-                        .font(.system(size: 17, weight: .bold)).fontWidth(.expanded).tracking(1)
-                        .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
+                TimelineView(.explicit(step == .start ? armed.ticks(start.name) : [.distantPast])) { context in
+                    let left = step == .start ? armed.secondsLeft(start.name, now: context.date) : nil
+                    VStack(spacing: 10) {
+                        Button(action: go) {
+                            Label(left == nil ? step.title : "START ALL THE SAME", systemImage: step == .open ? "folder.fill" : "play.fill")
+                                .font(.system(size: 17, weight: .bold)).fontWidth(.expanded).tracking(1)
+                                .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
+                        }
+                        .buttonStyle(BoardButtonStyle(role: left == nil ? .next : .armed, lit: true,
+                                                      line: left.map { .along(.amber, Double($0) / ArmedStops.window, of: Int(ArmedStops.window)) }, foot: .bar))
+                        .disabled(!ready)
+                        .help(step == .open ? "Choose the folder of a show to load"
+                              : ready ? "Start the show: the View goes on air" : model.why(.showStart))
+                        // v0.4.46 row 44: what there is to know first.
+                        if let before = ShowStep.before(model.show, showState) {
+                            NoticeLine(model: model, words: before, missing: MissingFiles.next(model.show), find: find).frame(maxWidth: width * 0.8)
+                        }
+                    }
                 }
-                .buttonStyle(BoardButtonStyle(role: .next, lit: true, foot: .bar))
-                .disabled(!ready)
-                .help(step == .open ? "Choose the folder of a show to load"
-                      : ready ? "Start the show: the View goes on air" : model.why(.showStart))
             }
         }
         .contentShape(Rectangle())
@@ -750,6 +784,34 @@ struct WideKeyWord: View {
 
 // MARK: - The scenes
 
+/// A line that says what is in the way, never in a click's way itself; for a
+/// missing file with the key that finds it (v0.4.46 row 44).
+struct NoticeLine: View {
+    @ObservedObject var model: ShellModel
+    let words: String
+    let missing: MissingFiles.File?
+    let find: (MissingFiles.File) -> Void
+
+    var body: some View {
+        let file = missing.flatMap { MissingFiles.canFind($0) ? $0 : nil }
+        HStack(spacing: 10) {
+            Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.core(.amber))
+                .lineLimit(1).truncationMode(.middle).allowsHitTesting(false)
+            if let file {
+                Button { find(file) } label: {
+                    Text("FIND").font(.system(size: 10.5, weight: .bold)).fontWidth(.expanded).tracking(0.5)
+                        .padding(.horizontal, 10).padding(.top, 5).padding(.bottom, 9).contentShape(Rectangle())
+                }
+                .buttonStyle(BoardButtonStyle(role: .neutral, lit: true, foot: .key))
+                .disabled(!model.may(.assetSet(files: [])))
+                .help("Show the board where \(MissingFiles.name(file)) is. Others that are missing are found beside it")
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, file == nil ? 10 : 0).padding(.vertical, file == nil ? 4 : 0)
+        .background(GlassTile(line: .on(.amber), foot: Foot(inset: 5, rise: 3, thickness: 1.5)).allowsHitTesting(false))
+    }
+}
+
 /// The show's scenes, as tiles in the rundown's order: the scene's own
 /// name, its item small. Red on air, green in the Preview. One click: the
 /// same gesture everywhere (`SceneClick`).
@@ -759,6 +821,9 @@ struct SceneStrip: View {
     let previewItem: String?
     let fallback: Bool
     let notice: String?
+    /// The missing file it is about.
+    let missing: MissingFiles.File?
+    let find: (MissingFiles.File) -> Void
     let dragging: SceneDragFeed
     @ObservedObject var media: MediaDesk
     @Binding var breaking: Breaking
@@ -816,12 +881,9 @@ struct SceneStrip: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 if let notice {
-                    Text(notice).font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(GlassTile(line: .on(.amber), foot: Foot(inset: 5, rise: 3, thickness: 1.5)))
-                        .foregroundStyle(Color.core(.amber))
-                        .offset(y: -30)
-                        .allowsHitTesting(false)
+                    NoticeLine(model: model, words: notice, missing: missing, find: find)
+                        .frame(maxWidth: g.size.width * 0.62, alignment: .leading)
+                        .offset(y: missing == nil ? -30 : -36)
                 } else if let slow = media.making.last {
                     // v0.4.46 row 36: how far it has come is its line of light.
                     HStack(spacing: 10) {
@@ -902,7 +964,7 @@ struct SceneTileView: View {
                     // In a low tile the marks in its corner are beside the name.
                     .padding(.trailing, compact ? (key == nil ? 0 : 13) + (tile.graphics.isEmpty ? 0 : 15) : 0)
                 HStack(spacing: 6) {
-                    Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).opacity(0.75)
+                    if !tile.detail.isEmpty { Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).opacity(0.75) }
                     if strong || tile.waits || tile.role == .fault || tile.role == .done {
                         Text(tile.word).font(.system(size: 8.5, weight: .bold)).fontWidth(.expanded).tracking(0.5)
                     } else if let comesIn = tile.comesIn {

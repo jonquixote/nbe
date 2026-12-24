@@ -495,6 +495,11 @@ struct DoubleOpts {
     /// Send a User Control PingRequest carrying this timestamp once publish
     /// starts (nginx-rtmp pings every 3 min and drops a silent publisher).
     ping_after_publish: Option<u32>,
+    /// Answer the publish as a platform does a key it does not know.
+    refuse_key: bool,
+    /// Take the publish, and hang up at once: the other answer platforms
+    /// give to a key they do not know.
+    hang_up: bool,
 }
 
 impl Default for DoubleOpts {
@@ -502,6 +507,8 @@ impl Default for DoubleOpts {
         Self {
             announce_chunk: Some(4096),
             ping_after_publish: None,
+            refuse_key: false,
+            hang_up: false,
         }
     }
 }
@@ -959,17 +966,29 @@ impl TestDouble {
                             {
                                 received.lock().unwrap().key = k.clone();
                             }
+                            let (level, code) = if opts.refuse_key {
+                                ("error", "NetStream.Publish.BadName")
+                            } else {
+                                ("status", "NetStream.Publish.Start")
+                            };
                             let mut payload = dbl_string("onStatus");
                             payload.extend_from_slice(&dbl_number(0.0));
                             payload.extend_from_slice(&dbl_null());
                             payload.extend_from_slice(&dbl_object(&[
-                                ("level", dbl_string("status")),
-                                ("code", dbl_string("NetStream.Publish.Start")),
+                                ("level", dbl_string(level)),
+                                ("code", dbl_string(code)),
                             ]));
                             if dbl_write_msg(&mut s, out_chunk, 3, 0x14, 1, &payload).is_err() {
                                 return;
                             }
+                            if opts.refuse_key {
+                                return;
+                            }
                             received.lock().unwrap().publish_ok = true;
+                            if opts.hang_up {
+                                let _ = s.shutdown(std::net::Shutdown::Both);
+                                return;
+                            }
                             if let Some(ts) = opts.ping_after_publish {
                                 let mut ping = 6u16.to_be_bytes().to_vec();
                                 ping.extend_from_slice(&ts.to_be_bytes());
@@ -3586,4 +3605,420 @@ async fn end_stream_sends_the_end(stall: Duration) {
         .apply(&directive("stream.stop", 7, serde_json::json!({})))
         .await
         .expect("and stopped");
+}
+
+// ===========================================================================
+// Spec v0.4.46 row 42: one stream, several places at once.
+// ===========================================================================
+
+/// The tick's `streamPlaces`: (id, state, trouble, pictures missed).
+type Line = (String, String, Option<String>, u64);
+fn tick_places(state: &Arc<EngineState>) -> Vec<Line> {
+    match nbe_engine::telemetry::build_tick_for_dir(state, None) {
+        EngineFrame::EngineTelemetry { fields, .. } => fields
+            .stream_places
+            .into_iter()
+            .map(|p| (p.id, p.state, p.trouble, p.dropped))
+            .collect(),
+        _ => panic!("build_tick_for_dir must emit engineTelemetry"),
+    }
+}
+
+fn line(id: &str, state: &str, trouble: Option<&str>) -> Line {
+    (id.into(), state.into(), trouble.map(str::to_string), 0)
+}
+
+fn to(places: &[(&str, &TestDouble)]) -> serde_json::Value {
+    places
+        .iter()
+        .map(|(id, dbl)| serde_json::json!({ "id": id, "url": dbl.url("live", id) }))
+        .collect()
+}
+
+/// A 30 fps show with this Mac's own server (`here`), on the production loop.
+struct Show {
+    state: Arc<EngineState>,
+    handler: DirectiveHandler,
+    render: RenderLoop,
+    audio: nbe_engine::audio_driver::AudioThread,
+    here: TestDouble,
+    next: u64,
+    _pkg: tempfile::TempDir,
+}
+
+impl Show {
+    async fn or_skip() -> Option<Self> {
+        let (state, handler, _) = harness();
+        let render = live_rig_or_skip(&state).await?;
+        let audio = nbe_engine::audio_driver::spawn(state.clone(), 30);
+        let here = TestDouble::start();
+        let (_pkg, pkg_path) = write_package(&here.url("live", "here"));
+        load_and_start(&handler, &pkg_path).await;
+        Some(Self {
+            state,
+            handler,
+            render,
+            audio,
+            here,
+            next: 3,
+            _pkg,
+        })
+    }
+
+    async fn send(&mut self, command: &str, payload: serde_json::Value) {
+        self.next += 1;
+        let sent = directive(command, self.next, payload);
+        self.handler.apply(&sent).await.expect(command);
+    }
+
+    async fn run(&mut self, frames: usize) -> usize {
+        let reports = run_frames(&mut self.render, &self.state, 30, frames).await;
+        reports.iter().filter(|r| r.stream_sent).count()
+    }
+
+    async fn live_at(&self, id: &str) -> bool {
+        poll_until(Duration::from_secs(5), || {
+            tick_places(&self.state)
+                .iter()
+                .any(|p| p.0 == id && p.1 == "live")
+        })
+        .await
+    }
+
+    async fn end(mut self) {
+        self.send("stream.stop", serde_json::json!({})).await;
+        self.audio.stop();
+    }
+}
+
+fn video_ts(dbl: &TestDouble) -> Vec<u32> {
+    dbl.with(|r| r.video_media().iter().map(|v| v.1).collect())
+}
+
+/// Every place has every picture and sound, the same ones, from one encoder;
+/// one that refuses the key is in trouble by name, and costs the others
+/// nothing; and this Mac's own server has the show beside them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_stream_goes_to_every_place_and_a_refused_key_is_that_places_trouble() {
+    let _serial = SERIAL.lock().await;
+    let Some(mut show) = Show::or_skip().await else {
+        return;
+    };
+    let (yt, own) = (TestDouble::start(), TestDouble::start());
+    let refuses = DoubleOpts {
+        refuse_key: true,
+        ..DoubleOpts::default()
+    };
+    let tw = TestDouble::start_with(0, refuses);
+    let places = to(&[("youtube", &yt), ("twitch", &tw), ("custom", &own)]);
+    show.send("stream.start", serde_json::json!({ "places": places }))
+        .await;
+    assert!(show.live_at("youtube").await && show.live_at("custom").await);
+    assert!(show.live_at("show").await, "this Mac's own server too");
+    let sent = show.run(60).await;
+    let lines = tick_places(&show.state);
+    assert_eq!(
+        lines,
+        [
+            line("youtube", "live", None),
+            line("twitch", "reconnecting", Some("refused")),
+            line("custom", "live", None),
+            line("show", "live", None),
+        ]
+    );
+    assert_eq!(tick_transport_state(&show.state), "live");
+    let all = [&yt, &own, &show.here];
+    let arrived = poll_until(Duration::from_secs(5), || {
+        all.iter().all(|d| video_ts(d).len() + 3 >= sent)
+    })
+    .await;
+    assert!(arrived, "{sent} sent, {:?} there", all.map(video_ts));
+    for dbl in all {
+        dbl.with(|r| {
+            assert_eq!(r.parse_error, None);
+            assert_eq!(r.connections, 1);
+            assert!(r.audio_media().len() >= 60, "{}", r.audio_media().len());
+        });
+        assert_eq!(video_ts(dbl)[..40], video_ts(&yt)[..40], "the same show");
+        assert_timeline_at(&video_ts(dbl), 30);
+    }
+    assert!(tw.with(|r| r.video.is_empty() && r.key == "twitch"));
+    // With only the refused one on, the stream is not live: that this Mac's
+    // own server has it is no comfort to the operator.
+    let refused = to(&[("twitch", &tw)]);
+    show.send("stream.place.set", serde_json::json!({ "places": refused }))
+        .await;
+    assert!(show.live_at("show").await);
+    assert_eq!(tick_transport_state(&show.state), "reconnecting");
+    show.end().await;
+}
+
+/// A place that takes the key and then hangs up has refused it all the same:
+/// the operator is sent to the key, and not to the network.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_that_hangs_up_on_the_key_has_refused_it() {
+    let _serial = SERIAL.lock().await;
+    let Some(mut show) = Show::or_skip().await else {
+        return;
+    };
+    let hangs_up = DoubleOpts {
+        hang_up: true,
+        ..DoubleOpts::default()
+    };
+    let yt = TestDouble::start_with(0, hangs_up);
+    let places = to(&[("youtube", &yt)]);
+    show.send("stream.start", serde_json::json!({ "places": places }))
+        .await;
+    let mut said = Vec::new();
+    let again = poll_until(Duration::from_secs(20), || {
+        said.extend(tick_places(&show.state).swap_remove(0).2);
+        yt.with(|r| r.connections) >= 3
+    })
+    .await;
+    assert!(again, "it is tried again");
+    said.dedup();
+    assert_eq!(said, ["refused"], "all that was said of it");
+    show.end().await;
+}
+
+/// A place whose connection takes nothing in misses its own pictures, is said
+/// to, and holds up nobody else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_with_no_room_holds_up_nobody_else() {
+    let _serial = SERIAL.lock().await;
+    let Some(mut show) = Show::or_skip().await else {
+        return;
+    };
+    let (yt, tw) = (TestDouble::start(), TestDouble::start());
+    let places = to(&[("twitch", &tw), ("youtube", &yt)]);
+    show.send("stream.start", serde_json::json!({ "places": places }))
+        .await;
+    assert!(show.live_at("youtube").await && show.live_at("twitch").await);
+    // Its uplink is full to the last slot.
+    tw.stall.store(true, Ordering::SeqCst);
+    let slow = {
+        let session = show.state.stream_session.lock().unwrap();
+        session.as_ref().unwrap().places()[0].clone()
+    };
+    let full = poll_until(Duration::from_secs(5), || {
+        let junk = patterned(&[0x27, 0x01, 0, 0, 0], 50_000, 1);
+        while slow.publisher().try_publish_video(junk.clone(), 0) {}
+        std::thread::sleep(Duration::from_millis(50));
+        !slow.publisher().has_room()
+    })
+    .await;
+    assert!(full, "the slow place's queue is full");
+    let before = video_ts(&yt).len();
+    let sent = show.run(60).await;
+    let arrived = poll_until(Duration::from_secs(5), || {
+        video_ts(&yt).len() + 3 >= before + sent
+    })
+    .await;
+    assert!(arrived, "{sent} sent, {} there", video_ts(&yt).len());
+    assert_timeline_at(&video_ts(&yt), 30);
+    let lines = tick_places(&show.state);
+    assert!(lines[0].0 == "twitch" && lines[0].1 == "live");
+    assert!(lines[0].3 >= 40, "it missed most of {sent}: {}", lines[0].3);
+    assert_eq!(lines[1], line("youtube", "live", None));
+    tw.stall.store(false, Ordering::SeqCst);
+    show.end().await;
+}
+
+/// Switched on while the show is live, a place begins with the codecs' own
+/// headers and a keyframe, at the stream's own time; switched off, it is let
+/// go. The place that stays has the same connection and every picture. The
+/// video comes down to what the new one takes, and goes back up after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_comes_and_goes_while_the_stream_runs_and_the_others_notice_nothing() {
+    let _serial = SERIAL.lock().await;
+    let Some(mut show) = Show::or_skip().await else {
+        return;
+    };
+    let bps = |show: &Show| {
+        let session = show.state.stream_session.lock().unwrap();
+        let stats = session.as_ref().unwrap().stats();
+        stats.video_bps.load(Ordering::SeqCst)
+    };
+    // With no place on it goes to this Mac's own server, and one that is
+    // switched on later joins it.
+    let (yt, tw) = (TestDouble::start(), TestDouble::start());
+    show.send("stream.start", serde_json::json!({})).await;
+    assert!(show.live_at("show").await);
+    show.run(20).await;
+    assert_eq!(bps(&show), 8_000_000);
+    let only_yt = to(&[("youtube", &yt)]);
+    show.send(
+        "stream.place.set",
+        serde_json::json!({ "places": only_yt, "maxVideoKbps": 51_000 }),
+    )
+    .await;
+    assert!(show.live_at("youtube").await);
+    show.run(45).await;
+    assert_eq!(bps(&show), 8_000_000, "no more than the show asks for");
+    let both = to(&[("youtube", &yt), ("twitch", &tw)]);
+    show.send(
+        "stream.place.set",
+        serde_json::json!({ "places": both, "maxVideoKbps": 6_000 }),
+    )
+    .await;
+    assert!(show.live_at("twitch").await);
+    show.run(60).await;
+    assert_eq!(bps(&show), 6_000_000, "at what the least of them takes");
+    assert!(
+        poll_until(Duration::from_secs(5), || video_ts(&tw).len() >= 20).await,
+        "the new place has the show ({})",
+        video_ts(&tw).len()
+    );
+    tw.with(|r| {
+        assert_eq!(r.parse_error, None);
+        assert!(Received::is_video_seq(r.first_video_on(1).unwrap()));
+        let first = r.video_media()[0];
+        assert!(first.2.starts_with(&[0x17, 0x01]), "a keyframe first");
+        assert!(first.1 > 1_500, "at the stream's own time ({})", first.1);
+        assert!(r.audio_seq_payload().is_some() && !r.audio_media().is_empty());
+    });
+
+    show.send(
+        "stream.place.set",
+        serde_json::json!({ "places": only_yt, "maxVideoKbps": 51_000 }),
+    )
+    .await;
+    show.run(30).await;
+    let ids: Vec<_> = tick_places(&show.state).into_iter().map(|p| p.0).collect();
+    assert_eq!(ids, ["youtube", "show"]);
+    assert_eq!(bps(&show), 8_000_000);
+    let left_at = video_ts(&tw).len();
+    show.run(15).await;
+    assert_eq!(
+        video_ts(&tw).len(),
+        left_at,
+        "switched off, nothing goes there"
+    );
+    for (dbl, who) in [(&show.here, "this Mac"), (&yt, "youtube")] {
+        dbl.with(|r| assert_eq!(r.connections, 1, "{who} was never dialled again"));
+        assert_timeline_at(&video_ts(dbl), 30);
+    }
+    show.end().await;
+}
+
+/// A stream started on an address the command gave stays there: a place set
+/// after is for the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_on_an_address_of_its_own_stays_there() {
+    let _serial = SERIAL.lock().await;
+    let Some(mut show) = Show::or_skip().await else {
+        return;
+    };
+    let (own, yt) = (TestDouble::start(), TestDouble::start());
+    show.send(
+        "stream.start",
+        serde_json::json!({ "url": own.url("live", "own"), "places": to(&[("youtube", &yt)]) }),
+    )
+    .await;
+    let live = poll_until(Duration::from_secs(5), || {
+        tick_transport_state(&show.state) == "live"
+    })
+    .await;
+    assert!(live);
+    show.send(
+        "stream.place.set",
+        serde_json::json!({ "places": to(&[("youtube", &yt)]) }),
+    )
+    .await;
+    show.run(20).await;
+    assert_eq!(tick_places(&show.state), [], "it is at none of the places");
+    assert!(poll_until(Duration::from_secs(5), || !video_ts(&own).is_empty()).await);
+    let nobody = |d: &TestDouble| d.with(|r| r.connections) == 0;
+    assert!(nobody(&yt) && nobody(&show.here));
+    show.end().await;
+    // With nothing live there is nothing to change, and it is no error.
+    let (state, handler, _) = harness();
+    let set = serde_json::json!({ "places": to(&[("youtube", &yt)]) });
+    let sent = directive("stream.place.set", 1, set);
+    handler.apply(&sent).await.expect("for the next stream");
+    assert!(state.stream_session.lock().unwrap().is_none());
+    let none = directive("stream.place.set", 2, serde_json::json!({ "places": [] }));
+    assert!(handler.apply(&none).await.is_err());
+    // What cannot be read is refused by its name: its address has a key in
+    // it, and a refusal is shown and logged.
+    for bad in [
+        "http://a.example/live/the-key",
+        "rtmp://a.example:port/live/the-key",
+    ] {
+        let wrong = serde_json::json!({ "places": [{ "id": "custom", "url": bad }] });
+        let sent = directive("stream.place.set", 3, wrong);
+        let why = handler.apply(&sent).await.expect_err("no such address");
+        let why = format!("{why} {why:?}");
+        assert!(why.contains("custom") && !why.contains("the-key"), "{why}");
+    }
+}
+
+/// Behind by a second: DUMP keeps what it held from every place, and END
+/// STREAM sends every place the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dump_and_the_end_are_for_every_place() {
+    let _serial = SERIAL.lock().await;
+    let Some(mut show) = Show::or_skip().await else {
+        return;
+    };
+    let (yt, tw) = (TestDouble::start(), TestDouble::start());
+    let places = to(&[("youtube", &yt), ("twitch", &tw)]);
+    show.send(
+        "stream.start",
+        serde_json::json!({ "places": places, "delaySeconds": 1 }),
+    )
+    .await;
+    assert!(show.live_at("youtube").await && show.live_at("twitch").await);
+    show.run(24).await;
+    let all = |show: &Show| [video_ts(&yt), video_ts(&tw), video_ts(&show.here)];
+    assert!(all(&show).iter().all(|ts| ts.is_empty()), "still held");
+    let (base, dumped) = (
+        tick_stream_base_frame(&show.state).expect("the stream has its first frame"),
+        show.state.master_frame().expect("a master frame"),
+    );
+    show.send("stream.dump", serde_json::json!({})).await;
+    show.run(45).await;
+    let last = show.state.master_frame().expect("a master frame");
+    let ms = |frame: u64| ((frame - base) * 1000 / 30) as u32;
+    show.send("stream.stop", serde_json::json!({})).await;
+    let ended = poll_until(Duration::from_secs(6), || {
+        tick_drain_left(&show.state).is_none()
+    })
+    .await;
+    assert!(ended, "the audience has had the end");
+    for ts in all(&show) {
+        let (first, end) = (ts[0], *ts.last().unwrap());
+        assert!(
+            first + 400 >= ms(dumped),
+            "a held picture aired: {first} ms, dumped at {}",
+            ms(dumped)
+        );
+        assert!(
+            end + 200 >= ms(last),
+            "the end is missing: {end} ms of {}",
+            ms(last)
+        );
+    }
+    show.audio.stop();
+}
+
+/// The control plane reads the same list (`stream-url.test.ts`): what the board
+/// says of an address is what is dialled.
+#[test]
+fn an_address_is_read_as_the_control_plane_reads_it() {
+    let list = include_str!("../../nbe-protocol/tests/fixtures/stream_targets.json");
+    let list: serde_json::Value = serde_json::from_str(list).unwrap();
+    let targets = list["targets"].as_array().unwrap();
+    assert!(targets.len() > 40);
+    for t in targets {
+        let url = t["url"].as_str().unwrap();
+        let read = parse_rtmp_url(url).ok();
+        assert_eq!(
+            read.as_ref().map(|u| u.host.as_str()),
+            t["host"].as_str(),
+            "{url:?}"
+        );
+        let here = read.is_some_and(|u| nbe_engine::record::places::is_this_mac(&u.host));
+        assert_eq!(Some(here), t["thisMac"].as_bool(), "{url:?}");
+    }
 }

@@ -118,7 +118,7 @@ struct SceneDragView: View {
         return switch target {
         case .view: .red
         case .preview: .green
-        case .gap, .nowhere: .white
+        case .gap, .missing, .nowhere: .white
         }
     }
 
@@ -132,7 +132,7 @@ struct SceneDragView: View {
         case .view, .preview:
             MonitorLight(frame: target == .view ? layout.viewFrame : layout.previewFrame, lamp: target == .view ? .red : .green,
                          words: SceneDrag.words(target, item: item, show: show, viewItem: viewItem, transition: transition, rate: boardRate) ?? "")
-        case .nowhere: EmptyView()
+        case .missing, .nowhere: EmptyView()
         }
     }
 }
@@ -172,7 +172,7 @@ struct InHand: View {
 
 /// What is in the hand while it is over a scene's tile: it stands on the tile,
 /// clear of the scene's name, and says what letting go does.
-private struct OverTile: View {
+struct OverTile: View {
     static let width = 260.0
     let name: String
     let words: String

@@ -70,7 +70,7 @@ export interface PersistenceHooks {
 }
 
 /** Commands whose effect is on air: written before their response. */
-const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input."];
+const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input.", "asset."];
 
 export function changesOnAirIntent(command: string): boolean {
   return ON_AIR_PREFIXES.some((p) => command.startsWith(p));
@@ -116,6 +116,7 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     inputSettings: obj(state.inputSettings),
     // v0.4.46 row 30: each show's running order as the operator left it.
     rundownPlans: obj(state.rundownPlans),
+    missing: [...(state.pkg?.missing ?? [])],
     automationHold: state.automationHold,
     automationRules: obj(state.automationRules),
     snapshots: obj(state.snapshots),

@@ -171,6 +171,8 @@ public enum SceneClick: Equatable, Sendable {
         if item.id == viewItem || item.state == "LIVE" || item.state == "PLAYING" {
             return .nothing("\(item.id) is on air already")
         }
+        // A file that is not there can wait nowhere (v0.4.46 row 44).
+        if item.media?.state == "missing", let not = RunningOrder.notYet(item) { return .nothing(not) }
         let again: [ShellCommand] = ["DONE", "MISSING", "ERROR"].contains(item.state) ? [.itemReset(itemId: item.id)] : []
         if previewOn {
             if item.id == previewItem { return .nothing("\(item.id) is in the Preview already") }
@@ -529,10 +531,11 @@ public struct ArmedStops: Equatable, Sendable {
     public init() {}
 
     /// Ending the show, the stream or the recording, and fading to black:
-    /// what the audience sees or what is kept.
+    /// what the audience sees or what is kept. And starting a show that is
+    /// not all there (v0.4.46 row 44).
     public static func needsArming(_ c: ShellCommand) -> Bool {
         switch c {
-        case .showStop, .streamStop, .recordStop: true
+        case .showStop, .streamStop, .recordStop, .showStartAnyway: true
         case .viewFtb(let on): on
         default: false
         }
@@ -746,10 +749,21 @@ public struct SoundPad: Equatable, Sendable, Identifiable {
     public let leftSeconds: Int?
     /// How far the newest start is through, 0 to 1; nil while not playing.
     public let progress: Double?
+    /// v0.4.46 row 44: the show was opened without its file, and nothing good
+    /// was found in its place: what is wrong.
+    public var missing: String?
 
     public var id: String { assetId }
 
-    public static func pads(sounds: [String], voices: [SoundboardVoice]) -> [SoundPad] {
+    public static func pads(sounds: [String], voices: [SoundboardVoice], show: ShowStateView? = nil) -> [SoundPad] {
+        pads(sounds: sounds, voices: voices).map { pad in
+            var pad = pad
+            pad.missing = MissingFiles.of(pad.assetId, show).map { MissingFiles.words($0) }
+            return pad
+        }
+    }
+
+    private static func pads(sounds: [String], voices: [SoundboardVoice]) -> [SoundPad] {
         sounds.map { a in
             let mine = voices.filter { $0.assetId == a }
             guard let newest = mine.max(by: { $0.playbackId < $1.playbackId }) else {
@@ -808,11 +822,15 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
         let waits = item.media?.state == "loading"
         if waits { word = "GETTING READY" }
         if item.media?.state == "failed" { (role, word) = (.fault, "CANNOT BE SHOWN") }
+        if item.media?.state == "missing" { (role, word) = (.fault, "MISSING") }
         // A file's item has no name of the show's to go by: what it is, is.
-        let what = item.media == nil ? item.id : item.clip == true ? "VIDEO" : "PICTURE"
-        var tile = SceneTile(id: item.id, name: name, detail: what + length, role: role, word: word)
+        let own = item.media == nil || show?.missing?.contains { $0.id == item.media?.id } == true
+        let what = own ? item.id : item.clip == true ? "VIDEO" : "PICTURE"
+        // That its file is missing is all there is to say of it (row 44).
+        let missing = MissingFiles.of(item.media?.id, show)
+        var tile = SceneTile(id: item.id, name: name, detail: missing == nil ? what + length : "", role: role, word: word)
         tile.waits = waits
-        tile.reason = item.media?.reason
+        tile.reason = missing.map { MissingFiles.words($0) } ?? item.media?.reason
         if item.id != viewItem {
             tile.comesIn = TransitionSwitches.pair(to: item, from: viewItem, show: show)?.label(rate: rate)
         }

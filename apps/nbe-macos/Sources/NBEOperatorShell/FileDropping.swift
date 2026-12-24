@@ -1,4 +1,5 @@
 import AppKit
+import NBEProtocol
 import NBEShell
 import SwiftUI
 import UniformTypeIdentifiers
@@ -87,28 +88,61 @@ struct FileDropping: DropDelegate {
         panel.prompt = "Add"
         panel.begin { if $0 == .OK { picked(panel.urls) } }
     }
+
+    /// The same for a file the show was opened without (v0.4.46 row 44). It is
+    /// looked for by its name, in the folder where the show's others are.
+    @MainActor
+    static func find(_ file: MissingFiles.File, show folder: String?, _ picked: @escaping ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = file.kind == "audio" ? [.audio] : [.movie, .image]
+        panel.allowsMultipleSelection = true
+        panel.message = "Find \(MissingFiles.name(file)), or a file to use in its place. Others that are missing are found beside it."
+        panel.prompt = "Use This"
+        if let folder { panel.directoryURL = URL(fileURLWithPath: folder, isDirectory: true) }
+        panel.begin { if $0 == .OK { picked(panel.urls) } }
+    }
+}
+
+/// What a thing on the board does when it is pressed and its file is missing:
+/// the board says so, with the key that finds it.
+private struct SayMissing: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable (MissingFiles.File) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var sayMissing: @MainActor @Sendable (MissingFiles.File) -> Void {
+        get { self[SayMissing.self] }
+        set { self[SayMissing.self] = newValue }
+    }
 }
 
 /// Files in the hand over the board, and the light where they would land.
 struct FileDragView: View {
     @ObservedObject var feed: FileDragFeed
     let layout: OperateLayout
-    let count: Int
+    let show: ShowStateView?
     let previewOn: Bool
     let running: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             if let drag = feed.drag {
-                let target = drag.target(in: layout, count: count, previewOn: previewOn)
+                let items = show?.rundown?.items ?? []
+                let target = drag.target(in: layout, items: items, show: show, previewOn: previewOn)
                 switch target {
-                case .gap(let gap): GapLight(gap: gap, count: count, tiles: layout.tilesFrame)
+                case .gap(let gap): GapLight(gap: gap, count: items.count, tiles: layout.tilesFrame)
                 case .preview: MonitorLight(frame: layout.previewFrame, lamp: .green, words: FileDrag.words(target)!)
                 case .view where running: MonitorLight(frame: layout.viewFrame, lamp: .red, words: FileDrag.words(target)!)
+                case .missing(let i):
+                    let tile = SceneGrid.frame(i, count: items.count, in: layout.tilesFrame)
+                    LampFrame(lamp: .green, width: 4, strength: 1).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
+                    OverTile(name: drag.title, words: FileDrag.words(target)!, lamp: .green, tile: tile, row: layout.tilesFrame)
                 case .view, .nowhere: EmptyView()
                 }
-                InHand(name: drag.title, width: drag.cannot == nil ? 190 : 380,
-                       lamp: drag.cannot != nil ? .amber : target == .view && running ? .red : target == .preview ? .green : .white, at: drag.at)
+                if case .missing = target {} else {
+                    InHand(name: drag.title, width: drag.cannot == nil ? 190 : 380,
+                           lamp: drag.cannot != nil ? .amber : target == .view && running ? .red : target == .preview ? .green : .white, at: drag.at)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

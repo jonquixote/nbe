@@ -477,6 +477,7 @@ struct LibraryPanel: View {
 
 struct SoundsPane: View {
     @ObservedObject var model: ShellModel
+    @Environment(\.sayMissing) private var sayMissing
 
     var body: some View {
         let sounds = model.show?.sounds ?? []
@@ -487,17 +488,21 @@ struct SoundsPane: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0)], spacing: 0) {
                 ForEach(sounds, id: \.self) { a in
                     let on = playing.contains(a)
-                    Button { model.run(.soundboardPlay(assetId: a)) } label: {
+                    let missing = MissingFiles.of(a, model.show)
+                    Button { if let missing { sayMissing(missing) } else { model.run(.soundboardPlay(assetId: a)) } } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 9.5))
-                            Text(SoundName.of(a)).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                            if missing != nil { StateMark(role: .fault, size: 9) } else { Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 9.5)) }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(SoundName.of(a)).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                                if missing != nil { Text("missing").font(.system(size: 9.5, weight: .medium)).foregroundStyle(Color.ink(.fault)) }
+                            }
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
                     }
                     .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on))
                     .disabled(!model.may(.soundboardPlay(assetId: a)))
-                    .help("Play \(SoundName.of(a))")
+                    .help(missing.map { MissingFiles.words($0) } ?? "Play \(SoundName.of(a))")
                 }
             }
             HStack(spacing: 8) {
@@ -750,6 +755,8 @@ struct OutColumn: View {
     let notices: [BoardBanner]
     /// v0.4.46 row 14: the delay the next START STREAM uses, kept on this Mac.
     @AppStorage("operate.streamDelaySeconds") private var streamDelay = 0
+    /// The fields for the stream's keys are open (v0.4.46 row 42).
+    @State private var streamKeys = false
 
     /// The stream's light is blue, as the top bar's is: going out.
     private func streamLine(_ state: String?, finishing: Double?) -> LampLine {
@@ -787,6 +794,11 @@ struct OutColumn: View {
                 let st = ShowStatus.of(show)
                 ZonePanel(title: "SHOW", line: running ? .on(.red) : st.role == .ready ? .on(.green) : .dark) {
                     OutLine(role: st.role, word: st.word, detail: "\(t.droppedFramesTotal ?? 0) dropped frames")
+                    // v0.4.46 row 44: what there is to know before START.
+                    if let before = ShowStep.before(model.show, show) {
+                        Text(before).font(.system(size: 11)).foregroundStyle(Color.core(.amber)).lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 // One key, always what can be done next.
                 let step = ShowStep.of(show)
@@ -797,24 +809,37 @@ struct OutColumn: View {
                         .help("Choose the folder of a show to load")
                 } else {
                     ArmedButton(model: model, armed: $armed, title: step.title,
-                                command: running ? .showStop(force: false) : .showStart, role: running ? .onAir : .next,
+                                command: running ? .showStop(force: false) : ShowStep.start(model.show), role: running ? .onAir : .next,
                                 enabled: !ShowStep.isWaiting(show))
                 }
             }
             VStack(spacing: 0) {
                 let o = OutputRole.of(stream)
                 let behind = streamOn ? (s.streamDelaySeconds ?? 0) : 0
+                let places = StreamPlaces.lines(model.show?.streamPlaces, t.streamPlaces, stream: stream)
                 ZonePanel(title: "STREAM", line: streamLine(stream, finishing: t.streamDrainLeftMs)) {
+                    if places != nil {
+                        Button { streamKeys = true } label: { Text("KEYS").font(.system(size: 9, weight: .bold)).fontWidth(.expanded).tracking(0.5).contentShape(Rectangle()) }
+                            .buttonStyle(.plain).foregroundStyle(Color.etched)
+                            .help("The stream key of each place")
+                    }
+                } content: {
                     TimelineView(.beat(1)) { c in
                         let up = BoardSignals.liveFor(t.streamLiveSince, now: c.date)
                         let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
                         OutLine(role: o.role, word: o.word,
                                 detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil,
-                                         streamOn ? nil : StreamDelay.finishing(t.streamDrainLeftMs)].compactMap { $0 }.joined(separator: " · "),
+                                         streamOn ? nil : StreamDelay.finishing(t.streamDrainLeftMs) ?? StreamPlaces.nowhere(places, own: model.show?.streamOwn)].compactMap { $0 }.joined(separator: " · "),
                                 tint: o.role == .onAir ? .blue : nil)
                     }
                     if let f = OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure) {
                         Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
+                    }
+                    if let places {
+                        StreamPlaceKeys(model: model, armed: $armed, lines: places) { streamKeys = true }
+                            .popover(isPresented: $streamKeys, arrowEdge: .leading) {
+                                StreamKeyFields(model: model, lines: places, streaming: streamOn)
+                            }
                     }
                     // v0.4.46 row 14: the delay is chosen before the stream goes
                     // live; while it runs behind, DUMP stands apart from END STREAM.

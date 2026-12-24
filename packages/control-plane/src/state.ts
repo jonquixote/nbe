@@ -9,7 +9,7 @@
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
 import { isDeepStrictEqual } from "node:util";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
 import {
   LIVE_CUES_MAX,
@@ -203,6 +203,24 @@ export interface SceneElementView {
 /** A file the operator put into the show (v0.4.46 row 36), as the board is told of it. */
 export type ShowFile = Pick<ShowMedia, "id" | "name" | "file" | "kind"> & { state: MediaReport["state"]; reason: string | null };
 
+/** v0.4.46 row 44: a file the package names and did not have when it was loaded. */
+export interface MissingAsset {
+  kind: "video" | "alphaVideo" | "image" | "audio";
+  /** Where the package has it, relative to its root. */
+  source: string;
+}
+
+/** A file that something in the show is, or waits for. */
+export type NotReady = Pick<ShowFile, "id" | "name" | "file" | "reason"> & { state: MissingFile["state"] };
+
+/** One of them, and what was found for it: its name, how far the render node has come with it, and why it failed. */
+export interface MissingFile extends MissingAsset {
+  id: string;
+  found: string | null;
+  state: "missing" | MediaReport["state"];
+  reason: string | null;
+}
+
 export interface PackageInfo {
   packagePath: string;
   showId: string;
@@ -220,6 +238,8 @@ export interface PackageInfo {
   scenes: Map<string, { elements: PackageElement[]; name?: string }>;
   elements: Map<string, PackageElement>;
   overlays: Set<string>;
+  /** Each overlay's files, by asset id. */
+  overlayFiles?: Map<string, string[]>;
   /** v0.4.46 row 28: each web page the show has, in manifest order, and the address it starts from, if the show gives one. */
   browsers?: Map<string, string | null>;
   templates: Set<string>;
@@ -240,6 +260,8 @@ export interface PackageInfo {
   bindings: Map<string, string | undefined>;
   /** asset id → source path relative to package root */
   assets: Map<string, string>;
+  /** The files the package was loaded without (v0.4.46 row 44), by asset id. */
+  missing?: Map<string, MissingAsset>;
   /** The package's audio assets in manifest order: what the soundboard can play. */
   sounds?: string[];
   /** The package's plain video clips (`video` or `alphaVideo`, no `loop`):
@@ -248,6 +270,9 @@ export interface PackageInfo {
   /** transition preset id → preset config (Section 16.2) */
   transitionPresets: Map<string, Record<string, unknown>>;
   fallbackAssetId: string | undefined;
+  /** v0.4.46 row 42: where a stream goes with no place on: the show's own
+   *  address, by its server's name alone. Absent when it has none. */
+  streamOwn?: { host: string; thisMac: boolean } | undefined;
 }
 
 export interface GuestState {
@@ -316,7 +341,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene";
+  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "find";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -1064,7 +1089,7 @@ export class ControlPlaneState {
             lengthFrames: this.showLength ?? pkg.lengthFrames ?? null,
             // v0.4.46 row 30: the running order differs from the show as
             // written, and what `edit.undo` and `edit.redo` would do.
-            changed: this.rundownPlans.has(pkg.showId),
+            changed: !samePlan(plan!, asWritten(this.writtenItems, plan!.found)),
             undo: edit(this.nextEdit("undo")),
             redo: edit(this.nextEdit("redo")),
             items: [...pkg.items.values()].map((i) => ({
@@ -1139,6 +1164,9 @@ export class ControlPlaneState {
       // v0.4.46 row 36: the files put into the show, by the names they were
       // given, and where a board on this Mac puts one.
       files: pkg ? this.files() : null,
+      // v0.4.46 row 44: the files the show was opened without.
+      missing: pkg ? this.missingFiles() : null,
+      warnings: pkg ? this.startWarnings() : null,
       mediaFolder: this.mediaFolder(),
       // v0.4.46 row 28: the web pages the show has, each with the address it
       // is given to start from, if any.
@@ -1361,8 +1389,9 @@ export class ControlPlaneState {
       elementPatches: Object.fromEntries(this.elementPatches),
       // v0.4.46 row 30: the items the operator added, the whole set.
       addedItems: this.addedItems(),
-      // v0.4.46 row 36: and the files put into the show.
+      // v0.4.46 row 36: and the files put into the show; row 44: and what it was opened without.
       addedMedia: this.addedMedia(),
+      ...this.missingAssets(),
       // v0.4.46 row 37: and the scenes that are not as written.
       changedScenes: this.changedScenes(),
       // v0.4.46 row 34: the graphics that come with an item, and the ones up
@@ -1517,7 +1546,7 @@ export class ControlPlaneState {
     const pkg = this.pkg!;
     const plan = this.rundownPlans.get(pkg.showId);
     const media = plan?.media ?? [];
-    const report = (m: ShowMedia) => this.mediaReports.get(m.id);
+    const report = (m: { id: string }) => this.mediaReports.get(m.id);
     const lengths = new Map<string, number>();
     for (const m of media) {
       const frames = report(m)?.durationFrames;
@@ -1525,11 +1554,12 @@ export class ControlPlaneState {
     }
     pkg.items = plan ? itemsOf(plan, this.writtenItems, lengths) : this.writtenItems;
     const changed = plan?.scenes ?? [];
-    if (media.length === 0 && changed.length === 0) {
+    const found = plan?.found ?? [];
+    if (media.length === 0 && changed.length === 0 && found.length === 0) {
       Object.assign(pkg, this.written);
       return;
     }
-    const files = new Map(media.map((m) => [m.id, m]));
+    const files = new Map([...media, ...found].map((m) => [m.id, m]));
     // A file's picture is shown whole in its place, once its shape is known.
     const whole = (e: PackageElement): PackageElement => {
       const m = e.assetId === undefined ? undefined : files.get(e.assetId);
@@ -1538,7 +1568,8 @@ export class ControlPlaneState {
     };
     const was = this.writtenScenes();
     const now = new Map<string, { elements: PackageElement[]; name?: string }>();
-    for (const [id, s] of was) now.set(id, this.written.scenes.get(id) ?? { name: s.name!, elements: s.elements.map(whole) });
+    const shows = this.showingFound();
+    for (const [id, s] of was) now.set(id, (shows.has(id) ? undefined : this.written.scenes.get(id)) ?? { ...(s.name === undefined ? {} : { name: s.name }), elements: s.elements.map(whole) });
     for (const s of changed) {
       const name = s.name ?? was.get(s.id)?.name;
       now.set(s.id, { ...(name === undefined ? {} : { name }), elements: elementsOf(s, was).map(whole) });
@@ -1559,10 +1590,10 @@ export class ControlPlaneState {
 
   /** What the render node is told with a load: the inputs' devices, and of a show that is not as written what a resync says of the same. */
   changesForLoad(): Record<string, unknown> {
-    const inputs = this.inputSettings.size > 0 ? { inputs: Object.fromEntries(this.inputSettings) } : {};
-    if (!this.showChanged()) return inputs;
+    const always = { ...(this.inputSettings.size > 0 ? { inputs: Object.fromEntries(this.inputSettings) } : {}), ...this.missingAssets() };
+    if (!this.showChanged()) return always;
     return {
-      ...inputs,
+      ...always,
       addedItems: this.addedItems(),
       addedMedia: this.addedMedia(),
       sceneGraphics: this.sceneGraphics(),
@@ -1584,7 +1615,32 @@ export class ControlPlaneState {
   /** The scenes that are not as written, as the render node is sent them: the whole set, each element as a manifest declares it. */
   changedScenes(): Array<{ id: string; elements: PackageElement[] }> {
     const was = this.writtenScenes();
-    return (this.rundownPlan()?.scenes ?? []).map((s) => ({ id: s.id, elements: elementsOf(s, was).map(({ still: _, ...e }) => e) }));
+    const changed = this.rundownPlan()?.scenes ?? [];
+    // A found file is shown whole, in the place of the one that is missing.
+    const found = [...this.showingFound()].filter((id) => !changed.some((s) => s.id === id)).map((id) => sceneNow([], was, id)!);
+    return [...changed, ...found].map((s) => ({ id: s.id, elements: elementsOf(s, was).map(({ still: _, ...e }) => e) }));
+  }
+
+  /** The package's scenes, as written, that show a file found for one it is without (v0.4.46 row 44). */
+  private showingFound(): Set<string> {
+    const found = new Set((this.rundownPlan()?.found ?? []).map((f) => f.id));
+    return new Set([...this.written.scenes].filter(([, s]) => s.elements.some((e) => e.assetId !== undefined && found.has(e.assetId))).map(([id]) => id));
+  }
+
+  /** What the render node is told of the files the package was loaded without; nothing when it had them all. */
+  private missingAssets(): { missingAssets?: string[] } {
+    const ids = [...(this.pkg?.missing?.keys() ?? [])];
+    return ids.length === 0 ? {} : { missingAssets: ids };
+  }
+
+  /** The files the package was loaded without, and what was found for each (v0.4.46 row 44). */
+  missingFiles(): MissingFile[] {
+    const found = this.rundownPlan()?.found ?? [];
+    return [...(this.pkg?.missing ?? [])].map(([id, a]) => {
+      const f = found.find((f) => f.id === id);
+      const report = f && this.mediaReports.get(id);
+      return { id, ...a, found: f?.name ?? null, state: f ? (report?.state ?? "loading") : "missing", reason: report?.reason ?? null };
+    });
   }
 
   /** What the loaded package names things by, without what the operator put into the show. */
@@ -1597,11 +1653,12 @@ export class ControlPlaneState {
     return this.pkg && this.mediaRoot !== null ? mediaFolder(this.mediaRoot, this.pkg.showId) : null;
   }
 
-  /** The files put into the show, as the render node is sent them: the whole set. */
+  /** The files put into the show, and those found for missing ones, as the render node is sent them: the whole set. */
   addedMedia(): Array<{ id: string; file: string; kind: MediaKind }> {
     const folder = this.mediaFolder();
     if (folder === null) return [];
-    return (this.rundownPlan()?.media ?? []).map(({ id, file, kind }) => ({ id, file: join(folder, file), kind }));
+    const plan = this.rundownPlan();
+    return [...(plan?.media ?? []), ...(plan?.found ?? [])].map(({ id, file, kind }) => ({ id, file: join(folder, file), kind }));
   }
 
   /**
@@ -1647,23 +1704,55 @@ export class ControlPlaneState {
   }
 
   /** The file an item waits for: it shows files alone, and none of them can be shown yet. */
-  private waitsFor(item: PackageItem): ShowFile | undefined {
-    const files = this.files();
+  private waitsFor(item: PackageItem): NotReady | undefined {
+    const files: NotReady[] = [...this.files(), ...this.away()];
     const shows = (item.sceneRef == null ? undefined : this.pkg!.scenes.get(item.sceneRef)?.elements) ?? [];
     const waits = shows.map((e) => files.find((f) => f.id === e.assetId && f.state !== "ready"));
     return waits.includes(undefined) ? undefined : (waits.find((f) => f!.state === "loading") ?? waits[0]);
   }
 
   /** The file an item is of, or is held up by; null for one that has nothing to wait for. */
-  mediaOf(item: PackageItem): Pick<ShowFile, "name" | "file" | "state" | "reason"> | null {
+  mediaOf(item: PackageItem): NotReady | null {
     const f = this.waitsFor(item) ?? this.files().find((f) => f.id === item.sceneRef && f.state === "ready");
-    return f ? { name: f.name, file: f.file, state: f.state, reason: f.reason } : null;
+    return f ? { id: f.id, name: f.name, file: f.file, state: f.state, reason: f.reason } : null;
   }
 
   /** Refuses an item that waits for its file: the viewers would see nothing. */
   requireShowable(itemRef: string): void {
     const f = this.waitsFor(this.requireItem(itemRef));
-    if (!f) return;
+    if (f) this.refuse(f);
+  }
+
+  /** Refuses a sound the show is without (v0.4.46 row 44): nobody would hear anything. */
+  requireSound(assetId: string): void {
+    const f = this.away().find((f) => f.id === assetId);
+    if (f) this.refuse(f);
+  }
+
+  /** Nothing stands between the loaded show and the air (SPEC §16.1). */
+  airReady(): boolean {
+    return this.preflightPassed && this.away().length === 0;
+  }
+
+  /** What the operator is told before the show starts, and may start it with: the files it is without now, then preflight's own warnings. */
+  startWarnings(): string[] {
+    const is = { missing: "is missing", failed: "cannot be shown", loading: "is still getting ready", ready: "" };
+    return [...this.away().map((f) => `${f.name} ${is[f.state]}`), ...this.preflightWarnings];
+  }
+
+  /** Whether the show was loaded without this clip and has none ready in its place. */
+  hasNoClip(assetId: string): boolean {
+    const found = this.rundownPlan()?.found.find((f) => f.id === assetId);
+    return this.away().some((f) => f.id === assetId) || (found !== undefined && found.kind !== "video");
+  }
+
+  /** The files the package was loaded without, but for the ones that were found and are ready. */
+  private away(): NotReady[] {
+    return this.missingFiles().filter((f) => f.state !== "ready").map((f) => ({ ...f, name: f.found ?? basename(f.source), file: f.source }));
+  }
+
+  private refuse(f: NotReady): never {
+    if (f.state === "missing") throw new CpError("E_ASSET_MISSING", `${f.name} is missing: find it first`);
     throw f.state === "failed"
       ? new CpError("E_ASSET_MISSING", `${f.name} cannot be shown. ${f.reason ?? ""}`.trim())
       : new CpError("E_FORBIDDEN_STATE", `${f.name} is still getting ready`);
@@ -1747,7 +1836,23 @@ export class ControlPlaneState {
     this.redoList = [];
   }
 
+  /** The files the item's scene shows. */
+  private shownBy(itemRef: string): string[] {
+    const sceneRef = this.pkg?.items.get(itemRef)?.sceneRef;
+    return (sceneRef == null ? [] : (this.pkg!.scenes.get(sceneRef)?.elements ?? [])).flatMap((e) => e.assetId ?? []);
+  }
+
+  /** The files the viewers see: of the scenes on the View, the one the T-bar brings in too, and of the overlays over them. */
+  filesOnAir(): string[] {
+    const items = [...this.itemsOnAir(), ...(this.tbar ? [this.tbar.item] : [])];
+    return [...items.flatMap((id) => this.shownBy(id)), ...[...this.visibleOverlays].flatMap((id) => this.pkg?.overlayFiles?.get(id) ?? [])];
+  }
+
   private mustKeepOnAir(next: RundownPlan): void {
+    // A found file the viewers see stays, whatever would come in its place.
+    const seen = this.filesOnAir();
+    const gone = this.rundownPlan()!.found.find((f) => seen.includes(f.id) && this.mediaReports.get(f.id)?.state === "ready" && !next.found.some((n) => n.id === f.id && n.file === f.file));
+    if (gone) throw new CpError("E_FORBIDDEN_STATE", `${gone.name} is on air: it cannot leave the show now`);
     for (const [id, where] of [[this.viewItem, "on air"], [this.previewItem, "in the Preview"]] as const) {
       if (id !== null && this.pkg!.items.has(id) && !next.order.includes(id)) {
         throw new CpError("E_FORBIDDEN_STATE", `${id} is ${where}: it cannot leave the show now`);
@@ -1958,7 +2063,7 @@ export class ControlPlaneState {
     const kept = this.rundownPlans.get(pkg.showId);
     if (kept) this.setRundownPlan(fitPlan(kept, pkg.items, pkg));
     const folder = this.mediaFolder();
-    if (folder !== null) openFolder(folder, new Set(this.rundownPlan()?.media.map((m) => m.file)));
+    if (folder !== null) openFolder(folder, new Set([...this.rundownPlan()!.media, ...this.rundownPlan()!.found].map((m) => m.file)));
     this.showState = "LOADED";
     this.preflightPassed = false;
     this.viewItem = null;
@@ -2006,6 +2111,8 @@ export class ControlPlaneState {
   } {
     const j = journal;
     const journalVersion = this.stateVersion;
+    // v0.4.46 row 44: what the engine was loaded without, wherever those files are now.
+    if (Array.isArray(j.missing)) pkg.missing = new Map((j.missing as Array<[string, MissingAsset]>).filter(([id]) => pkg.assets.has(id)));
     this.loadPackage(pkg);
     this.showState = "RUNNING";
     this.packageLoadStateVersion = hello.package?.loadStateVersion ?? null;
@@ -2178,7 +2285,7 @@ export class ControlPlaneState {
     return {
       showState: this.publicShowState(),
       package: this.pkg ? { path: this.pkg.packagePath } : null,
-      preflightPassed: this.preflightPassed,
+      preflightPassed: this.airReady(),
       masterClockState: renderNode.clockState,
       renderNode,
       directivesDropped: this.directivesDropped,

@@ -57,6 +57,24 @@ public struct BrowserLine: Decodable, Equatable, Sendable {
     public let restarts: Int?
 }
 
+/// One place the running stream goes to (`streamPlaces`, v0.4.46 row 42), as
+/// its own connection has it. `show` is the show's own address, on this Mac.
+public struct StreamPlaceLine: Decodable, Equatable, Sendable {
+    public let id: String
+    /// "live", "reconnecting" or "closed".
+    public let state: String
+    /// While it does not take the stream: "unreachable", "refused" or "lost".
+    public let trouble: String?
+    /// The pictures it had no room for.
+    public let dropped: Int?
+    public init(id: String, state: String, trouble: String? = nil, dropped: Int? = 0) {
+        self.id = id
+        self.state = state
+        self.trouble = trouble
+        self.dropped = dropped
+    }
+}
+
 /// The §10.1 telemetry tick. Every field is optional: the shell shows what
 /// arrives and says what did not, and a field added to the tick never breaks
 /// it (unknown keys are ignored).
@@ -75,6 +93,9 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     /// the end, ms until it closes; nil when none.
     public var streamDrainLeftMs: Double?
     public var streamTransportState: String?
+    /// v0.4.46 row 42: empty for a stream on an address of its own, and with
+    /// no stream.
+    public var streamPlaces: [StreamPlaceLine]?
     /// The engine's take: `state` is "recording", "failed" (its record thread
     /// ended without a stop; `reason` says why) or "none".
     public var recordTake: RecordTake?

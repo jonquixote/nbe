@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use nbe_core::{AssetReport, PreflightReport};
+use nbe_core::{AssetReport, MissingAsset, PreflightReport};
 use std::collections::HashSet;
 
 /// How many frames a preflight decode pass will read per asset. Preflight is
@@ -226,6 +226,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "rundown.move",
     "rundown.skip",
     "rundown.add",
+    "asset.set",
     "rundown.remove",
     "rundown.graphic",
     "scene.set",
@@ -282,6 +283,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "stream.start",
     "stream.stop",
     "stream.dump",
+    "stream.place.set",
     "system.status",
     "system.telemetry.subscribe",
     "system.telemetry.unsubscribe",
@@ -304,6 +306,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "rundown.move" => &["itemId", "beforeItemId"],
         "rundown.skip" => &["itemId", "skip"],
         "rundown.add" => &["beforeItemId"],
+        "asset.set" => &["files"],
         "rundown.remove" => &["itemId"],
         "rundown.graphic" => &["itemId", "templateId", "fields"],
         "element.toggle" | "element.set" => &["elementId"],
@@ -332,6 +335,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "browser.control" => &["browserId", "action"],
         "browser.close" => &["browserId"],
         "input.set" => &["input"],
+        "stream.place.set" => &["place"],
         "automation.enable" | "automation.disable" => &["ruleId"],
         "snapshot.save" | "snapshot.recall" | "marker.add" => &["name"],
         "caption.cue" => &["text"],
@@ -343,8 +347,15 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
 
 /// Commands that are the operator's alone. A show can come from anyone and
 /// brings its rules and its deck keys with it, each under any label: none may
-/// open a camera or a microphone (v0.4.46 row 39).
-const NOT_FOR_A_SHOW: &[&str] = &["input.set"];
+/// open a camera or a microphone (v0.4.46 row 39), or say where the operator's
+/// stream goes (row 42).
+const NOT_FOR_A_SHOW: &[&str] = &["input.set", "stream.place.set"];
+
+/// The files a show can be opened without (v0.4.46 row 44): what they show or
+/// sound is not there, and the rest of the show is as written. Without a font
+/// the words would be other than they were set, and without its slate a show
+/// has nothing to fall back to.
+const CAN_BE_MISSING: &[&str] = &["video", "alphaVideo", "image", "audio"];
 
 /// Assumption 17 runtime parity: `resolveCommand` accepts `program.*` and
 /// `layer.*` deprecated aliases, so preflight must too — a binding the bus
@@ -412,6 +423,10 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
 
     // Asset existence: only meaningful once schema validation passes,
     // but we check regardless so the report is complete.
+    let fallback = manifest_json
+        .pointer("/show/fallbackAssetId")
+        .and_then(|v| v.as_str());
+    let mut open_without = 0;
     if let Some(assets) = manifest_json.get("assets").and_then(|a| a.as_array()) {
         for asset in assets {
             let id = asset
@@ -431,6 +446,15 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                     "missing asset: id \"{id}\" source {:?} not found relative to package root",
                     source
                 ));
+                let can = kind.as_deref().is_some_and(|k| CAN_BE_MISSING.contains(&k));
+                if source.is_some() && can && Some(id.as_str()) != fallback {
+                    open_without += 1;
+                }
+                report.missing.push(MissingAsset {
+                    id: id.clone(),
+                    kind: kind.clone(),
+                    source: source.map(String::from),
+                });
             }
             // Decode-based checks (Prompt 05 Step 7, SPEC §19): only for
             // media that exists and claims to be video.
@@ -708,6 +732,15 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
             had_errors = true;
             report.push_error(format!(
                 "automationRule: automation rule `{}`: a rule may not run {action} (SPEC §16.9b)",
+                rule.id
+            ));
+            continue;
+        }
+        let payload = rule.action.payload.as_ref();
+        if action == "stream.start" && payload.is_some_and(|p| p.contains_key("url")) {
+            had_errors = true;
+            report.push_error(format!(
+                "automationRule: automation rule `{}`: a rule may start the stream, but not say where it goes (SPEC §16.14)",
                 rule.id
             ));
             continue;
@@ -1080,7 +1113,17 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
             if canonical.is_some_and(|a| NOT_FOR_A_SHOW.contains(&a)) {
                 had_errors = true;
                 report.push_error(format!(
-                    "invalidBinding: binding \"{id}\": a show's key may not run {action} (SPEC §16.9b)"
+                    "invalidBinding: binding \"{id}\": a show's key may not run {action} (SPEC §16.9b, §16.14)"
+                ));
+            }
+            if canonical == Some("stream.start")
+                && binding
+                    .get("payload")
+                    .is_some_and(|p| p.get("url").is_some())
+            {
+                had_errors = true;
+                report.push_error(format!(
+                    "invalidBinding: binding \"{id}\": a show's key may start the stream, but not say where it goes (SPEC §16.14)"
                 ));
             }
             // Absent payload counts as `{}`: required keys are required.
@@ -1161,6 +1204,7 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
         }
     }
 
+    report.can_open = report.manifest_valid && report.errors.len() == open_without;
     report.finalize();
     Ok((report, had_errors))
 }

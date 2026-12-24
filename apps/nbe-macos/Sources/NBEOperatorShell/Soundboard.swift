@@ -13,7 +13,7 @@ struct SoundboardWindow: View {
     @ObservedObject var model: ShellModel
 
     var body: some View {
-        let pads = SoundPad.pads(sounds: model.show?.sounds ?? [], voices: model.telemetry.soundboardVoices ?? [])
+        let pads = SoundPad.pads(sounds: model.show?.sounds ?? [], voices: model.telemetry.soundboardVoices ?? [], show: model.show)
         let anyPlaying = pads.contains { $0.playing > 0 }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -55,19 +55,20 @@ struct SoundPadView: View {
             Button { model.run(.soundboardPlay(assetId: pad.assetId)) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 11))
+                        if pad.missing != nil { StateMark(role: .fault, size: 11) } else { Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 11)) }
                         Text(pad.name).font(.system(size: 14, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.7)
                     }
                     .padding(.trailing, on ? 56 : 0)
                     Spacer(minLength: 0)
-                    Text(pad.line ?? " ").font(.system(size: 11.5, design: .monospaced))
+                    Text(pad.missing == nil ? pad.line ?? " " : "missing").font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(pad.missing == nil ? AnyShapeStyle(.foreground) : AnyShapeStyle(Color.ink(.fault)))
                 }
                 .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 16)
                 .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading).contentShape(Rectangle())
             }
             .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on, line: on ? pad.progress.map { .along(.red, $0, of: 1) } : nil, foot: .panel))
-            .disabled(!model.may(.soundboardPlay(assetId: pad.assetId)))
-            .help(on ? "Play \(pad.name) again, over itself" : "Play \(pad.name)")
+            .disabled(pad.missing != nil || !model.may(.soundboardPlay(assetId: pad.assetId)))
+            .help(pad.missing ?? (on ? "Play \(pad.name) again, over itself" : "Play \(pad.name)"))
             if on {
                 RowButton(model: model, title: "STOP", command: .soundboardStop(assetId: pad.assetId), role: .onAir)
                     .padding(6)

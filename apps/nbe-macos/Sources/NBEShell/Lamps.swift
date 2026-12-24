@@ -560,6 +560,11 @@ public enum TopBar {
                          why: OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure))
         var c = TopBarCell(.stream, "Stream", [base, on ? StreamDelay.behind(s.streamDelaySeconds) : nil].compactMap { $0 }.joined(separator: ", "))
         light(&c, out.0, on: .blue, line: .running(.blue))
+        // v0.4.46 row 42: live, and not everywhere it should be.
+        if out.0 == .onAir, let trouble = StreamPlaces.trouble(t.streamPlaces) {
+            c.words += ", " + trouble
+            light(&c, .warning, on: .blue, line: .running(.amber))
+        }
         c.press = [on ? .streamStop : .streamStart(outputId: nil, delaySeconds: delaySeconds)]
         c.pressWords = on ? "Press twice to end it" : "Press to go live"
         waitForShow(&c, on: on, s, t)

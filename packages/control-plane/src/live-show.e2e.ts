@@ -19,13 +19,14 @@
 //!
 //!   node --import tsx --test src/live-show.e2e.ts
 //! (engine: $NBE_ENGINE_BIN, default target/release/nbe-engine; set
-//! NBE_LIVE_SHOW_EVIDENCE=/dir to keep the take and a PNG of each moment).
+//! NBE_LIVE_SHOW_EVIDENCE=/dir to keep the take, a PNG of each moment and what
+//! the engine said).
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
@@ -122,6 +123,8 @@ let droppedItem = "";
 let droppedReady: unknown = null;
 /** The one it made for a scene made on the board. */
 let madeItem = "";
+/** Without two of its files: what START says, what a press of each gets, and what the show has once they are found. */
+const without: Record<string, unknown> = {};
 /** The inputs' devices during the show, and what a choice of none there is got. */
 let devicesThen: unknown[] = [];
 let notConnected = "";
@@ -192,6 +195,8 @@ before(async () => {
   // so the take lands in the copy and never in the repository.
   const pkg = join(tempDir("nbe-live-show-pkg-"), "live_show");
   cpSync(SHOW, pkg, { recursive: true });
+  // v0.4.46 row 44: the closing clip and a sound are not there tonight.
+  for (const file of ["close_clip.mp4", "whoosh.m4a"]) rmSync(join(pkg, "media", file));
   const recordDir = join(pkg, (JSON.parse(readFileSync(join(pkg, "manifest.json"), "utf8")) as { show: { outputs: { record: { directory: string } } } }).show.outputs.record.directory);
 
   state = new ControlPlaneState();
@@ -234,7 +239,9 @@ before(async () => {
   });
 
   assert.ok(await run("show.load", { packagePath: pkg }), `show.load: ${refused.join("; ")}`);
-  await run("show.start", { startClock: true });
+  const errorOf = (r: Report) => r["error"] as { code: string; message: string } | undefined;
+  without["start"] = errorOf(await send("show.start", { startClock: true }));
+  await run("show.start", { startClock: true, allowWarnings: true });
   await run("overlay.show", { overlayId: "ol_logo" });
   await run("overlay.show", { overlayId: "ol_clock" });
   await run("ticker.override", { items: [{ text: "First story of the night" }, { text: "Second story, and a long one, so the band has something to carry" }], mode: "replace" });
@@ -374,6 +381,18 @@ before(async () => {
   await sleep(600);
   await run("input.set", { input: "camera:main", mirror: false });
 
+  // v0.4.46 row 44: found in the middle of the show, both by one press, under
+  // names of their own.
+  without["clip"] = errorOf(await send("view.cut", { itemRef: "C2" }))?.code;
+  without["sound"] = errorOf(await send("soundboard.play", { assetId: "whoosh" }))?.code;
+  copyFileSync(join(SHOW, "media/close_clip.mp4"), join(state.mediaFolder()!, "found-1.mp4"));
+  copyFileSync(join(SHOW, "media/whoosh.m4a"), join(state.mediaFolder()!, "found-2.m4a"));
+  await run("asset.set", { files: [{ assetId: "close_clip", file: "found-1.mp4", name: "Goodbye" }, { assetId: "whoosh", file: "found-2.m4a", name: "Whoosh" }] });
+  const looked = Date.now();
+  while (state.missingFiles().some((f) => f.state !== "ready") && Date.now() < looked + 10_000) await sleep(20);
+  without["found"] = state.missingFiles().map((f) => [f.id, f.found, f.state]);
+  console.log(`live show: the found files were ready after ${Date.now() - looked} ms`);
+
   for (const sound of ["sting_news_open", "sting_breaking", "whoosh", "hit_soft", "bed_news"]) await run("soundboard.play", { assetId: sound });
   await run("soundboard.stopAll");
   await take("C1");
@@ -405,6 +424,7 @@ before(async () => {
 
 after(async () => {
   engine?.kill("SIGKILL");
+  if (EVIDENCE) writeFileSync(join(EVIDENCE, "engine.log"), engineLog.join(""));
   ws?.close();
   if (server) await server.close();
 });
@@ -536,7 +556,7 @@ test("a scene added with a breaking banner airs next with the banner on it, and 
 
 test("a phone's clip dropped into the running show airs upright, whole, in the middle (v0.4.46 row 36)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.deepEqual(droppedReady, { ...(droppedReady as Report), durationFrames: 74, media: { name: "Harbour", file: "harbour-1.mp4", state: "ready", reason: null } });
+  assert.deepEqual(droppedReady, { ...(droppedReady as Report), durationFrames: 74, media: { id: "media-harbour", name: "Harbour", file: "harbour-1.mp4", state: "ready", reason: null } });
   const f = frame(at("dropped"));
   // 720 by 1280 upright: 304 of the 960 across, black on both sides.
   for (const x of [200, 320, 640, 760]) assert.ok(Math.max(...px(f, x, 270)) < 24, `black beside it at ${x}: ${String(px(f, x, 270))}`);
@@ -579,6 +599,23 @@ test("the board is told which device each input has, and a camera is mirrored on
   const [a, b] = [at("inFront"), at("mirrored")];
   const [there, turned] = [number(frame(a), false), number(frame(b), true)];
   assert.ok(Math.abs(turned - there - (b - a)) < 12, `frame ${there} of the camera, then ${turned}, ${b - a} frames later`);
+});
+
+test("a show without two of its files is started all the same, and airs them once they are found (v0.4.46 row 44)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const { start, ...rest } = without as { start?: { code: string; message: string } };
+  assert.equal(start?.code, "E_FORBIDDEN_STATE", "START says it first");
+  assert.match(start.message, /^close_clip\.mp4 is missing; whoosh\.m4a is missing/);
+  assert.deepEqual(rest, {
+    clip: "E_ASSET_MISSING",
+    sound: "E_ASSET_MISSING",
+    found: [["close_clip", "Goodbye", "ready"], ["whoosh", "Whoosh", "ready"]],
+  });
+  // The closing clip's gold line, across its foot.
+  const f = frame(at("C2"));
+  for (const x of [100, 480, 860]) assert.ok(gold(px(f, x, 488)), `the clip that was found: ${String(px(f, x, 488))} at ${x}`);
+  const before = px(frame(at("inFront")), 480, 488);
+  assert.ok(!gold(before), `and nothing else of the show is gold there: ${String(before)}`);
 });
 
 test("with every graphic hidden the picture is back to the clean loop", (t) => {

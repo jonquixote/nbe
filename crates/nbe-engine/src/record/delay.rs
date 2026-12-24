@@ -17,6 +17,7 @@
 //! reference was dropped. Sequence headers are never dropped.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The longest delay the operator may set: a minute holds about 45 MB at the
@@ -34,7 +35,8 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
     pub kind: Kind,
-    pub payload: Vec<u8>,
+    /// Shared: every place the stream goes to holds the same bytes.
+    pub payload: Arc<Vec<u8>>,
     pub ts_ms: u32,
     pub due: Instant,
 }
@@ -84,6 +86,15 @@ impl DelayLine {
         }
     }
 
+    /// The line of a place the stream comes to while it runs (v0.4.46 row 42):
+    /// its first picture is a keyframe.
+    pub fn from_a_keyframe(delay: Duration) -> Self {
+        Self {
+            await_key: true,
+            ..Self::new(delay)
+        }
+    }
+
     pub fn delay(&self) -> Duration {
         self.delay
     }
@@ -96,7 +107,14 @@ impl DelayLine {
     /// Takes one payload made `now`. A video unit made after a dump and
     /// before the next keyframe is dropped here (false); everything else is
     /// held until its time (true).
-    pub fn push(&mut self, kind: Kind, payload: Vec<u8>, ts_ms: u32, now: Instant) -> bool {
+    pub fn push(
+        &mut self,
+        kind: Kind,
+        payload: impl Into<Arc<Vec<u8>>>,
+        ts_ms: u32,
+        now: Instant,
+    ) -> bool {
+        let payload = payload.into();
         if kind == Kind::Video && self.await_key {
             if is_keyframe(&payload) {
                 self.await_key = false;
@@ -142,7 +160,7 @@ impl DelayLine {
                 Kind::Audio if is_audio_header(&h.payload) => self.held.push_back(h),
                 Kind::Audio => match silent_audio {
                     Some(s) => {
-                        h.payload = s.to_vec();
+                        h.payload = Arc::new(s.to_vec());
                         d.audio_silenced += 1;
                         self.held.push_back(h);
                     }
@@ -255,7 +273,7 @@ mod tests {
         let out = drain(&mut line, t0 + d + Duration::from_secs(1));
         assert_eq!(
             out.iter()
-                .map(|h| (h.kind, h.payload.clone(), h.ts_ms))
+                .map(|h| (h.kind, h.payload.to_vec(), h.ts_ms))
                 .collect::<Vec<_>>(),
             [
                 (Kind::Video, VSEQ.to_vec(), 0),

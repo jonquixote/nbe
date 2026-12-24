@@ -243,6 +243,7 @@ public final class ShellModel: ObservableObject {
             status.streamState = "idle"; telemetry.streamState = "idle"
             status.recordState = "idle"; telemetry.recordState = "idle"
             telemetry.streamLiveSince = nil; telemetry.recordLiveSince = nil
+            telemetry.streamPlaces = []
             telemetry.soundboardVoices = []
         case .talking:
             loadFixture()
@@ -262,6 +263,10 @@ public final class ShellModel: ObservableObject {
             status.streamState = "idle"; telemetry.streamState = "idle"
             telemetry.streamLiveSince = nil
             telemetry.streamDrainLeftMs = 4200
+            telemetry.streamPlaces = []
+        case .refusedKey:
+            loadFixture()
+            telemetry.streamPlaces = [StreamPlaceLine(id: "youtube", state: "live"), StreamPlaceLine(id: "twitch", state: "reconnecting", trouble: "refused")]
         case .noShow:
             loadFixture()
             show = nil
@@ -274,6 +279,9 @@ public final class ShellModel: ObservableObject {
             loadFixture()
             show = Fixture.reordered
             status.previewItem = "C1"; telemetry.previewItem = "C1"
+        case .missing:
+            loadFixture(state: .stopped)
+            show = Fixture.missing
         case .sceneLevel:
             loadFixture()
             if let item = status.viewItem { status.libraryLevels = [item: -12] }
@@ -299,8 +307,16 @@ public final class ShellModel: ObservableObject {
         GraphicPages.save(graphicPages, packagePath: status.package?.path, to: pageDefaults)
     }
 
+    /// The log's line for what is sent. Never a stream key, nor an address
+    /// that may have one in it (v0.4.46 row 42).
+    nonisolated static func sent(_ command: ShellCommand) -> String {
+        let hidden: Set<String> = if case .streamPlaceSet = command { ["key", "url"] } else { [] }
+        let shown = command.payload.filter { !hidden.contains($0.key) }
+        return "→ \(command.name) \(shown.isEmpty ? "" : String(describing: shown))"
+    }
+
     public func run(_ command: ShellCommand) {
-        note("→ \(command.name) \(command.payload.isEmpty ? "" : String(describing: command.payload))")
+        note(Self.sent(command))
         if case .fixture = connection {
             fixtureSent.append(command)
             if case .sceneSet(let scene, let name, let elements) = command { show?.set(scene: scene, name: name, elements: elements) }
@@ -500,7 +516,7 @@ public final class ShellModel: ObservableObject {
 
     private nonisolated static let drawnFrom: Set<String> = [
         "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages", "guests",
-        "devices", "inputSettings",
+        "devices", "inputSettings", "streamPlaces",
         "previewPlaying", "visibleOverlays", "engine:adopted",
     ]
 
@@ -566,11 +582,17 @@ public enum FixtureState: String, CaseIterable, Sendable {
     /// The scene on the air with its own library level, -12 dB under every
     /// scene's 0 dB (v0.4.46 row 17): THIS SCENE ONLY lit.
     case sceneLevel
+    /// The stream live at YouTube, and Twitch not taking its key (v0.4.46
+    /// row 42).
+    case refusedKey
     /// The control plane up with no show loaded (v0.4.46 row 27): OPEN SHOW.
     case noShow
     /// The running order changed as the show runs (v0.4.46 row 30): the field
     /// report moved up, the guest skipped, the two-shot added again.
     case reordered
+    /// Loaded without the field report's video and a sound (v0.4.46 row 44):
+    /// what is missing, and the keys that find it.
+    case missing
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
@@ -593,7 +615,7 @@ public enum Fixture {
         {"ts":1768000000000,"showState":"RUNNING","masterClockFrame":54000,"viewItem":"B2","previewItem":"B3",
          "droppedFramesTotal":0,"renderGpuTimeMs":4.7,"engineCpuPercent":41,"frameWorkMsMax":14.2,"frameWorkMsMean":6.3,
          "gpu":{"setting":"discrete","source":"default","adapter":"AMD Radeon Pro 555X","kind":"discrete"},"decodeSessions":4,"streamState":"live","streamBufferMs":210,
-         "streamTransportState":"live","recordState":"recording","recordSpaceMib":512000,"masterClockDriftMs":0.2,
+         "streamTransportState":"live","streamPlaces":[{"id":"youtube","state":"live","dropped":0},{"id":"twitch","state":"live","dropped":0},{"id":"show","state":"live","dropped":0}],"recordState":"recording","recordSpaceMib":512000,"masterClockDriftMs":0.2,
          "fallbackActive":false,"qualityProfile":"consumer","degradationRung":0,"watchdogTripsTotal":0,
          "watchdogClearsTotal":0,"readAheadMissesTotal":0,"automationHold":false,"audioUnderrunsTotal":0,
          "audioDriftMs":0.4,"busPeakDbfs":{"master":-12.3,"mic":-18.0,"sfx":-24.0,"clip":-120},
@@ -643,6 +665,17 @@ public enum Fixture {
             .replacingOccurrences(of: "\"lengthFrames\":63000,", with: "\"lengthFrames\":63000,\"changed\":true,\"undo\":{\"did\":\"skip\",\"itemId\":\"B3\"},\"redo\":null,"))
     }()
 
+    /// Not started, and without two of its files.
+    public static let missing: ShowStateView = decode(showJSON
+        .replacingOccurrences(of: "\"state\":\"READY\",\"sceneRef\":\"SCN_FIELD\"",
+                              with: "\"state\":\"READY\",\"media\":{\"id\":\"field\",\"name\":\"field-report.mp4\",\"file\":\"media/field-report.mp4\",\"state\":\"missing\",\"reason\":null},\"sceneRef\":\"SCN_FIELD\"")
+        .replacingOccurrences(of: "\"MISSING\"", with: "\"READY\"").replacingOccurrences(of: "\"LIVE\"", with: "\"READY\"")
+        .replacingOccurrences(of: "\"sounds\":", with: """
+            "missing":[{"id":"field","kind":"video","source":"media/field-report.mp4","found":null,"state":"missing","reason":null},
+                       {"id":"bed_news","kind":"audio","source":"sounds/bed_news.wav","found":null,"state":"missing","reason":null}],
+            "warnings":["field-report.mp4 is missing","bed_news.wav is missing"],"sounds":
+            """))
+
     private static func decode(_ json: String) -> ShowStateView {
         (try? JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))) ?? ShowStateView()
     }
@@ -678,7 +711,9 @@ public enum Fixture {
          "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"cameraIds":["main"],"browsers":[{"browserId":"web","url":null}],
          "devices":{"cameras":[{"id":"built-in","name":"FaceTime HD Camera"},{"id":"phone","name":"iPhone Camera"}],"microphones":[{"id":"desk","name":"Desk microphone"},{"id":"cable","name":"VB-Cable"}],
                     "inputs":[{"input":"camera:main","device":"built-in","name":"FaceTime HD Camera","state":"on","reason":null,"runs":true,"asked":null,"mirror":false},
-                              {"input":"mic","device":"desk","name":"Desk microphone","state":"on","reason":null,"runs":true,"asked":"desk","mirror":false}]}}
+                              {"input":"mic","device":"desk","name":"Desk microphone","state":"on","reason":null,"runs":true,"asked":"desk","mirror":false}]},
+         "streamPlaces":[{"place":"youtube","on":true,"ready":true},{"place":"twitch","on":true,"ready":true},{"place":"custom","on":false,"ready":false}],
+         "streamOwn":{"host":"127.0.0.1","thisMac":true}}
         """
 
     public static let status: StatusSnapshot = {

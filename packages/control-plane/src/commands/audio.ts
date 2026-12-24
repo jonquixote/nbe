@@ -9,6 +9,7 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {
       const assetId = String(payload.assetId);
+      ctx.state.requireSound(assetId);
       if (!ctx.state.requirePackage().assets.has(assetId)) {
         throw new CpError("E_NOT_FOUND", `no such asset: ${assetId}`);
       }

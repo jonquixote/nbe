@@ -36,6 +36,7 @@
     "rundown.move": { "note": "v0.4.46 row 30: what plays next changes, which is no field a rule names; no item goes on or off the air by it" },
     "rundown.skip": {},
     "rundown.add": {},
+    "asset.set": {},
     "rundown.remove": {},
     "rundown.graphic": { "note": "v0.4.46 row 34: a scene's own graphic, which is no field a rule names, as graphic.show's is not" },
     "scene.set": { "note": "v0.4.46 row 37: what is in a scene, its order and its name, which is no field a rule names, as element.set's is not" },
@@ -96,6 +97,7 @@
     "browser.control": {},
     "browser.close": {},
     "input.set": {},
+    "stream.place.set": {},
     "system.status": {},
     "system.telemetry.subscribe": {},
     "system.telemetry.unsubscribe": {}

@@ -14,6 +14,9 @@ public enum Notices {
     /// broken, the last press that was refused, then warnings and news.
     public static func of(status: StatusSnapshot, telemetry: Telemetry, slate: Bool, armed: [ArmedKey], problem: String?) -> [BoardBanner] {
         var out = BoardBanners.of(status: status, telemetry: telemetry, fallback: false, armed: armed)
+        // After the alerts that are critical: the other places go on.
+        let places = StreamPlaces.notices(telemetry.streamPlaces)
+        out.insert(contentsOf: places, at: out.firstIndex { ![.armed, .fallback, .fault].contains($0.role) } ?? out.count)
         if slate {
             // This board's key says SLATE, and any scene leaves it.
             out.insert(BoardBanner(id: "fallback", role: .fallback, title: "SLATE ON AIR", detail: "Put any scene on air to leave it."),

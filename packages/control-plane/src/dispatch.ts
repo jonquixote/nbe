@@ -27,6 +27,7 @@ import {
 import type { RenderBridge } from "./render-bridge.js";
 import type { BoundDecision } from "./package.js";
 import type { ControlPlaneState, OnAirCapture } from "./state.js";
+import type { StreamPlaces } from "./stream-places.js";
 
 export interface PersistHooks {
   onDirty(): void;
@@ -95,6 +96,8 @@ export interface DispatchDeps {
    * optional so tests that build deps by hand need no wiring.
    */
   recordBoundDecision?: (d: BoundDecision) => void;
+  /** v0.4.46 row 42: where the stream goes, and the keys to it. Supplied by the server. */
+  streamPlaces?: StreamPlaces;
   /**
    * Waits for the render node's acknowledgement of EXACTLY `stateVersion`
    * (SPEC §5.9.5, v0.4.8 row 6): `show.stop` waits for its own
@@ -258,6 +261,8 @@ const OPERATOR_COMMANDS = new Set([
   "rundown.remove",
   "rundown.graphic",
   "scene.set",
+  // v0.4.46 row 44: a file for one the package is without.
+  "asset.set",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
@@ -275,6 +280,8 @@ const OPERATOR_COMMANDS = new Set([
   "stream.stop",
   // v0.4.46 row 14: DUMP.
   "stream.dump",
+  // v0.4.46 row 42: where the stream goes, and the keys to it.
+  "stream.place.set",
   // `plugin.reload` is admin-only (SPEC §16.0): it loads code, which makes it
   // a configuration action rather than a live one.
 ]);
@@ -290,6 +297,8 @@ const PRODUCER_COMMANDS = new Set([
   "rundown.remove",
   "rundown.graphic",
   "scene.set",
+  // v0.4.46 row 44: a file for one the package is without.
+  "asset.set",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
@@ -423,12 +432,17 @@ export const NODE_OPTIONAL: ReadonlySet<string> = new Set([
   "stream.stop",
   "guest.disconnect",
   "browser.close",
+  // v0.4.46 row 42: a place is set before anything runs; a render node that
+  // restarts is given them again with the stream.
+  "stream.place.set",
   // v0.4.46 row 30: a show is put in order before anything runs; the resync
   // carries the added items.
   "rundown.add",
   "rundown.remove",
   "rundown.graphic",
   "scene.set",
+  // v0.4.46 row 44: a file for one the package is without.
+  "asset.set",
   "rundown.restore",
   "edit.undo",
   "edit.redo",

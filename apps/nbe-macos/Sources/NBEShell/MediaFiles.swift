@@ -16,7 +16,7 @@ public struct MediaRefusal: Error, Equatable {
 }
 
 public enum MediaFiles {
-    public enum Kind: Equatable, Sendable { case video, picture }
+    public enum Kind: Equatable, Sendable { case video, picture, sound }
 
     /// What of a drop can go in, by the file's type; nil for anything else.
     public static func kind(_ file: URL) -> Kind? {
@@ -25,10 +25,17 @@ public enum MediaFiles {
         return type.conforms(to: .movie) ? .video : nil
     }
 
+    /// The sounds the show plays, by their files' endings.
+    static let sounds = ["wav", "mp3", "m4a", "aif", "aiff"]
+
     /// What it is called on the board: the file's name without its ending.
     public static func name(_ file: URL) -> String {
         let name = file.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "File" : String(name.prefix(100))
+    }
+
+    static func noSound(_ file: URL) -> MediaRefusal {
+        .init(words: "\(file.lastPathComponent) is not a sound the show can play: pick a .wav, .mp3, .m4a or .aiff")
     }
 
     static func cannot(_ file: URL) -> MediaRefusal {
@@ -44,9 +51,10 @@ public enum MediaFiles {
     /// is the same copy, found and not made anew. `slow` hears how far a
     /// lighter copy has come, 0 to 1: what this Mac has no hardware for, at a
     /// size it could not keep up with, is made the View's size first.
-    public static func bring(_ file: URL, into folder: URL, slow: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> String {
+    /// `sound`: it is one the show was opened without (v0.4.46 row 44).
+    public static func bring(_ file: URL, into folder: URL, sound: Bool = false, slow: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> String {
         let file = ((try? URL(resolvingAliasFileAt: file)) ?? file).resolvingSymlinksInPath()
-        guard let kind = kind(file) else { throw cannot(file) }
+        guard let kind = sound ? sounds.contains(file.pathExtension.lowercased()) ? .sound : nil : kind(file) else { throw sound ? noSound(file) : cannot(file) }
         var there: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &there), there.boolValue else {
             throw MediaRefusal(words: "Files go in on the Mac that runs the show")
@@ -60,6 +68,9 @@ public enum MediaFiles {
         switch kind {
         case .picture:
             return try place("\(base).png", in: folder) { try picture(file, to: $0) }
+        case .sound:
+            try hasRoom(for: Int64(size), from: file, in: folder)
+            return try place("\(base).\(file.pathExtension.lowercased())", in: folder) { try FileManager.default.copyItem(at: file, to: $0) }
         case .video:
             let plan = try await plan(file)
             let name = base + (plan == .lighter ? "-1080.mp4" : plan == .rewrap ? ".mov" : ".\(file.pathExtension.lowercased())")

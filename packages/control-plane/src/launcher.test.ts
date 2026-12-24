@@ -763,12 +763,33 @@ test("up hands the control plane the stream key file and never shows its content
   const up = nbe(["up", "--no-deck", "--no-board", "--no-load", "--no-build"], env);
   try {
     assert.equal(up.code, 0, up.out);
-    assert.match(up.out, new RegExp(`stream target: the key file ${keyFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(its contents are never shown\\)`));
+    assert.ok(up.out.includes(`the key file ${keyFile} is the Custom place until one is set on the board (its contents are never shown)`), up.out);
     assert.ok(!up.out.includes(key), "the target never reaches the screen");
     assert.ok(!readFileSync(path.join(env.NBE_HOME, "run", "cp.log"), "utf8").includes(key), "nor the control plane's log");
   } finally {
     nbe(["down"], env);
   }
+});
+
+// v0.4.46 row 42: what is set on the board outlives `down`, and is not among
+// the run's files, which are there to be looked through.
+test("up keeps the board's stream keys beside the operator's own files, shut to others", async () => {
+  const { env } = await sandbox();
+  const key = "live_0123456789abcdefghijklmnop";
+  mkdirSync(env.NBE_HOME, { recursive: true, mode: 0o700 });
+  const file = path.join(env.NBE_HOME, "stream-places.json");
+  writeFileSync(file, JSON.stringify({ twitch: { key, on: true } }));
+  chmodSync(file, 0o644);
+  const up = nbe(["up", "--no-deck", "--no-board", "--no-load", "--no-build"], env);
+  try {
+    assert.equal(up.code, 0, up.out);
+    assert.equal(statSync(file).mode & 0o777, 0o600, "the control plane has this file, and shut it");
+    assert.ok(!up.out.includes(key));
+    assert.ok(!readFileSync(path.join(env.NBE_HOME, "run", "cp.log"), "utf8").includes(key));
+  } finally {
+    nbe(["down"], env);
+  }
+  assert.ok(readFileSync(file, "utf8").includes(key), "it is there tomorrow");
 });
 
 test("up builds the web page helper and gives it to the engine; without one the show still comes up", async () => {

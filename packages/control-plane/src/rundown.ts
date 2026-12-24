@@ -26,8 +26,8 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { mediaKind } from "./media.js";
-import { CpError, ElementPatchSchema, MEDIA_FILE } from "./protocol.js";
+import { pictureKind } from "./media.js";
+import { CpError, ElementPatchSchema, MEDIA_FILE, SOUND_FILE } from "./protocol.js";
 import { fitted, SCENES_MAX, ShowSceneSchema, showsFile, type ShowScene, type WrittenScenes } from "./scenes.js";
 import type { PackageItem } from "./state.js";
 
@@ -47,6 +47,10 @@ export type SceneGraphic = z.infer<typeof SceneGraphicSchema>;
 const ShowMediaSchema = z.object({ id: itemId, file: z.string().regex(MEDIA_FILE), name: z.string().min(1).max(200), kind: z.enum(["video", "image"]) }).strict();
 export type ShowMedia = z.infer<typeof ShowMediaSchema>;
 
+/** A file in the place of one the package is without (row 44), by the asset's own id. */
+const FoundFileSchema = z.object({ id: itemId, file: z.string().refine((f) => MEDIA_FILE.test(f) || SOUND_FILE.test(f)), name: z.string().min(1).max(200), kind: z.enum(["video", "image", "audio"]) }).strict();
+export type FoundFile = z.infer<typeof FoundFileSchema>;
+
 /** As journaled. The lists are bounded as a manifest's are not: a plan is made by hand. */
 export const RundownPlanSchema = z
   .object({
@@ -55,11 +59,12 @@ export const RundownPlanSchema = z
     added: z.array(AddedItemSchema).max(1_000),
     graphics: z.array(SceneGraphicSchema).max(1_000).default([]),
     media: z.array(ShowMediaSchema).max(1_000).default([]),
+    found: z.array(FoundFileSchema).max(1_000).default([]),
     scenes: z.array(ShowSceneSchema).max(1_000).default([]),
     patches: z.record(ElementPatchSchema).default({}),
   })
   .strict();
-/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, the files put into the show, the scenes made or changed, and what was changed by hand of an element (its key as `elementPatches` has it). */
+/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, the files put into the show, the ones found for files the package is without, the scenes made or changed, and what was changed by hand of an element (its key as `elementPatches` has it). */
 export type RundownPlan = z.infer<typeof RundownPlanSchema>;
 
 /** The most items one show may have added to it by hand. */
@@ -79,9 +84,9 @@ interface Declared {
 }
 const declares = (pkg: Declared, id: string) => pkg.scenes.has(id) || pkg.elements.has(id) || pkg.assets.has(id);
 
-/** The show as the package has it. */
-export function asWritten(items: Items): RundownPlan {
-  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [], scenes: [], patches: {} };
+/** The show as the package has it, with the files `found` for the ones it is without. */
+export function asWritten(items: Items, found: readonly FoundFile[] = []): RundownPlan {
+  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [], found: [...found], scenes: [], patches: {} };
 }
 
 export function samePlan(a: RundownPlan, b: RundownPlan): boolean {
@@ -96,9 +101,9 @@ export function sameOrder(a: RundownPlan, b: RundownPlan): boolean {
 /**
  * A kept plan, fitted to the package as it is now: what the package no longer
  * has goes, and what it has gained since stands after the item it follows in
- * the package.
+ * the package. A file that is back where the package has it is that one again.
  */
-export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templates: Ids }): RundownPlan {
+export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templates: Ids; missing?: Ids }): RundownPlan {
   const files = plan.media.filter((m) => !declares(pkg, m.id));
   const all = withFiles(pkg.scenes, files);
   const scenes = fitted(plan.scenes, all);
@@ -124,6 +129,7 @@ export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templ
     added,
     graphics: plan.graphics.filter((g) => has.has(g.itemId) && pkg.templates.has(g.templateId)),
     ...played(files, scenes, added),
+    found: plan.found.filter((f) => pkg.missing?.has(f.id)),
     patches: plan.patches,
   };
 }
@@ -246,10 +252,16 @@ export function withMedia(plan: RundownPlan, pkg: Declared, file: string, name: 
     throw new CpError("E_FORBIDDEN_STATE", `the show already has ${MEDIA_MAX} files put into it: remove some first`);
   }
   const words = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  const stem = `media-${words.slice(0, 80).replace(/-+$/, "") || mediaKind(file)}`;
+  const stem = `media-${words.slice(0, 80).replace(/-+$/, "") || pictureKind(file)}`;
   let id = stem;
   for (let n = 2; declares(pkg, id) || plan.media.some((m) => m.id === id); n++) id = `${stem}-${n}`;
-  return { sceneId: id, plan: { ...plan, media: [...plan.media, { id, file, name, kind: mediaKind(file) }] } };
+  return { sceneId: id, plan: { ...plan, media: [...plan.media, { id, file, name, kind: pictureKind(file) }] } };
+}
+
+/** With these in the place of files the package is without, each instead of the one found for it before. */
+export function withFound(plan: RundownPlan, files: readonly FoundFile[]): RundownPlan {
+  const kept = plan.found.filter((f) => !files.some((n) => n.id === f.id));
+  return { ...plan, found: [...kept, ...files] };
 }
 
 function roomFor(plan: RundownPlan, more: number): void {
@@ -287,6 +299,7 @@ export function removing(plan: RundownPlan, id: string): RundownPlan {
     added,
     graphics: plan.graphics.filter((g) => g.itemId !== id),
     ...played(plan.media, plan.scenes, added),
+    found: plan.found,
     patches: plan.patches,
   };
 }

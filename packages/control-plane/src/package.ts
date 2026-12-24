@@ -6,15 +6,16 @@
 //!   (`./generated/manifest-schema.js`); here we only index structure needed
 //!   for the state machine (items, scenes, elements, assets, …).
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { execFile } from "node:child_process";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { CpError } from "./protocol.js";
 import { parseRules } from "./automation.js";
 import type { Manifest, Item, Scene, Asset } from "./generated/manifest-schema.js";
-import type { PackageInfo, PackageItem, PackageElement } from "./state.js";
+import type { MissingAsset, PackageInfo, PackageItem, PackageElement } from "./state.js";
+import { isThisMac, streamHost } from "./stream-url.js";
 
 
 /**
@@ -401,6 +402,10 @@ export interface PreflightReportShape {
   airReady: boolean;
   errors: string[];
   warnings: string[];
+  /** v0.4.46 row 44: each file the package names and does not have. */
+  missing?: Array<{ id: string; kind: string; source: string }>;
+  /** Nothing is wrong but those, and the show can be opened without them. */
+  canOpen?: boolean;
 }
 
 /**
@@ -418,6 +423,7 @@ export async function runPreflight(packagePath: string, opts: { allowWarnings?: 
   const args = ["--package-path", packagePath];
   if (opts.allowWarnings) args.push("--allow-warnings");
   const bound = preflightBound(packagePath);
+  const fresh = forgetReport(packagePath);
   try {
     const { stdout, stderr } = await execFileP(preflightBin(), args, {
       cwd: process.cwd(),
@@ -426,7 +432,7 @@ export async function runPreflight(packagePath: string, opts: { allowWarnings?: 
       killSignal: "SIGKILL",
     });
     void stdout;
-    const report = readReport(packagePath);
+    const report = fresh ? readReport(packagePath) : null;
     return { exitCode: 0, report, stderr, timedOut: false };
   } catch (e) {
     // execFile rejects on non-zero exit AND on the timeout kill. The two are
@@ -436,10 +442,24 @@ export async function runPreflight(packagePath: string, opts: { allowWarnings?: 
     const code = typeof err.code === "number" ? err.code : 127;
     return {
       exitCode: timedOut ? 124 : code,
-      report: timedOut ? null : readReport(packagePath),
+      report: timedOut || !fresh ? null : readReport(packagePath),
       stderr: err.stderr ?? "",
       timedOut,
     };
+  }
+}
+
+/**
+ * Take away the last run's report, so that one that is there afterwards is this
+ * run's. Preflight also exits 2 when it cannot write one, and what an earlier
+ * run said of the show opens nothing (v0.4.46 row 44). Whether it is gone.
+ */
+function forgetReport(packagePath: string): boolean {
+  try {
+    rmSync(join(packagePath, "preflight_report.json"), { force: true });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -456,12 +476,13 @@ function readReport(packagePath: string): PreflightReportShape | null {
 /**
  * show.load: preflight (exit 2 => E_PREFLIGHT_FAILED), then index structure.
  * Exit 0 or 1 => package loads (warnings are surfaced, not fatal, per SPEC
- * 19.1 — e.g. loudness approaching tolerance must not block a load).
+ * 19.1 — e.g. loudness approaching tolerance must not block a load), and so
+ * does one with nothing wrong but files that are missing (v0.4.46 row 44).
  */
 export interface LoadedPackage {
   pkg: PackageInfo;
-  /** The preflight exit code: 0 air-ready, 1 warnings only (SPEC 19.1). */
-  exitCode: number;
+  /** `verdictOf` its preflight. */
+  passed: boolean;
   warnings: string[];
 }
 
@@ -524,16 +545,39 @@ export async function loadPackage(
   // Preflight answered. Whatever it decided, the bound did not refuse it.
   opts.onBoundDecision?.(boundDecision(packagePath, bound, "ran"));
 
-  if (pre.exitCode === 2) {
+  if (pre.exitCode === 2 && pre.report?.canOpen !== true) {
     const why = pre.report?.errors.join("; ") || pre.stderr || "preflight failed";
     throw new CpError("E_PREFLIGHT_FAILED", `preflight failed for ${packagePath}: ${why}`);
   }
-  if (pre.exitCode !== 0 && pre.exitCode !== 1) {
+  if (![0, 1, 2].includes(pre.exitCode)) {
     throw new CpError("E_PREFLIGHT_FAILED", `preflight could not run (exit ${pre.exitCode}): ${pre.stderr || "no stderr"}`);
   }
 
   const pkg = indexPackage(packagePath);
-  return { pkg, exitCode: pre.exitCode, warnings: pre.report?.warnings ?? [] };
+  return { pkg, ...verdictOf(pre, pkg) };
+}
+
+/**
+ * What preflight says of `pkg`, a show that opens: whether nothing is wrong
+ * with it, and its warnings. The files it was opened without are not among
+ * them: those are found while it is open (v0.4.46 row 44,
+ * `ControlPlaneState.startWarnings`). One that preflight did not find and the
+ * show was opened with is: it went since, or came while the show was opening
+ * and nobody has looked at it.
+ */
+export function verdictOf(pre: PreflightResult, pkg: PackageInfo): { passed: boolean; warnings: string[] } {
+  const unlooked = (pre.report?.missing ?? []).filter((m) => !pkg.missing?.has(m.id));
+  const warnings = [...unlooked.map((m) => `${basename(m.source)} was not there when it was looked for: open the show again`), ...(pre.report?.warnings ?? [])];
+  return { passed: pre.exitCode === 0 || (pre.exitCode === 2 && warnings.length === 0), warnings };
+}
+
+/** The kinds of file a show can be opened without: preflight's `CAN_BE_MISSING`. */
+const CAN_BE_MISSING: ReadonlySet<string> = new Set(["video", "alphaVideo", "image", "audio"]);
+
+/** The files the package names and does not have (v0.4.46 row 44), as they are now. */
+function missingAssets(packagePath: string, assets: readonly Asset[]): Map<string, MissingAsset> {
+  const gone = assets.filter((a) => CAN_BE_MISSING.has(a.kind) && !existsSync(join(packagePath, a.source)));
+  return new Map(gone.map((a) => [a.id, { kind: a.kind as MissingAsset["kind"], source: a.source }]));
 }
 
 /**
@@ -568,8 +612,10 @@ export function indexPackage(packagePath: string): PackageInfo {
     for (const el of s.elements) indexElement(el);
   }
   const overlays = new Set<string>();
+  const overlayFiles = new Map<string, string[]>();
   for (const o of manifest.overlays ?? []) {
     overlays.add(o.id);
+    overlayFiles.set(o.id, (o.elements as PackageElement[]).flatMap((el) => el.assetId ?? []));
     for (const el of o.elements) indexElement(el);
   }
 
@@ -603,6 +649,7 @@ export function indexPackage(packagePath: string): PackageInfo {
     scenes,
     elements,
     overlays,
+    overlayFiles,
     browsers,
     templates: new Set(templates),
     templateKinds: new Map((manifest.templates ?? []).map((t) => [t.id, t.kind])),
@@ -623,6 +670,7 @@ export function indexPackage(packagePath: string): PackageInfo {
     automation: [],
     bindings: new Map((manifest.control?.bindings ?? []).map((b) => [b.id, b.trigger?.kind])),
     assets: new Map((manifest.assets as Asset[]).map((a) => [a.id, a.source])),
+    missing: missingAssets(packagePath, manifest.assets as Asset[]),
     sounds: (manifest.assets as Asset[]).filter((a) => a.kind === "audio").map((a) => a.id),
     videoClips: new Set(
       (manifest.assets as Asset[])
@@ -646,6 +694,7 @@ export function indexPackage(packagePath: string): PackageInfo {
       ]),
     ),
     fallbackAssetId: manifest.show.fallbackAssetId,
+    streamOwn: streamOwn(manifest),
     qualityProfile: manifest.qualityProfile,
   };
 
@@ -693,4 +742,16 @@ function indexSequence(
     // — a reserved kind with no registry to resolve against — was closed by
     // deleting the hook rather than by inventing a nesting convention.
   }
+}
+
+/**
+ * v0.4.46 row 42: where a stream goes with no place on, by its server's name
+ * alone: the address may have a key in it. One that cannot be read is not this
+ * Mac's: what the render node would make of it is not known here.
+ */
+function streamOwn(manifest: Manifest): PackageInfo["streamOwn"] {
+  const target = manifest.show.outputs?.stream?.url?.trim() ?? "";
+  const host = streamHost(target);
+  if (target === "") return undefined;
+  return { host: host ?? "unreadable", thisMac: isThisMac(target) };
 }

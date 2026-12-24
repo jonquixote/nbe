@@ -163,6 +163,16 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
                  "action": { "command": "input.set", "payload": { "input": "camera:main", "device": "auto" } } }"#,
             "rule `eye`: a rule may not run input.set",
         ),
+        (
+            r#"{ "id": "key", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "stream.place.set", "payload": { "place": "custom", "on": true } } }"#,
+            "rule `key`: a rule may not run stream.place.set",
+        ),
+        (
+            r#"{ "id": "away", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "stream.start", "payload": { "url": "rtmp://elsewhere.example/live/k" } } }"#,
+            "rule `away`: a rule may start the stream, but not say where it goes",
+        ),
     ] {
         let root = package(dir.path(), rule);
         let (code, report) = run(&root);

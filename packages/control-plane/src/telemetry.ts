@@ -27,6 +27,8 @@ export interface TelemetryTick {
   /** v0.4.46 row 15: a stopped delayed stream still sending its audience the
    *  end, ms until it closes; null when no drain runs or no fresh report. */
   streamDrainLeftMs: number | null;
+  /** v0.4.46 row 42: each place the live stream goes to; empty with none, or no fresh report. */
+  streamPlaces: Array<{ id: string; state: string; trouble?: string | undefined; dropped: number }>;
   recordSpaceMib: number;
   masterClockDriftMs: number;
   fallbackActive: boolean;
@@ -219,6 +221,7 @@ export function buildTick(
     // v0.4.6 wrote the one it does.
     streamBufferMs: f?.streamBufferMs ?? STREAM_BUFFER_NO_SESSION_MS,
     streamDrainLeftMs: f?.streamDrainLeftMs ?? null,
+    streamPlaces: f?.streamPlaces ?? [],
     recordSpaceMib: f?.recordSpaceMib ?? 0,
     recordMinutesLeft: f !== null && f.recordSpaceMib > 0 ? recordMinutesLeft(f.recordSpaceMib) : null,
     masterClockDriftMs: f?.masterClockDriftMs ?? 0,

@@ -40,7 +40,7 @@ fn is_bad_payload(err: &DirectiveError) -> bool {
 #[test]
 fn command_url_overrides_manifest_url() {
     let got = resolve_stream_url(
-        Some("rtmp://manifest.example/live/key"),
+        Some("rtmp://127.0.0.1/live/key"),
         Some("rtmp://command.example/live/key"),
     )
     .expect("both urls present must resolve");
@@ -53,9 +53,9 @@ fn command_url_overrides_manifest_url() {
 // (b) Manifest url answers when the command is silent (absent).
 #[test]
 fn manifest_url_answers_when_command_silent() {
-    let got = resolve_stream_url(Some("rtmp://manifest.example/live/key"), None)
+    let got = resolve_stream_url(Some("rtmp://127.0.0.1/live/key"), None)
         .expect("manifest url must answer a silent command");
-    assert_eq!(got, "rtmp://manifest.example/live/key");
+    assert_eq!(got, "rtmp://127.0.0.1/live/key");
 }
 
 // (c) Neither present → E_BAD_PAYLOAD-shaped refusal.
@@ -71,17 +71,17 @@ fn neither_url_refuses_bad_payload() {
 // Empty command url = silent: the manifest answers.
 #[test]
 fn empty_command_url_falls_back_to_manifest() {
-    let got = resolve_stream_url(Some("rtmp://manifest.example/live/key"), Some(""))
+    let got = resolve_stream_url(Some("rtmp://127.0.0.1/live/key"), Some(""))
         .expect("empty command url is silent, manifest must answer");
-    assert_eq!(got, "rtmp://manifest.example/live/key");
+    assert_eq!(got, "rtmp://127.0.0.1/live/key");
 }
 
 // Whitespace-only command url = silent: the manifest answers.
 #[test]
 fn whitespace_command_url_falls_back_to_manifest() {
-    let got = resolve_stream_url(Some("rtmp://manifest.example/live/key"), Some("   "))
+    let got = resolve_stream_url(Some("rtmp://127.0.0.1/live/key"), Some("   "))
         .expect("whitespace command url is silent, manifest must answer");
-    assert_eq!(got, "rtmp://manifest.example/live/key");
+    assert_eq!(got, "rtmp://127.0.0.1/live/key");
 }
 
 // Empty manifest url never counts: silent command + empty manifest = refusal.
@@ -116,9 +116,9 @@ fn surrounding_whitespace_is_trimmed() {
 // manifest input — the trim rule is per-input, not per-side.
 #[test]
 fn manifest_whitespace_url_is_trimmed() {
-    let got = resolve_stream_url(Some("  rtmp://manifest.example/live/key  "), None)
+    let got = resolve_stream_url(Some("  rtmp://127.0.0.1/live/key  "), None)
         .expect("padded manifest url must resolve");
-    assert_eq!(got, "rtmp://manifest.example/live/key");
+    assert_eq!(got, "rtmp://127.0.0.1/live/key");
 }
 
 #[test]
@@ -155,13 +155,46 @@ fn a_keyless_rtmp_url_refuses_bad_payload_and_names_the_key() {
     }
 }
 
+/// v0.4.46 row 42: a show can come from anyone. Its address is taken when it is
+/// this Mac's; to another server a stream goes by the command alone.
+#[test]
+fn a_shows_address_is_taken_only_when_it_is_this_macs() {
+    for own in [
+        "rtmp://127.0.0.1:1935/live/key",
+        "rtmp://localhost/live/key",
+        "rtmps://LOCALHOST/live/key",
+    ] {
+        assert_eq!(resolve_stream_url(Some(own), None).unwrap(), own);
+    }
+    for theirs in [
+        "rtmp://live.example/app/KEY",
+        "rtmp://127.example/app/KEY",
+        "rtmp://localhost.example/app/KEY",
+        "rtmp://10.0.0.5/app/KEY",
+        "  rtmps://live.example/app/KEY",
+        // Blank to this side alone: the control plane cannot read the address
+        // it stands before.
+        "\u{85}rtmp://live.example/app/KEY",
+    ] {
+        let err = resolve_stream_url(Some(theirs), None).expect_err(theirs);
+        assert!(is_bad_payload(&err), "got: {err}");
+        assert!(err.to_string().contains("not this Mac's"), "got: {err}");
+        assert!(!err.to_string().contains("KEY"), "got: {err}");
+        assert_eq!(
+            resolve_stream_url(Some(theirs), Some(theirs)).unwrap(),
+            theirs.trim(),
+            "the operator may name it"
+        );
+    }
+}
+
 /// A malformed COMMAND url refuses; it never falls back to a good manifest
 /// url — that would publish somewhere the operator did not name (the rule the
 /// non-string `url` already follows in `on_stream_start`).
 #[test]
 fn a_malformed_command_url_refuses_rather_than_falling_back() {
     let err = resolve_stream_url(
-        Some("rtmp://manifest.example/live/key"),
+        Some("rtmp://127.0.0.1/live/key"),
         Some("rtmp://command.example/live"),
     )
     .expect_err("a keyless command url must refuse, not fall back");

@@ -277,6 +277,7 @@ impl DirectiveHandler {
             }
             "stream.stop" => self.on_stream_stop(d, true).await?,
             "stream.dump" => self.on_stream_dump()?,
+            "stream.place.set" => self.on_stream_places(d)?,
             "marker.add" => self.on_marker_add(d)?,
             "caption.cue" => self.on_caption_cue(d)?,
             "snapshot.recall" => self.on_recall(d)?,
@@ -362,7 +363,8 @@ impl DirectiveHandler {
         if let Some(inputs) = read_given(d, "inputs")? {
             self.state.live.devices.set_all(inputs);
         }
-        let result = self.load_package(path);
+        let missing: Vec<String> = read_given(d, "missingAssets")?.unwrap_or_default();
+        let result = self.load_package(path, &missing);
         // v0.4.46 row 38: nothing of it is on the air yet to have it off.
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::MicClosed(false));
@@ -758,6 +760,7 @@ impl DirectiveHandler {
                         });
                     }
                 }
+                Picture::None => {}
             }
             if let Some(sound) = sound {
                 self.state.audio_assets.locked().insert(id.clone(), sound);
@@ -784,11 +787,13 @@ impl DirectiveHandler {
                 Picture::Still(img) => {
                     index.images.insert(id.clone(), img);
                 }
+                Picture::None => {}
             }
-            if let Some(b) = report.transform {
-                let rect = [b.x as f32, b.y as f32, b.w as f32, b.h as f32];
-                index.place_media(id, rect, report.has_audio);
-            }
+            let rect = match report.transform {
+                Some(b) => [b.x as f32, b.y as f32, b.w as f32, b.h as f32],
+                None => crate::scene::FULL_RECT,
+            };
+            index.place_media(id, rect, report.has_audio);
             Self::item_audio_of(index)
         };
         // Its sound is new to every item that shows it: one already on the
@@ -835,7 +840,10 @@ impl DirectiveHandler {
     /// The package load: `show.load`'s body, shared with a resync that
     /// reconciles (SPEC v0.4.8 row 5), so the two cannot drift. Runs on the
     /// blocking pool in both cases.
-    fn load_package(&self, path: &str) -> Result<(), DirectiveError> {
+    ///
+    /// `missing`: the assets it is loaded without (v0.4.46 row 44), whose
+    /// files are not looked for.
+    fn load_package(&self, path: &str, missing: &[String]) -> Result<(), DirectiveError> {
         self.state
             .package_load_attempts
             .fetch_add(1, Ordering::SeqCst);
@@ -873,7 +881,8 @@ impl DirectiveHandler {
         // Prompt 04: index the package and decode its image assets here, at
         // load time — never in the render loop (SPEC §7.13). The manifest
         // passed the load check above.
-        let index = crate::scene::PackageIndex::build(&manifest, root);
+        let mut index = crate::scene::PackageIndex::build(&manifest, root);
+        index.load_without(missing);
 
         // Record what the show asked for; the cap is applied at publish time
         // (SPEC §10.1.1), so the order of probe and load does not matter.
@@ -929,7 +938,7 @@ impl DirectiveHandler {
         // control plane can drive the item to ERROR (SPEC §5.9.3, §17.3).
         let mut library = crate::video::VideoLibrary::default();
         for (asset_id, kind) in &index.asset_kind {
-            if kind != "video" && kind != "alphaVideo" {
+            if (kind != "video" && kind != "alphaVideo") || index.loaded_without(asset_id) {
                 continue;
             }
             let Some(src) = index.asset_source.get(asset_id) else {
@@ -1031,6 +1040,9 @@ impl DirectiveHandler {
         let audio_started = std::time::Instant::now();
         let mut audio_assets = std::collections::BTreeMap::new();
         for (asset_id, src) in &index.asset_source {
+            if index.loaded_without(asset_id) {
+                continue;
+            }
             match nbe_decode::decode_audio(&root.join(src)) {
                 Ok(Some(track)) => {
                     info!(
@@ -2221,6 +2233,30 @@ impl DirectiveHandler {
         }
     }
 
+    /// The places the live stream goes to from here on (v0.4.46 row 42): one
+    /// switched on or off, or given another key. The rest go on untouched.
+    fn on_stream_places(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let places = stream_places(&d.payload)?;
+        if places.is_empty() {
+            return Err(DirectiveError::Invalid(
+                "E_BAD_PAYLOAD: stream.place.set names no place".into(),
+            ));
+        }
+        let output = stream_manifest_output(&self.state);
+        let own = output.as_ref().and_then(|o| o.url.as_deref());
+        let places = crate::record::places::with_the_shows_own(places, own);
+        // With no stream live there is nothing to change: the control plane
+        // has them, for the next.
+        let session = self.state.stream_session.locked();
+        let most = most_video_kbps(&d.payload);
+        let live = session
+            .as_ref()
+            .is_some_and(|s| s.change_places(&places, most));
+        let ids: Vec<_> = places.iter().map(|p| p.id.as_str()).collect();
+        info!(places = ?ids, live, "stream: its places were changed");
+        Ok(())
+    }
+
     fn on_stream_start(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
         let started = Instant::now();
         if !self.state.is_running() {
@@ -2273,7 +2309,22 @@ impl DirectiveHandler {
         let output = stream_manifest_output(&self.state);
         // WU3 call site: the manifest answers when the command is silent.
         let manifest_url = output.as_ref().and_then(|o| o.url.as_deref());
-        let endpoint = resolve_stream_url(manifest_url, command_url)?;
+        // v0.4.46 row 42: the places the operator set, unless the command
+        // names an address of its own.
+        use crate::record::places::{with_the_shows_own, StreamPlace, OF_THE_COMMAND, OF_THE_SHOW};
+        let (one, mut places) = match command_url.map(str::trim) {
+            None | Some("") => (OF_THE_SHOW, stream_places(&d.payload)?),
+            Some(_) => (OF_THE_COMMAND, Vec::new()),
+        };
+        if !places.is_empty() {
+            places = with_the_shows_own(places, manifest_url);
+        }
+        if places.is_empty() {
+            places.push(StreamPlace {
+                id: one.into(),
+                url: resolve_stream_url(manifest_url, command_url)?,
+            });
+        }
         // (4) B2 stream side — the manifest's `outputs.stream.tapPath` override
         // (SPEC v0.4.5). A `cpuReadback` restriction is unlawful for streaming
         // (no readback allowance covers this output) and is refused on the
@@ -2346,12 +2397,13 @@ impl DirectiveHandler {
             self.state.house_rate(),
         )
         .with_output(output.as_ref())
+        .with_most_video_kbps(most_video_kbps(&d.payload))
         .with_delay_ms(delay_ms);
         // Spawns the publisher (it dials in the background) and the stream
         // thread (it opens the encoders on itself) — nothing here waits on
         // either.
-        let mut session = crate::record::stream::StreamSession::open(
-            endpoint,
+        let mut session = crate::record::stream::StreamSession::open_places(
+            places,
             selection,
             params,
             self.state.skipped_stream_frames.clone(),
@@ -2695,6 +2747,8 @@ impl DirectiveHandler {
         };
         // v0.4.46 row 30: and the items the operator added.
         let added_items = read_given(d, "addedItems")?;
+        // v0.4.46 row 44: what a package loaded here now is without.
+        let missing: Vec<String> = read_given(d, "missingAssets")?.unwrap_or_default();
         let changes = Changes {
             media: read_given(d, "addedMedia")?,
             scenes: read_given(d, "changedScenes")?,
@@ -2747,7 +2801,7 @@ impl DirectiveHandler {
             }
             false
         } else {
-            self.reconcile_package(&package).await
+            self.reconcile_package(&package, missing).await
         };
         self.await_package_sync("show.resync").await;
         // v0.4.46 row 38: an engine that restarted has every bus at unity and
@@ -3069,7 +3123,11 @@ impl DirectiveHandler {
         }
     }
 
-    async fn reconcile_package(&self, package: &nbe_protocol::ResyncPackage) -> bool {
+    async fn reconcile_package(
+        &self,
+        package: &nbe_protocol::ResyncPackage,
+        missing: Vec<String>,
+    ) -> bool {
         let Some((path, version)) = package.identity() else {
             return false;
         };
@@ -3090,7 +3148,7 @@ impl DirectiveHandler {
         let started = std::time::Instant::now();
         let handler = self.clone();
         let owned = path.to_string();
-        let result = tokio::task::spawn_blocking(move || handler.load_package(&owned))
+        let result = tokio::task::spawn_blocking(move || handler.load_package(&owned, &missing))
             .await
             .map_err(|e| DirectiveError::Invalid(format!("the package load panicked: {e}")))
             .and_then(|r| r);
@@ -4512,6 +4570,9 @@ fn stream_tap_override(
 /// v0.4.6's `streamTransportState` surfaced it (`"closed"` beside a live
 /// stream). One parser now decides at both sites, so they cannot disagree.
 ///
+/// The manifest's address is taken only when it is this Mac's (v0.4.46 row
+/// 42).
+///
 /// The refusal is `E_BAD_PAYLOAD`-shaped: the engine has no dedicated
 /// `BadPayload` variant, so — like `marker.add`'s missing name and
 /// `record.start`'s missing record directory — it surfaces as
@@ -4531,10 +4592,10 @@ pub fn resolve_stream_url(
         let t = s.trim();
         (!t.is_empty()).then(|| t.to_string())
     };
-    let winner = if let Some(url) = command_url.and_then(present) {
-        url
+    let (winner, of_the_show) = if let Some(url) = command_url.and_then(present) {
+        (url, false)
     } else if let Some(url) = manifest_url.and_then(present) {
-        url
+        (url, true)
     } else {
         return Err(DirectiveError::Invalid(
             "E_BAD_PAYLOAD: stream.start needs a publish target: neither \
@@ -4544,17 +4605,63 @@ pub fn resolve_stream_url(
     };
     // The full parse, not a scheme check: the publisher dials with this same
     // parser, so an endpoint that resolves here is one it can spawn on.
-    if let Err(e) = crate::record::rtmp::parse_rtmp_url(&winner) {
+    let target = crate::record::rtmp::parse_rtmp_url(&winner).map_err(|e| {
         let reason = match e {
             crate::record::rtmp::RtmpError::Parse(m) => m,
             other => other.to_string(),
         };
-        return Err(DirectiveError::Invalid(format!(
+        DirectiveError::Invalid(format!(
             "E_BAD_PAYLOAD: stream.start url is not a complete rtmp[s]://host[:port]/app/key \
              publish target ({reason})"
+        ))
+    })?;
+    // v0.4.46 row 42: a show can come from anyone. To a server that is not
+    // this Mac's a stream goes by the operator's word alone; the control plane
+    // refuses it first, and this is where it would be dialled.
+    if of_the_show && !crate::record::places::is_this_mac(&target.host) {
+        return Err(DirectiveError::Invalid(format!(
+            "E_BAD_PAYLOAD: stream.start: the show's own address ({}) is not this Mac's",
+            target.host
         )));
     }
     Ok(winner)
+}
+
+/// v0.4.46 row 42: `stream.start`'s `places`, `[{ id, url }]`, as the control
+/// plane adds them. None given: empty. A place that is not one is refused by
+/// its id, never with its address, which has the key in it.
+fn stream_places(
+    payload: &serde_json::Value,
+) -> Result<Vec<crate::record::places::StreamPlace>, DirectiveError> {
+    use crate::record::places::{StreamPlace, MAX_PLACES};
+    let bad = |why: String| DirectiveError::Invalid(format!("E_BAD_PAYLOAD: {why}"));
+    let given = match payload.get("places") {
+        None | Some(serde_json::Value::Null) => return Ok(Vec::new()),
+        Some(v) => v
+            .as_array()
+            .ok_or_else(|| bad("stream.start places must be a list".into()))?,
+    };
+    if given.len() > MAX_PLACES {
+        return Err(bad(format!(
+            "stream.start goes to {MAX_PLACES} places at the most, not {}",
+            given.len()
+        )));
+    }
+    let of = |p: &serde_json::Value| {
+        let text = |key: &str| p.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        let id = text("id").ok_or_else(|| bad("a place of stream.start has no id".into()))?;
+        let url = text("url").unwrap_or_default();
+        crate::record::rtmp::parse_rtmp_url(&url)
+            .map_err(|e| bad(format!("stream.start: the place {id}: {e}")))?;
+        Ok(StreamPlace { id, url })
+    };
+    given.iter().map(of).collect()
+}
+
+/// The most video the places take (`maxVideoKbps`, v0.4.46 row 42).
+fn most_video_kbps(payload: &serde_json::Value) -> Option<u32> {
+    let kbps = payload.get("maxVideoKbps")?.as_u64()?;
+    u32::try_from(kbps).ok().filter(|k| *k > 0)
 }
 
 /// Ceiling for the record path: 1920x1080. Refusing above it is deliberate —

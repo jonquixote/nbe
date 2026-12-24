@@ -267,6 +267,7 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
       { itemId: "D", templateId: "GONE", fields: { name: "Cy" }, seconds: null },
     ],
     media: [],
+    found: [],
     scenes: [],
     patches: {},
   };
@@ -282,6 +283,7 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
     ],
     graphics: [{ itemId: "C-2", templateId: "NAME", fields: { name: "Ben" }, seconds: 8 }],
     media: [],
+    found: [],
     scenes: [],
     patches: {},
   });

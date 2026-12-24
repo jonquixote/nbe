@@ -261,7 +261,7 @@ async fn live_tick_wires_the_session_counter_and_stop_returns_to_stub() {
     // Keyed since PR #33's fix round: resolution now refuses a keyless URL
     // (~~`rtmp://manifest.example/live`~~, which opened a publisher-less
     // session — the false-live, §2c).
-    let (_pkg, pkg_path) = write_package(Some("rtmp://manifest.example/live/key"));
+    let (_pkg, pkg_path) = write_package(Some("rtmp://127.0.0.1:9/live/key"));
     load_and_start(&handler, &pkg_path).await;
 
     handler
@@ -377,7 +377,7 @@ async fn live_tick_carries_the_transport_state_and_stop_reads_closed() {
     if !chain_or_skip(&state).await {
         return;
     }
-    // `manifest.example` does not resolve, so the publisher never completes a
+    // Nothing listens at the address, so the publisher never completes a
     // dial: the one transport state this leg can pin without an ingest.
     //
     // ~~The KEY matters: `rtmp://manifest.example/live` (the other live test's
@@ -392,7 +392,7 @@ async fn live_tick_carries_the_transport_state_and_stop_reads_closed() {
     // (`stream_url_precedence::a_keyless_rtmp_url_refuses_bad_payload_and_names_the_key`).
     // This field is how the defect was found: it read `"closed"` beside a
     // live stream.
-    let (_pkg, pkg_path) = write_package(Some("rtmp://manifest.example/live/key"));
+    let (_pkg, pkg_path) = write_package(Some("rtmp://127.0.0.1:9/live/key"));
     load_and_start(&handler, &pkg_path).await;
     handler
         .apply(&directive("stream.start", 3, serde_json::json!({})))
@@ -413,7 +413,7 @@ async fn live_tick_carries_the_transport_state_and_stop_reads_closed() {
     );
     assert_eq!(
         session_token, "reconnecting",
-        "an unresolvable ingest is a dial in progress"
+        "an ingest that is not there is a dial in progress"
     );
     assert_eq!(
         *state.stream_state.lock().unwrap(),

@@ -10,6 +10,8 @@ public enum ShellCommand: Equatable, Sendable {
     case showLoad(packagePath: String, reload: Bool = false)
     case showPreflight
     case showStart
+    /// v0.4.46 row 44: START for a show that has warnings, all the same.
+    case showStartAnyway
     case showStop(force: Bool)
     /// v0.4.46 row 21: the show's planned length in house frames, which the
     /// timing lane counts back to; nil returns to the manifest's.
@@ -75,6 +77,10 @@ public enum ShellCommand: Equatable, Sendable {
     /// 16.9b (v0.4.46 row 39): the camera or the microphone an input has
     /// (a device's id, `auto`, `none`), or whether its picture is mirrored.
     case inputSet(input: String, device: String? = nil, mirror: Bool? = nil)
+    /// 16.14 (v0.4.46 row 42): a place the stream goes to (`youtube`,
+    /// `twitch`, `custom`), switched on or off, or given its stream key and
+    /// (custom) its server's address. An empty one takes it away.
+    case streamPlaceSet(place: String, on: Bool? = nil, key: String? = nil, url: String? = nil)
 
     // 16.4a the running order (v0.4.46 row 30). `before` is the item it goes
     // in front of; nil is the end.
@@ -88,10 +94,26 @@ public enum ShellCommand: Equatable, Sendable {
     case rundownRemove(itemId: String)
     /// v0.4.46 row 37: a scene's name, or what is in it, the lowest first.
     case sceneSet(sceneId: String, name: String? = nil, elements: [SceneContent]? = nil)
+    /// v0.4.46 row 44: files the board put in the show's media folder, each in
+    /// the place of one the show was opened without.
+    case assetSet(files: [FoundFile])
     /// The show as it was written.
     case rundownRestore
     case editUndo
     case editRedo
+
+    /// A file for `assetSet`: the asset it is from now on, its name in the
+    /// show's media folder, and what it is called.
+    public struct FoundFile: Equatable, Sendable {
+        public let assetId: String
+        public let file: String
+        public let name: String
+        public init(assetId: String, file: String, name: String) {
+            self.assetId = assetId
+            self.file = file
+            self.name = name
+        }
+    }
 
     public struct ItemGraphic: Equatable, Sendable {
         public let templateId: String
@@ -241,7 +263,7 @@ public enum ShellCommand: Equatable, Sendable {
         switch self {
         case .showLoad: "show.load"
         case .showPreflight: "show.preflight"
-        case .showStart: "show.start"
+        case .showStart, .showStartAnyway: "show.start"
         case .showStop: "show.stop"
         case .showLength: "show.length.set"
         case .getState: "show.getState"
@@ -270,12 +292,14 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserControl: "browser.control"
         case .browserClose: "browser.close"
         case .inputSet: "input.set"
+        case .streamPlaceSet: "stream.place.set"
         case .rundownMove: "rundown.move"
         case .rundownSkip: "rundown.skip"
         case .rundownAdd: "rundown.add"
         case .rundownGraphic: "rundown.graphic"
         case .rundownRemove: "rundown.remove"
         case .sceneSet: "scene.set"
+        case .assetSet: "asset.set"
         case .rundownRestore: "rundown.restore"
         case .editUndo: "edit.undo"
         case .editRedo: "edit.redo"
@@ -316,6 +340,7 @@ public enum ShellCommand: Equatable, Sendable {
             reload ? ["packagePath": .string(path), "mode": .string("reload")] : ["packagePath": .string(path)]
         case .showPreflight, .showStart, .getState, .breakingHide, .soundboardStopAll, .recordStop, .streamStop, .streamDump, .status,
              .tickerClearOverride: [:]
+        case .showStartAnyway: ["allowWarnings": .bool(true)]
         case .overlayShow(let id), .overlayHide(let id): ["overlayId": .string(id)]
         case .tickerOverride(let items):
             ["items": .array(items.map { .object(["text": .string($0)]) }), "mode": .string("replace")]
@@ -326,6 +351,8 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserClose(let id): ["browserId": .string(id)]
         case .inputSet(let input, let device, let mirror):
             ["input": .string(input), "device": device.map { .string($0) }, "mirror": mirror.map { .bool($0) }].compactMapValues { $0 }
+        case .streamPlaceSet(let place, let on, let key, let url):
+            ["place": .string(place), "on": on.map { .bool($0) }, "key": key.map { .string($0) }, "url": url.map { .string($0) }].compactMapValues { $0 }
         case .rundownMove(let id, let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
         case .rundownSkip(let id, let skip): ["itemId": .string(id), "skip": .bool(skip)]
         case .rundownAdd(let what, let before, let graphic):
@@ -335,6 +362,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["itemId": .string(item), "templateId": .string(template), "fields": fields.map { .object($0.mapValues { .string($0) }) } ?? .null]
                 .with(seconds: seconds)
         case .rundownRemove(let id): ["itemId": .string(id)]
+        case .assetSet(let files):
+            ["files": .array(files.map { .object(["assetId": .string($0.assetId), "file": .string($0.file), "name": .string($0.name)]) })]
         case .sceneSet(let id, let name, let elements):
             ["sceneId": .string(id)]
                 .merging(name.map { ["name": .string($0)] } ?? [:]) { a, _ in a }
@@ -404,7 +433,7 @@ public enum ShellCommand: Equatable, Sendable {
 
     /// One instance of every case, for the parity tests.
     public static let samples: [ShellCommand] = [
-        .showLoad(packagePath: "/shows/dress"), .showLoad(packagePath: "/shows/dress", reload: true), .showPreflight, .showStart, .showStop(force: false), .getState,
+        .showLoad(packagePath: "/shows/dress"), .showLoad(packagePath: "/shows/dress", reload: true), .showPreflight, .showStart, .showStartAnyway, .showStop(force: false), .getState,
         .showLength(frames: 54000), .showLength(frames: nil),
         .previewSet(itemRef: "B2"), .previewPlay(playing: true), .previewPlay(playing: false),
         .viewTbar(position: 0.25, transition: .wipe, durationFrames: 20), .viewTbar(position: 1, transition: nil, durationFrames: nil),
@@ -429,6 +458,8 @@ public enum ShellCommand: Equatable, Sendable {
         .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
         .inputSet(input: "mic", device: "auto"), .inputSet(input: "camera:main", device: "0x1420000005ac8600", mirror: false), .inputSet(input: "camera:main", mirror: true),
+        .streamPlaceSet(place: "youtube", on: false), .streamPlaceSet(place: "twitch", on: true, key: "sample-key"),
+        .streamPlaceSet(place: "custom", key: "", url: "rtmps://live.example.com/app"),
         .rundownMove(itemId: "B1", before: "A2"), .rundownMove(itemId: "B1", before: nil), .rundownSkip(itemId: "B1", skip: true),
         .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
         .rundownAdd(.file("storm-1.mp4", name: "Storm"), before: "A2"),
@@ -439,6 +470,7 @@ public enum ShellCommand: Equatable, Sendable {
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"]),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: nil),
+        .assetSet(files: [.init(assetId: "storm", file: "storm-1.mp4", name: "Storm"), .init(assetId: "horn", file: "horn-1.wav", name: "Horn")]),
         .rundownRestore, .editUndo, .editRedo, .viewFtb(on: true), .viewFtb(on: false),
         .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
