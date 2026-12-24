@@ -169,6 +169,11 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
             "rule `key`: a rule may not run stream.place.set",
         ),
         (
+            r#"{ "id": "talk", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "chat.set", "payload": { "place": "twitch", "channel": "somebody" } } }"#,
+            "rule `talk`: a rule may not run chat.set",
+        ),
+        (
             r#"{ "id": "away", "trigger": { "kind": "mediaEnd" },
                  "action": { "command": "stream.start", "payload": { "url": "rtmp://elsewhere.example/live/k" } } }"#,
             "rule `away`: a rule may start the stream, but not say where it goes",

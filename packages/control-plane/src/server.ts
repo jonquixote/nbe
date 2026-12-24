@@ -56,6 +56,7 @@ import { describeTarget, LoudnessTargetWatch } from "./loudness-target.js";
 import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, PeakCursor, type WorldTelemetry } from "./telemetry.js";
 import { ALERT, AlertLane, OperatorSignals } from "./alerts.js";
 import { ShowRecords } from "./show-record.js";
+import type { Chat, ChatFrame } from "./chat.js";
 import type { StreamPlaces, StreamTargets } from "./stream-places.js";
 import { ownStreamUrl } from "./stream-url.js";
 import { expireTickerItems, tickerDirectiveItems } from "./commands/ticker.js";
@@ -192,6 +193,11 @@ interface ClientSession {
   telemetryTimer: ReturnType<typeof setInterval> | null;
   /** Subscribed to `levels` frames too (v0.4.46 row 26). */
   levels: boolean;
+  /**
+   * And to the `chat` (row 48). `behind`: it has not been told everything, so
+   * what it is told next is all there is.
+   */
+  chat: "no" | "told" | "behind";
   closed: boolean;
   /** Commands are processed strictly in arrival order. */
   tail: Promise<void>;
@@ -261,6 +267,8 @@ export interface ServerOptions {
    * with no place on: to the package's `outputs.stream.url`.
    */
   streamPlaces?: StreamPlaces;
+  /** What the viewers write (v0.4.46 row 48); closed with the server. */
+  chat?: Chat;
   port?: number;
   host?: string;
   auth: AuthConfig;
@@ -1144,6 +1152,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     // refusal, `info` for a run: a refusal is an operator-visible outcome, a
     // run is a fact you want to be able to count afterwards.
     ...(opts.streamPlaces !== undefined && { streamPlaces: opts.streamPlaces }),
+    ...(opts.chat !== undefined && { chat: opts.chat }),
     recordBoundDecision: (d) => {
       audit.record({
         kind: "preflight",
@@ -1307,6 +1316,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       broadcastStateChange(out.stateVersion, changed);
       afterAccepted(command, snapBefore, snapAfter ?? snapshot(state), run.automation?.cause ?? NO_CAUSE);
       rememberOutputStart(command, envelope.payload);
+      if (command === "stream.start") opts.chat?.streamBegan();
       if (command === "show.load" || command === "show.unload" || command === "show.adopt") releaseHeldHandshakes(command);
       // §5.9.5: a `show.stop` that returns with outputs still active was not
       // acknowledged, and they are held. The lane announces it (v0.4.8 row 8).
@@ -1720,6 +1730,21 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req, ar));
   });
 
+  let chatAgain: NodeJS.Timeout | null = null;
+  /** `frame` to who has all before it; all of it to who is behind, until they have it. */
+  const tellChat = (frame: ChatFrame | null): void => {
+    let behind = false;
+    for (const s of clients.values()) {
+      if (s.chat === "behind") s.chat = s.push(opts.chat!.whole()) ? "told" : "behind";
+      else if (s.chat === "told" && frame !== null) s.chat = s.push(frame) ? "told" : "behind";
+      behind ||= s.chat === "behind";
+    }
+    // A quiet chat has no next frame to wait for, and what was taken away
+    // may be on the air.
+    if (behind) chatAgain ??= setTimeout(() => ((chatAgain = null), tellChat(null)), 500);
+  };
+  opts.chat?.to(tellChat);
+
   wss.on("connection", (ws: WebSocket, _req: IncomingMessage, ar: AuthResult) => {
     const connId = randomUUID();
     const session: ClientSession = {
@@ -1727,6 +1752,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       tokenId: ar.tokenId!,
       telemetryTimer: null,
       levels: false,
+      chat: "no",
       closed: false,
       tail: Promise.resolve(),
       push: (frame: unknown): boolean => {
@@ -1743,9 +1769,11 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
 
     // R34: this subscriber's bus peaks since its last tick.
     const peaks = new PeakCursor();
-    const startTelemetry = (intervalMs: number, levels: boolean): void => {
+    const startTelemetry = (intervalMs: number, also: { levels: boolean; chat: boolean }): void => {
       if (session.telemetryTimer) clearInterval(session.telemetryTimer);
-      session.levels = levels;
+      session.levels = also.levels;
+      session.chat = also.chat && opts.chat !== undefined ? "behind" : "no";
+      tellChat(null);
       world.peakCursors.add(peaks);
       session.telemetryTimer = setInterval(() => {
         if (session.closed) return;
@@ -1768,6 +1796,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       if (session.telemetryTimer) clearInterval(session.telemetryTimer);
       session.telemetryTimer = null;
       session.levels = false;
+      session.chat = "no";
       world.peakCursors.delete(peaks);
     };
 
@@ -2296,6 +2325,8 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       clearInterval(signalTimer);
       clearInterval(tickerTimer);
       signals.close();
+      if (chatAgain !== null) clearTimeout(chatAgain);
+      opts.chat?.close();
       automation.close();
       wss.close();
       if (whepHttp !== null) {

@@ -140,6 +140,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "stream.stop": {},
   "stream.dump": {},
   "stream.place.set": { place: "twitch", key: "live_1_x", on: true },
+  "chat.set": { place: "twitch", channel: "somebody" },
   "system.status": {},
   "system.telemetry.subscribe": { intervalMs: 1000 },
   "system.telemetry.unsubscribe": {},

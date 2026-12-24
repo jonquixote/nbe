@@ -490,4 +490,10 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         guard let i = rundown?.items.firstIndex(where: { $0.id == item }) else { return }
         rundown?.items[i].graphics = graphics
     }
+
+    /// The item without its graphic from `templateId` (a fixture's).
+    public mutating func takeOff(_ templateId: String, from item: String) {
+        guard let i = rundown?.items.firstIndex(where: { $0.id == item }) else { return }
+        rundown?.items[i].graphics?.removeAll { $0.templateId == templateId }
+    }
 }

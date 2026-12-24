@@ -164,6 +164,7 @@ fn a_shows_key_may_not_do_what_its_rules_may_not() {
         serde_json::json!([
             { "id": "k-mic", "action": "input.set", "payload": { "input": "mic", "device": "auto" } },
             { "id": "k-place", "action": "stream.place.set", "payload": { "place": "custom", "on": true } },
+            { "id": "k-chat", "action": "chat.set", "payload": { "place": "twitch", "channel": "somebody" } },
             { "id": "k-elsewhere", "action": "stream.start", "payload": { "url": "rtmp://elsewhere.example/live/k" } },
             { "id": "k-start", "action": "stream.start", "payload": { "delaySeconds": 5 } },
             { "id": "k-hear", "action": "browser.control", "payload": { "browserId": "w", "action": "hear" } },
@@ -176,6 +177,7 @@ fn a_shows_key_may_not_do_what_its_rules_may_not() {
     for (id, why) in [
         ("k-mic", "may not run input.set"),
         ("k-place", "may not run stream.place.set"),
+        ("k-chat", "may not run chat.set"),
         ("k-elsewhere", "not say where it goes"),
         ("k-hear", "may not ask for a page to be heard"),
     ] {

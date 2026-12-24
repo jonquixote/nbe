@@ -62,8 +62,12 @@ public struct GuestLinkInfo: Decodable, Equatable, Sendable {
 public enum GraphicControl {
     /// The template's fields as declared; when none are, the class's own
     /// (SPEC §6.5): a name and a role, a headline and a subhead, or a text.
+    /// A show that declares one name twice has one field by it.
     public static func fields(_ t: ShowStateView.Template) -> [ShowStateView.Template.Field] {
-        if let f = t.fields, !f.isEmpty { return f }
+        if let f = t.fields, !f.isEmpty {
+            var names = Set<String>()
+            return f.filter { names.insert($0.name).inserted }
+        }
         let names: [(String, String)] = switch t.kind {
         case "lowerThirdName": [("name", "Name"), ("role", "Role")]
         case "lowerThirdHeadline", "breakingBanner": [("headline", "Headline"), ("subhead", "Subhead")]

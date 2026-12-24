@@ -1218,6 +1218,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["browser.open", { browserId: "w", url: "https://page.invalid/" }],
     ["input.set", { input: "mic", device: "auto" }],
     ["stream.place.set", { place: "twitch", on: false }],
+    ["chat.set", { place: "twitch", channel: "" }],
     ["browser.control", { browserId: "w", action: "reload" }],
     ["browser.close", { browserId: "w" }],
     ["automation.disable", { ruleId: "idle" }],

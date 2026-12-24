@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
+import { Chat } from "./chat.js";
 import { buildRegistry, dispatch, roleAllowed, type DispatchDeps } from "./dispatch.js";
 import { indexPackage } from "./package.js";
 import { MockRenderBridge } from "./render-bridge.js";
@@ -209,6 +210,8 @@ interface Desk {
   board: WebSocket;
   viewer: WebSocket;
   changes: Json[];
+  /** How often the chat was told that a stream began. */
+  looks: () => number;
   node: () => Promise<{ seen: Json[]; close: () => void }>;
 }
 
@@ -217,6 +220,9 @@ async function desk(): Promise<Desk> {
   state.showState = "RUNNING";
   const places = new StreamPlaces(kept());
   const auditPath = join(tempDir("nbe-stream-places-audit-"), "audit.jsonl");
+  let looks = 0;
+  const chat = new Chat(null, () => ({ close: () => {}, look: () => (looks += 1) }));
+  chat.set("youtube", "@somebody", "AKEY");
   server = await createControlPlaneServer({
     port: 0,
     auth: { tokens: { o: "operator", v: "monitor", r: "render" } },
@@ -226,6 +232,7 @@ async function desk(): Promise<Desk> {
     warn: () => {},
     commandOutcomeWaitMs: 300,
     streamPlaces: places,
+    chat,
   });
   const open = async (token: string, role: string): Promise<WebSocket> => {
     const ws = new WebSocket(`ws://127.0.0.1:${server!.port}/nbe/v0.3`, { headers: { authorization: `Bearer ${token}`, "x-nbe-role": role } });
@@ -247,6 +254,7 @@ async function desk(): Promise<Desk> {
     board,
     viewer: await open("v", "monitor"),
     changes,
+    looks: () => looks,
     send: (ws, command, payload = {}) => {
       const id = randomUUID();
       return new Promise((resolve) => {
@@ -281,7 +289,9 @@ test("set before anything runs, then started: the render node is told where, and
   assert.equal((await d.send(d.board, "stream.place.set", { place: "youtube", key: KEY, on: true })).status, "ok", "with no render node");
   assert.equal(d.state.streamState, "idle", "a key does not go live");
   const node = await d.node();
+  assert.equal(d.looks(), 0);
   assert.equal((await d.send(d.board, "stream.start")).status, "ok");
+  assert.equal(d.looks(), 1, "with the stream begins YouTube's chat (row 48)");
   assert.deepEqual(of(node.seen, "stream.start").at(-1), {
     places: [{ id: "youtube", url: `rtmps://a.rtmps.youtube.com:443/live2/${KEY}` }],
     maxVideoKbps: 51_000,

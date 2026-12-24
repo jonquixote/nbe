@@ -98,6 +98,7 @@
     "browser.close": {},
     "input.set": {},
     "stream.place.set": {},
+    "chat.set": {},
     "system.status": {},
     "system.telemetry.subscribe": {},
     "system.telemetry.unsubscribe": {}

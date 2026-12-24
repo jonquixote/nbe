@@ -627,6 +627,47 @@
       }
     },
     {
+      "name": "chat.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "place": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "youtube",
+                "twitch"
+              ]
+            }
+          },
+          "channel": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "key": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "clock.configure",
       "roles": [
         "operator",
@@ -3049,6 +3090,14 @@
             }
           },
           "levels": {
+            "required": false,
+            "hasDefault": true,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "chat": {
             "required": false,
             "hasDefault": true,
             "nullable": false,

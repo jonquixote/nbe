@@ -81,6 +81,10 @@ public enum ShellCommand: Equatable, Sendable {
     /// `twitch`, `custom`), switched on or off, or given its stream key and
     /// (custom) its server's address. An empty one takes it away.
     case streamPlaceSet(place: String, on: Bool? = nil, key: String? = nil, url: String? = nil)
+    /// 16.14a (v0.4.46 row 48): whose chat is read (`youtube`, `twitch`); an
+    /// empty channel leaves it. YouTube's is read with a `key`, given once; an
+    /// empty one forgets it.
+    case chatSet(place: String, channel: String, key: String? = nil)
 
     // 16.4a the running order (v0.4.46 row 30). `before` is the item it goes
     // in front of; nil is the end.
@@ -232,7 +236,7 @@ public enum ShellCommand: Equatable, Sendable {
     // 16.15 system
     case status
     /// `levels`: the fast levels as well (v0.4.46 row 26).
-    case telemetrySubscribe(intervalMs: Int, levels: Bool = false)
+    case telemetrySubscribe(intervalMs: Int, levels: Bool = false, chat: Bool = false)
 
     public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, slide, swipe, dip, dve }
     public enum DynamicsProcessor: String, CaseIterable, Sendable { case compressor, autoLevel }
@@ -300,6 +304,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserClose: "browser.close"
         case .inputSet: "input.set"
         case .streamPlaceSet: "stream.place.set"
+        case .chatSet: "chat.set"
         case .rundownMove: "rundown.move"
         case .rundownSkip: "rundown.skip"
         case .rundownAdd: "rundown.add"
@@ -360,6 +365,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["input": .string(input), "device": device.map { .string($0) }, "mirror": mirror.map { .bool($0) }].compactMapValues { $0 }
         case .streamPlaceSet(let place, let on, let key, let url):
             ["place": .string(place), "on": on.map { .bool($0) }, "key": key.map { .string($0) }, "url": url.map { .string($0) }].compactMapValues { $0 }
+        case .chatSet(let place, let channel, let key):
+            ["place": JSONValue.string(place), "channel": .string(channel)].merging(key.map { ["key": .string($0)] } ?? [:]) { a, _ in a }
         case .rundownMove(let id, let before): ["itemId": .string(id), "beforeItemId": before.map { .string($0) } ?? .null]
         case .rundownSkip(let id, let skip): ["itemId": .string(id), "skip": .bool(skip)]
         case .rundownAdd(let what, let before, let graphic):
@@ -431,8 +438,9 @@ public enum ShellCommand: Equatable, Sendable {
         case .streamStart(let id, let delay):
             (id.map { ["outputId": JSONValue.string($0)] } ?? [:])
                 .merging(delay > 0 ? ["delaySeconds": .number(Double(delay))] : [:]) { a, _ in a }
-        case .telemetrySubscribe(let ms, let levels):
+        case .telemetrySubscribe(let ms, let levels, let chat):
             ["intervalMs": JSONValue.number(Double(ms))].merging(levels ? ["levels": .bool(true)] : [:]) { a, _ in a }
+                .merging(chat ? ["chat": .bool(true)] : [:]) { a, _ in a }
         }
     }
 
@@ -470,6 +478,7 @@ public enum ShellCommand: Equatable, Sendable {
         .inputSet(input: "mic", device: "auto"), .inputSet(input: "camera:main", device: "0x1420000005ac8600", mirror: false), .inputSet(input: "camera:main", mirror: true),
         .streamPlaceSet(place: "youtube", on: false), .streamPlaceSet(place: "twitch", on: true, key: "sample-key"),
         .streamPlaceSet(place: "custom", key: "", url: "rtmps://live.example.com/app"),
+        .chatSet(place: "twitch", channel: "somebody"), .chatSet(place: "twitch", channel: ""), .chatSet(place: "youtube", channel: "@somebody", key: "a-key"),
         .rundownMove(itemId: "B1", before: "A2"), .rundownMove(itemId: "B1", before: nil), .rundownSkip(itemId: "B1", skip: true),
         .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
         .rundownAdd(.file("storm-1.mp4", name: "Storm"), before: "A2"),
@@ -488,7 +497,7 @@ public enum ShellCommand: Equatable, Sendable {
         .analyzerSet(active: true),
         .recordStart(outputId: "ep01"), .recordStart(outputId: nil), .recordStop,
         .streamStart(outputId: nil), .streamStart(outputId: nil, delaySeconds: 7), .streamStop, .streamDump,
-        .status, .telemetrySubscribe(intervalMs: 100), .telemetrySubscribe(intervalMs: 100, levels: true),
+        .status, .telemetrySubscribe(intervalMs: 100), .telemetrySubscribe(intervalMs: 100, levels: true, chat: true),
     ]
 }
 

@@ -18,6 +18,7 @@ struct TopBarView: View {
     var leading = 22.0
     @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
     @AppStorage("operate.streamDelaySeconds") private var streamDelay = 0
+    @AppStorage("operate.library") private var library = LibraryTab.sounds.rawValue
     @State private var hovered: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.hand") : nil
     /// The piece whose words are held open by a press.
     @State private var held: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.bar") : nil
@@ -30,7 +31,7 @@ struct TopBarView: View {
             let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
             let cells = TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: rows,
                                      previewOn: previewOn, fallback: fallback, delaySeconds: streamDelay, frames: model.frames,
-                                     rate: boardRate, now: context.date)
+                                     rate: boardRate, chat: model.chatGlance, now: context.date)
             let link = TopBar.link(model.connection)
             GeometryReader { g in
                 let h = g.size.height
@@ -67,6 +68,7 @@ struct TopBarView: View {
             switch here {
             case .previewSwitch: previewOn.toggle()
             case .details: held = held == cell.id ? nil : cell.id
+            case .chat: library = LibraryTab.chat.rawValue
             }
             return
         }

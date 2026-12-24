@@ -336,6 +336,7 @@ pub mod command {
         "stream.stop",
         "stream.dump",
         "stream.place.set",
+        "chat.set",
         // 16.15 system
         "system.status",
         "system.telemetry.subscribe",

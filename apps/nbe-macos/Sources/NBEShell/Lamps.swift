@@ -332,6 +332,8 @@ public struct TopBarCell: Equatable, Sendable, Identifiable {
         /// The Preview monitor on or off: the safety (principle 4).
         case previewSwitch
         case details
+        /// The chat, in the library.
+        case chat
     }
 
     public struct Detail: Equatable, Sendable, Identifiable {
@@ -401,8 +403,8 @@ public enum TopBar {
     /// - frames: the engine's last two minutes, as this board heard them.
     public static func cells(status s: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?, rows: [InputRow],
                              previewOn: Bool, fallback: Bool, delaySeconds: Int = 0, frames: FrameLog = FrameLog(), rate: Int = 30,
-                             now: Date = Date()) -> [TopBarCell] {
-        [host(s, rows), guests(s, show, rows), cameras(rows), sound(t), chat(), record(s, t, now),
+                             chat: ChatGlance = ChatGlance(), now: Date = Date()) -> [TopBarCell] {
+        [host(s, rows), guests(s, show, rows), cameras(rows), sound(t), self.chat(chat), record(s, t, now),
          stream(s, t, delaySeconds, now), engine(t, frames, rate), destination(s, t), safety(previewOn: previewOn, fallback: fallback)]
             .map { cell in
                 // No mark is dead under a hand: with nothing to send, a press
@@ -523,11 +525,24 @@ public enum TopBar {
         return c
     }
 
-    /// The chat's place on the bar, dark until there is a chat to connect.
-    static func chat() -> TopBarCell {
+    /// The viewers' chat (v0.4.46 row 48): lit while something is written
+    /// that was not read yet.
+    static func chat(_ g: ChatGlance) -> TopBarCell {
         var c = TopBarCell(.chat, "Chat", "not connected")
-        c.present = false
-        c.here = .details
+        c.here = .chat
+        c.present = g.rooms.contains { $0.state == "open" }
+        c.pressWords = g.rooms.isEmpty ? "Press to choose whose chat to read" : "Press to read it"
+        guard !g.rooms.isEmpty else { return c }
+        let telling = ChatPlaces.telling(g.rooms)
+        if let room = telling, room.state != "joining" {
+            c.words = room.why ?? "away"
+            c.alert = .warning
+        } else if c.present {
+            c.words = g.new ? "new messages" : "open, nothing new"
+        } else {
+            c.words = telling?.why ?? "joining"
+        }
+        if c.present { c.line = g.new ? .on(.white) : .bead(.green) }
         return c
     }
 

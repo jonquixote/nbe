@@ -52,10 +52,21 @@ final class BoardHandsTests: XCTestCase {
     private func turn(_ seconds: Double = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
     private func mouse(_ type: NSEvent.EventType, _ p: CGPoint) {
-        window.sendEvent(NSEvent.mouseEvent(
-            with: type, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
+        window.sendEvent(at(p, type))
         turn(0.02)
+    }
+
+    private func at(_ p: CGPoint, _ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+    }
+
+    /// The mouse comes to a place, or leaves the board. A window that is not
+    /// in front is not told where it goes: the board is told here.
+    private func hover(_ p: CGPoint?) {
+        if let p { window.contentView!.mouseEntered(with: at(p, .mouseMoved)) } else { window.contentView!.mouseExited(with: at(.zero, .mouseMoved)) }
+        turn(0.1)
     }
 
     private func tile(_ id: String) -> CGPoint {
@@ -353,6 +364,61 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.last, .rundownGraphic(itemId: "C1", templateId: "tpl_name", fields: cy))
     }
 
+    /// v0.4.46 row 48: the newest message is at the foot of the library's
+    /// Chat, over the row with the channel's name.
+    func testAViewersMessageIsPressedOntoTheAirAndDraggedOntoAScene() throws {
+        UserDefaults.standard.set("chat", forKey: "operate.library")
+        defer { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        model.loadFixture(state: .chatting)
+        turn(0.5)
+        picture("chat")
+        let theo = CGPoint(x: 150, y: size.height - 66)
+        let page = try XCTUnwrap(ChatGraphic.of(try XCTUnwrap(model.chat.messages.last), show: model.show, letters: nil).page)
+        XCTAssertEqual(page.values, ["headline": "better now, thanks", "subhead": "Theo"])
+        mouse(.leftMouseDown, theo)
+        mouse(.leftMouseUp, theo)
+        turn()
+        XCTAssertEqual(model.fixtureSent, [.graphicShow(templateId: page.templateId, fields: page.values)])
+
+        drag(from: theo, to: tile("C1"), letGo: false)
+        // The chat goes on while the hand has one of its messages.
+        model.heard(ChatFrame(rooms: model.chat.rooms, add: (0..<30).map { .init(id: "twitch:n\($0)", n: 200 + $0, author: "twitch:@u9", name: "Lia", text: "hello \($0)") }))
+        turn(0.1)
+        picture("chat-tile")
+        XCTAssertEqual(model.fixtureSent.count, 1, "nothing until the hand lets go")
+        mouse(.leftMouseUp, tile("C1"))
+        turn()
+        XCTAssertEqual(Array(model.fixtureSent.dropFirst()), [.rundownGraphic(itemId: "C1", templateId: page.templateId, fields: page.values)])
+
+        // The hand over the list holds it still too, and it goes on when it leaves.
+        turn(0.2)
+        let newest = try XCTUnwrap(model.chat.messages.last)
+        hover(theo)
+        model.heard(ChatFrame(rooms: model.chat.rooms, add: [.init(id: "twitch:kim", n: 300, author: "twitch:@u10", name: "Kim", text: "last")]))
+        turn(0.1)
+        picture("chat-hand")
+        func pressed() -> String? {
+            let before = model.fixtureSent.count
+            mouse(.leftMouseDown, theo)
+            mouse(.leftMouseUp, theo)
+            turn(0.1)
+            guard case .graphicShow(_, let fields, _)? = model.fixtureSent.dropFirst(before).first else { return nil }
+            return fields["headline"]
+        }
+        XCTAssertEqual(pressed(), newest.text, "what was under the hand is what is pressed")
+        hover(nil)
+        XCTAssertEqual(pressed(), "last")
+
+        // Taken away while the hand has it: it is not given to the scene.
+        turn(0.2)
+        let (kim, sent) = (try XCTUnwrap(model.chat.messages.last), model.fixtureSent.count)
+        drag(from: theo, to: tile("C1"), letGo: false)
+        model.heard(ChatFrame(rooms: model.chat.rooms, gone: [.init(key: kim.author, n: 900)]))
+        mouse(.leftMouseUp, tile("C1"))
+        turn(0.1)
+        XCTAssertEqual(model.fixtureSent.count, sent, "\(model.fixtureSent.dropFirst(sent))")
+    }
+
     /// Into the field in use, past the app: it hands a key to the window in
     /// front, and this one never is.
     private func type(_ words: String) {
@@ -562,8 +628,9 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(does, .copy, "a video by its name")
         let (before, button) = (light(in: words), light(in: slate))
         letGo(drag, goesIn: false)
-        picture("file-broken")
+        // The words stay for a while only, and a picture of the board takes one.
         let now = light(in: words)
+        picture("file-broken")
         XCTAssertGreaterThan(now.r, before.r + 0.4, "why, in amber: \(before) \(now)")
         XCTAssertEqual(light(in: slate).r, button.r, accuracy: 0.02, "SLATE is not covered")
         XCTAssertEqual(model.fixtureSent, [])

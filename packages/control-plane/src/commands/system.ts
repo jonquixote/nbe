@@ -3,7 +3,7 @@
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 
 export interface SystemHooks {
-  onTelemetrySubscribe(intervalMs: number, levels: boolean): void;
+  onTelemetrySubscribe(intervalMs: number, also: { levels: boolean; chat: boolean }): void;
   onTelemetryUnsubscribe(): void;
 }
 
@@ -21,7 +21,7 @@ export function systemHandlers(
   reg.set("system.telemetry.subscribe", {
     forward: false,
     handler: (ctx, payload): HandlerOutput => {
-      ctx.systemHooks?.onTelemetrySubscribe((payload.intervalMs as number) ?? 1000, payload.levels === true);
+      ctx.systemHooks?.onTelemetrySubscribe((payload.intervalMs as number) ?? 1000, { levels: payload.levels === true, chat: payload.chat === true });
       return {};
     },
   });
