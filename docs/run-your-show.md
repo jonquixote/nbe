@@ -65,17 +65,23 @@ Options you may want:
 
 ## The board
 
-One screen, nothing to scroll. Inputs come in at the left, the program sits
-in the middle, and the outputs go out at the right. **Red** means on air and
-**green** means next, everywhere on the board. A thin line around the
-window's edge shows the same.
+One screen, nothing to scroll. Inputs come in at the left, the View sits
+in the middle, and the outputs go out at the right.
 
-The whole board is one sheet of black glass. The only light on it is the
-line at the foot of a button or a panel, and a line always tells you
-something: red is on air or recording, green is next or here, blue is going
-out to your audience, amber is "look" or "press again", white is chosen. A
-dark line means nothing is happening. A red mark with an exclamation point
-means something is broken.
+The board is dark glass, lit from within, and the light tells you what a
+thing is doing:
+
+| Light | What it says |
+|---|---|
+| **Gold**, all of it | Active: the scene on air, the tab that is open, a switch that is on |
+| **Amber**, low inside | A key you run the show with, waiting for you |
+| **Green** | Next: the Preview and the scene in it. On a small lamp: here, and well |
+| **Red** | Danger: the View itself, a live stream, a recording, whatever ends them, and anything broken |
+| **Orange** | Look here soon |
+| **Blue** | The slate, or going out to somewhere else |
+| None, grey | Quiet: nothing is happening there |
+
+A thin line around the window's edge is red while you are recording or live.
 
 **The bar along the top** has a mark for each thing you might reach for. Hold
 the pointer over one to read how it is and what a press does.
@@ -83,19 +89,19 @@ the pointer over one to read how it is and what a press does.
 | Mark | Its light | A press |
 |---|---|---|
 | Person and microphone | Your voice's level | Mutes you, or opens you |
-| Person | Red for each guest on air; a dot for each guest here | Mutes the guests, or opens them |
-| Camera | Red on air, green next, one part for each camera | Says how each camera is |
-| Loudspeaker | The program's level | Shows its spectrum, low notes at the left; again, the level |
-| Speech bubble | White while there is something you have not read, amber when a chat is away; dark: no chat is connected | Opens your viewers' chat |
+| Person | Gold for each guest on air; a dot for each guest here | Mutes the guests, or opens them |
+| Camera | Gold on air, green next, one part for each camera | Says how each camera is |
+| Loudspeaker | The whole show's level | Shows its spectrum, low notes at the left; again, the level |
+| Speech bubble | White while there is something you have not read, orange when a chat is away; dark: no chat is connected | Opens your viewers' chat |
 | Ring | Red while recording; the line is the room left, an hour a part | Starts; twice stops |
-| Waves | Blue while you are live | Goes live; twice ends it |
-| Gear | The engine: the ring is how busy it is, the line its last two minutes, amber for a late frame, red for a dropped one | Opens the numbers |
+| Waves | Red while you are live | Goes live; twice ends it |
+| Gear | The engine: the ring is how busy it is, the line its last two minutes, orange for a late frame, red for a dropped one | Opens the numbers |
 | Three points | Where the stream goes | Says how it is |
-| Shield | Bright while the Preview is on, amber when a click goes straight to air | Turns the Preview on or off |
+| Shield | Bright while the Preview is on, orange when a click goes straight to air | Turns the Preview on or off |
 | Globe | This board's line to the show; it speaks only when something is wrong | Tries again at once |
 
 **The timing lane**, over the View, says how the show stands, and its line is
-the whole rundown: a part for each scene, as long as its plan. Red fills the
+the whole rundown: a part for each scene, as long as its plan. Gold fills the
 scene on air as it runs, green is the one waiting in the Preview. It reads
 left to right:
 - **ON AIR**: how long the show has run.
@@ -106,7 +112,7 @@ left to right:
 - **RUNS**: where the show will end against its length if everything to
   come keeps to plan: **1:20 LONG** (cut something), **0:45 SHORT** (fill),
   or **ON TIME**.
-- **OFF AIR IN**: the time to the end. It turns amber in the last minute,
+- **OFF AIR IN**: the time to the end. It turns orange in the last minute,
   and past the end it reads **PAST THE END** and counts up.
 
 Click the end to set the show's length: 15 to 120 minutes, a minute longer
@@ -155,12 +161,18 @@ View's clock counts a scene down to its planned length, then up past it
   first.
 - **Levels.** The microphone has a level under its meter, and so does each
   guest once they are connected: a guest's level moves that guest alone, in
-  the show and in what the other guests hear. Drag the white knob to change
+  the show and in what the other guests hear. Drag the silver knob to change
   it; a click alone changes nothing, and a double-click puts it back to 0 dB
   (the tick on the line). A guest who drops and comes back starts again at
   0 dB. The Sounds tab has one level for every sound, and SOUND OUT has the
-  whole program's.
+  whole show's.
 - Below it is the library, with a switcher on top:
+  - **Media**: every video and picture there is, small. Click one and it is a
+    scene in the Preview (on air at once with the Preview off). Or carry it:
+    onto a monitor, into a corner of one, onto a scene's tile, between two
+    tiles. Gold is on the air, green is next. A red one is missing: click it
+    and press **FIND**. Files dropped here from the Finder go into the show at
+    its end.
   - **Sounds**: click one to play it. While it plays it shows in IN. The
     key left of the sounds' fader says what the fader moves: **EVERY SCENE**,
     or **THIS SCENE** when the scene on the air has a sound level of its
@@ -179,14 +191,14 @@ View's clock counts a scene down to its planned length, then up past it
     - **KEEP** keeps it in the list above for next time. Click a kept one to
       put it up, and again to take it down. Or drag it: onto the Preview or
       a scene's tile to give it to that scene, onto the View to put it on
-      the air over every scene. Green means it is waiting with a scene, red
+      the air over every scene. Green means it is waiting with a scene, gold
       means it is on the air.
     - A tile with a graphic carries a small **Aa**. The **Scene** list names
       what comes with a scene; the ✕ beside a name takes it off.
   - **Overlays**: turn the logo, ticker and clock on or off, and type the
     ticker's items.
 
-**The program (middle).**
+**The View (middle).**
 - **VIEW** is on air: the engine's own picture, shown as soon as the engine
   runs. No stream is needed to see it. While the show isn't running, the
   View carries **START SHOW**; click it, or anywhere on the View, to start.
@@ -252,6 +264,23 @@ View's clock counts a scene down to its planned length, then up past it
   one you already have. **New Guest** and **New Web Page** give you one more
   of either in IN, with its own link or address.
 
+  **Or carry it there.** Take a camera, a guest, a web page or your screen by
+  its name in IN, or a video or a picture from **Media** in the library, and
+  drag it:
+  - **onto a monitor**: it is a scene of its own, waiting in the Preview, or
+    on air at once from the View. If the show has that scene already, it is
+    that one, not a second;
+  - **into a corner of a monitor**: it goes in that corner of the scene that is
+    there, as large as the box that lights up. If the scene has it already, it
+    moves to that corner;
+  - **onto a scene's tile**: it goes into that scene. **Between two tiles** it is
+    a new scene there;
+  - **onto the Scene list**: into the scene the list shows.
+
+  The place lights up before you let go, and the words say what happens: green
+  where nobody sees it yet, **red** with **ON AIR** where viewers would at once.
+  **Esc** puts it back. Files from the Finder go to the same places.
+
   To put more in a scene, click its tile so it is in the Preview, open
   **Scene** in the library and press **ADD**: the same list. The first thing
   fills the picture; the next ones go in a corner, and you move and size
@@ -275,7 +304,9 @@ View's clock counts a scene down to its planned length, then up past it
   - **onto the Preview**, to have it wait there;
   - **onto the View**, to put it on air as soon as it is ready, a second or
     so. If it takes longer than five seconds, or you put something else on
-    in the meantime, it waits in the row for a click instead.
+    in the meantime, it waits in the row for a click instead;
+  - **into a corner of a monitor**, **onto a scene's tile** or **onto the Scene
+    list**, to put it into that scene.
 
   It gets a tile like any scene, so you can move it, skip it, size it in the
   Preview, or give it a graphic. The tile says **GETTING READY** until it can
@@ -307,6 +338,13 @@ View's clock counts a scene down to its planned length, then up past it
   controls; double-click it to put it back the way the show has it. **Esc**
   while you hold it puts it back too. With the Preview off you do the same
   on the View, and the viewers see it as you do it.
+
+  **How a picture comes and goes.** What you show with the eye, put in with
+  **+** or take out comes in softly and goes the same way. Right-click its row
+  in the Scene list, **Comes and Goes**: **Cut**, **Fade**, **Slide** or
+  **Grow**, and how long. It is for this scene alone, or for every scene when
+  the open row says **EVERY SCENE**. A picture you send to one of the seven
+  places glides there; one you drag is where your hand is.
 
   **Take a green screen out.** Click the camera or the guest in the Scene
   list, and press the green dot after **Remove**: the wall behind them is
@@ -342,15 +380,15 @@ View's clock counts a scene down to its planned length, then up past it
 
 **Out (right).** **SHOW**, **STREAM** and **RECORDING**, each with its
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
-REC** take two presses: the first press arms the button (amber, counting
+REC** take two presses: the first press arms the button (full red, counting
 down from 3) and the second press acts. There is no dialog. **SOUND OUT**
-shows the loudness against its target, the peak, and the program's level. Under them are the
+shows the loudness against its target, the peak, and the whole show's level. Under them are the
 two things that hold the sound together for you:
 - **Even out** brings loud moments down so quiet ones are heard: **Off**,
   **Gentle**, **Medium** or **Strong**, and the show's own setting when it has
   one. The number beside it is how much it is holding back right now. **Off**
   keeps the setting; press it again and it is back as it was.
-- **Auto level** rides the whole program toward its loudness target.
+- **Auto level** rides the whole show toward its loudness target.
 
 Both go back to the show's own settings when a show is loaded.
 
@@ -425,7 +463,7 @@ itself through them).
      never does that.
 3. The guest opens the invite, allows the camera, checks their picture and
    level, and presses **JOIN**.
-4. The guest's row turns from amber (waiting) to live. Put **Guest** (B1,
+4. The guest's row turns from orange (waiting) to live. Put **Guest** (B1,
    full frame) or **Host and guest** (A3, the two-shot) on air.
 5. An invite lasts an hour. Each join and each reconnect uses one of its 20;
    opening or reloading the page does not. Once the guest has joined, the
@@ -464,7 +502,7 @@ change.
 
 **Its sound.** Viewers hear what the page plays while it is on the air. The
 first time, macOS has to be told that they may: the speaker on the page's row
-is amber and struck. Press it, and macOS asks whether **NBE Web Page** may
+is orange and struck. Press it, and macOS asks whether **NBE Web Page** may
 record this Mac's sound; it hears only its own page. Press **Allow** and that
 is done (macOS asks again after an update of the app). From then on the speaker
 is the page's mute, with its own fader beside it: sites are often louder than
@@ -568,10 +606,10 @@ stream goes to every one that is lit, at the same time.
 
 1. Press **YouTube**. The first time, it asks for your stream key: YouTube
    Studio has it under Go live, Stream. Paste it and press Return. The key
-   lights green: *ready*. Twitch is the same; its key is in the Creator
+   lights amber: *ready*. Twitch is the same; its key is in the Creator
    Dashboard, under Settings, Stream (Primary Stream key).
-2. Press **START STREAM** once the show runs. Each key turns blue and says
-   *live* when that platform is taking the stream.
+2. Press **START STREAM** once the show runs. Each key turns its platform's own
+   colour and says *live* when that platform is taking the stream.
 
 You give a key once; it is kept for the next show. **KEYS**, at the top of the
 panel, opens the fields again: paste a new key over an old one, or **Forget**
@@ -582,7 +620,7 @@ is in `~/.nbe/stream-places.json`, which only your account can read.
   picture. To leave a place that is live, press it twice: its audience loses
   the show. The others notice nothing either way. The last one stays on until
   you press END STREAM.
-- **A key turns amber** when its platform is not taking the stream, and the
+- **A key turns orange** when its platform is not taking the stream, and the
   notices at the foot of the column say why. *refused*: it did not take your
   stream key, so paste the key again under KEYS. *no contact*: it cannot be
   reached. *lost*: the connection dropped. Each is tried again by itself.

@@ -188,6 +188,47 @@ test("a wall and a part made by hand are kept with the show, undone by their nam
   assert.deepEqual(kept(), {});
 });
 
+test("v0.4.46 row 65: how it comes and goes, each part by itself; kept with the show and undone by its name", async () => {
+  const { deps, bridge, state } = makeDeps();
+  state.pkg!.scenes.set("S3", { elements: [
+    { id: "PIC", kind: "clip", entrance: { kind: "cut" } },
+    { id: "SAYS", kind: "clip", entrance: { kind: "slide", durationFrames: 12 } },
+    { id: "OLD", kind: "clip", enterAnimation: { durationFrames: 20 } },
+  ] });
+  const view = (scene: string, id: string) => state.sceneElementsView(scene).find((x) => x.id === id)!.entrance;
+  const kept = () => (state as unknown as { rundownPlan(): { patches: object } }).rundownPlan().patches;
+  const undo = () => (state.showStateView().rundown as { undo: { did: string } | null }).undo?.did;
+  assert.deepEqual(view("S", "PIC"), { kind: "fade", durationFrames: 9 }, "0.3 s, when nothing is said of it");
+  assert.deepEqual(["PIC", "SAYS", "OLD"].map((id) => view("S3", id)), [
+    { kind: "cut", durationFrames: 9 }, { kind: "slide", durationFrames: 12 }, { kind: "fade", durationFrames: 20 },
+  ]);
+  const set = (entrance: Record<string, unknown>, scope?: string) =>
+    run(deps, "element.set", { elementId: "PIC", ...(scope && { scope }), patch: { entrance } });
+  await set({ kind: "grow" }, "S");
+  await set({ durationFrames: 15 }, "S");
+  const own = { kind: "grow", durationFrames: 15 };
+  assert.deepEqual(sent(bridge).at(-1), { command: "element.set", payload: { elementId: "PIC", scope: "S", patch: { entrance: own } } }, "the whole of it");
+  assert.deepEqual([view("S", "PIC"), view("S2", "PIC").kind, undo()], [own, "fade", "entrance"]);
+  assert.deepEqual(kept(), { "S/PIC": { entrance: own } });
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { "S/PIC": { entrance: own } });
+  // Everywhere: the last word, over what the scenes have of their own.
+  await set({ kind: "slide" });
+  assert.deepEqual(["S", "S2", "S3"].map((id) => view(id, "PIC").kind), ["slide", "slide", "slide"]);
+  await run(deps, "edit.undo", {});
+  assert.deepEqual(view("S", "PIC"), own);
+  // As it was written, it is not changed.
+  await set({ kind: "fade", durationFrames: 9 }, "S");
+  assert.deepEqual(kept(), {});
+});
+
+test("v0.4.46 row 65: the way to its new place takes as long as it is told, and is nothing of the element's", async () => {
+  const { deps, bridge, state } = makeDeps();
+  const patch = { transform: { x: 0.5, w: 0.5 } };
+  await run(deps, "element.set", { elementId: "PIC", scope: "S", patch, overFrames: 9 });
+  assert.deepEqual(sent(bridge), [{ command: "element.set", payload: { elementId: "PIC", scope: "S", patch, overFrames: 9 } }]);
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { "S/PIC": patch });
+});
+
 const REFUSED: Array<[string, Record<string, unknown>, string, RegExp]> = [
   // v0.4.46 row 22: a scope names a scene of the show that declares the
   // element; an item's id is no scene.
@@ -205,6 +246,9 @@ const REFUSED: Array<[string, Record<string, unknown>, string, RegExp]> = [
   ["element.set", { elementId: "PIC", patch: { opacity: 2 } }, "E_BAD_PAYLOAD", /./],
   ["element.set", { elementId: "PIC", patch: { visible: false, transform: { x: 101 } } }, "E_BAD_PAYLOAD", /transform\.x/],
   ["element.set", { elementId: "PIC", patch: { visible: false, transform: { w: -1 } } }, "E_BAD_PAYLOAD", /transform\.w/],
+  ["element.set", { elementId: "PIC", patch: { visible: false, entrance: { kind: "spin" } } }, "E_BAD_PAYLOAD", /./],
+  ["element.set", { elementId: "PIC", patch: { visible: false, entrance: { durationFrames: 0 } } }, "E_BAD_PAYLOAD", /./],
+  ["element.set", { elementId: "PIC", patch: { visible: false }, overFrames: 601 }, "E_BAD_PAYLOAD", /./],
   ["element.toggle", { elementId: "NOPE" }, "E_NOT_FOUND", /no such element/],
   ["element.set", { elementId: "NOPE", patch: { chromaKey: { enabled: true } } }, "E_NOT_FOUND", /no such element/],
 ];

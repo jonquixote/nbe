@@ -20,6 +20,9 @@ final class ElementHands: ObservableObject {
     let filing = FileDragFeed()
     /// A picture of a slideshow in the hand, along the others (row 62).
     let sliding = SlideDragFeed()
+    /// The Scene list while it is open: where it is, in the board's own
+    /// coordinates, and the scene it has (row 64).
+    var list: (frame: CGRect, scene: InspectedScene)?
     /// The element whose row in the Scene list the pointer is on.
     @Published var pointed: PickedElement?
     @Published fileprivate(set) var drag: ElementDrag?
@@ -190,7 +193,7 @@ struct ElementHandsView: View {
     }
 
     private func outline(_ row: ElementRow) -> some View {
-        let light = Color.core(scene.live ? Lamp.red : Lamp.green)
+        let light = Color.core(scene.live ? Lamp.gold : Lamp.green)
         let w = row.box.w * size.width, h = row.box.h * size.height
         let sized = hands.put != nil && hands.drag.map { ElementGrip.Part.corners.contains($0.grip.part) } == true
         let words = sized ? "\(row.name) \(Int((row.box.w * 100).rounded()))%" : row.crop == .all ? row.name : "\(row.name), cropped"

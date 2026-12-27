@@ -22,12 +22,12 @@ struct StreamPlaceKeys: View {
             Button { press(l, id) } label: {
                 VStack(spacing: 1) {
                     Text(l.title).font(.system(size: 11, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
-                    Text(left == nil ? l.word : "end it?").font(.system(size: 9.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7).opacity(0.85)
+                    Text(left == nil ? l.word : "end it?").font(.system(size: 9.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.secondary)
                 }
-                .padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
+                .frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
             }
-            .buttonStyle(BoardButtonStyle(role: left != nil ? .armed : l.role, lit: left != nil || l.on,
-                                          line: left.map { .along(.amber, Double($0) / ArmedStops.window, of: Int(ArmedStops.window)) } ?? l.light, inset: 3))
+            .buttonStyle(BoardButtonStyle(role: left != nil ? .armed : l.role, lit: left != nil || l.on, light: left == nil ? l.light.glass : nil,
+                                          line: left.map { .along(.red, Double($0) / ArmedStops.window, of: Int(ArmedStops.window)) } ?? l.light, inset: 5))
         }
         .disabled(!model.may(.streamPlaceSet(place: l.id, on: !l.on)))
         .help(StreamPlaces.help(l))

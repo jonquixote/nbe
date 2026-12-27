@@ -1,59 +1,51 @@
 import NBEShell
 import SwiftUI
 
-/// The board's button: a piece of glass with its role's lamp behind its foot
-/// (`GlassKey`), lit while its state is on. Every window's buttons use it.
+/// The board's button: a key of glass, lit as its role and state say
+/// (`GlassLight.key`). Every window's buttons use it.
 struct BoardButtonStyle: ButtonStyle {
     let role: BoardRole
     let lit: Bool
-    /// The line at its foot, where that says more than lit or not (a scene's
-    /// time, a sound's).
-    var line: LampLine?
-    var foot = Foot.key
+    /// One the show is run with: amber, or red where it ends something.
+    var acts = false
+    /// What it is lit with, where its role does not say (a platform's colour).
+    var light: GlassLight?
+    /// What it measures (a scene's time, a sound's), or a dot in its corner.
+    var line: LampLine = .dark
+    var cut = Cut.key
     /// Clear glass at each side of what is on it.
-    var inset = 6.0
-    /// Room over what is on it, and under it down to its line: for a word or a
-    /// mark that brings no size of its own.
+    var inset = 8.0
+    /// Room over and under what is on it: for a word or a mark that brings no
+    /// size of its own.
     var room = 0.0
     /// Told as the key goes down and as it comes up, or the hand leaves it.
     var down: ((Bool) -> Void)?
 
     func makeBody(configuration: Configuration) -> some View {
-        Key(role: role, lit: lit, line: line, foot: foot, inset: inset, room: room, configuration: configuration)
+        Key(style: self, configuration: configuration)
             .onChange(of: configuration.isPressed) { _, pressed in down?(pressed) }
     }
 
     private struct Key: View {
-        let role: BoardRole
-        let lit: Bool
-        let line: LampLine?
-        let foot: Foot
-        let inset: Double
-        let room: Double
+        let style: BoardButtonStyle
         let configuration: Configuration
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
 
         var body: some View {
-            let lamp = Lamp.of(role)
+            let own = style.light ?? .key(style.role, lit: style.lit, acts: style.acts)
+            // A key that cannot be pressed is dark glass, but what is on stays lit.
+            let light = isEnabled || own.isFull || style.lit ? own : .dark
+            let ink = Color(light.ink)
             configuration.label
-                .padding(.horizontal, inset).padding(.top, room).padding(.bottom, room == 0 ? 0 : room + foot.rise)
-                .foregroundStyle(lit ? (lamp.map(Color.core) ?? .white) : hovering && isEnabled ? .white : Color.etched)
-                .opacity(isEnabled ? 1 : 0.32)
-                .background(GlassKey(lamp: lamp, lit: lit, pressed: configuration.isPressed && isEnabled, hovering: hovering && isEnabled, foot: foot, line: line))
+                .padding(.horizontal, style.inset).padding(.vertical, style.room)
+                .foregroundStyle(ink, ink.opacity(0.62))
+                .opacity(isEnabled ? 1 : 0.36)
+                .background(GlassTile(light: light, line: style.line, cut: style.cut, pressed: configuration.isPressed && isEnabled,
+                                      hovering: hovering && isEnabled, hint: Lamp.of(style.role)))
+                .contentShape(Rectangle())
                 .onHover { hovering = $0 }
         }
-    }
-}
-
-/// A key that stays down: its white lamp lit while latched.
-struct LatchKeyStyle: ButtonStyle {
-    let latched: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(latched ? Color.white : Color.etched)
-            .background(GlassKey(lamp: .white, lit: latched, pressed: configuration.isPressed))
     }
 }
 
@@ -61,15 +53,28 @@ struct LatchKeyStyle: ButtonStyle {
 struct Plate: View {
     let text: String
     var size = 9.0
+    var lamp: Lamp?
 
-    init(_ text: String, size: Double = 9) {
+    init(_ text: String, size: Double = 9, lamp: Lamp? = nil) {
         self.text = text
         self.size = size
+        self.lamp = lamp
     }
 
     var body: some View {
-        Text(text).font(.system(size: size, weight: .semibold)).fontWidth(.expanded).tracking(size * 0.14)
-            .foregroundStyle(Color.faint).lineLimit(1)
+        Text(text).font(.system(size: size * 1.14, weight: .semibold)).tracking(size * 0.08)
+            .foregroundStyle(lamp.map(Color.core) ?? Color.faint).lineLimit(1)
+    }
+}
+
+/// The quieter words on a key, in its own ink: a name beside a name.
+struct KeyNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.system(size: 9, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary).lineLimit(1)
     }
 }
 

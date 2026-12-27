@@ -3,7 +3,7 @@ import NBEProtocol
 @testable import NBEShell
 import XCTest
 
-/// The board's lights (the operator's picture of 2026-12-21): what each line
+/// The board's lights (the operator's picture of 2026-12-24): what each line
 /// and mark lights in, how far, and why. How it is drawn is the shell's.
 @MainActor
 final class LampsTests: XCTestCase {
@@ -23,21 +23,50 @@ final class LampsTests: XCTestCase {
 
     /// One colour means one thing, whichever role asks for it.
     func testALampForEachState() {
-        XCTAssertEqual(Lamp.of(.onAir), .red)
+        XCTAssertEqual(Lamp.of(.onAir), .gold)
         XCTAssertEqual(Lamp.of(.next), .green)
+        XCTAssertEqual(Lamp.of(.live), .red)
         XCTAssertEqual(Lamp.of(.fallback), .blue)
-        XCTAssertEqual(Lamp.of(.armed), .amber)
+        XCTAssertEqual(Lamp.of(.warning), .orange)
         XCTAssertNil(Lamp.of(.muted), "muted is a dark lamp")
         XCTAssertNil(Lamp.of(.done))
     }
 
-    /// Words are written in a lamp's own light, or etched, on the sheet.
-    func testWordsAreLegibleOnTheGlass() {
-        for lamp in Lamp.allCases {
-            XCTAssertGreaterThanOrEqual(BoardVision.contrast(lamp.core, BoardPalette.background), 4.5, "\(lamp)")
+    /// "Gold active, green next, red only for danger": what a key is full of.
+    func testAKeyIsFullOfGoldGreenOrDangersRed() {
+        for role in BoardRole.allCases {
+            let red: Set<BoardRole> = [.live, .fault, .armed]
+            for (lit, acts) in [(false, false), (false, true), (true, false), (true, true)] {
+                let light = GlassLight.key(role, lit: lit, acts: acts)
+                XCTAssertEqual(light.lamp == .red, red.contains(role) && light != .dark, "\(role): only danger is red")
+            }
+            XCTAssertNotEqual(GlassLight.key(role, lit: false), .full(.gold), "\(role): nothing is active before it is on")
         }
-        XCTAssertGreaterThanOrEqual(BoardVision.contrast(BoardPalette.label, BoardPalette.background), 4.5)
-        XCTAssertGreaterThan(BoardVision.contrast(BoardPalette.background, BoardPalette.gap), 1.05, "a gap is darker than the glass it divides")
+        XCTAssertEqual(GlassLight.key(.onAir, lit: true), .full(.gold))
+        XCTAssertEqual(GlassLight.key(.neutral, lit: true), .full(.gold), "a switch that is on, a tab that is open")
+        XCTAssertEqual(GlassLight.key(.next, lit: true), .full(.green))
+        XCTAssertEqual(GlassLight.key(.fallback, lit: true), .within(.blue))
+        XCTAssertEqual(GlassLight.key(.neutral, lit: false), .dark)
+        XCTAssertEqual(GlassLight.key(.neutral, lit: false, acts: true), .within(.gold), "amber: the show is run with it")
+        XCTAssertEqual(GlassLight.key(.live, lit: false, acts: true), .within(.red), "what ends something looks like it before it is pressed")
+        XCTAssertEqual(GlassLight.key(.armed, lit: true), .full(.red), "and is full of it while it waits for the second press")
+    }
+
+    /// Words are written in a lamp's own light, or etched, on dark glass; on a
+    /// pane that is lit in the pane's own ink.
+    func testWordsAreLegibleOnTheGlass() {
+        for glass in [BoardPalette.ground, BoardPalette.panel, BoardPalette.key] {
+            for lamp in Lamp.allCases {
+                XCTAssertGreaterThanOrEqual(BoardVision.contrast(lamp.core, glass), 4.5, "\(lamp)")
+            }
+            XCTAssertGreaterThanOrEqual(BoardVision.contrast(BoardPalette.label, glass), 4.5)
+        }
+        for lamp in Lamp.allCases {
+            XCTAssertGreaterThanOrEqual(BoardVision.contrast(lamp.core, lamp.glass), 4.5, "\(lamp) on its own glass")
+            XCTAssertGreaterThanOrEqual(BoardVision.contrast(BoardPalette.label, lamp.glass), 4, "\(lamp): a quiet word")
+        }
+        let lit = Lamp.allCases.map(GlassLight.within) + [.gold, .green, .orange, .white, .red].map(GlassLight.full)
+        for light in lit { XCTAssertGreaterThanOrEqual(BoardVision.contrast(light.ink, light.ground), 4.5, "\(light)") }
     }
 
     func testALineLitPartWay() {
@@ -48,15 +77,21 @@ final class LampsTests: XCTestCase {
         XCTAssertEqual(LampLine.each([]), .dark)
     }
 
-    /// The glass takes the colour most of its line is lit in.
-    func testTheLightInTheGlassIsTheLinesOwn() {
-        XCTAssertNil(LampLine.dark.light)
-        XCTAssertNil(LampLine.each([nil, nil]).light)
-        XCTAssertEqual(LampLine.on(.green).light?.strength ?? 0, 1, accuracy: 0.001)
+    /// A state lights the glass, and has no meter; what is measured is a meter,
+    /// and leaves the glass dark.
+    func testAStateLightsTheGlassAndAMeasureIsAMeter() {
+        XCTAssertEqual(LampLine.dark.glass, .dark)
+        XCTAssertEqual(LampLine.on(.green).glass, .within(.green))
+        XCTAssertEqual(LampLine.running(.purple).glass, .within(.purple))
+        XCTAssertNil(LampLine.on(.green).meter)
+        XCTAssertEqual(LampLine.along(.gold, 0.5).glass, .dark)
+        XCTAssertEqual(LampLine.along(.gold, 0.5).meter?.count, 4)
+        XCTAssertEqual(LampLine.sound(bus: "mic", dbfs: nil).meter?.count, SoundScale.zones.count, "a sound that is quiet has its meter, dark")
+        XCTAssertEqual(LampLine.bead(.green).glass, .dark)
+        XCTAssertNil(LampLine.bead(.green).meter)
+        XCTAssertNil(LampLine.each([nil, nil]).lamp)
         XCTAssertEqual(LampLine.each([.green, .red, .red]).lamp, .red)
         XCTAssertEqual(LampLine.segments([.init(.green, weight: 5), .init(.red, weight: 1)]).lamp, .green, "by share of the line, not by count")
-        let some = LampLine.each([.red, nil, nil, nil]).light?.strength ?? 0
-        XCTAssertEqual(some, 0.3 + 0.7 / 4, accuracy: 0.001)
     }
 
     // MARK: Sound
@@ -65,10 +100,10 @@ final class LampsTests: XCTestCase {
         XCTAssertEqual(lamps(.level(dbfs: nil)), [nil, nil, nil, nil], "no reading: dark")
         XCTAssertEqual(fills(.level(dbfs: -39)), [0.5, 0, 0, 0])
         XCTAssertEqual(lamps(.level(dbfs: -12)), [.green, .green, nil, nil])
-        XCTAssertEqual(lamps(.level(dbfs: -3)), [.green, .green, .amber, nil], "loud")
-        XCTAssertEqual(lamps(.level(dbfs: -0.2)), [.green, .green, .amber, .red], "too loud")
+        XCTAssertEqual(lamps(.level(dbfs: -3)), [.green, .green, .orange, nil], "loud")
+        XCTAssertEqual(lamps(.level(dbfs: -0.2)), [.green, .green, .orange, .red], "too loud")
         XCTAssertEqual(SoundScale.lamp(-20), .green)
-        XCTAssertEqual(SoundScale.lamp(-6), .amber)
+        XCTAssertEqual(SoundScale.lamp(-6), .orange)
         XCTAssertEqual(SoundScale.lamp(-1), .red)
         XCTAssertEqual(SoundScale.lamp(-90), .green, "quieter than the scale")
         XCTAssertEqual(SoundScale.zones.map(\.weight).reduce(0, +), 1, accuracy: 0.0001)
@@ -94,7 +129,7 @@ final class LampsTests: XCTestCase {
         XCTAssertNil(log.words)
 
         log.heard(workMs: 40, droppedTotal: 3, frameMs: 33.3, at: t0.addingTimeInterval(1))
-        XCTAssertEqual(lamps(log.line).last, .amber, "a frame past its time")
+        XCTAssertEqual(lamps(log.line).last, .orange, "a frame past its time")
         XCTAssertEqual(log.words, "a frame ran late just now")
         log.heard(workMs: 12, droppedTotal: 4, frameMs: 33.3, at: t0.addingTimeInterval(2))
         XCTAssertEqual(lamps(log.line).last, .red, "dropped outranks late")
@@ -126,7 +161,7 @@ final class LampsTests: XCTestCase {
                      ShowStateView.Item(id: "B1", state: "READY"), ShowStateView.Item(id: "C1", durationFrames: 30, state: "READY")]
         guard case .segments(let all) = RundownLine.line(items: items, viewItem: "A2", previewItem: "C1", startFrame: 1000, masterFrame: 1450, running: true)
         else { return XCTFail("no segments") }
-        XCTAssertEqual(all.map(\.lamp), [.white, .red, nil, .green], "aired, on air, to come, in the Preview")
+        XCTAssertEqual(all.map(\.lamp), [.white, .gold, nil, .green], "aired, on air, to come, in the Preview")
         XCTAssertLessThan(all[0].strength, 0.5, "what has aired is dim")
         XCTAssertEqual(all[1].fill, 0.5, accuracy: 0.001, "half way through its plan")
         XCTAssertEqual(all.map(\.weight), [300, 900, 410, 102.5], "as long as its plan; no plan: the average; and never too short to see")
@@ -244,8 +279,8 @@ final class LampsTests: XCTestCase {
     func testTheShieldIsThePreviewsSwitch() throws {
         let on = try XCTUnwrap(cells(previewOn: true)[.safety]), off = try XCTUnwrap(cells(previewOn: false)[.safety])
         XCTAssertEqual(on.here, .previewSwitch)
-        XCTAssertEqual(on.line, .bead(.cyan))
-        XCTAssertEqual(off.line, .bead(.amber), "off: a click goes straight to air, so look")
+        XCTAssertEqual(on.line, .bead(.green))
+        XCTAssertEqual(off.line, .bead(.orange), "off: a click goes straight to air, so look")
         XCTAssertEqual(try cells(fallback: true)[.safety]?.line, .on(.blue))
     }
 

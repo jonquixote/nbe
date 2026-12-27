@@ -27,10 +27,10 @@ public enum CameraOut {
         switch w.state {
         case "on": return Line(on: true, words: "Choose \(name) there", light: .on(.blue), trouble: false)
         case "missing":
-            return Line(on: true, words: "OBS's camera is not on this Mac. In OBS, press Start Virtual Camera once", light: .on(.amber), trouble: true)
+            return Line(on: true, words: "OBS's camera is not on this Mac. In OBS, press Start Virtual Camera once", light: .on(.orange), trouble: true)
         case "failed":
             let why = (w.reason ?? "").prefix(1).uppercased() + (w.reason ?? "").dropFirst()
-            return Line(on: true, words: "Not sent. \(why)".trimmingCharacters(in: .whitespaces), light: .on(.amber), trouble: true)
+            return Line(on: true, words: "Not sent. \(why)".trimmingCharacters(in: .whitespaces), light: .on(.orange), trouble: true)
         default: return Line(on: true, words: "Starting…", light: .bead(.white), trouble: false)
         }
     }

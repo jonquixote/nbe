@@ -122,12 +122,13 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
         const e = now?.elements.find((e) => e.id === w.id);
         return { ...w, slides: slides(w.slides, e && slidesIn(e, state.writtenScenes())?.assetIds) };
       }
+      if ("source" in w && w.source.kind === "media") state.requireThere(w.source.id);
       if (!("file" in w)) return w as Wanted;
       const put = withFile(state, plan, w.file, w.name);
       plan = put.plan;
       return { source: { kind: "media", id: put.sceneId }, ...(w.box === undefined ? {} : { box: w.box }) };
     });
-    return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), (id) => plan.media.some((m) => m.id === id)) };
+    return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), (id) => (plan.media.some((m) => m.id === id) ? { kind: "media", id } : state.ownMedia(id))) };
   };
   /** A graphic as a command carries it: from a template of the loaded show. */
   const graphicOf = (state: ControlPlaneState, given: Record<string, unknown>): Omit<SceneGraphic, "itemId"> => {

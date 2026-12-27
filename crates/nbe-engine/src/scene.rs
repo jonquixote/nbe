@@ -7,6 +7,7 @@
 //! Decoding happens here, at `show.load` time, never in the render loop
 //! (SPEC §7.13).
 
+use crate::entrance::{Entrance, Look};
 use crate::key::Key;
 use nbe_core::scene_graph::DEEPEST;
 use std::collections::HashMap;
@@ -257,10 +258,10 @@ impl Place {
 
 /// An element on screen, the scene it is of (`None`: an overlay's), and what
 /// is drawn in it: a group's, or another scene's.
-struct Seen<'a> {
-    e: &'a ElementSpec,
-    scene: Option<&'a str>,
-    within: Vec<Seen<'a>>,
+pub(crate) struct Seen<'a> {
+    pub(crate) e: &'a ElementSpec,
+    pub(crate) scene: Option<&'a str>,
+    pub(crate) within: Vec<Seen<'a>>,
 }
 
 /// An item the operator added to the show (v0.4.46 row 30): its id, the
@@ -315,6 +316,9 @@ pub struct PackageIndex {
     /// The assets the package was loaded without (v0.4.46 row 44), each with
     /// the kind it is declared to be.
     missing: HashMap<String, String>,
+    /// Those of them that were found and are taken back: what is still kept of
+    /// one is for its picture to leave the air with (row 65).
+    taken_back: std::collections::HashSet<String>,
     /// The scenes that are not as written (v0.4.46 row 37), by id.
     changed_scenes: HashMap<String, Changed>,
     /// Each ready file's picture in the whole View, and whether it has sound.
@@ -401,6 +405,8 @@ pub struct PackageIndex {
     /// own (v0.4.46 row 22). Empty at every load: a new show starts as its
     /// manifest declares it. Read through [`Self::patch_of`], never beside it.
     pub element_patches: HashMap<String, ElementPatch>,
+    /// What a change set on its way ([`crate::entrance`], v0.4.46 row 65).
+    pub(crate) moves: crate::entrance::Moves,
 }
 
 /// The key of one scene's own change to an element (v0.4.46 row 22). No id
@@ -426,6 +432,8 @@ pub struct ElementPatch {
     pub crop: Option<[f32; 4]>,
     /// The whole of its `chromaKey`; `Some(None)` is none.
     pub key: Option<Option<Key>>,
+    /// How it comes and goes (v0.4.46 row 65).
+    pub entrance: Option<Entrance>,
 }
 
 /// A patch that cannot apply: the code it is refused with, and why.
@@ -467,6 +475,7 @@ impl ElementPatch {
                 "transform" => patch.rect = Some(transform_rect(value)?),
                 "crop" => patch.crop = Some(crop_rect(value)?),
                 "chromaKey" => patch.key = Some(Key::read(value).map_err(bad)?),
+                "entrance" => patch.entrance = Some(Entrance::read(value).map_err(bad)?),
                 other => {
                     return Err(bad(format!(
                         "the patch names `{other}`, which no element has"
@@ -484,6 +493,7 @@ impl ElementPatch {
         self.rect = over.rect.or(self.rect);
         self.crop = over.crop.or(self.crop);
         self.key = over.key.or(self.key);
+        self.entrance = over.entrance.or(self.entrance);
     }
 
     /// This patch without the fields `other` gives: a change to every
@@ -512,6 +522,11 @@ impl ElementPatch {
                 self.crop
             },
             key: if other.key.is_some() { None } else { self.key },
+            entrance: if other.entrance.is_some() {
+                None
+            } else {
+                self.entrance
+            },
         }
     }
 
@@ -655,6 +670,8 @@ pub struct ElementSpec {
     /// overlay level reads these to bound a show/hide animation (§7.10); the
     /// scene path does not animate.
     pub enter_frames: Option<u64>,
+    /// `entrance`: how it comes into a scene and leaves it (§7.4).
+    pub entrance: Option<Entrance>,
     /// `exitAnimation.durationFrames`, same derivation.
     pub exit_frames: Option<u64>,
     /// The template this element names, if any (§6.5).
@@ -1138,23 +1155,36 @@ impl PackageIndex {
     /// scene elements, so the two can never disagree about what a given element
     /// draws.
     pub fn resolve_overlay(&self, overlay_id: &str) -> ResolvedScene {
+        self.resolve_overlay_at(overlay_id, None)
+    }
+
+    /// The same, as it is drawn at a frame (v0.4.46 row 65).
+    pub fn resolve_overlay_at(&self, overlay_id: &str, at: Option<u64>) -> ResolvedScene {
         // Through the same `shown` filter as a scene's elements: an overlay
         // element declared `visible: false`, or toggled off, was drawn here,
         // because this walk never read `visible` (v0.4.44 row 5).
         let elements = self.overlays.get(overlay_id).into_iter();
-        let seen = elements.flat_map(|els| self.seen(els, None, 0));
+        let seen = elements.flat_map(|els| self.seen(els, None, 0, at));
         ResolvedScene {
-            layers: seen.filter_map(|s| self.layer_for(&s)).collect(),
+            layers: seen.filter_map(|s| self.layer_for(&s, at)).collect(),
         }
     }
 
     /// Resolve one item reference to drawable layers. An item that resolves to
     /// nothing yields an empty scene, which renders as black — a defined
     /// picture, not an error.
+    ///
+    /// It is as it is to be: what draws asks for a frame ([`Self::resolve_at`]).
     pub fn resolve(&self, item_ref: Option<&str>) -> ResolvedScene {
+        self.resolve_at(item_ref, None)
+    }
+
+    /// The same, as it is drawn at a frame: something of it may be on its way
+    /// in, out, or from one place to another (v0.4.46 row 65).
+    pub fn resolve_at(&self, item_ref: Option<&str>, at: Option<u64>) -> ResolvedScene {
         ResolvedScene {
             layers: self
-                .resolve_identified(item_ref)
+                .resolve_identified(item_ref, at)
                 .into_iter()
                 .map(|(_, l)| l)
                 .collect(),
@@ -1164,7 +1194,7 @@ impl PackageIndex {
     /// [`Self::resolve`]'s layers, each with the id of the element that
     /// draws it: the Move pairs elements by id (v0.4.46 row 18). One walk,
     /// so the two cannot disagree.
-    pub fn resolve_identified(&self, item_ref: Option<&str>) -> IdentifiedLayers {
+    pub fn resolve_identified(&self, item_ref: Option<&str>, at: Option<u64>) -> IdentifiedLayers {
         let Some(item) = item_ref else {
             return Vec::new();
         };
@@ -1183,11 +1213,14 @@ impl PackageIndex {
                     },
                 )]
             } else {
-                self.seen_of(item)
+                self.seen_of(item, at)
                     .iter()
-                    .filter_map(|s| self.layer_for(s).map(|l| (Some(s.e.id.clone()), l)))
+                    .filter_map(|s| self.layer_for(s, at).map(|l| (Some(s.e.id.clone()), l)))
                     .collect()
             };
+        if let (Some(scene), Some(frame)) = (self.scene_of(item), at) {
+            self.moves.with_leaving(scene, &mut layers, frame);
+        }
         // v0.4.46 row 34: the item's own graphics, one of its pictures like
         // any other, so whatever shows the item shows them: the Preview, the
         // View, and every transition between two items.
@@ -1229,12 +1262,13 @@ impl PackageIndex {
             }
         }
         let mut out = Vec::new();
-        add(self.seen_of(item_ref), &mut out);
+        add(self.seen_of(item_ref, None), &mut out);
         out
     }
 
-    /// The one walk of an item's scene.
-    fn seen_of(&self, item_ref: &str) -> Vec<Seen<'_>> {
+    /// The one walk of an item's scene: as it is to be, or as it is drawn at
+    /// a frame.
+    fn seen_of(&self, item_ref: &str, at: Option<u64>) -> Vec<Seen<'_>> {
         // A slate draws a generated solid and nothing from the scene, so it
         // shows no elements — and therefore carries no item audio.
         if self.item_kind.get(item_ref).map(String::as_str) == Some("slate") {
@@ -1246,7 +1280,17 @@ impl PackageIndex {
         let Some(elements) = self.scenes.get(scene_id) else {
             return Vec::new();
         };
-        self.seen(elements, Some(scene_id), 0)
+        self.seen(elements, Some(scene_id), 0, at)
+    }
+
+    /// The same of one scene, and not of those that are in it.
+    pub(crate) fn seen_here<'a>(
+        &'a self,
+        elements: &'a [ElementSpec],
+        scene: Option<&'a str>,
+        at: Option<u64>,
+    ) -> Vec<Seen<'a>> {
+        self.seen(elements, scene, DEEPEST, at)
     }
 
     /// What is on screen of a list of elements, the lowest first. What a group
@@ -1257,6 +1301,7 @@ impl PackageIndex {
         elements: &'a [ElementSpec],
         scene: Option<&'a str>,
         deep: usize,
+        at: Option<u64>,
     ) -> Vec<Seen<'a>> {
         let mut group_of: HashMap<&str, &str> = HashMap::new();
         for g in elements.iter().filter(|e| e.kind == "group") {
@@ -1264,7 +1309,7 @@ impl PackageIndex {
                 group_of.entry(child).or_insert(&g.id);
             }
         }
-        self.seen_in(None, elements, &group_of, scene, deep)
+        self.seen_in(None, elements, &group_of, scene, (deep, at))
     }
 
     /// Of those, the ones in `group`, or in none.
@@ -1274,18 +1319,22 @@ impl PackageIndex {
         elements: &'a [ElementSpec],
         group_of: &HashMap<&str, &str>,
         scene: Option<&'a str>,
-        deep: usize,
+        (deep, at): (usize, Option<u64>),
     ) -> Vec<Seen<'a>> {
         let here = |e: &&ElementSpec| group_of.get(e.id.as_str()).copied() == group;
         let shown = elements.iter().filter(here);
         shown
-            .filter(|e| self.shown(e, scene))
+            .filter(|e| self.look_at(e, scene, at).is_some())
             .map(|e| {
                 let within = match (e.kind.as_str(), e.scene_ref.as_ref()) {
-                    ("group", _) => self.seen_in(Some(&e.id), elements, group_of, scene, deep),
+                    ("group", _) => {
+                        self.seen_in(Some(&e.id), elements, group_of, scene, (deep, at))
+                    }
                     ("sceneRef", Some(of)) if deep < DEEPEST => {
                         let other = self.scenes.get_key_value(of);
-                        other.map_or(Vec::new(), |(id, els)| self.seen(els, Some(id), deep + 1))
+                        other.map_or(Vec::new(), |(id, els)| {
+                            self.seen(els, Some(id), deep + 1, at)
+                        })
                     }
                     _ => Vec::new(),
                 };
@@ -1501,6 +1550,17 @@ impl PackageIndex {
         }
     }
 
+    /// The files the show has no more, though something of them is kept: one
+    /// that was found for a missing one is in none of the scenes from now on.
+    pub fn take_back(&mut self, ids: impl Iterator<Item = String>) {
+        self.taken_back = ids.filter(|id| self.missing.contains_key(id)).collect();
+    }
+
+    fn is_taken_back(&self, e: &ElementSpec) -> bool {
+        let file = e.asset_id.as_deref();
+        file.is_some_and(|a| self.taken_back.contains(a))
+    }
+
     /// Whether the package was loaded without `id`, found since or not.
     pub fn loaded_without(&self, id: &str) -> bool {
         self.missing.contains_key(id)
@@ -1526,13 +1586,15 @@ impl PackageIndex {
     pub fn waits_whole(&self, scene_id: &str) -> bool {
         // Of it and of every scene in it: a scene or a group shows nothing by
         // itself.
-        let ours = |a: &str| self.added_media.contains(a) || self.loaded_without(a);
-        let waits = |e: &ElementSpec| match e.asset_id.as_deref() {
-            Some(a) => ours(a) && !self.media_shapes.contains_key(a),
-            None => false,
-        };
         let mut shows = self.elements_in(scene_id).peekable();
-        shows.peek().is_some() && shows.all(waits)
+        shows.peek().is_some() && shows.all(|e| self.waits(e) || self.is_taken_back(e))
+    }
+
+    /// Whether `e` is a file's that is not ready, and shows nothing yet.
+    pub(crate) fn waits(&self, e: &ElementSpec) -> bool {
+        let ours = |a: &str| self.added_media.contains(a) || self.loaded_without(a);
+        let file = e.asset_id.as_deref();
+        file.is_some_and(|a| ours(a) && !self.media_shapes.contains_key(a))
     }
 
     /// The pictures of `scene_id` and of every scene in it.
@@ -1569,10 +1631,49 @@ impl PackageIndex {
     /// as declared or as `element.toggle` / `element.set` left it (v0.4.44
     /// row 5). Fully transparent is not on screen: `visible: false` was
     /// filtered and `opacity: 0` was not, so a transparent element was not
-    /// the picture but was the audio.
+    /// the picture but was the audio. Nor is one whose file was taken back.
     fn shown(&self, e: &ElementSpec, scene: Option<&str>) -> bool {
         let patch = self.patch_of(e, scene);
-        patch.visible.unwrap_or(e.visible) && patch.opacity.unwrap_or(e.opacity) > 0.0
+        patch.visible.unwrap_or(e.visible)
+            && patch.opacity.unwrap_or(e.opacity) > 0.0
+            && !self.is_taken_back(e)
+    }
+
+    /// What is seen of `e`, drawn in `scene`: where it is to be, or, at a
+    /// frame, where it is on its way (v0.4.46 row 65). `None`: nothing.
+    pub(crate) fn look_at(
+        &self,
+        e: &ElementSpec,
+        scene: Option<&str>,
+        at: Option<u64>,
+    ) -> Option<Look> {
+        // The box and the opacity as `element.set` left them, in this scene
+        // or everywhere, else as declared (v0.4.44 row 5, v0.4.46 row 22).
+        let patch = self.patch_of(e, scene);
+        let there = Look {
+            alpha: patch.opacity.unwrap_or(e.opacity),
+            rect: patch.rect.unwrap_or(e.rect),
+            crop: patch.crop.unwrap_or(e.crop),
+        };
+        self.moves
+            .look(scene, &e.id, there, self.shown(e, scene), at)
+    }
+
+    /// How `e` comes and goes, if anything says so: `entrance`, or the length
+    /// its `enterAnimation` and `exitAnimation` have.
+    pub(crate) fn entrance_of(&self, e: &ElementSpec, scene: Option<&str>) -> Option<Entrance> {
+        let fades = || {
+            let frames_in = e.enter_frames.or(e.exit_frames)?;
+            Some(Entrance {
+                kind: crate::entrance::Kind::Fade,
+                frames_in,
+                frames_out: e.exit_frames.unwrap_or(frames_in),
+            })
+        };
+        self.patch_of(e, scene)
+            .entrance
+            .or(e.entrance)
+            .or_else(fades)
     }
 
     /// Every declared element with this id, overlays first (an id may be
@@ -1709,20 +1810,43 @@ impl PackageIndex {
 
     /// Every `cameraId` the show's elements name, overlays and scenes, sorted
     /// and once each: the cameras that run. One the package names runs also
-    /// while no scene has it, since it may be put back (v0.4.46 row 37).
+    /// while no scene has it, since it may be put back (v0.4.46 row 37); and
+    /// one that is seen leaving, until it has.
     pub fn camera_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
-            .overlays
+            .cameras_in_the_show()
+            .map(str::to_string)
+            .chain(self.moves.cameras_leaving().map(|(id, _)| id.to_string()))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    fn cameras_in_the_show(&self) -> impl Iterator<Item = &str> {
+        self.overlays
             .values()
             .flatten()
             .chain(self.scenes.values().flatten())
             .chain(self.as_written())
             .filter(|e| e.kind == "camera")
-            .filter_map(|e| e.camera_id.clone())
-            .collect();
-        ids.sort();
-        ids.dedup();
-        ids
+            .filter_map(|e| e.camera_id.as_deref())
+    }
+
+    /// The frame in which the last camera that is only seen leaving has left.
+    pub fn camera_leaves_until(&self) -> Option<u64> {
+        let gone = |id: &str| !self.cameras_in_the_show().any(|c| c == id);
+        let leaving = self.moves.cameras_leaving();
+        leaving.filter(|(id, _)| gone(id)).map(|(_, f)| f).max()
+    }
+
+    /// What has left by `now` is gone; all of it when the clock stands
+    /// (`None`), and what was on its way is where it is to be.
+    pub fn forget_what_left(&mut self, now: Option<u64>) {
+        match now {
+            Some(frame) => self.moves.forget(frame),
+            None => self.moves = Default::default(),
+        }
     }
 
     /// Whether any element of the package shows the web page `browser_id`.
@@ -1746,7 +1870,7 @@ impl PackageIndex {
             .collect()
     }
 
-    fn layer_for(&self, seen: &Seen) -> Option<Layer> {
+    pub(crate) fn layer_for(&self, seen: &Seen, at: Option<u64>) -> Option<Layer> {
         let (e, scene) = (seen.e, seen.scene);
         let source = match e.kind.as_str() {
             "group" | "sceneRef" => LayerSource::Together {
@@ -1754,7 +1878,7 @@ impl PackageIndex {
                 layers: seen
                     .within
                     .iter()
-                    .filter_map(|s| self.layer_for(s))
+                    .filter_map(|s| self.layer_for(s, at))
                     .collect(),
             },
             // A graphic with text on it is text; a graphic without is the solid
@@ -1807,15 +1931,13 @@ impl PackageIndex {
             }
             _ => return None,
         };
-        // The box and the opacity as `element.set` left them, in this scene
-        // or everywhere, else as declared (v0.4.44 row 5, v0.4.46 row 22).
-        let patch = self.patch_of(e, scene);
+        let look = self.look_at(e, scene, at)?;
         Some(Layer {
             source,
-            rect: patch.rect.unwrap_or(e.rect),
-            crop: patch.crop.unwrap_or(e.crop),
-            key: patch.key.unwrap_or(e.key),
-            opacity: patch.opacity.unwrap_or(e.opacity),
+            rect: look.rect,
+            crop: look.crop,
+            key: self.patch_of(e, scene).key.unwrap_or(e.key),
+            opacity: look.alpha,
             z: e.z,
             out_after: None,
         })
@@ -1935,6 +2057,8 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
         // Preflight has refused one that does not read.
         key: e.get("chromaKey").and_then(|k| Key::read(k).ok()).flatten(),
         opacity,
+        // Preflight has refused one that does not read.
+        entrance: e.get("entrance").and_then(|v| Entrance::read(v).ok()),
         enter_frames: e
             .get("enterAnimation")
             .and_then(|a| a.get("durationFrames"))

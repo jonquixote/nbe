@@ -39,6 +39,7 @@ import {
   type MediaReport,
   type ResyncViewItemEnd,
   type ChromaKey,
+  type Entrance,
   type Crop,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
@@ -46,7 +47,7 @@ import { mediaFolder, openFolder, type MediaKind } from "./media.js";
 import { BOX_FIXED_KINDS } from "./package.js";
 import { ALWAYS, framesOf, isSwitch, ofPreset, SWITCHES, type Switch, type SwitchKind } from "./transitions.js";
 import { asWritten, fitPlan, itemsOf, sameOrder, samePlan, withFiles, type AddedItem, type RundownPlan, type SceneGraphic, type ShowMedia } from "./rundown.js";
-import { elementsOf, filesOf, groupsOf, picturesIn, sceneNow, scenesIn, type Look, type ShowScene, type WrittenScenes } from "./scenes.js";
+import { elementsOf, filesOf, groupsOf, picturesIn, sceneNow, scenesIn, type Look, type ShowScene, type Source, type WrittenScenes } from "./scenes.js";
 
 export type ItemState = "READY" | "ARMED" | "LIVE" | "PLAYING" | "DONE" | "MISSING" | "ERROR";
 export type SceneState = "IDLE" | "ARMED" | "VIEW" | "TRANSITIONING";
@@ -163,11 +164,17 @@ export interface PackageElement {
   templateId?: string | undefined;
   /** v0.4.46 row 36: a `clip` element whose file is a picture: nothing of it plays. */
   still?: boolean | undefined;
+  /** v0.4.46 row 64: one of the package's files put into a scene on the board: its picture is shown whole in its place. */
+  whole?: boolean | undefined;
   /** v0.4.46 row 60: the scene a `sceneRef` shows, and what is in a `group`, by id. */
   sceneRef?: string | undefined;
   children?: readonly string[] | undefined;
   /** v0.4.46 row 62: the pictures of a `slideshow`, and what it says of how it goes. */
   slides?: (Partial<Slides> & Pick<Slides, "assetIds">) | undefined;
+  /** v0.4.46 row 65: how it comes and goes, or the length its older animations have. */
+  entrance?: (Partial<Entrance> & Pick<Entrance, "kind">) | undefined;
+  enterAnimation?: { durationFrames?: number | undefined } | undefined;
+  exitAnimation?: { durationFrames?: number | undefined } | undefined;
 }
 
 /** What is waited for when all of it is: something on its way before what failed; nothing when one of them is there, or there are none. */
@@ -177,6 +184,13 @@ function firstOf(waits: ReadonlyArray<NotReady | undefined>): NotReady | undefin
 
 /** What a package names things by, to which the operator adds. */
 type Declarations = Pick<PackageInfo, "scenes" | "elements" | "assets"> & { browsers: Map<string, string | null> };
+
+/** A video or a picture of the package: what it is, and as preflight measured it, a still's shape (its own box in the whole View; a video has the View's) and a clip's length in house frames. */
+export interface OwnMedia {
+  is: "clip" | "loop" | "still";
+  shape?: ElementBox | undefined;
+  frames?: number | undefined;
+}
 
 /** An element's box, its absent keys at the manifest's defaults (the render node's `rect_of`). */
 export interface ElementBox {
@@ -199,6 +213,11 @@ export function boxOf(t: { x?: number | undefined; y?: number | undefined; w?: n
 export function cropOf(c: Crop | undefined): Required<Crop> {
   const [u, v] = [Math.min(c?.u ?? 0, 0.99), Math.min(c?.v ?? 0, 0.99)];
   return { u, v, w: Math.min(c?.w ?? 1, 1 - u), h: Math.min(c?.h ?? 1, 1 - v) };
+}
+/** How an element comes and goes as the show has it: a fade of 0.3 s when it says nothing (the render node's `Entrance::usual`). */
+export function entranceAs(e: PackageElement | undefined, houseRate: number): Entrance {
+  const frames = e?.entrance?.durationFrames ?? e?.enterAnimation?.durationFrames ?? e?.exitAnimation?.durationFrames;
+  return { kind: e?.entrance?.kind ?? "fade", durationFrames: frames ?? Math.max(1, Math.round(0.3 * houseRate)) };
 }
 /** What is taken out of a picture's background: null for nothing. Which colour, its own one for any that is not named, and how much of it (SPEC §7.11's default). */
 export function wallOf(k: ChromaKey | undefined): { color: string; tolerance: number } | null {
@@ -226,11 +245,13 @@ export interface SceneElementView {
   /** The part of its picture that is shown (row 58), and what is taken out of the picture's background (row 57). */
   crop: Required<Crop>;
   wall: ReturnType<typeof wallOf>;
+  /** How it comes into the scene, and leaves it (row 65). */
+  entrance: Entrance;
   /** Its box cannot move on air in this build (a graphic, a ticker, a clock). */
   boxFixed: boolean;
   /** How a slideshow goes, and its pictures in their order, each with where it is on this Mac (row 62); null for what is none. */
   slides: (Omit<Slides, "assetIds"> & { pictures: Array<{ id: string; name: string; state: MissingFile["state"]; path: string }> }) | null;
-  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall">;
+  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "entrance">;
   /** The fields this scene's own change holds, and those the change to every element with the id holds. */
   changedHere: string[];
   changedEverywhere: string[];
@@ -309,6 +330,8 @@ export interface PackageInfo {
   videoClips?: Set<string>;
   /** The package's pictures, in manifest order: what a wipe may go by (v0.4.46 row 61). */
   pictures?: string[];
+  /** v0.4.46 row 64: what the package has to put into a scene, in manifest order: its videos and pictures, but for the slate and what its transitions are made of. */
+  media?: Map<string, OwnMedia>;
   /** transition preset id → preset config (Section 16.2) */
   transitionPresets: Map<string, Record<string, unknown>>;
   fallbackAssetId: string | undefined;
@@ -383,7 +406,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
+  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -1027,6 +1050,15 @@ export class ControlPlaneState {
     return own ?? this.elementPatches.get(elementId)?.chromaKey ?? written;
   }
 
+  /** How element `elementId` comes and goes, found in the same way. */
+  entranceOf(elementId: string, sceneId?: string): Entrance {
+    const pkg = this.requirePackage();
+    const own = sceneId === undefined ? undefined : this.elementPatches.get(scenePatchKey(sceneId, elementId))?.entrance;
+    const scenes = sceneId === undefined ? [...pkg.scenes.values()] : [pkg.scenes.get(sceneId)];
+    const written = scenes.flatMap((sc) => sc?.elements ?? []).find((e) => e.id === elementId);
+    return own ?? this.elementPatches.get(elementId)?.entrance ?? entranceAs(written, pkg.houseRate);
+  }
+
   /**
    * SPEC v0.4.44 row 5: lay `patch` over what element `elementId` already has
    * changed. In scene `sceneId` only (v0.4.46 row 22), keyed by
@@ -1121,6 +1153,7 @@ export class ControlPlaneState {
           box: boxOf(e.transform),
           crop: cropOf(e.transform?.crop),
           wall: wallOf(e.chromaKey),
+          entrance: entranceAs(e, this.pkg!.houseRate),
         };
         const transform = own.transform ?? all.transform;
         const source: SceneElementView["source"] = e.cameraId !== undefined
@@ -1146,6 +1179,7 @@ export class ControlPlaneState {
           box: transform !== undefined ? boxOf(transform) : declared.box,
           crop: cropOf(own.crop ?? all.crop ?? e.transform?.crop),
           wall: wallOf(own.chromaKey ?? all.chromaKey ?? e.chromaKey),
+          entrance: own.entrance ?? all.entrance ?? declared.entrance,
           boxFixed: e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind),
           slides: this.slidesView(e),
           declared,
@@ -1326,6 +1360,8 @@ export class ControlPlaneState {
       // v0.4.46 row 36: the files put into the show, by the names they were
       // given, and where a board on this Mac puts one.
       files: pkg ? this.files() : null,
+      // v0.4.46 row 64: all there is to put into a scene, for the library.
+      media: pkg ? this.mediaView() : null,
       // v0.4.46 row 44: the files the show was opened without.
       missing: pkg ? this.missingFiles() : null,
       warnings: pkg ? this.startWarnings() : null,
@@ -1718,6 +1754,7 @@ export class ControlPlaneState {
       transform: () => all !== undefined && declared.every((e) => isDeepStrictEqual(boxOf(e.transform), boxOf(patch.transform))),
       crop: () => all !== undefined && declared.every((e) => isDeepStrictEqual(cropOf(e.transform?.crop), cropOf(patch.crop))),
       chromaKey: () => all !== undefined && patch.chromaKey?.enabled === false && declared.every((e) => e.chromaKey?.enabled !== true),
+      entrance: () => all !== undefined && declared.every((e) => isDeepStrictEqual(entranceAs(e, this.pkg!.houseRate), patch.entrance)),
     };
     return Object.fromEntries(
       Object.entries(patch).filter(([f]) => (all !== undefined && f in all) || !same[f as keyof ElementPatch]()),
@@ -1756,8 +1793,15 @@ export class ControlPlaneState {
       const frames = report(m)?.durationFrames;
       if (frames !== undefined) lengths.set(m.id, frames);
     }
-    pkg.items = plan ? itemsOf(plan, this.writtenItems, lengths) : this.writtenItems;
     const changed = plan?.scenes ?? [];
+    // A scene made on the board is as long as the clip it lies on, if any.
+    for (const s of changed) {
+      const e = s.made ? s.elements[0] : undefined;
+      if (!e || !("source" in e) || e.source.kind !== "media" || e.box) continue;
+      const frames = report(e.source)?.durationFrames ?? (e.source.own === "clip" ? pkg.media?.get(e.source.id)?.frames : undefined);
+      if (frames !== undefined) lengths.set(s.id, frames);
+    }
+    pkg.items = plan ? itemsOf(plan, this.writtenItems, lengths) : this.writtenItems;
     const found = plan?.found ?? [];
     if (media.length === 0 && changed.length === 0 && found.length === 0) {
       Object.assign(pkg, this.written);
@@ -1768,7 +1812,7 @@ export class ControlPlaneState {
     const whole = (e: PackageElement): PackageElement => {
       const m = e.assetId === undefined ? undefined : files.get(e.assetId);
       const shape = m && report(m)?.transform;
-      return m ? { ...e, still: m.kind === "image", transform: shape && e.transform ? fittedIn(boxOf(e.transform), shape) : (shape ?? e.transform) } : e;
+      return m ? { ...e, still: m.kind === "image", transform: shape && e.transform ? fittedIn(boxOf(e.transform), shape) : (shape ?? e.transform) } : this.inPlace(e);
     };
     const was = this.writtenScenes();
     const now = new Map<string, { elements: PackageElement[]; name?: string }>();
@@ -1822,7 +1866,13 @@ export class ControlPlaneState {
     const changed = this.rundownPlan()?.scenes ?? [];
     // A found file is shown whole, in the place of the one that is missing.
     const found = [...this.showingFound()].filter((id) => !changed.some((s) => s.id === id)).map((id) => sceneNow([], was, id)!);
-    return [...changed, ...found].map((s) => ({ id: s.id, elements: elementsOf(s, was).map(({ still: _, ...e }) => e) }));
+    return [...changed, ...found].map((s) => ({ id: s.id, elements: elementsOf(s, was).map((e) => this.inPlace(e)).map(({ still: _, whole: __, ...e }) => e) }));
+  }
+
+  /** A picture of the package's that was put into a scene on the board, whole in its place; anything else as it is. A found file is shaped as the files put into the show are. */
+  private inPlace(e: PackageElement): PackageElement {
+    const shape = e.whole && !this.rundownPlan()?.found.some((f) => f.id === e.assetId) ? this.pkg?.media?.get(e.assetId!)?.shape : undefined;
+    return shape ? { ...e, transform: fittedIn(boxOf(e.transform), shape) } : e;
   }
 
   /** The package's scenes, as written, that show a file found for one it is without (v0.4.46 row 44). */
@@ -2001,6 +2051,29 @@ export class ControlPlaneState {
     throw this.pkg?.assets.has(id) ? new CpError("E_BAD_PAYLOAD", `${id} is not a picture`) : new CpError("E_NOT_FOUND", `the show has no picture ${id}`);
   }
 
+  /** A video or a picture of the package's, as an element made on the board shows it (v0.4.46 row 64); null for what is none. */
+  ownMedia(id: string): Source | null {
+    const m = this.pkg?.media?.get(id);
+    return m ? { kind: "media", id, own: m.is } : null;
+  }
+
+  /** Refuses a file that is missing: nobody would see it. */
+  requireThere(id: string): void {
+    const gone = this.away().find((f) => f.id === id && f.state === "missing");
+    if (gone) this.refuse(gone);
+  }
+
+  /** Every video and picture the show has, its own first (v0.4.46 row 64): what each is, where it is on this Mac, how far it has come, and how long a clip is. `name` is null for one of the package's own: it goes by its id. */
+  mediaView(): Array<{ id: string; name: string | null; kind: "video" | "image"; state: string; path: string; durationFrames: number | null }> {
+    const [folder, found, away] = [this.mediaFolder() ?? "", this.rundownPlan()?.found ?? [], this.away()];
+    const own = [...(this.pkg?.media ?? [])].map(([id, m]) => {
+      const f = found.find((f) => f.id === id);
+      const kind = f ? (f.kind === "image" ? ("image" as const) : ("video" as const)) : m.is === "still" ? ("image" as const) : ("video" as const);
+      return { id, name: f?.name ?? null, kind, state: away.find((f) => f.id === id)?.state ?? "ready", path: f ? join(folder, f.file) : join(this.pkg!.packagePath, this.pkg!.assets.get(id) ?? id), durationFrames: (f ? this.mediaReports.get(id)?.durationFrames : m.frames) ?? null };
+    });
+    return [...own, ...this.files().map(({ id, name, kind, state, file }) => ({ id, name, kind, state, path: join(folder, file), durationFrames: this.mediaReports.get(id)?.durationFrames ?? null }))];
+  }
+
   /** Whether the show was loaded without this clip and has none ready in its place. */
   hasNoClip(assetId: string): boolean {
     const found = this.rundownPlan()?.found.find((f) => f.id === assetId);
@@ -2056,6 +2129,7 @@ export class ControlPlaneState {
       : !one ? "element"
       : patch.transform ? "place"
       : patch.chromaKey ? "wall"
+      : patch.entrance ? "entrance"
       : patch.opacity !== undefined ? "opacity"
       : patch.visible ? "show" : "hide";
     this.noteEdit({ did, itemId: null, elementId, sceneId: sceneId ?? null, before, after: this.patchesNow(keys), at: Date.now() });

@@ -8,9 +8,9 @@ import NBEProtocol
 /// The cue that carries a state without color: what the icon does, and the
 /// word under it. Every role has one, so the board reads in grayscale.
 public enum BoardCue: Equatable, Sendable {
-    /// A solid tile and a ● dot: on air.
+    /// A ● dot: on air, live, ready.
     case filled
-    /// An outlined icon: ready, next.
+    /// An outlined icon: next.
     case outline
     /// A diagonal slash through the icon: muted.
     case slash
@@ -34,8 +34,8 @@ public enum BoardCue: Equatable, Sendable {
 public enum BoardStateTable {
     public static func cue(_ role: BoardRole) -> BoardCue {
         switch role {
-        case .onAir: .filled
-        case .next, .ready: .outline
+        case .onAir, .live, .ready: .filled
+        case .next: .outline
         case .muted: .slash
         case .preparing: .spinner
         case .armed: .pulse
@@ -49,7 +49,8 @@ public enum BoardStateTable {
 
     public static func word(_ role: BoardRole) -> String {
         switch role {
-        case .onAir: "LIVE"
+        case .onAir: "ON AIR"
+        case .live: "LIVE"
         case .next: "NEXT"
         case .ready: "READY"
         case .muted: "MUTED"
@@ -68,7 +69,7 @@ public enum BoardStateTable {
 public enum ShowStatus {
     public static func of(_ showState: String?) -> (role: BoardRole, word: String) {
         switch showState {
-        case "RUNNING": (.onAir, "RUNNING")
+        case "RUNNING": (.ready, "RUNNING")
         case "READY", "LOADED": (.ready, showState!)
         case "LOADING": (.preparing, "LOADING")
         case "ERROR": (.fault, "ERROR")
@@ -136,13 +137,13 @@ public enum BoardSignals {
     /// exists (the operator's ruling of 2026-12-05).
     public static let configured = "configured"
 
-    /// An output (REC or STREAM): on air while on, preparing while starting,
+    /// An output (REC or STREAM): live while on, preparing while starting,
     /// a fault when failed; "configured" (gray, lit, never green) when a show
     /// is loaded and the engine reports, off otherwise.
     public static func output(_ state: String?, showState: String?, engineConnected: Bool?) -> (BoardRole, String) {
         switch state {
-        case "recording": return (.onAir, "RECORDING")
-        case "live": return (.onAir, "LIVE")
+        case "recording": return (.live, "RECORDING")
+        case "live": return (.live, "LIVE")
         case "starting": return (.preparing, "STARTING")
         case "stopping": return (.preparing, "STOPPING")
         case "reconnecting", "held": return (.warning, state!.uppercased())

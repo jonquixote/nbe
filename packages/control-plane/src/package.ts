@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { CpError } from "./protocol.js";
 import { parseRules } from "./automation.js";
 import type { Manifest, Item, Scene, Asset } from "./generated/manifest-schema.js";
-import type { MissingAsset, PackageInfo, PackageItem, PackageElement } from "./state.js";
+import type { ElementBox, MissingAsset, OwnMedia, PackageInfo, PackageItem, PackageElement } from "./state.js";
 import { filesOf } from "./scenes.js";
 import { isThisMac, streamHost } from "./stream-url.js";
 
@@ -405,6 +405,8 @@ export interface PreflightReportShape {
   warnings: string[];
   /** v0.4.46 row 44: each file the package names and does not have. */
   missing?: Array<{ id: string; kind: string; source: string }>;
+  /** What it measured of each file. */
+  assets?: Array<{ id: string; width?: number | null; height?: number | null; durationFrames?: number | null; frameRate?: number | null }>;
   /** Nothing is wrong but those, and the show can be opened without them. */
   canOpen?: boolean;
 }
@@ -464,7 +466,8 @@ function forgetReport(packagePath: string): boolean {
   }
 }
 
-function readReport(packagePath: string): PreflightReportShape | null {
+/** What the last preflight of a package said; null when it left nothing to read. */
+export function readReport(packagePath: string): PreflightReportShape | null {
   const p = join(packagePath, "preflight_report.json");
   if (!existsSync(p)) return null;
   try {
@@ -554,7 +557,7 @@ export async function loadPackage(
     throw new CpError("E_PREFLIGHT_FAILED", `preflight could not run (exit ${pre.exitCode}): ${pre.stderr || "no stderr"}`);
   }
 
-  const pkg = indexPackage(packagePath);
+  const pkg = indexPackage(packagePath, pre.report);
   return { pkg, ...verdictOf(pre, pkg) };
 }
 
@@ -572,6 +575,35 @@ export function verdictOf(pre: PreflightResult, pkg: PackageInfo): { passed: boo
   return { passed: pre.exitCode === 0 || (pre.exitCode === 2 && warnings.length === 0), warnings };
 }
 
+/** A picture so many Views wide and high, as large as it fits in one, in the middle; as the render node's `fitted` has it, one within a hundredth of the View's shape fills it. */
+function shapeOf(across: number, down: number): ElementBox {
+  const near = (side: number) => (side > 0.99 ? 1 : side);
+  const [w, h] = [near(across / Math.max(across, down)), near(down / Math.max(across, down))];
+  return { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+}
+
+/**
+ * What the package has to put into a scene (v0.4.46 row 64): its videos and its
+ * pictures, but for the slate and what its transitions are made of. Preflight
+ * holds a video to the show's own size, so only a still has a shape to keep.
+ */
+function ownMedia(manifest: Manifest, report: PreflightReportShape | null): Map<string, OwnMedia> {
+  const made = new Set((manifest.transitions ?? []).flatMap((t) => [t.stingAssetId, t.matteAssetId]).concat(manifest.show.fallbackAssetId));
+  const { width, height, frameRate } = manifest.show.video;
+  const out = new Map<string, OwnMedia>();
+  for (const a of manifest.assets as Asset[]) {
+    if (made.has(a.id)) continue;
+    const m = report?.assets?.find((r) => r.id === a.id);
+    if (a.kind === "image") {
+      out.set(a.id, { is: "still", shape: m?.width && m.height ? shapeOf(m.width / width, m.height / height) : undefined });
+    } else if (a.kind === "video" || a.kind === "alphaVideo") {
+      const frames = m?.durationFrames && m.frameRate ? Math.round((m.durationFrames * frameRate) / m.frameRate) : undefined;
+      out.set(a.id, a.loop === undefined ? { is: "clip", frames } : { is: "loop" });
+    }
+  }
+  return out;
+}
+
 /** The kinds of file a show can be opened without: preflight's `CAN_BE_MISSING`. */
 const CAN_BE_MISSING: ReadonlySet<string> = new Set(["video", "alphaVideo", "image", "audio"]);
 
@@ -586,9 +618,10 @@ function missingAssets(packagePath: string, assets: readonly Asset[]): Map<strin
  * commands against. `loadPackage` runs it after preflight has judged the
  * package valid; review4 step 7b's adoption runs it alone, on the path the
  * running engine has loaded (no preflight subprocess: the show is already on
- * air, and "preflight not re-run" is said where it shows).
+ * air, and "preflight not re-run" is said where it shows). `report` is what the
+ * last preflight measured of its files.
  */
-export function indexPackage(packagePath: string): PackageInfo {
+export function indexPackage(packagePath: string, report: PreflightReportShape | null = null): PackageInfo {
   const manifestPath = join(packagePath, "manifest.json");
   if (!existsSync(manifestPath)) {
     throw new CpError("E_NOT_FOUND", `no manifest.json in package: ${packagePath}`);
@@ -685,6 +718,7 @@ export function indexPackage(packagePath: string): PackageInfo {
         .map((a) => a.id),
     ),
     pictures: (manifest.assets as Asset[]).filter((a) => a.kind === "image").map((a) => a.id),
+    media: ownMedia(manifest, report),
     transitionPresets: new Map(
       (manifest.transitions ?? []).map((t) => [
         t.id,

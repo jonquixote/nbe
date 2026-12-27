@@ -581,7 +581,7 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertTrue(rows[0].muted)
         XCTAssertEqual(rows[0].level, -20.5)
         XCTAssertEqual(rows[1].name, "Camera 1", "a camera is numbered, not named by its source id")
-        XCTAssertEqual(rows[1].role, .onAir, "red: in the View's scene")
+        XCTAssertEqual(rows[1].role, .onAir, "in the View's scene")
         XCTAssertEqual(rows[2].name, "Ana")
         XCTAssertEqual(rows[2].detail, "waiting for the guest")
         XCTAssertEqual(rows[3].detail, "not connected")
@@ -644,7 +644,7 @@ final class OperateDesignTests: XCTestCase {
         let a1 = ShowStateView.Item(id: "A1", durationFrames: 150, state: "ARMED", sceneRef: "SCN_OPEN")
         let open = SceneTile.of(a1, show: show, viewItem: "A2", previewItem: "A1", fallback: false, rate: 30)
         XCTAssertEqual(open.name, "SCN OPEN", "a scene with no name: its id, readable")
-        XCTAssertEqual(open.detail, "A1 · \(BoardTime.clock(5))")
+        XCTAssertEqual(open.detail, BoardTime.clock(5))
         XCTAssertEqual(open.role, .next)
     }
 

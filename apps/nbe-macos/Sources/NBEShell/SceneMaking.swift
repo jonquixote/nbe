@@ -62,13 +62,12 @@ public enum AddMenu {
             .map { AddSource(kind: .camera, source: new.source, name: $0.name, title: $0.name, device: $0.id) }
         let pages = (show?.browsers ?? []).filter { !$0.isScreen }.map(\.browserId)
         let screens = (show?.browsers ?? []).filter(\.isScreen).map(\.browserId)
-        let files = (show?.files ?? []).filter { $0.state != "failed" }
         return [
             cameras.isEmpty && more.isEmpty ? [new] : cameras + more,
             has(.guest, show?.guestIds, plain: "Guest") + [another(.guest, show?.guestIds, stem: "guest", plain: "Guest")],
             has(.browser, pages, plain: "Web page") + [another(.browser, pages, stem: "page", plain: "Web page")],
             has(.screen, screens, plain: WebPages.screenShare) + [another(.screen, screens, stem: "screen", plain: WebPages.screenShare)],
-            files.map { AddSource(kind: .media, source: $0.id, name: $0.name, title: $0.name) },
+            MediaLibrary.sources(show),
         ].filter { !$0.isEmpty }
     }
 
@@ -102,20 +101,21 @@ public enum AddMenu {
         .rundownAdd(.made(name: source?.name ?? "New scene", source.map { [.source($0.kind, $0.source, box: nil)] } ?? []), before: nil)
     }
 
-    /// `source` in a scene, over what is in it.
-    public static func put(_ source: AddSource, in scene: InspectedScene, rows: [ElementRow]) -> ShellCommand {
-        put(.source(source.kind, source.source, box: place(in: rows)), in: scene, rows: rows)
+    /// `source` in a scene, over what is in it: where a hand put it (`at`), or
+    /// where there is room.
+    public static func put(_ source: AddSource, in scene: InspectedScene, rows: [ElementRow], at box: ShowStateView.Box? = nil) -> ShellCommand {
+        put(.source(source.kind, source.source, box: box ?? place(in: rows)), in: scene, rows: rows)
     }
 
     /// A file of the show's media folder in a scene, over what is in it.
-    public static func put(file: String, name: String, in scene: InspectedScene, rows: [ElementRow]) -> ShellCommand {
-        put(.file(file, name: name, box: place(in: rows)), in: scene, rows: rows)
+    public static func put(file: String, name: String, in scene: InspectedScene, rows: [ElementRow], at box: ShowStateView.Box? = nil) -> ShellCommand {
+        put(.file(file, name: name, box: box ?? place(in: rows)), in: scene, rows: rows)
     }
 
     /// Files of the show's media folder as one slideshow (v0.4.46 row 62), in
     /// a scene, or a scene of its own.
-    public static func put(slideshow files: [ShellCommand.Picture], in scene: InspectedScene, rows: [ElementRow]) -> ShellCommand {
-        put(.slideshow(files, box: place(in: rows)), in: scene, rows: rows)
+    public static func put(slideshow files: [ShellCommand.Picture], in scene: InspectedScene, rows: [ElementRow], at box: ShowStateView.Box? = nil) -> ShellCommand {
+        put(.slideshow(files, box: box ?? place(in: rows)), in: scene, rows: rows)
     }
 
     public static func scene(slideshow files: [ShellCommand.Picture], show: ShowStateView?, before: String?) -> ShellCommand {

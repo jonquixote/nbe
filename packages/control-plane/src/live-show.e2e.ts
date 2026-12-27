@@ -392,6 +392,16 @@ before(async () => {
   await sleep(600);
   await run("input.set", { input: "camera:main", mirror: false });
 
+  // v0.4.46 row 65: the camera, which fills the picture, slides off it.
+  const cam = { elementId: "cam", scope: "scene-me-and-the-harbour" };
+  await run("element.set", { ...cam, patch: { entrance: { kind: "slide", durationFrames: 60 } } });
+  await run("element.set", { ...cam, patch: { visible: false } });
+  await sleep(1000);
+  mark("leaving");
+  await sleep(1500);
+  mark("left");
+  await sleep(500);
+
   // v0.4.46 row 62: three pictures dropped together, on the air by hand and
   // then by themselves, to the last one.
   const pictures = (["red", "lime", "blue"] as const).map((colour) => {
@@ -414,9 +424,12 @@ before(async () => {
   await take(slideshowItem);
   await slideIs("media-red");
   mark("slideOne");
+  // A mark is looked up in the recording by the time: the picture stays a while after it.
+  await sleep(400);
   await run("slides.step", { elementId: "slideshow", by: 1 });
   await slideIs("media-lime");
   mark("slideTwo");
+  await sleep(400);
   await run("scene.set", { sceneId: "scene-trip", elements: [{ id: "slideshow", slides: { byHand: false, seconds: 0.5, loop: false } }] });
   await slideIs("media-blue");
   await sleep(700);
@@ -502,12 +515,12 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // transition switch its preset's length.
   // v0.4.46 row 23: and the elements the inspector lists, as they air: nothing
   // has been changed yet, so each is as the show declares it.
-  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
+  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
   const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null; elements: SceneElement[] }> }).scenes;
   const scene = (id: string) => {
     const s = scenes.find((s) => s.id === id);
-    for (const { visible, opacity, box, crop, wall, declared, ...e } of s?.elements ?? []) {
-      assert.deepEqual({ visible, opacity, box, crop, wall }, declared, `${id}'s ${e.id}`);
+    for (const { visible, opacity, box, crop, wall, entrance, declared, ...e } of s?.elements ?? []) {
+      assert.deepEqual({ visible, opacity, box, crop, wall, entrance }, declared, `${id}'s ${e.id}`);
       assert.deepEqual([e.changedHere, e.changedEverywhere], [[], []], `${id}'s ${e.id}`);
     }
     return s && { name: s.name, elements: s.elements.map((e) => `${e.kind} ${e.id}`) };
@@ -650,6 +663,17 @@ test("the board is told which device each input has, and a camera is mirrored on
   const [a, b] = [at("inFront"), at("mirrored")];
   const [there, turned] = [number(frame(a), false), number(frame(b), true)];
   assert.ok(Math.abs(turned - there - (b - a)) < 12, `frame ${there} of the camera, then ${turned}, ${b - a} frames later`);
+});
+
+test("what is hidden on the air leaves the way it was told to (v0.4.46 row 65)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  // At the left edge of the picture, clear of the show's logo, and in the
+  // clip that the camera is in front of.
+  const seen = ["inFront", "leaving", "left"].map((name) => {
+    const f = frame(at(name));
+    return [Math.max(...px(f, 20, 200)) > 24, Math.max(...px(f, 854, 120)) > 180];
+  });
+  assert.deepEqual(seen, [[true, false], [false, false], [false, true]], "the camera, then its left edge on its way over the clip, then the clip");
 });
 
 test("a slideshow goes on by hand on the air, then by itself, and stays on its last picture (v0.4.46 row 62)", (t) => {

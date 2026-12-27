@@ -21,6 +21,9 @@ struct ScenePane: View {
     @State private var renaming: String?
     @State private var page = 0
     @State private var everyScene = false
+    /// Where the list is.
+    @State private var frame = CGRect.zero
+    private struct ListPlace: Equatable { let frame: CGRect, scene: InspectedScene }
 
     var body: some View {
         let viewItem = OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
@@ -49,21 +52,24 @@ struct ScenePane: View {
                 feed: hands.filing, may: { model.may(.sceneSet(sceneId: scene.id, elements: [])) },
                 target: { $0.cannot == nil ? .gap(0) : .nowhere }, drop: { _, files in Task { join(await files(), scene, .scene) } }))
             .onChange(of: scene.id) { _, _ in page = 0; renaming = nil }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(BoardSpace.name)) } action: { frame = $0 }
+            .onChange(of: ListPlace(frame: frame, scene: scene), initial: true) { _, now in hands.list = (now.frame, now.scene) }
+            .onDisappear { hands.list = nil }
         } else {
             Text("No scene on a monitor. Press one below to set it up here.")
                 .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    /// Which monitor's scene is held: the key wears the monitor's colour, so
-    /// a hand about to change what is on the air sees red.
+    /// Which monitor's scene is held: the key is lit as the scene's own tile
+    /// is, gold for what is on the air and green for what is next.
     private func key(_ s: InspectedScene, held: Bool) -> some View {
         Button { hands.place = s.place } label: {
             VStack(alignment: .leading, spacing: 0) {
-                Text(s.word).font(.system(size: 8, weight: .bold)).fontWidth(.expanded).tracking(0.5)
+                Text(s.word).font(.system(size: 9, weight: .semibold)).tracking(0.3).foregroundStyle(.secondary)
                 Text(s.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
             }
-            .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).contentShape(Rectangle())
+            .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: s.live ? .onAir : .next, lit: held))
         .help(s.live ? "\(s.name) is on the air: what you change here is seen at once" : "\(s.name) is next: set it up before it goes on")
@@ -122,6 +128,18 @@ struct ScenePane: View {
                         }
                         if row.slides != nil {
                             Button("Add Pictures…") { FileDropping.pictures("for \(row.name)") { join($0, scene, .into(row.id)) } }
+                            Divider()
+                        }
+                        let ways = ElementInspector.entrance(row, in: scene, everyScene: everyScene, rate: boardRate)
+                        if !ways.isEmpty {
+                            Menu("Comes and Goes") {
+                                ForEach(ways.indices, id: \.self) { i in
+                                    if i > 0 { Divider() }
+                                    ForEach(ways[i]) { c in
+                                        Toggle(c.title, isOn: Binding(get: { c.on }, set: { _ in model.run(c.command) })).disabled(!model.may(c.command))
+                                    }
+                                }
+                            }
                             Divider()
                         }
                         let groups = Layers.groupMenu(row, rows: elements, in: scene)
@@ -184,7 +202,7 @@ struct ScenePane: View {
             hands.picked = nil
             go()
         } label: {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).padding(.bottom, 4).frame(width: 30, height: 26).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 14, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(!may).help(words)
     }
@@ -206,7 +224,7 @@ private struct AddToSceneKey: View {
             RowEndKey(symbol: "plus", word: "ADD")
         }
         .menuStyle(.button).menuIndicator(.hidden)
-        .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .neutral, lit: false, foot: .panel, inset: 0))
+        .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .neutral, lit: false, inset: 0))
         .disabled(!model.may(.sceneSet(sceneId: scene.id, elements: [])))
         .help(scene.live ? "Put something more in \(scene.name): it is on the air, and seen at once" : "Put something more in \(scene.name)")
     }
@@ -246,15 +264,15 @@ private struct FileOverList: View {
 
     var body: some View {
         if let drag = feed.drag {
-            let lamp: Lamp = drag.cannot != nil ? .amber : scene.live ? .red : .green
+            let lamp: Lamp = drag.cannot != nil ? .orange : scene.live ? .red : .green
             VStack {
                 Spacer()
                 Text(drag.cannot ?? (drag.pictures > 1 ? "Let go: a slideshow in \(scene.name)" : "Let go: into \(scene.name)")).font(.system(size: 13, weight: .bold)).foregroundStyle(Color.core(lamp))
-                    .lineLimit(2).minimumScaleFactor(0.7).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 13)
-                    .background(GlassTile(line: .on(lamp), foot: .panel, flood: 1)).padding(.bottom, 10)
+                    .lineLimit(2).minimumScaleFactor(0.7).padding(.horizontal, 15).padding(.vertical, 12)
+                    .background(GlassTile(light: .within(lamp))).padding(.bottom, 10)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { LampFrame(lamp: lamp, width: 4, strength: 1) }
+            .background { LampFrame(lamp: lamp, width: 2) }
             .allowsHitTesting(false)
         }
     }
@@ -274,12 +292,12 @@ private struct GraphicRowView: View {
             .buttonStyle(.plain).disabled(!model.may(row.takeOff))
             .help("Take \(row.name) off this scene")
             Mark("textformat", size: 12, strength: 0.8).frame(width: 18)
-            Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1)
+            Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color.etched).lineLimit(1)
             Text(row.detail).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1)
             Spacer(minLength: 0)
         }
         .frame(height: ElementInspector.rowHeight).padding(.trailing, 6)
-        .background(GlassTile(line: nil, foot: Foot(inset: 4, rise: 2.5, thickness: 1.25)))
+        .background(GlassTile(cut: .row))
     }
 }
 
@@ -336,7 +354,7 @@ struct ElementRowView: View {
                 } else { Button(action: toggle) {
                     HStack(spacing: 7) {
                         Mark(row.symbol, size: 12, strength: 0.8).frame(width: 18)
-                        Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1)
+                        Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color.etched).lineLimit(1)
                         if !stepped { Text(detail).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1) }
                         Spacer(minLength: 0)
                         if !stepped {
@@ -363,7 +381,7 @@ struct ElementRowView: View {
         }
         .padding(.trailing, 6).padding(.bottom, isOpen ? 11 : 0)
         // One thin piece for each element; the open one is lit.
-        .background(GlassTile(line: isOpen ? .on(scene.live ? .red : .green) : nil, foot: Foot(inset: 4, rise: 2.5, thickness: 1.25)))
+        .background(GlassTile(light: isOpen ? .within(scene.live ? .gold : .green) : .dark, cut: .row))
     }
 
     private var arrow: some View {
@@ -404,7 +422,7 @@ struct ElementRowView: View {
                             // All seven fit the narrowest column (250 pt):
                             // the picture of the place gives way, not a place.
                             BoxGlyph(box: p.box, lit: on == p).aspectRatio(16 / 9, contentMode: .fit)
-                                .frame(maxWidth: 24).padding(.bottom, 6)
+                                .frame(maxWidth: 24)
                                 .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
                                 .contentShape(Rectangle())
                         }
@@ -417,9 +435,9 @@ struct ElementRowView: View {
             }
             HStack(spacing: 6) {
                 Button { everyScene.toggle() } label: {
-                    KeyWord(everyScene ? "EVERY SCENE" : "THIS SCENE").padding(.horizontal, 4).frame(minWidth: 98)
+                    KeyWord(everyScene ? "EVERY SCENE" : "THIS SCENE").frame(minWidth: 94)
                 }
-                .buttonStyle(LatchKeyStyle(latched: !everyScene))
+                .buttonStyle(BoardButtonStyle(role: .neutral, lit: everyScene))
                 .help(everyScene ? "What you change here changes in every scene that has it. Press for this scene alone"
                       : "What you change here changes in this scene alone. Press for every scene that has it")
                 Spacer(minLength: 0)
@@ -431,9 +449,9 @@ struct ElementRowView: View {
                 .disabled(back == nil || !may)
                 .help("Put \(row.name) back the way the show has it, in this scene")
                 Button { model.run(takeOut) } label: {
-                    Mark("xmark", size: 11).padding(.bottom, 4).frame(width: 26, height: 26).contentShape(Rectangle())
+                    Image(systemName: "xmark").font(.system(size: 11)).frame(width: 14, height: 26).contentShape(Rectangle())
                 }
-                .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .neutral, lit: false))
+                .buttonStyle(BoardButtonStyle(role: scene.live ? .live : .neutral, lit: false))
                 .disabled(!model.may(takeOut))
                 .help("Take \(row.name) out of \(scene.name)")
                 .accessibilityLabel("Take \(row.name) out")
@@ -470,7 +488,7 @@ struct ElementRowView: View {
                 ForEach(WallColor.allCases) { c in
                     Button { model.setElement(ElementInspector.wall(c, row, in: scene, everyScene: everyScene)) } label: {
                         Circle().fill(Self.paint(c)).overlay(Circle().strokeBorder(.white.opacity(on == c ? 0.9 : 0.35), lineWidth: 1))
-                            .frame(width: low ? 8 : 11, height: low ? 8 : 11).padding(.bottom, low ? 4 : 6).frame(width: 26, height: height).contentShape(Rectangle())
+                            .frame(width: low ? 8 : 11, height: low ? 8 : 11).frame(width: 26, height: height).contentShape(Rectangle())
                     }
                     .buttonStyle(BoardButtonStyle(role: .neutral, lit: on == c, inset: 3))
                     .help(on == c ? "Leave the \(c.word) in" : "Take the \(c.word) behind \(row.name) out: what is under it shows")
@@ -564,8 +582,8 @@ struct BoxGlyph: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .topLeading) {
-                Rectangle().stroke(Color.white.opacity(lit ? 0.9 : 0.4), lineWidth: 1)
-                Rectangle().fill(Color.white.opacity(lit ? 0.95 : 0.5))
+                Rectangle().stroke(.foreground.opacity(lit ? 0.9 : 0.45), lineWidth: 1)
+                Rectangle().fill(.foreground.opacity(lit ? 0.95 : 0.55))
                     .frame(width: g.size.width * box.w, height: g.size.height * box.h)
                     .offset(x: g.size.width * box.x, y: g.size.height * box.y)
             }

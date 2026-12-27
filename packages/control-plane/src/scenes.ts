@@ -23,7 +23,12 @@ import type { ElementBox, PackageElement } from "./state.js";
 /** As the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(128);
 
-export type Source = z.infer<typeof ElementSourceSchema>;
+
+/** As a show keeps what an element made on the board shows: of a file, which kind of the package's own it is (v0.4.46 row 64); one put into the show says nothing more. */
+const SourceSchema = ElementSourceSchema.extend({ own: z.enum(["clip", "loop", "still"]).optional() });
+export type Source = z.infer<typeof SourceSchema>;
+/** The file of the show by an id, as an element made on the board shows it; null for what is none. */
+export type Media = (id: string) => Source | null;
 
 /** What is in a group, when that is not what the package has in it. */
 const children = z.array(id).min(1).max(1_000);
@@ -31,7 +36,7 @@ const children = z.array(id).min(1).max(1_000);
 /** An element as scene `of` has it, one made here, a slideshow or a group made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole). */
 const SceneElementSchema = z.union([
   z.object({ id, of: id, box: ElementBoxSchema.optional(), children: children.optional(), slides: SlidesSchema.optional() }).strict(),
-  z.object({ id, source: ElementSourceSchema, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional() }).strict(),
   z.object({ id, slides: SlidesSchema, box: ElementBoxSchema.optional() }).strict(),
   z.object({ id, children }).strict(),
 ]);
@@ -131,12 +136,13 @@ export function nestingFault(sceneIds: Iterable<string>, look: Look): { is: "cir
 }
 
 /** The source an element shows, of those the board can put in a scene. */
-function sourceOf(e: PackageElement, files: (id: string) => boolean): Source | null {
+function sourceOf(e: PackageElement, media: Media): Source | null {
   if (e.kind === "camera" && e.cameraId !== undefined) return { kind: "camera", id: e.cameraId };
   if (e.kind === "guest" && e.guestId !== undefined) return { kind: "guest", id: e.guestId };
   if (e.kind === "browser" && e.browserId !== undefined) return { kind: e.url === SCREEN ? "screen" : "browser", id: e.browserId };
   if (e.kind === "sceneRef" && e.sceneRef !== undefined) return { kind: "scene", id: e.sceneRef };
-  return e.assetId !== undefined && files(e.assetId) ? { kind: "media", id: e.assetId } : null;
+  // A graphic may name a file it does not show.
+  return e.assetId !== undefined && (e.kind === "clip" || e.kind === "videoLoop") ? media(e.assetId) : null;
 }
 
 const same = (a: Source | null, b: Source): boolean => a !== null && a.kind === b.kind && a.id === b.id;
@@ -153,7 +159,7 @@ function declared(source: Source): Partial<PackageElement> & { kind: string } {
     case "screen":
       return { kind: "browser", browserId: source.id, url: SCREEN };
     case "media":
-      return { kind: "clip", assetId: source.id };
+      return { kind: source.own === "loop" ? "videoLoop" : "clip", assetId: source.id, ...(source.own === undefined ? {} : { whole: true, still: source.own === "still" }) };
     case "scene":
       return { kind: "sceneRef", sceneRef: source.id };
   }
@@ -235,10 +241,10 @@ export type Wanted =
  * show knows its source by, so that a change to it in every scene and a MOVE
  * between two scenes find it; a second one in the same scene, the next free.
  */
-export function asked(want: readonly Wanted[], now: ShowScene | undefined, changed: readonly ShowScene[], scenes: WrittenScenes, files: (id: string) => boolean): SceneElement[] {
+export function asked(want: readonly Wanted[], now: ShowScene | undefined, changed: readonly ShowScene[], scenes: WrittenScenes, media: Media): SceneElement[] {
   // Every element of the show, by its id, and what it shows.
   const known = new Map<string, Array<Source | null>>();
-  const know = (e: PackageElement) => known.set(e.id, [...(known.get(e.id) ?? []), sourceOf(e, files)]);
+  const know = (e: PackageElement) => known.set(e.id, [...(known.get(e.id) ?? []), sourceOf(e, media)]);
   for (const s of scenes.values()) s.elements.forEach(know);
   for (const s of changed) elementsOf(s, scenes).forEach(know);
 
@@ -251,13 +257,14 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
   };
   for (const w of want) {
     if ("source" in w) {
-      if (w.source.kind === "media" && !files(w.source.id)) throw new CpError("E_NOT_FOUND", `no file ${w.source.id} was put into the show`);
+      const source = w.source.kind === "media" ? media(w.source.id) : w.source;
+      if (!source) throw new CpError("E_NOT_FOUND", `the show has no video or picture ${w.source.id}`);
       if (w.source.kind === "scene" && !sceneNow(changed, scenes, w.source.id)) throw new CpError("E_NOT_FOUND", `the show has no scene ${w.source.id}`);
       const byIt = [...known].find(([id, shows]) => !taken.has(id) && shows.some((s) => same(s, w.source)));
       const stem = w.source.kind === "media" ? w.source.id.slice(0, 120) : `${w.source.kind}-${w.source.id}`.slice(0, 120);
       const elementId = byIt?.[0] ?? free(stem);
       taken.add(elementId);
-      out.push({ id: elementId, source: w.source, ...(w.box === undefined ? {} : { box: w.box }) });
+      out.push({ id: elementId, source, ...(w.box === undefined ? {} : { box: w.box }) });
       continue;
     }
     if ("group" in w) {
@@ -376,8 +383,8 @@ function sceneOf(e: SceneElement, scenes: WrittenScenes): string | undefined {
  * The changed scenes, fitted to the package as it is now: one whose id it has
  * taken since goes, and so does one of its own that it no longer has. A scene
  * that is gone is in no other, and neither is one that the package's own
- * changes would have in itself, or too deep. A slideshow is without the
- * pictures the show has no more (`has`), and with none of them left it is none.
+ * changes would have in itself, or too deep. A file the show has no more
+ * (`has`) goes, out of a slideshow too, and one with none of them left is none.
  */
 export function fitted(changed: readonly ShowScene[], scenes: WrittenScenes, has: (assetId: string) => boolean): ShowScene[] {
   const stays = changed.filter((s) => s.made !== scenes.has(s.id));
@@ -388,6 +395,7 @@ export function fitted(changed: readonly ShowScene[], scenes: WrittenScenes, has
     return s ? elementsOf(s, scenes) : scenes.get(id)?.elements;
   };
   const pictured = (e: SceneElement): SceneElement[] => {
+    if ("source" in e) return e.source.kind !== "media" || has(e.source.id) ? [e] : [];
     if (!("slides" in e) || !e.slides || e.slides.assetIds.every(has)) return [e];
     const { slides, ...rest } = e;
     const assetIds = slides.assetIds.filter(has);

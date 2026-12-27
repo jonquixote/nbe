@@ -2,105 +2,172 @@ import AppKit
 import NBEShell
 import SwiftUI
 
-// The look's material (the operator's words and picture of 2026-12-21,
-// evening): the whole app is one sheet of glass, painted black behind it,
-// marks etched into it, and light coming through a hole behind the bottom of
-// each button so that it glows up through the glass. Nothing has an edge: the
-// sheet is divided only by gaps, one or two pixels, that the light can spill
-// into. "The glass serves the operating, never the other way around." What is
-// lit and why is NBEShell's (`Lamps.swift`); how a light falls is here, once,
-// for every piece on every window.
+// The look's material (the operator's picture and words of 2026-12-24): "dark
+// glass, warm amber from within, gold active, green next, red only for
+// danger". A panel is dark glass with a thin lit rim; a key is a paler piece
+// with a bevel the light catches, brightest at the middle of its head and its
+// foot; a pane that is on is full of light, its words dark on it. What is lit
+// and why is NBEShell's (`Lamps.swift`); how light falls is here, once, for
+// every piece on every window.
 //
-// The board shares its GPU with the engine that makes the program, so light
-// is painted, never computed: gradients, no blur and no material that samples
-// what is behind it.
+// The board shares its GPU with the engine that makes the show, so light is
+// painted, never computed: gradients and strokes, no blur and no material
+// that samples what is behind it. What moves (a meter) is drawn apart from
+// the glass it lies on, so that a voice never repaints a pane.
 
 extension Color {
     static func core(_ lamp: Lamp) -> Color { Color(lamp.core) }
     static func body(_ lamp: Lamp) -> Color { Color(lamp.body) }
     static func glow(_ lamp: Lamp) -> Color { Color(lamp.glow) }
-    /// Words and marks etched in dark glass.
-    static let etched = Color(BoardRGB(0xB4BABD))
+    /// Words and marks on dark glass.
+    static let etched = Color(BoardRGB(0xE2E1DE))
     /// Quieter words: names of things, units.
     static let faint = Color(BoardPalette.label)
 }
 
 // MARK: - A piece of glass
 
-/// Where a piece's line of light runs, and how thick it is.
-struct Foot: Equatable {
-    /// From each side.
-    var inset = 5.0
-    /// Its middle, from the bottom.
+/// How a piece is cut. The cells of the board touch, so that no press falls
+/// between two keys; the glass stands a little in from its cell's sides, and
+/// the gap between two pieces is both their insets.
+struct Cut: Equatable {
+    var inset = 3.0
+    var radius = 9.0
+    /// The width of the lit bevel round a key's face; a panel has none.
+    var bevel = 0.0
+    /// Its meter: its middle over the glass's foot, how thick it is, and how
+    /// far in from the glass's sides it runs.
     var rise = 6.0
-    var thickness = 2.0
+    var thickness = 3.0
+    var side = 10.0
 
-    static let bar = Foot(inset: 6, rise: 8, thickness: 2.5)
-    static let panel = Foot(inset: 7, rise: 7, thickness: 2)
-    static let key = Foot(inset: 5, rise: 4.5, thickness: 1.5)
+    static let panel = Cut()
+    /// One row of a list inside a panel.
+    static let row = Cut(inset: 1.5, radius: 6, rise: 3.5, thickness: 1.5, side: 8)
+    static let key = Cut(inset: 2, radius: 6, bevel: 2.5, rise: 5, thickness: 2, side: 8)
+    /// A scene's tile.
+    static let tile = Cut(inset: 3, radius: 8, bevel: 3, rise: 8, thickness: 3, side: 11)
+    /// A key of the top bar.
+    static let bar = Cut(inset: 4, radius: 8, bevel: 3, rise: 7, thickness: 2.5, side: 11)
+    /// Round a monitor.
+    static let monitor = Cut(inset: 0, radius: 8)
 }
 
-/// One piece of the sheet: the same glass as everything round it, cut free by
-/// a gap one pixel wide on every side. Two pieces side by side leave two
-/// pixels between them. Its light spills into its own side of the gap.
+/// One piece of glass in its cell, the light in it, and its meter.
 struct GlassTile: View {
-    /// The line at its foot; nil for a blank piece with no hole behind it.
-    var line: LampLine? = .dark
-    var foot = Foot.panel
+    /// What it is lit with; nil for what its line says.
+    var light: GlassLight?
+    var line: LampLine = .dark
+    var cut = Cut.panel
     var pressed = false
     var hovering = false
     /// What it would light if pressed: a hand over it brings a little of that up.
     var hint: Lamp?
-    /// Light in the whole piece, past what its line gives: a notice is read
-    /// from across the room.
-    var flood = 0.0
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var moves: Bool {
-        if case .running = line { return !reduceMotion && !boardFixture }
-        return false
-    }
+    /// How far light gets out round a piece.
+    private static let spill = 7.0
 
     var body: some View {
-        // Only light that moves is redrawn, 12 times a second.
-        if moves {
-            TimelineView(.beat(1.0 / 12)) { c in
-                canvas(phase: c.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9)
-            }
-        } else {
-            canvas(phase: 0.25)
+        let light = light ?? line.glass
+        let out = light == .dark && !hovering ? 0 : Self.spill
+        let bead: Lamp? = if case .bead(let lamp) = line { lamp } else { nil }
+        Canvas { g, size in
+            GlassPainter(g: g, cell: CGRect(origin: .zero, size: size).insetBy(dx: out, dy: out), light: light, cut: cut,
+                         pressed: pressed, hovering: hovering, hint: hint, bead: bead).paint()
         }
-    }
-
-    private func canvas(phase: Double) -> some View {
-        Canvas(opaque: true) { g, size in
-            GlassPainter(g: g, size: size, px: 1 / max(1, Double(displayScale)), line: line?.drawn, foot: foot, phase: phase,
-                         pressed: pressed, hovering: hovering, hint: hint, flood: flood).paint()
+        .padding(-out)
+        .overlay(alignment: .bottom) {
+            if line.meter != nil {
+                LightLine(line: line, thickness: cut.thickness, ink: light.isFull ? Color(light.ink) : nil)
+                    .frame(height: cut.thickness).padding(.horizontal, cut.inset + cut.side)
+                    .padding(.bottom, cut.inset + cut.rise - cut.thickness / 2)
+            }
         }
         .allowsHitTesting(false)
     }
 }
 
-/// A line of light on its own, inside a piece: a meter, with a mark where it
-/// should reach.
+/// A row on a panel: glass of its own only while it is lit, its meter always.
+struct RowGlass: View {
+    let line: LampLine
+    var light: GlassLight?
+    var cut = Cut.row
+
+    var body: some View {
+        if (light ?? line.glass) != .dark {
+            GlassTile(light: light, line: line, cut: cut)
+        } else if line.meter != nil {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LightLine(line: line, thickness: cut.thickness).frame(height: cut.thickness).padding(.horizontal, cut.inset + cut.side)
+                    .padding(.bottom, cut.inset + cut.rise - cut.thickness / 2)
+            }
+        }
+    }
+}
+
+/// A meter: segments, or for a sound small lamps in a row, lit as far as it
+/// is loud; with a mark where it should reach.
 struct LightLine: View {
     let line: LampLine
     var thickness = 3.0
     /// 0 to 1 along it.
     var mark: Double?
-    @Environment(\.displayScale) private var displayScale
+    /// On a pane full of light the meter is dark.
+    var ink: Color?
 
     var body: some View {
-        Canvas { g, size in
-            GlassPainter(g: g, size: size, px: 1 / max(1, Double(displayScale)), line: line.drawn, foot: Foot(inset: 0, rise: size.height / 2, thickness: thickness),
-                         phase: 0, pressed: false, hovering: false, hint: nil).paintLine()
-            if let mark {
-                g.fill(Path(CGRect(x: size.width * max(0, min(1, mark)) - 0.75, y: size.height / 2 - thickness / 2 - 3, width: 1.5, height: thickness + 6)),
-                       with: .color(.white.opacity(0.85)))
+        Live(line: line) { line in
+            Canvas { g, size in
+                paint(line, g, size)
+                if let mark {
+                    let x = Double(size.width) * max(0, min(1, mark)), tall = thickness + 6
+                    g.fill(Path(roundedRect: CGRect(x: x - 1, y: (Double(size.height) - tall) / 2, width: 2, height: tall), cornerRadius: 1), with: .color(.white.opacity(0.9)))
+                }
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private func paint(_ line: LampLine, _ g: GraphicsContext, _ size: CGSize) {
+        guard let all = line.meter else { return }
+        let y = (size.height - thickness) / 2, whole = all.reduce(0) { $0 + $1.weight }
+        guard whole > 0 else { return }
+        if case .sound = line { return lamps(all, whole, g, size, y) }
+        let notch = all.count > 1 ? 2.0 : 0
+        let room = max(0, size.width - notch * Double(all.count - 1))
+        var x = 0.0
+        for s in all {
+            let w = room * s.weight / whole
+            g.fill(bar(x, y, w), with: .color(unlit))
+            if s.isLit { g.fill(bar(x, y, max(thickness, w * s.fill)), with: .color((ink ?? .body(s.lamp!)).opacity(s.strength))) }
+            x += w + notch
+        }
+    }
+
+    private var unlit: Color { ink?.opacity(0.2) ?? .white.opacity(0.1) }
+
+    private func bar(_ x: Double, _ y: Double, _ w: Double) -> Path {
+        Path(roundedRect: CGRect(x: x, y: y, width: max(0, w), height: thickness), cornerRadius: thickness / 2)
+    }
+
+    /// A lamp every four points, each in the colour of its part of the scale.
+    private func lamps(_ all: [LampLine.Segment], _ whole: Double, _ g: GraphicsContext, _ size: CGSize, _ y: Double) {
+        let pitch = 4.0, count = Int((size.width + 1) / pitch)
+        guard count > 0 else { return }
+        var dark = Path(), from = 0.0
+        for s in all {
+            let to = from + s.weight / whole
+            var on = Path(), off = Path()
+            for i in Int((from * Double(count)).rounded(.up))..<max(Int((from * Double(count)).rounded(.up)), Int((to * Double(count)).rounded(.up))) where i < count {
+                let r = CGRect(x: Double(i) * pitch, y: y, width: pitch - 1, height: thickness)
+                if (Double(i) + 0.5) / Double(count) <= from + (to - from) * s.fill { on.addRect(r) } else { off.addRect(r) }
+            }
+            if let lamp = s.lamp { g.fill(on, with: .color(.body(lamp))) }
+            dark.addPath(off)
+            from = to
+        }
+        g.fill(dark, with: .color(unlit))
     }
 }
 
@@ -132,213 +199,136 @@ struct Live<Content: View>: View {
     }
 }
 
+extension GlassLight {
+    var isFull: Bool { if case .full = self { true } else { false } }
+}
+
+extension BoardRGB {
+    /// This colour, `by` of the way to `other`.
+    func to(_ other: BoardRGB, _ by: Double) -> Color {
+        func v(_ a: Int, _ b: Int) -> Double { (Double(a) + Double(b - a) * by) / 255 }
+        return Color(.sRGB, red: v(r, other.r), green: v(g, other.g), blue: v(b, other.b), opacity: 1)
+    }
+}
+
 /// Paints one piece.
 struct GlassPainter {
     var g: GraphicsContext
-    let size: CGSize
-    /// One pixel, in points.
-    let px: Double
-    let line: LampLine?
-    let foot: Foot
-    let phase: Double
+    let cell: CGRect
+    let light: GlassLight
+    let cut: Cut
     let pressed: Bool
     let hovering: Bool
     let hint: Lamp?
-    var flood = 0.0
+    let bead: Lamp?
+
+    private static let black = BoardRGB(0x000000), white = BoardRGB(0xFFFFFF)
 
     func paint() {
-        let whole = CGRect(origin: .zero, size: size)
-        g.fill(Path(whole), with: .color(Color(BoardPalette.gap)))
-        spill()
-        // The glass: one flat tone, the sheet's own, so no piece stands out
-        // of it. A hand over a piece lifts it; a press takes it down.
-        let glass = Path(whole.insetBy(dx: px, dy: px))
-        var inside = self
-        inside.g.clip(to: glass)
-        inside.g.fill(glass, with: .color(grey(BoardPalette.background, pressed ? 0.6 : hovering ? 1.75 : 1)))
-        inside.lightIt()
-        paintLine()
+        let glass = cell.insetBy(dx: cut.inset, dy: cut.inset)
+        guard glass.width > 4, glass.height > 4 else { return }
+        escape(glass)
+        if cut.bevel > 0 { key(glass) } else { pane(glass) }
+        if let bead { dot(bead, CGPoint(x: glass.maxX - cut.bevel - 7, y: glass.minY + cut.bevel + 7)) }
     }
 
-    private func lightIt() {
-        let whole = Path(CGRect(origin: .zero, size: size))
-        if let light = line?.light { fill(light.lamp, light.strength * (pressed ? 1.5 : hovering ? 1.25 : 1)) }
-        else if hovering, let hint { fill(hint, pressed ? 0.8 : 0.4) }
-        if flood > 0, let light = line?.light {
-            g.fill(whole, with: .linearGradient(
-                Gradient(colors: [Color(light.lamp.glow).opacity(0.14 * flood), Color(light.lamp.glow).opacity(0.38 * flood)]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+    private func outline(_ r: CGRect, _ less: Double = 0) -> Path {
+        Path(roundedRect: r, cornerRadius: max(1, min(cut.radius - less, r.height / 2, r.width / 2)), style: .continuous)
+    }
+
+    private func down(_ r: CGRect, _ colors: [Color]) -> GraphicsContext.Shading {
+        .linearGradient(Gradient(colors: colors), startPoint: CGPoint(x: 0, y: r.minY), endPoint: CGPoint(x: 0, y: r.maxY))
+    }
+
+    /// The light that gets out round it. Amber keys keep theirs: a wall of
+    /// them must not glow.
+    private func escape(_ glass: CGRect) {
+        let (lamp, much): (Lamp?, Double) = switch light {
+        case .full(let l): (l, 1)
+        case .within(.gold) where cut.bevel > 0: (hovering ? .gold : nil, 0.35)
+        case .within(let l): (l, 0.65)
+        case .dark: (hovering ? hint : nil, 0.35)
         }
-        for s in spans { rise(s, pressed ? 1.35 : 1) }
-    }
-
-    /// The line alone.
-    func paintLine() {
-        if line != nil { groove() }
-        for s in spans { lit(s) }
-        if case .running(let lamp) = line { running(lamp) }
-        if case .bead(let lamp) = line { bead(lamp) }
-    }
-
-    private func grey(_ c: BoardRGB, _ lift: Double) -> Color {
-        func v(_ x: Int) -> Double { min(1, Double(x) * lift / 255) }
-        return Color(red: v(c.r), green: v(c.g), blue: v(c.b))
-    }
-
-    // MARK: Where the light is
-
-    struct Span {
-        let x0: Double, x1: Double, lamp: Lamp, strength: Double
-        /// How far in from its ends its light fades, where that is not short.
-        var soft: Double?
-    }
-
-    private var x0: Double { foot.inset }
-    private var x1: Double { size.width - foot.inset }
-    private var y: Double { size.height - foot.rise }
-
-    /// Each segment's groove, a notch between two.
-    private var slots: [(x0: Double, x1: Double, segment: LampLine.Segment)] {
-        let all: [LampLine.Segment]
-        if case .segments(let s) = line { all = s } else { all = [.init(nil)] }
-        let notch = max(1, foot.thickness * 0.5)
-        let whole = all.reduce(0) { $0 + $1.weight }
-        let room = max(0, x1 - x0 - notch * Double(all.count - 1))
-        guard whole > 0 else { return [] }
-        var x = x0
-        return all.map { s in
-            let from = x
-            x += room * s.weight / whole + notch
-            return (from, x - notch, s)
+        guard let lamp, !pressed || light != .dark else { return }
+        for (reach, alpha) in [(6.5, 0.05), (4.5, 0.08), (2.7, 0.14), (1.2, 0.22)] {
+            g.stroke(outline(glass), with: .color(.glow(lamp).opacity(alpha * much)), lineWidth: 2 * reach)
         }
     }
 
-    private var spans: [Span] {
-        switch line {
-        case .segments:
-            slots.filter(\.segment.isLit).map { s in
-                Span(x0: s.x0, x1: s.x0 + max(foot.thickness, (s.x1 - s.x0) * s.segment.fill), lamp: s.segment.lamp!, strength: s.segment.strength)
-            }
-        // Brightest in the middle, gone at the ends, as its dashes are.
-        case .running(let lamp): [Span(x0: x0, x1: x1, lamp: lamp, strength: 0.9, soft: (x1 - x0) * 0.25)]
-        default: []
+    // MARK: A key
+
+    private func key(_ r: CGRect) {
+        let bevel = min(cut.bevel, r.height * 0.1), face = r.insetBy(dx: bevel, dy: bevel)
+        let whole = outline(r), inner = outline(face, bevel)
+        let rim: [Color], side: [Color], catching: Color, floor: [Color], lip: Color
+        switch light {
+        case .dark:
+            let lamp = hovering ? hint : nil
+            rim = lamp.map { [.core($0), .body($0).opacity(0.5), .core($0).opacity(0.8)] } ?? [Color(BoardRGB(0x8A8A87)), Color(BoardRGB(0x4B4B49)), Color(BoardRGB(0x6C6C69))]
+            side = [Color(BoardRGB(0x383837)), Color(BoardRGB(0x242423)), Color(BoardRGB(0x2F2F2E))]
+            catching = Color(BoardRGB(0x9A9A97)).opacity(0.45)
+            floor = [BoardPalette.key.to(Self.white, hovering ? 0.12 : 0.03), BoardPalette.key.to(Self.black, hovering ? 0.05 : 0.22)]
+            lip = .white.opacity(0.09)
+        case .within(let l):
+            rim = [.core(l), l.body.to(Self.black, 0.35), .core(l).opacity(0.9)]
+            side = [l.glass.to(l.glow, 0.5), l.glass.to(l.glow, 0.24), l.glass.to(l.glow, 0.42)]
+            catching = .core(l).opacity(0.75)
+            floor = [l.glass.to(l.glow, hovering ? 0.26 : 0.1), l.glass.to(Self.black, hovering ? 0 : 0.12)]
+            lip = .core(l).opacity(0.28)
+        case .full(let l):
+            rim = [l.body.to(Self.white, 0.6), l.body.to(Self.white, 0.2), l.body.to(Self.white, 0.45)]
+            side = [l.glow.to(l.body, 0.35), l.glow.to(Self.black, 0.12), l.glow.to(l.body, 0.2)]
+            catching = l.body.to(Self.white, 0.75).opacity(0.85)
+            floor = [l.body.to(Self.white, hovering ? 0.22 : 0.08), l.body.to(l.glow, 0.4)]
+            lip = .white.opacity(0.28)
         }
-    }
-
-    // MARK: Light in the glass
-
-    /// The whole piece takes a little of its light, more towards the foot.
-    private func fill(_ lamp: Lamp, _ strength: Double) {
-        let c = Color(lamp.glow)
-        g.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
-            Gradient(stops: [.init(color: c.opacity(0.004 * strength), location: 0), .init(color: c.opacity(0.02 * strength), location: 0.5),
-                             .init(color: c.opacity(0.05 * strength), location: 1)]),
-            startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-    }
-
-    /// Light standing in the glass over a lit part of the line, and under it.
-    private func rise(_ s: Span, _ boost: Double) {
-        let c = Color(s.lamp.glow), k = s.strength * boost
-        let reach = min(34, max(10, size.height * 0.5))
-        let soft = s.soft ?? min(8.0, (s.x1 - s.x0) / 2)
-        let box = (s.x0 - (s.soft == nil ? soft : 0), s.x1 + (s.soft == nil ? soft : 0))
-        // Whole pixels, none twice: the eye finds no steps or lines in it.
-        let step = px * max(1, (1 / px).rounded(.down))
-        var up = 0.0, top = ((y - foot.thickness / 2) / px).rounded() * px
-        while up < reach {
-            top -= step
-            let alpha = 0.25 * pow(1 - up / reach, 2.6) * k
-            g.fill(Path(CGRect(x: box.0, y: top, width: box.1 - box.0, height: step)), with: feathered(c.opacity(alpha), box, soft * 2))
-            up += step
+        g.fill(whole, with: down(r, side))
+        // The bevel catches the light at the middle of the head and the foot.
+        var band = g
+        band.clip(to: whole)
+        for y in [r.minY, r.maxY - bevel] {
+            band.fill(Path(CGRect(x: r.minX, y: y, width: r.width, height: bevel)), with: .linearGradient(
+                Gradient(stops: [.init(color: catching.opacity(0), location: 0.08), .init(color: catching, location: 0.5), .init(color: catching.opacity(0), location: 0.92)]),
+                startPoint: CGPoint(x: r.minX, y: 0), endPoint: CGPoint(x: r.maxX, y: 0)))
         }
-        let under = ((y + foot.thickness / 2) / px).rounded() * px
-        g.fill(Path(CGRect(x: box.0, y: under, width: box.1 - box.0, height: size.height - under)), with: feathered(c.opacity(0.16 * k), box, soft * 2))
-    }
-
-    private func feathered(_ c: Color, _ box: (Double, Double), _ soft: Double) -> GraphicsContext.Shading {
-        let w = max(1, box.1 - box.0), s = min(0.5, soft / w)
-        return .linearGradient(Gradient(stops: [.init(color: c.opacity(0), location: 0), .init(color: c, location: s),
-                                                .init(color: c, location: 1 - s), .init(color: c.opacity(0), location: 1)]),
-                               startPoint: CGPoint(x: box.0, y: 0), endPoint: CGPoint(x: box.1, y: 0))
-    }
-
-    // MARK: The gap
-
-    /// The light that gets out: into the gap under the lit part of the line,
-    /// and up the sides it reaches, gone before the top.
-    private func spill() {
-        let w = size.width, h = size.height, up = min(h * 0.6, 26)
-        for s in spans {
-            let soft = s.soft ?? min(16.0, (s.x1 - s.x0) / 2), c = Color(s.lamp.body)
-            let box = (s.x0 - (s.soft == nil ? soft / 2 : 0), s.x1 + (s.soft == nil ? soft / 2 : 0))
-            g.fill(Path(CGRect(x: box.0, y: h - px, width: box.1 - box.0, height: px)), with: feathered(c.opacity(0.6 * s.strength), box, soft * 2))
-            guard s.soft == nil else { continue }
-            for (x, away) in [(0.0, s.x0), (w - px, w - s.x1)] {
-                let near = max(0, 1 - away / 18) * s.strength
-                guard near > 0 else { continue }
-                g.fill(Path(CGRect(x: x, y: h - up, width: px, height: up)), with: .linearGradient(
-                    Gradient(stops: [.init(color: c.opacity(0), location: 0), .init(color: c.opacity(0.14 * near), location: 0.5), .init(color: c.opacity(0.55 * near), location: 1)]),
-                    startPoint: CGPoint(x: 0, y: h - up), endPoint: CGPoint(x: 0, y: h)))
-            }
+        if case .full = light {
+            g.fill(inner, with: .radialGradient(Gradient(colors: floor), center: CGPoint(x: face.midX, y: face.midY - face.height * 0.1), startRadius: 0, endRadius: max(face.width, face.height) * 0.62))
+        } else {
+            g.fill(inner, with: down(face, floor))
         }
-        if case .bead(let lamp) = line {
-            let box = (Double(w) / 2 - 9, Double(w) / 2 + 9)
-            g.fill(Path(CGRect(x: box.0, y: h - px, width: 18, height: px)), with: feathered(Color(lamp.body).opacity(0.8), box, 9))
+        if case .within(let l) = light {
+            // The lamp itself is under the foot.
+            g.fill(inner, with: .radialGradient(Gradient(colors: [.glow(l).opacity(0.26), .glow(l).opacity(0)]),
+                                                center: CGPoint(x: face.midX, y: face.maxY + face.height * 0.25), startRadius: 0, endRadius: max(face.height * 1.2, face.width * 0.5)))
         }
+        if pressed { g.fill(inner, with: .color(.black.opacity(light.isFull ? 0.14 : 0.3))) }
+        g.stroke(inner, with: .color(lip), lineWidth: 0.75)
+        g.stroke(outline(r.insetBy(dx: 0.5, dy: 0.5), 0.5), with: down(r, rim), lineWidth: 1)
     }
 
-    // MARK: The line
+    // MARK: A panel
 
-    /// The unlit groove: its upper lip catches light, its floor is dark.
-    private func groove() {
-        let t = foot.thickness
-        for s in slots {
-            let r = CGRect(x: s.x0, y: y - t / 2, width: max(0, s.x1 - s.x0), height: t)
-            g.fill(Path(r), with: .linearGradient(Gradient(colors: [Color(BoardRGB(0x3E4447)), Color(BoardRGB(0x1D2123))]),
-                                                  startPoint: CGPoint(x: 0, y: r.minY), endPoint: CGPoint(x: 0, y: r.maxY)))
+    private func pane(_ r: CGRect) {
+        let whole = outline(r), lamp = light.lamp ?? (hovering ? hint : nil)
+        let base = BoardPalette.panel
+        if let l = light.lamp {
+            g.fill(whole, with: down(r, [base.to(l.glass, 0.95), base.to(l.glass, 0.6)]))
+            var inside = g
+            inside.clip(to: whole)
+            for (w, alpha) in [(14.0, 0.05), (8.0, 0.08), (4.0, 0.12)] { inside.stroke(whole, with: .color(.glow(l).opacity(alpha)), lineWidth: w) }
+        } else {
+            g.fill(whole, with: down(r, [base.to(Self.white, hovering ? 0.07 : 0.035), base.to(Self.black, hovering ? 0 : 0.18)]))
         }
+        if pressed { g.fill(whole, with: .color(.black.opacity(0.25))) }
+        let rim: [Color] = lamp.map { [.core($0).opacity(0.95), .body($0).opacity(0.6)] } ?? [Color(BoardRGB(0x484846)), Color(BoardRGB(0x2A2A29))]
+        g.stroke(outline(r.insetBy(dx: 0.5, dy: 0.5), 0.5), with: down(r, rim), lineWidth: 1)
     }
 
-    /// A lit run: the lamp's own colour, brightest at the hole behind it.
-    private func lit(_ s: Span) {
-        if case .running = line { return }
-        let t = foot.thickness
-        let r = CGRect(x: s.x0, y: y - t / 2, width: s.x1 - s.x0, height: t)
-        // One hole lights the whole line, so its heart is the line's.
-        let heart = x0 + (x1 - x0) * 0.42, spread = max(1, (x1 - x0) * 0.62)
-        let body = Color(s.lamp.body), core = Color(s.lamp.core)
-        g.fill(Path(r), with: .color(body.opacity(0.35 + 0.65 * s.strength)))
-        g.fill(Path(r), with: .linearGradient(
-            Gradient(stops: [.init(color: core.opacity(0), location: 0), .init(color: core.opacity(s.strength), location: 0.5), .init(color: core.opacity(0), location: 1)]),
-            startPoint: CGPoint(x: heart - spread, y: 0), endPoint: CGPoint(x: heart + spread, y: 0)))
-        g.fill(Path(CGRect(x: r.minX, y: r.maxY - px, width: r.width, height: px)), with: .color(Color(s.lamp.glow).opacity(0.5)))
-    }
-
-    /// Dashes running out from the middle, brightest there: it is going out.
-    private func running(_ lamp: Lamp) {
-        let t = foot.thickness, width = x1 - x0, mid = (x0 + x1) / 2
-        g.fill(Path(CGRect(x: x0, y: y - t / 2, width: width, height: t)), with: .linearGradient(
-            Gradient(stops: [.init(color: Color(lamp.glow).opacity(0.1), location: 0), .init(color: Color(lamp.glow).opacity(0.65), location: 0.5),
-                             .init(color: Color(lamp.glow).opacity(0.1), location: 1)]),
-            startPoint: CGPoint(x: x0, y: 0), endPoint: CGPoint(x: x1, y: 0)))
-        let step = foot.thickness * 2.9, dash = foot.thickness * 1.55
-        var d = phase * step
-        while d < width / 2 - dash / 2 {
-            let near = 1 - d / (width / 2)
-            let bright = 0.1 + 0.9 * near * near * (3 - 2 * near)
-            for x in d < 0.01 ? [mid] : [mid - d, mid + d] {
-                g.fill(Path(CGRect(x: x - dash / 2, y: y - t / 2 - 0.25, width: dash, height: t + 0.5)),
-                       with: .color((near > 0.5 ? Color(lamp.core) : Color(lamp.body)).opacity(bright)))
-            }
-            d += step
-        }
-    }
-
-    private func bead(_ lamp: Lamp) {
-        let c = CGPoint(x: size.width / 2, y: y), r = 11.0
+    private func dot(_ lamp: Lamp, _ c: CGPoint) {
+        let r = 7.0
         g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-               with: .radialGradient(Gradient(stops: Halo.stops(lamp, 0.5)), center: c, startRadius: 0, endRadius: r))
-        g.fill(Path(ellipseIn: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4)), with: .color(Color(lamp.core)))
+               with: .radialGradient(Gradient(stops: Halo.stops(lamp, 0.55)), center: c, startRadius: 0, endRadius: r))
+        g.fill(Path(ellipseIn: CGRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5)), with: .color(.body(lamp)))
     }
 }
 
@@ -368,7 +358,7 @@ struct Halo: View {
     }
 }
 
-/// A small round lamp: a hole clean through the paint.
+/// A small round lamp.
 struct LampDot: View {
     let dot: TopBarCell.Dot
     var size = 9.0
@@ -376,10 +366,10 @@ struct LampDot: View {
     var body: some View {
         switch dot {
         case .dark:
-            Circle().fill(Color(BoardRGB(0x262A2D)))
+            Circle().fill(Color(BoardRGB(0x3A3A39)))
                 .frame(width: size * 0.8, height: size * 0.8)
         case .dim(let lamp):
-            Circle().fill(Color.body(lamp).opacity(0.46)).frame(width: size * 0.8, height: size * 0.8)
+            Circle().fill(Color.body(lamp).opacity(0.4)).frame(width: size * 0.8, height: size * 0.8)
         case .lit(let lamp):
             Circle().fill(Color.body(lamp)).frame(width: size, height: size)
                 .background { Halo(lamp: lamp, strength: 0.6).frame(width: size * 3.2, height: size * 3.2) }
@@ -387,55 +377,42 @@ struct LampDot: View {
     }
 }
 
-/// The light of a state in the gap round a picture: one crisp lit line, a
-/// little of its light in the glass outside it.
+/// The light of a state round a piece: one crisp lit rim, and its light
+/// outside it.
 struct LampFrame: View {
     let lamp: Lamp
     var width = 1.0
     var strength = 1.0
+    var radius = 8.0
 
     var body: some View {
         ZStack {
-            ForEach([(11.0, 0.03), (7.0, 0.05), (4.0, 0.1), (2.0, 0.16)], id: \.0) { reach, alpha in
-                Rectangle().stroke(Color.glow(lamp).opacity(alpha * strength), lineWidth: reach).padding(-reach / 2)
+            ForEach([(11.0, 0.04), (7.0, 0.07), (4.0, 0.13), (2.0, 0.2)], id: \.0) { reach, alpha in
+                RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(Color.glow(lamp).opacity(alpha * strength), lineWidth: reach + width)
             }
-            Rectangle()
-                .stroke(LinearGradient(colors: [.core(lamp), .body(lamp), .body(lamp), .core(lamp)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: width)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [.core(lamp), .body(lamp), .core(lamp)], startPoint: .top, endPoint: .bottom), lineWidth: width)
                 .opacity(strength)
         }
         .allowsHitTesting(false)
     }
 }
 
-// MARK: - The sheet
+// MARK: - The ground
 
-/// The sheet itself, where nothing is cut out of it.
-struct GlassBody: View {
-    var body: some View { Color(BoardPalette.background) }
+/// What the glass stands on, where nothing is.
+struct Ground: View {
+    var body: some View { Color(BoardPalette.ground) }
 }
 
-// MARK: - Keys
+// MARK: - Fields, faders
 
-/// A key's glass: its lamp behind its foot, lit while its state is on.
-/// Unlit it is dark; a hand over it brings a little of its colour up.
-struct GlassKey: View {
-    let lamp: Lamp?
-    let lit: Bool
-    var pressed = false
-    var hovering = false
-    var foot = Foot.key
-    /// Its line, where that says more than lit or not (a scene's time).
-    var line: LampLine?
-
-    var body: some View {
-        GlassTile(line: line ?? (lit ? .on(lamp ?? .white) : .dark), foot: foot, pressed: pressed, hovering: hovering, hint: lamp)
-    }
-}
-
-/// A slot cut through the paint: a field to type in.
+/// A slot cut into the glass: a field to type in.
 struct Slot: View {
-    var body: some View { Color(BoardPalette.gap) }
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(BoardRGB(0x0A0A0A)))
+            .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color(BoardRGB(0x3C3C3A)), lineWidth: 1) }
+    }
 }
 
 extension View {
@@ -451,39 +428,41 @@ struct FaderGroove: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            Rectangle().fill(LinearGradient(colors: [Color(BoardRGB(0x1D2123)), Color(BoardRGB(0x3E4447))], startPoint: .top, endPoint: .bottom))
-            Rectangle().fill(LinearGradient(colors: [.body(.white).opacity(0.2), .body(.white).opacity(0.75)], startPoint: .leading, endPoint: .trailing))
-                .frame(width: max(0, to))
+            Capsule().fill(Color(BoardRGB(0x050505))).overlay { Capsule().strokeBorder(Color(BoardRGB(0x3C3C3A)), lineWidth: 0.75) }
+            Capsule().fill(LinearGradient(colors: [.glow(.gold).opacity(0.35), .body(.gold).opacity(0.9)], startPoint: .leading, endPoint: .trailing))
+                .frame(width: max(0, to)).padding(.vertical, 1)
         }
-        .frame(height: 2)
+        .frame(height: 4)
     }
 }
 
-/// What the hand holds on a fader and the T-bar: a small piece of paler glass
-/// in its own gap, a line of light through its middle.
+/// What the hand holds on a fader and the T-bar: turned metal, a line across
+/// its middle where it stands.
 struct Knob: View {
     var lamp: Lamp?
     var horizontal = false
 
     var body: some View {
-        Rectangle().fill(Color(BoardRGB(0x2C3134)))
+        let metal = Gradient(stops: [.init(color: Color(BoardRGB(0x6F6F6D)), location: 0), .init(color: Color(BoardRGB(0xE9E8E4)), location: 0.42),
+                                     .init(color: Color(BoardRGB(0xB9B8B4)), location: 0.6), .init(color: Color(BoardRGB(0x5C5C5A)), location: 1)])
+        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+            .fill(LinearGradient(gradient: metal, startPoint: horizontal ? .top : .leading, endPoint: horizontal ? .bottom : .trailing))
             .overlay {
-                Rectangle().fill(lamp.map(Color.core) ?? .white)
+                Rectangle().fill(lamp.map(Color.body) ?? Color(BoardRGB(0x1A1A1A)))
                     .frame(width: horizontal ? nil : 1.5, height: horizontal ? 1.5 : nil)
-                    .padding(horizontal ? .horizontal : .vertical, 2.5)
+                    .padding(horizontal ? .horizontal : .vertical, 1.5)
             }
-            .padding(1).background(Color(BoardPalette.gap))
-            .background { Halo(lamp: lamp ?? .white, strength: lamp == nil ? 0.2 : 0.6).padding(-9) }
+            .overlay { RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(.black.opacity(0.55), lineWidth: 0.75) }
+            .background { if let lamp { Halo(lamp: lamp, strength: 0.6).padding(-9) } }
     }
 }
 
-// MARK: - Plain controls
+// MARK: - A state of the whole window
 
-/// A state the whole window is in: the room goes dark, and one piece of glass
-/// says it. What was there stays visible, dim, behind it.
+/// The room goes dark, and one piece of glass says why. What was there stays
+/// visible, dim, behind it.
 struct GlassCurtain: View {
     let lamp: Lamp
-    let line: LampLine
     let title: String
     var words: [String] = []
     /// How dark the room goes.
@@ -493,17 +472,17 @@ struct GlassCurtain: View {
         ZStack {
             Color.black.opacity(dark)
             VStack(spacing: 12) {
-                Text(title).font(.system(size: 54, weight: .heavy)).fontWidth(.expanded).monospacedDigit()
+                Text(title).font(.system(size: 61.5, weight: .heavy)).monospacedDigit()
                     .foregroundStyle(Color.core(lamp)).lineLimit(1).minimumScaleFactor(0.5)
                 ForEach(Array(words.enumerated()), id: \.offset) { i, w in
                     Text(w).font(.system(size: 17, weight: i == 0 ? .semibold : .regular))
-                        .foregroundStyle(i == 0 ? Color.white : Color(BoardRGB(0xC9CED1)))
+                        .foregroundStyle(i == 0 ? Color.white : Color(BoardRGB(0xC9C9C6)))
                 }
             }
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 44).padding(.top, 34).padding(.bottom, 44)
+            .padding(.horizontal, 44).padding(.vertical, 39)
             .frame(maxWidth: 820)
-            .background(GlassTile(line: line, foot: Foot(inset: 14, rise: 14, thickness: 3), flood: lamp == .white ? 0.25 : 0.8))
+            .background(GlassTile(light: .within(lamp), cut: Cut(inset: 0, radius: 16)))
             .padding(24)
         }
         .ignoresSafeArea()

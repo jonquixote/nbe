@@ -13,23 +13,22 @@ final class BoardStatesTests: XCTestCase {
         let pairs = BoardRole.allCases.map { "\(BoardStateTable.cue($0))/\(BoardStateTable.word($0))" }
         XCTAssertEqual(Set(pairs).count, BoardRole.allCases.count, pairs.description)
         // The resolutions the operator asked for: muted is never red; preparing
-        // has no color of its own; amber means armed only.
+        // has no color of its own; a guarded stop armed is danger's red.
         XCTAssertEqual(BoardStateTable.cue(.muted), .slash)
         XCTAssertNotEqual(BoardPalette.ink(.muted), BoardPalette.ink(.onAir))
-        XCTAssertEqual(BoardPalette.fill(.preparing), BoardPalette.fill(.neutral))
+        XCTAssertNotEqual(BoardPalette.ink(.muted), BoardPalette.ink(.live))
+        XCTAssertEqual(BoardPalette.ink(.preparing), BoardPalette.ink(.neutral))
         XCTAssertEqual(BoardStateTable.cue(.preparing), .spinner)
-        for role in BoardRole.allCases where role != .armed {
-            XCTAssertNotEqual(BoardPalette.ink(role), BoardPalette.ink(.armed), "\(role) must not be amber")
-        }
+        XCTAssertEqual(BoardRole.allCases.filter { BoardPalette.ink($0) == Lamp.red.core }, [.live, .armed, .fault], "red only for danger")
         XCTAssertEqual(BoardStateTable.cue(.onAir), .filled)
         XCTAssertEqual(BoardStateTable.cue(.fault), .octagon, "a fault is told from on air by its outline and icon")
     }
 
-    /// Legible on the board's background: every ink at WCAG AA for text
+    /// Legible on the board's panels: every ink at WCAG AA for text
     /// (4.5:1), the dimmed "done" and "muted" at the large-text 3:1.
     func testTheInksAreLegibleOnTheBackground() {
         for role in BoardRole.allCases {
-            let ratio = BoardVision.contrast(BoardPalette.ink(role), BoardPalette.background)
+            let ratio = BoardVision.contrast(BoardPalette.ink(role), BoardPalette.panel)
             let floor = role == .done || role == .muted ? 3.0 : 4.5
             XCTAssertGreaterThanOrEqual(ratio, floor, "\(role): \(String(format: "%.2f", ratio)):1")
         }
@@ -37,13 +36,12 @@ final class BoardStatesTests: XCTestCase {
 
     /// The color-blind check (Machado 2009, full severity). For the pairs the
     /// board puts side by side, either the simulated lightness differs by 15 %
-    /// or the second cues differ. The deck's own red and green fills fail on
-    /// color alone for a deuteranope (0.092 against 0.091 luminance): the
-    /// board's inks are told apart by lightness, and the words always carry it.
+    /// or the second cues differ.
     func testTheColorBlindCheck() {
         let pairs: [(BoardRole, BoardRole)] = [
             (.onAir, .next), (.onAir, .ready), (.armed, .warning), (.fault, .warning),
             (.fallback, .neutral), (.ready, .neutral), (.muted, .neutral), (.onAir, .fault),
+            (.live, .next), (.live, .onAir), (.live, .fault),
         ]
         for d in BoardVision.Deficiency.allCases {
             for (a, b) in pairs {
@@ -52,19 +50,16 @@ final class BoardStatesTests: XCTestCase {
                 let byCue = BoardStateTable.cue(a) != BoardStateTable.cue(b) || BoardStateTable.word(a) != BoardStateTable.word(b)
                 XCTAssertTrue(byLightness || byCue, "\(d): \(a) vs \(b)")
             }
-            // On air against ready/next: the inks differ in lightness for every
-            // deficiency, so the tally reads even without its word.
-            let red = BoardVision.simulatedLuminance(BoardPalette.ink(.onAir), d)
-            let green = BoardVision.simulatedLuminance(BoardPalette.ink(.ready), d)
+            // The View against the Preview: the inks differ in lightness for
+            // every deficiency, so the tally reads even without its word.
+            let red = BoardVision.simulatedLuminance(BoardPalette.ink(.live), d)
+            let green = BoardVision.simulatedLuminance(BoardPalette.ink(.next), d)
             XCTAssertGreaterThanOrEqual(abs(red - green) / max(red, green), 0.15, "\(d): red vs green inks")
         }
-        let fillRed = BoardVision.luminance(BoardPalette.fill(.onAir))
-        let fillGreen = BoardVision.luminance(BoardPalette.fill(.next))
-        XCTAssertLessThan(abs(fillRed - fillGreen), 0.01, "the deck's fills are one lightness: the words are needed")
     }
 
     func testTheShowStatus() {
-        XCTAssertEqual(ShowStatus.of("RUNNING").role, .onAir)
+        XCTAssertEqual(ShowStatus.of("RUNNING").role, .ready)
         XCTAssertEqual(ShowStatus.of("READY").role, .ready)
         XCTAssertEqual(ShowStatus.of("LOADING").role, .preparing)
         XCTAssertEqual(ShowStatus.of("ERROR").role, .fault)
@@ -100,7 +95,7 @@ final class BoardStatesTests: XCTestCase {
     }
 
     func testAnOutputsState() {
-        XCTAssertEqual(BoardSignals.output("recording", showState: "RUNNING", engineConnected: true).0, .onAir)
+        XCTAssertEqual(BoardSignals.output("recording", showState: "RUNNING", engineConnected: true).0, .live)
         XCTAssertEqual(BoardSignals.output("recording", showState: "RUNNING", engineConnected: true).1, "RECORDING")
         XCTAssertEqual(BoardSignals.output("starting", showState: "RUNNING", engineConnected: true).0, .preparing)
         XCTAssertEqual(BoardSignals.output("failed", showState: "RUNNING", engineConnected: true).0, .fault)
@@ -124,7 +119,7 @@ final class BoardStatesTests: XCTestCase {
 
     /// v0.4.37: the board's loudness meter. Near the target: ready, the
     /// distance in LU; past the alerts' lines (more than 3 over, more than 6
-    /// under): amber at once; silence and no reading: dim; no target: the
+    /// under): a warning at once; silence and no reading: dim; no target: the
     /// reading alone. The bar spans −60…0 LUFS with the target marked.
     func testTheLoudnessMeter() throws {
         let al = #""audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0,"profile":"streaming-16","targetSource":"default"}"#

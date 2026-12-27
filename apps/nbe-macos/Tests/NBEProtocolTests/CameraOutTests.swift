@@ -13,20 +13,20 @@ final class CameraOutTests: XCTestCase {
         XCTAssertNil(CameraOut.line(nil), "a role that is not told")
         let off = line(false, "off")
         XCTAssertEqual([off.on, off.trouble], [false, false])
-        XCTAssertNil(off.light.light)
+        XCTAssertEqual(off.light, .dark)
         XCTAssertEqual(line(false, "on"), off, "switched off, and the engine has not said so yet")
         XCTAssertEqual(line(true, "off").words, "Starting…", "switched on, and not yet heard of")
-        XCTAssertEqual(line(true, "opening").light.light?.lamp, .white)
+        XCTAssertEqual(line(true, "opening").light.lamp, .white)
         let on = line(true, "on")
         XCTAssertTrue(on.words.contains("OBS Virtual Camera"))
-        XCTAssertEqual(on.light.light?.lamp, .blue)
+        XCTAssertEqual(on.light.glass, .within(.blue))
     }
 
     func testTroubleSaysWhatToDoAndIsANoticeToo() {
         let missing = line(true, "missing"), failed = line(true, "failed", "the camera has stopped taking the picture")
         XCTAssertTrue(missing.words.contains("Start Virtual Camera"))
         XCTAssertEqual(failed.words, "Not sent. The camera has stopped taking the picture")
-        for l in [missing, failed] { XCTAssertEqual(l.light.light?.lamp, .amber) }
+        for l in [missing, failed] { XCTAssertEqual(l.light.glass, .within(.orange)) }
         XCTAssertEqual(CameraOut.notices(.init(on: true, state: "failed", reason: "x")).map(\.role), [.warning])
         for (on, state) in [(true, "on"), (true, "opening"), (false, "off"), (false, "missing")] {
             XCTAssertEqual(CameraOut.notices(.init(on: on, state: state)), [], state)

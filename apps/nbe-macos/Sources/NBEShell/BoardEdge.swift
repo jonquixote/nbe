@@ -24,7 +24,7 @@ public struct EdgeRings: Equatable, Sendable {
     }
 
     /// The priority order where one ring is all there is room for.
-    public static let priority: [BoardRole] = [.fallback, .fault, .onAir, .preparing, .ready]
+    public static let priority: [BoardRole] = [.fallback, .fault, .live, .preparing, .ready]
 
     /// The one ring to show when only one fits.
     public var single: BoardRole? {
@@ -51,8 +51,8 @@ public enum BoardEdge {
             || BoardBanners.of(status: status, telemetry: t).contains { $0.role == .fault }
         let outer: BoardRole? = fallback ? .fallback : faulted ? .fault : nil
         let inner: BoardRole?
-        if roles.contains(.onAir) {
-            inner = .onAir
+        if roles.contains(.live) {
+            inner = .live
         } else if roles.contains(.preparing) {
             inner = .preparing
         } else if canStart, outputs.contains(where: { $0.1 == BoardSignals.configured }) {

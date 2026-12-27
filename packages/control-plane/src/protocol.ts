@@ -324,6 +324,10 @@ const cropSchema = z
   .strict();
 export type Crop = z.infer<typeof cropSchema>;
 
+/** How an element comes into a picture, and leaves it the same way (SPEC §7.4, v0.4.46 row 65). */
+const entranceShape = { kind: z.enum(["cut", "fade", "slide", "grow"]), durationFrames: z.number().int().min(1).max(600) };
+export type Entrance = z.infer<z.ZodObject<typeof entranceShape>>;
+
 /**
  * SPEC v0.4.44 row 5: what `element.toggle` and `element.set` changed on an
  * element, as the control plane keeps it, journals it and sends it in
@@ -341,6 +345,7 @@ export const ElementPatchSchema = z
     transform: z.object(boxShape).strict().optional(),
     crop: cropSchema.optional(),
     chromaKey: chromaKeyPatchSchema.required({ enabled: true }).optional(),
+    entrance: z.object(entranceShape).strict().optional(),
   })
   .strict();
 export type ElementPatch = z.infer<typeof ElementPatchSchema>;
@@ -467,8 +472,11 @@ export const CommandPayloadSchemas = {
           opacity: z.number().min(0).max(1).optional(),
           transform: transformSchema.optional(),
           chromaKey: chromaKeyPatchSchema.optional(),
+          entrance: z.object(entranceShape).partial().strict().optional(),
         })
         .strict(),
+      // v0.4.46 row 65: how long it takes to go to its new place.
+      overFrames: z.number().int().min(1).max(600).optional(),
     })
     .strict(),
   // v0.4.46 row 62: a slideshow goes on (1), back (-1), or to a picture of it.

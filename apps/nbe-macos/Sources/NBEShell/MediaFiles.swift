@@ -176,6 +176,17 @@ public enum MediaFiles {
 
     // MARK: Videos
 
+    /// A video small, a second in: many begin with black.
+    public static func small(video file: URL, pixels: Double) async -> CGImage? {
+        let asset = AVURLAsset(url: file)
+        guard let length = try? await asset.load(.duration) else { return nil }
+        let pictures = AVAssetImageGenerator(asset: asset)
+        pictures.appliesPreferredTrackTransform = true
+        pictures.maximumSize = CGSize(width: pixels, height: pixels)
+        let at = CMTime(seconds: min(1, length.seconds / 2), preferredTimescale: 600)
+        return try? await pictures.image(at: at).image
+    }
+
     enum Plan: Equatable { case asIs, rewrap, lighter }
 
     /// How a video goes in: as it is; in another wrapping, when only that is
@@ -262,11 +273,25 @@ public actor SmallPictures {
     private var read: [String: (changed: Date?, image: CGImage?)] = [:]
 
     public static func of(_ path: String) async -> CGImage? { await shared.of(path) }
+    /// Of a video, what it looks like once it has begun.
+    public static func of(video path: String) async -> CGImage? { await shared.of(video: path) }
+
+    private static func changed(_ path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    }
 
     private func of(_ path: String) -> CGImage? {
-        let changed = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        let changed = Self.changed(path)
         if let had = read[path], had.changed == changed { return had.image }
-        let image = changed == nil ? nil : MediaFiles.small(URL(fileURLWithPath: path), pixels: 128)
+        let image = changed == nil ? nil : MediaFiles.small(URL(fileURLWithPath: path), pixels: 256)
+        read[path] = (changed, image)
+        return image
+    }
+
+    private func of(video path: String) async -> CGImage? {
+        let changed = Self.changed(path)
+        if let had = read[path], had.changed == changed { return had.image }
+        let image = changed == nil ? nil : await MediaFiles.small(video: URL(fileURLWithPath: path), pixels: 256)
         read[path] = (changed, image)
         return image
     }

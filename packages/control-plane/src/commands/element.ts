@@ -1,6 +1,6 @@
 //! Section 16.5 — element/graphic commands.
 
-import { CpError, ElementPatchSchema, type ChromaKey, type Crop, type ElementPatch } from "../protocol.js";
+import { CpError, ElementPatchSchema, type ChromaKey, type Crop, type ElementPatch, type Entrance } from "../protocol.js";
 import { BOX_FIXED_KINDS } from "../package.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
 import { cropOf, type ControlPlaneState } from "../state.js";
@@ -89,8 +89,9 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
       const scope = sceneScope(ctx.state, elementId, payload.scope);
-      const { chromaKey, transform: moved, ...rest } = payload.patch as Record<string, unknown> & {
+      const { chromaKey, entrance, transform: moved, ...rest } = payload.patch as Record<string, unknown> & {
         chromaKey?: Partial<ChromaKey>;
+        entrance?: Partial<Entrance>;
         transform?: ElementPatch["transform"] & { crop?: Crop };
       };
       const { crop, ...transform } = moved ?? {};
@@ -123,6 +124,7 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
         ...(moved !== undefined && (crop === undefined || Object.keys(transform).length > 0) && { transform }),
         ...(crop !== undefined && { crop }),
         ...(chromaKey !== undefined && { chromaKey: keyedAs(ctx.state.chromaKeyOf(elementId, scope), chromaKey, elementId) }),
+        ...(entrance !== undefined && { entrance: { ...ctx.state.entranceOf(elementId, scope), ...entrance } }),
       });
       if (!parsed.success) {
         throw new CpError("E_BAD_PAYLOAD", `element ${elementId}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
@@ -130,9 +132,11 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const patch = { ...parsed.data, ...(parsed.data.crop && { crop: cropOf(parsed.data.crop) }) };
       change(ctx, elementId, patch, scope);
       const at = scope === undefined ? {} : { scope };
+      // Only the render node takes time over it: the show has it from now on.
+      const over = payload.overFrames === undefined ? {} : { overFrames: payload.overFrames };
       return {
         data: { elementId, ...at },
-        extraDirectives: [{ command: "element.set", payload: { elementId, ...at, patch } }],
+        extraDirectives: [{ command: "element.set", payload: { elementId, ...at, patch, ...over } }],
       };
     },
   });

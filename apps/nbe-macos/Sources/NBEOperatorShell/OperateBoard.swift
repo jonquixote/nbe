@@ -30,6 +30,7 @@ struct OperateBoard: View {
     @StateObject private var holding = GraphicDragFeed()
     /// Files dragged in from the Mac, and those being brought in (row 36).
     @StateObject private var filing = FileDragFeed()
+    @StateObject private var sourcing = SourceDragFeed()
     @StateObject private var media = MediaDesk()
     /// Breaking news as it is typed (row 35); its words stay until it goes.
     @State private var breaking = Breaking()
@@ -48,13 +49,14 @@ struct OperateBoard: View {
         GeometryReader { geo in
             let l = OperateLayout.compute(width: geo.size.width, height: geo.size.height, switches: switches.count)
             ZStack(alignment: .top) {
-                GlassBody().ignoresSafeArea()
+                Ground().ignoresSafeArea()
                 VStack(spacing: 0) {
                     TopBarView(model: model, previewOn: $previewOn, fallback: fallback, armed: $armed, leading: boardFixture ? 24 : 80)
                         .frame(height: OperateLayout.strip)
                         .zIndex(2)
                     HStack(alignment: .top, spacing: 0) {
-                        InColumn(model: model, hands: hands, holding: holding, drop: { drop($0, l) }, join: join)
+                        InColumn(model: model, hands: hands, holding: holding, drop: { drop($0, l) }, join: { join($0, $1, $2) }, sourcing: sourcing, put: { drop($0, on: target($0, l)) },
+                                 cue: { drop(SourceDrag(source: $0, at: .zero), on: previewOn ? .preview : .view) }, bring: { atTheEnd($0) })
                             .frame(width: l.side, height: l.body, alignment: .top)
                         centre(l)
                             .frame(width: l.centre, height: l.body, alignment: .top)
@@ -68,16 +70,19 @@ struct OperateBoard: View {
                 .coordinateSpace(name: BoardSpace.name)
                 .onDrop(of: FileDropping.types, delegate: FileDropping(
                     feed: filing, may: { model.may(.rundownAdd(.scene(""), before: nil)) },
-                    target: { $0.target(in: l, items: model.show?.rundown?.items ?? [], show: model.show, previewOn: previewOn) }, drop: { put(on: $0, files: $1) }))
+                    target: { $0.target(in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn) }, drop: { put(on: $0, files: $1) }))
                 .overlay {
                     SceneDragView(feed: dragging, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                   running: showState == "RUNNING", transition: transition)
                     GraphicDragView(feed: holding, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
-                    FileDragView(feed: filing, layout: l, show: model.show, previewOn: previewOn, running: showState == "RUNNING")
+                    FileDragView(feed: filing, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
+                                 running: showState == "RUNNING")
+                    SourceDragView(feed: sourcing, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem,
+                                   running: showState == "RUNNING", transition: transition, list: { hands.list?.frame }, target: { target($0, l) })
                 }
-                // A graphic in the hand may be for any scene, and a file may go
-                // between any two: they are in sight.
-                .onChange(of: holding.drag != nil || filing.drag != nil) { held in if held { breakingOpen = false } }
+                // What is in the hand may be for any scene, or go between any
+                // two: they are in sight.
+                .onChange(of: holding.drag != nil || filing.drag != nil || sourcing.drag != nil) { held in if held { breakingOpen = false } }
                 .saturation(model.noContact ? 0 : 1)
                 .opacity(model.noContact ? 0.5 : 1)
                 // State as light around the frame (board v2 PR 4).
@@ -100,7 +105,7 @@ struct OperateBoard: View {
     private func press(_ key: BoardKey) {
         // Escape puts back what is in the hand, and only that; then the scenes
         // where breaking news is typed.
-        if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() { return }
+        if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() || sourcing.cancel() { return }
         if key == .escape, breakingOpen { return breakingOpen = false }
         switch KeyAction.of(key, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
@@ -125,7 +130,6 @@ struct OperateBoard: View {
     private func centre(_ l: OperateLayout) -> some View {
         VStack(spacing: 0) {
             TimingStrip(model: model).frame(width: l.centre, height: OperateLayout.lane)
-            // The two pictures and the bar stand on one bare piece of glass.
             VStack(alignment: .leading, spacing: OperateLayout.air) {
                 viewMonitor(width: l.viewWidth)
                 HStack(alignment: .top, spacing: OperateLayout.air) {
@@ -140,10 +144,9 @@ struct OperateBoard: View {
             .padding(.leading, OperateLayout.air)
             .frame(width: l.viewWidth + 2 * OperateLayout.air, alignment: .leading)
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
-            .background(GlassTile(line: nil))
             SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
                        media: media, breaking: $breaking, breakingOpen: $breakingOpen, previewOn: previewOn, goBreaking: goBreaking,
-                       bring: { files, slideshow in put(on: .gap(model.show?.rundown?.items.count ?? 0), slideshow: slideshow) { files } }, click: click) { item, drag in drop(item, drag, l) }
+                       bring: { atTheEnd($0, slideshow: $1) }, click: click) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
     }
@@ -182,12 +185,40 @@ struct OperateBoard: View {
         model.run(command)
     }
 
+    /// Something of the show let go (v0.4.46 row 64).
+    private func target(_ drag: SourceDrag, _ l: OperateLayout) -> SceneDrag.Target {
+        if let list = hands.list, list.frame.contains(drag.at) { return .list(list.scene) }
+        return Loose.target(drag.at, in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+    }
+
+    private func drop(_ drag: SourceDrag, on target: SceneDrag.Target) {
+        switch drag.drop(on: target, show: model.show, viewItem: viewItem, previewItem: previewItem, running: showState == "RUNNING") {
+        case .send(let commands):
+            guard commands.allSatisfy({ model.may($0) }) else { return say("That cannot be done now") }
+            Task { await model.runSequence(commands) }
+        case .take(let item): drop(item, on: target)
+        case .make(let add): Task { if let item = await model.addScene(add).item { drop(item, on: target) } }
+        case .nothing(let why): say(why)
+        case nil: break
+        }
+    }
+
+    private func atTheEnd(_ files: [URL], slideshow: Bool = false) {
+        put(on: .gap(model.show?.rundown?.items.count ?? 0), slideshow: slideshow) { files }
+    }
+
     /// Files let go over the board (v0.4.46 row 36), one after the other from
     /// where the light was; the first goes where the hand put it.
     private func put(on target: SceneDrag.Target, slideshow: Bool = false, files: @escaping () async -> [URL]) {
         if case .missing(let i) = target {
             guard let items = model.show?.rundown?.items, items.indices.contains(i), let asset = items[i].media?.id else { return }
             Task { put(in: asset, await files()) }
+            return
+        }
+        // Into a scene that is there (row 64).
+        if let scene = Loose.scene(target, show: model.show, viewItem: viewItem, previewItem: previewItem) {
+            let corner: BoxPreset? = if case .corner(_, let corner) = target { corner } else { nil }
+            Task { join(await files(), scene, .scene, at: corner?.box) }
             return
         }
         if target == .view, showState != "RUNNING" { return say("Start the show first: then a video or a picture can go on air") }
@@ -215,7 +246,7 @@ struct OperateBoard: View {
     /// Files let go over the Scene list, or picked for it (v0.4.46 row 37):
     /// into that scene, the last on top; several pictures as one slideshow
     /// (row 62), or into the one they were let go on.
-    private func join(_ files: [URL], _ scene: InspectedScene, _ use: Slideshow.Use) {
+    private func join(_ files: [URL], _ scene: InspectedScene, _ use: Slideshow.Use, at box: ShowStateView.Box? = nil) {
         Task {
             for what in use == .scene ? Slideshow.given(files) : [.slideshow(files)] {
                 var add: ([ElementRow]) -> ShellCommand?
@@ -224,12 +255,12 @@ struct OperateBoard: View {
                     let (there, why) = await media.fetch(file, model: model)
                     if let why { say(why) }
                     guard let there else { continue }
-                    add = { AddMenu.put(file: there, name: MediaFiles.name(file), in: scene, rows: $0) }
+                    add = { AddMenu.put(file: there, name: MediaFiles.name(file), in: scene, rows: $0, at: box) }
                 case .slideshow(let files):
                     let (pictures, why) = await media.pictures(files, model: model)
                     if let why { say(why) }
                     guard !pictures.isEmpty else { continue }
-                    add = { AddMenu.put(slideshow: pictures, in: scene, rows: $0) }
+                    add = { AddMenu.put(slideshow: pictures, in: scene, rows: $0, at: box) }
                     if case .into(let id) = use {
                         add = { rows in rows.first { $0.id == id }.map { Slideshow.add(pictures, to: $0, rows: rows, in: scene) } }
                     }
@@ -332,7 +363,7 @@ struct OperateBoard: View {
             if !ArmedStops.needsArming(start) || armed.press(start.name, now: Date()) { model.run(start) }
         }
         return Monitor(
-            role: fallback ? .fallback : running ? .onAir : .done,
+            role: fallback ? .fallback : running ? .live : .done,
             tag: fallback ? "VIEW · SLATE" : running ? "VIEW · ON AIR" : "VIEW",
             title: fallback ? "Slate" : tile(viewItem)?.name, detail: fallback ? nil : viewItem, clock: running ? clock : nil,
             picture: picture, fixtureItem: viewItem, width: width, prominent: true
@@ -348,11 +379,11 @@ struct OperateBoard: View {
                     VStack(spacing: 10) {
                         Button(action: go) {
                             Label(left == nil ? step.title : "START ALL THE SAME", systemImage: step == .open ? "folder.fill" : "play.fill")
-                                .font(.system(size: 17, weight: .bold)).fontWidth(.expanded).tracking(1)
-                                .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
+                                .font(.system(size: 19.5, weight: .semibold)).tracking(0.6)
+                                .padding(.horizontal, 24).padding(.vertical, 17)
                         }
                         .buttonStyle(BoardButtonStyle(role: left == nil ? .next : .armed, lit: true,
-                                                      line: left.map { .along(.amber, Double($0) / ArmedStops.window, of: Int(ArmedStops.window)) }, foot: .bar))
+                                                      line: left.map { .along(.red, Double($0) / ArmedStops.window, of: Int(ArmedStops.window)) } ?? .dark, cut: .tile))
                         .disabled(!ready)
                         .help(step == .open ? "Choose the folder of a show to load"
                               : ready ? "Start the show: the View goes on air" : model.why(.showStart))
@@ -398,10 +429,10 @@ struct OperateBoard: View {
                             HStack {
                                 Button { model.run(cue.command) } label: {
                                     Label(cue.word, systemImage: cue.symbol)
-                                        .font(.system(size: 11, weight: .bold)).fontWidth(.expanded).tracking(0.6)
-                                        .padding(.horizontal, 8).padding(.top, 7).padding(.bottom, 11)
+                                        .font(.system(size: 12.5, weight: .semibold)).tracking(0.36)
+                                        .padding(.horizontal, 8).padding(.vertical, 9)
                                 }
-                                .buttonStyle(BoardButtonStyle(role: .next, lit: cue.playing))
+                                .buttonStyle(BoardButtonStyle(role: .onAir, lit: cue.playing, acts: true))
                                 .disabled(!model.may(cue.command))
                                 .help(model.may(cue.command) ? cue.help : model.why(cue.command))
                                 Spacer()
@@ -421,7 +452,7 @@ struct OperateBoard: View {
 
 /// A picture with its label row: a coloured tag, the scene's own name, its
 /// item id small, a clock; a corner control; a floating control on the
-/// picture. The outline is the role's colour.
+/// picture. The glass round it all is lit in the role's colour.
 struct Monitor<Corner: View, Floating: View>: View {
     let role: BoardRole
     let tag: String
@@ -441,7 +472,7 @@ struct Monitor<Corner: View, Floating: View>: View {
                 MonitorTag(role: role, tag: tag)
                 Text(title ?? "—")
                     .font(.system(size: prominent ? 15 : 13, weight: .semibold))
-                    .foregroundStyle(title == nil ? Color.faint : Color(BoardRGB(0xE4E8EA)))
+                    .foregroundStyle(title == nil ? Color.faint : Color.etched)
                     .lineLimit(1)
                 if let detail {
                     Text(detail).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Color.faint)
@@ -453,6 +484,7 @@ struct Monitor<Corner: View, Floating: View>: View {
                 }
                 corner
             }
+            .padding(.horizontal, 4)
             .frame(height: OperateLayout.label)
             ZStack {
                 Rectangle().fill(Color.black)
@@ -471,11 +503,19 @@ struct Monitor<Corner: View, Floating: View>: View {
             }
             .frame(width: width, height: width * 9 / 16)
             .clipped()
-            .background {
-                if let lamp = Lamp.of(role) { LampFrame(lamp: lamp, width: 3, strength: prominent ? 1 : 0.85) }
-            }
         }
         .frame(width: width)
+        .background { MonitorGlass(light: Lamp.of(role).map(GlassLight.within) ?? .dark) }
+    }
+}
+
+/// The glass a monitor is set in: past its picture on three sides, into the
+/// air round it.
+struct MonitorGlass: View {
+    let light: GlassLight
+
+    var body: some View {
+        GlassTile(light: light, cut: .monitor).padding(.horizontal, -6).padding(.bottom, -5).padding(.top, 1)
     }
 }
 
@@ -491,7 +531,7 @@ struct MonitorTag: View {
             if parts.count > 1 {
                 HStack(spacing: 7) {
                     LampDot(dot: Lamp.of(role).map { .lit($0) } ?? .dark, size: 7)
-                    Text(parts[1]).font(.system(size: 10, weight: .bold)).fontWidth(.expanded).tracking(0.9)
+                    Text(parts[1]).font(.system(size: 11.5, weight: .semibold)).tracking(0.54)
                         .foregroundStyle(Lamp.of(role).map(Color.core) ?? Color.faint)
                 }
             }
@@ -515,17 +555,18 @@ struct PreviewOff: View {
             .frame(height: OperateLayout.label)
             Button(action: turnOn) {
                 VStack(spacing: 8) {
-                    Mark("eye", size: 26)
+                    Image(systemName: "eye").font(.system(size: 26))
                     Text("Preview off").font(.system(size: 15, weight: .semibold))
                     Text("A scene you click goes straight to air.\nClick here to stage scenes in the Preview first.")
-                        .font(.system(size: 12)).multilineTextAlignment(.center).foregroundStyle(Color.faint)
+                        .font(.system(size: 12)).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 }
-                .frame(width: width - 12, height: width * 9 / 16)
+                .frame(width: width - 16, height: width * 9 / 16)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(BoardButtonStyle(role: .next, lit: false, foot: .panel))
+            .buttonStyle(BoardButtonStyle(role: .next, lit: false, cut: .tile))
         }
         .frame(width: width)
+        .background { MonitorGlass(light: .dark) }
     }
 }
 
@@ -557,7 +598,6 @@ struct TransitionBar: View {
             Plate(previewOn ? "TO AIR" : "SCENES GO WITH").minimumScaleFactor(0.6)
                 .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: BarPlan.title, maxHeight: BarPlan.title)
-                .background(GlassTile(line: nil))
             HStack(alignment: .top, spacing: 0) {
                 // Principle 6: the switches always fit (`BarPlan`): one
                 // ladder of keys, or two columns of them.
@@ -572,10 +612,10 @@ struct TransitionBar: View {
                     TBarView(model: model, previewOn: previewOn, inForce: inForce)
                         .padding(.vertical, 9)
                         .frame(width: 28)
-                        .background(GlassTile(line: nil))
                 }
             }
             .frame(maxHeight: .infinity)
+            .padding(.leading, 5).padding(.trailing, 1)
             // Principle 10: what ends the picture stands apart.
             Color.clear.frame(height: BarPlan.split)
             let stops = plan.columns == 1 ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
@@ -585,7 +625,9 @@ struct TransitionBar: View {
                 ArmedButton(model: model, armed: $armed, title: "SLATE", command: .viewFallback(reason: "operator"),
                             role: .fallback, compact: true)
             }
+            .padding(.leading, 5).padding(.trailing, 1)
         }
+        .background { GlassTile().padding(.trailing, -4).padding(.bottom, -4) }
     }
 
     private var rows: [[TransitionChoice]] {
@@ -593,8 +635,8 @@ struct TransitionBar: View {
     }
 
     private func key(_ s: TransitionChoice) -> some View {
-        // What the space bar uses (`BoardKey.next`): a point of light at its
-        // foot says so.
+        // What the space bar uses (`BoardKey.next`): a point of light in its
+        // corner says so.
         let space = s == inForce && spaceGoes == nil
         let usable = previewOn ? hasPreview && model.may(s.take) : true
         return Button {
@@ -603,24 +645,23 @@ struct TransitionBar: View {
         } label: {
             GeometryReader { g in
                 let tall = g.size.height >= 34
-                HStack(spacing: 7) {
-                    if g.size.width >= 74 { TransitionGlyph(kind: s.kind, way: s.way).frame(width: 17, height: 11) }
-                    let words = tall ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))
+                HStack(spacing: tall ? 8 : 6) {
+                    if g.size.width >= 74 { TransitionGlyph(kind: s.kind, way: s.way).frame(width: 16, height: 10.5) }
+                    let words = tall ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
                     words {
-                        Text(s.word).font(.system(size: tall ? 12 : 11, weight: .bold)).fontWidth(tall ? .expanded : .standard)
+                        Text(s.word).font(.system(size: tall ? 12 : 10.5, weight: .semibold))
                         if let length = s.length(rate: boardRate) {
-                            Text(length).font(.system(size: 9.5, weight: .medium)).monospacedDigit().opacity(0.72)
+                            Text(length).font(.system(size: 9, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
                         }
                     }
                     .lineLimit(1).minimumScaleFactor(0.6)
                     Spacer(minLength: 0)
                 }
-                .padding(.bottom, tall ? 5 : 4)
                 .frame(width: g.size.width, height: g.size.height)
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(BoardButtonStyle(role: .next, lit: !previewOn && s == inForce, line: previewOn && space && usable ? .bead(.green) : nil))
+        .buttonStyle(BoardButtonStyle(role: .onAir, lit: !previewOn && s == inForce, acts: true, line: previewOn && space && usable ? .bead(.green) : .dark, inset: 7))
         .disabled(!usable)
         .frame(minHeight: plan.key, maxHeight: BarPlan.mostKey)
         .help(help(s))
@@ -672,7 +713,6 @@ struct TransitionBar: View {
         }
         .lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 5)
         .frame(maxWidth: .infinity, minHeight: BarPlan.note, maxHeight: .infinity)
-        .background(GlassTile(line: nil))
         .help(own.map { "Space puts the next scene on air its own way: \($0.label(rate: boardRate).lowercased())" }
               ?? "Space goes with a \(inForce.kind.rawValue)")
     }
@@ -788,7 +828,7 @@ struct TransitionGlyph: View {
 /// Preview on air by hand, as a mix (or the wipe in force). Let go part way
 /// and the blend holds; take hold again and it carries on; it never moves
 /// back; the bottom puts the item fully on air and the bar returns to the
-/// top. The part brought in is lit red: it is on air.
+/// top. The part brought in is lit gold: it is on air.
 struct TBarView: View {
     @ObservedObject var model: ShellModel
     let previewOn: Bool
@@ -806,15 +846,12 @@ struct TBarView: View {
             let h = g.size.height
             ZStack(alignment: .top) {
                 // The slot it runs in, and the light of the part brought in.
-                Rectangle().fill(LinearGradient(colors: [Color(BoardRGB(0x1D2123)), Color(BoardRGB(0x3E4447))], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: 2.5).frame(maxWidth: .infinity)
+                Capsule().fill(Color(BoardRGB(0x050505))).overlay { Capsule().strokeBorder(Color(BoardRGB(0x3C3C3A)), lineWidth: 0.75) }
+                    .frame(width: 5).frame(maxWidth: .infinity)
                 if shown > 0 {
-                    Rectangle()
-                        .fill(LinearGradient(colors: [.body(.red), .core(.red)], startPoint: .top, endPoint: .bottom))
-                        .frame(width: 2.5, height: max(3, h * shown))
-                        .background { Halo(lamp: .red, strength: 0.4).frame(width: 34, height: h * shown + 24) }
+                    Capsule().fill(Color.body(.gold)).frame(width: 3, height: max(3, h * shown))
                 }
-                Knob(lamp: shown > 0 ? .red : nil, horizontal: true)
+                Knob(lamp: shown > 0 ? .gold : nil, horizontal: true)
                     .frame(width: 20, height: 12)
                     .opacity(usable || held != nil ? 1 : 0.35)
                     .offset(y: max(0, min(h - 12, h * shown - 6)))
@@ -845,7 +882,7 @@ struct TBarView: View {
 }
 
 /// A button whose command may arm first (`ArmedStops`): the first press
-/// arms it, amber, counting down; a second, deliberate press fires. Any
+/// arms it, full of red, counting down; a second, deliberate press fires. Any
 /// other command fires at once. No dialog.
 struct ArmedButton: View {
     @ObservedObject var model: ShellModel
@@ -856,6 +893,7 @@ struct ArmedButton: View {
     var lit = false
     var enabled = true
     var compact = false
+    var acts = false
 
     var body: some View {
         // Still at rest: only while it is armed does it count.
@@ -870,10 +908,11 @@ struct ArmedButton: View {
             } label: {
                 WideKeyWord(text: left == nil ? title : "CONFIRM \(title)", compact: compact)
             }
-            // Armed, its line runs out with the time left to press again.
-            .buttonStyle(BoardButtonStyle(role: left != nil ? .armed : role, lit: left != nil || lit,
-                                          line: left.map { .along(.amber, Double($0) / ArmedStops.window, of: Int(ArmedStops.window)) },
-                                          foot: compact ? .key : .panel))
+            // Armed, its meter runs out with the time left to press again.
+            .buttonStyle(BoardButtonStyle(role: left != nil ? .armed : role, lit: left != nil || lit, acts: acts,
+                                          line: left.map { .along(.red, Double($0) / ArmedStops.window, of: Int(ArmedStops.window)) } ?? .dark,
+                                          cut: compact ? .key : .tile))
+            .padding(.horizontal, compact ? 0 : 6)
             .disabled(!enabled || !model.may(command))
             .help(ArmedStops.needsArming(command) ? "Press twice: the first press arms, the second within 3 s acts" : model.why(command))
         }
@@ -887,9 +926,8 @@ struct WideKeyWord: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: compact ? 10.5 : 12, weight: .bold)).fontWidth(.expanded).tracking(0.5)
+            .font(.system(size: compact ? 12 : 14, weight: .semibold)).tracking(0.3)
             .lineLimit(1).minimumScaleFactor(0.55)
-            .padding(.bottom, compact ? 5 : 7)
             .frame(maxWidth: .infinity, minHeight: compact ? BarPlan.stop : 38)
             .contentShape(Rectangle())
     }
@@ -908,25 +946,25 @@ struct NoticeLine: View {
     var body: some View {
         let file = missing.flatMap { MissingFiles.canFind($0) ? $0 : nil }
         HStack(spacing: 10) {
-            Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.core(.amber))
+            Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.core(.orange))
                 .lineLimit(1).truncationMode(.middle).allowsHitTesting(false)
             if let file {
                 Button { find(file) } label: {
-                    Text("FIND").font(.system(size: 10.5, weight: .bold)).fontWidth(.expanded).tracking(0.5)
-                        .padding(.horizontal, 10).padding(.top, 5).padding(.bottom, 9).contentShape(Rectangle())
+                    Text("FIND").font(.system(size: 12, weight: .semibold)).tracking(0.3)
+                        .padding(.horizontal, 6).padding(.vertical, 7).contentShape(Rectangle())
                 }
-                .buttonStyle(BoardButtonStyle(role: .neutral, lit: true, foot: .key))
+                .buttonStyle(BoardButtonStyle(role: .neutral, lit: true))
                 .disabled(!model.may(.assetSet(files: [])))
                 .help("Show the board where \(MissingFiles.name(file)) is. Others that are missing are found beside it")
             }
         }
         .padding(.leading, 10).padding(.trailing, file == nil ? 10 : 0).padding(.vertical, file == nil ? 4 : 0)
-        .background(GlassTile(line: .on(.amber), foot: Foot(inset: 5, rise: 3, thickness: 1.5)).allowsHitTesting(false))
+        .background(GlassTile(light: .within(.orange), cut: Cut(inset: 0, radius: 7)))
     }
 }
 
 /// The show's scenes, as tiles in the rundown's order: the scene's own
-/// name, its item small. Red on air, green in the Preview. One click: the
+/// name, its item small. Gold on air, green in the Preview. One click: the
 /// same gesture everywhere (`SceneClick`).
 struct SceneStrip: View {
     @ObservedObject var model: ShellModel
@@ -998,14 +1036,14 @@ struct SceneStrip: View {
                         .frame(maxWidth: g.size.width * 0.62, alignment: .leading)
                         .offset(y: missing == nil ? -30 : -36)
                 } else if let slow = media.making.last {
-                    // v0.4.46 row 36: how far it has come is its line of light.
+                    // v0.4.46 row 36: how far it has come is its meter.
                     HStack(spacing: 10) {
                         Text(slow.words).font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                        Button("STOP") { media.stop(slow.id) }.buttonStyle(.plain).font(.system(size: 10, weight: .bold)).fontWidth(.expanded)
+                        Button("STOP") { media.stop(slow.id) }.buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold))
                             .help("Do not put \(slow.name) in the show")
                     }
-                    .padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 7)
-                    .background(GlassTile(line: .along(.white, slow.part, of: 1), foot: Foot(inset: 5, rise: 3, thickness: 1.5)))
+                    .padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 9)
+                    .background(GlassTile(line: .along(.gold, slow.part, of: 1), cut: Cut(inset: 0, radius: 7, rise: 4, thickness: 2)))
                     .offset(y: -33)
                 }
             }
@@ -1037,9 +1075,9 @@ private struct NameDesk: View {
 
     var body: some View {
         NameField(name: name, size: 13, done: done)
-            .padding(.horizontal, 5).padding(.bottom, 6)
+            .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(GlassTile(line: .on(.white), foot: .panel))
+            .background(GlassTile(light: .within(.gold), cut: .tile))
     }
 }
 
@@ -1075,7 +1113,7 @@ struct SceneTileView: View {
     let compact: Bool
     /// The key that clicks it ("1"), shown quietly in its corner.
     var key: String? = nil
-    /// How far through its time it is: its light runs that far along its foot.
+    /// How far through its time it is: its meter runs that far along its foot.
     var progress: Double? = nil
     let action: () -> Void
 
@@ -1083,18 +1121,15 @@ struct SceneTileView: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: compact ? 1 : 3) {
+            VStack(spacing: compact ? 0 : 2) {
                 Text(tile.name).font(.system(size: compact ? 12.5 : 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    .foregroundStyle(strong ? AnyShapeStyle(.white) : AnyShapeStyle(.foreground))
-                    // In a low tile the marks in its corner are beside the name.
-                    .padding(.trailing, compact ? (key == nil ? 0 : 13) + (tile.graphics.isEmpty ? 0 : 15) : 0)
                 HStack(spacing: 6) {
-                    if !tile.detail.isEmpty { Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).opacity(0.75) }
+                    if !tile.detail.isEmpty { Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary) }
                     if strong || tile.waits || tile.role == .fault || tile.role == .done {
-                        Text(tile.word).font(.system(size: 8.5, weight: .bold)).fontWidth(.expanded).tracking(0.5)
+                        Text(tile.word).font(.system(size: compact ? 9.5 : 10.5, weight: .semibold)).tracking(0.18)
                     } else if let comesIn = tile.comesIn {
                         // v0.4.46 row 10: the scene's own way on air.
-                        Text(comesIn).font(.system(size: 8.5, weight: .bold)).fontWidth(.expanded).opacity(0.75)
+                        Text(comesIn).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
                     }
                 }
                 .lineLimit(1)
@@ -1102,22 +1137,25 @@ struct SceneTileView: View {
                 // rather than cutting the length short.
                 .minimumScaleFactor(0.7)
             }
-            .padding(.leading, 5).padding(.bottom, compact ? 7 : 9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            // The key's number and the marks keep the corners of a low tile.
+            .padding(.horizontal, compact ? 11 : 2).padding(.bottom, progress != nil && strong ? 5 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topLeading) {
+                if let key { Text(key).font(.system(size: 9.5, weight: .medium, design: .monospaced)).foregroundStyle(.secondary).padding(.top, compact ? 5 : 8) }
+            }
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 4) {
                     if tile.role == .fault || tile.role == .warning { StateMark(role: tile.role, size: 9) }
                     // v0.4.46 row 34: words come in with it.
-                    if !tile.graphics.isEmpty { Image(systemName: "textformat").font(.system(size: 8, weight: .bold)).opacity(0.8) }
-                    if let key { Text(key).font(.system(size: 9.5, weight: .medium, design: .monospaced)).opacity(0.55) }
+                    if !tile.graphics.isEmpty { Image(systemName: "textformat").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary) }
                 }
-                .padding(.top, 5).padding(.trailing, 2)
+                .padding(.top, compact ? 6 : 9)
             }
             .opacity(tile.skipped ? 0.4 : tile.role == .done ? 0.55 : 1)
             .contentShape(Rectangle())
         }
-        .buttonStyle(BoardButtonStyle(role: tile.role, lit: strong, line: strong ? progress.map { .along(.red, $0, of: 1) } : nil,
-                                      foot: compact ? .key : .panel))
+        .buttonStyle(BoardButtonStyle(role: tile.role, lit: strong, acts: true, line: strong ? progress.map { .along(.gold, $0, of: 1) } ?? .dark : .dark,
+                                      cut: compact ? .key : .tile, inset: compact ? 7 : 11))
         .help(help)
     }
 
@@ -1134,8 +1172,8 @@ struct SceneTileView: View {
 // MARK: - The timing lane
 
 /// The timing lane at the head of the centre column, over the View: the
-/// show's state, its times, and at its foot the whole rundown as one line of
-/// light (`RundownLine`): what has aired, how far the scene on air has run,
+/// show's state, its times, and at its foot the whole rundown as one meter
+/// (`RundownLine`): what has aired, how far the scene on air has run,
 /// what waits in the Preview, and what is still to come.
 struct TimingStrip: View {
     @ObservedObject var model: ShellModel
@@ -1156,7 +1194,7 @@ struct TimingStrip: View {
             HStack(spacing: 18) {
                 HStack(spacing: 8) {
                     StateMark(role: status.role, size: 8)
-                    Text(status.word).font(.system(size: 10.5, weight: .bold)).fontWidth(.expanded).tracking(0.8)
+                    Text(status.word).font(.system(size: 12, weight: .semibold)).tracking(0.48)
                         .foregroundStyle(Lamp.of(status.role).map(Color.core) ?? Color.faint)
                 }
                 .fixedSize()
@@ -1165,12 +1203,12 @@ struct TimingStrip: View {
             }
             .padding(.horizontal, 12).padding(.bottom, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Its line is the rundown: a segment for each scene.
+            // Its meter is the rundown: a segment for each scene.
             .background(GlassTile(line: RundownLine.line(
                 items: model.show?.rundown?.items ?? [],
                 viewItem: OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem),
                 previewItem: OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem),
-                startFrame: model.status.viewItemStartFrame, masterFrame: frame, running: state == "RUNNING"), foot: .panel))
+                startFrame: model.status.viewItemStartFrame, masterFrame: frame, running: state == "RUNNING")))
         }
     }
 }
@@ -1203,9 +1241,10 @@ struct TimingLaneView: View {
 
     private func cell(_ c: TimingLane.Cell) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Plate(c.label, size: 8.5)
+            // Going out live is said by the word; its time is read as the others are.
+            Plate(c.label, size: 8.5, lamp: c.role == .live ? .red : nil)
             Text(c.value).font(.system(size: 13.5, weight: .medium, design: .monospaced)).monospacedDigit()
-                .foregroundStyle(Color.ink(c.role))
+                .foregroundStyle(c.role == .live ? Color.etched : Color.ink(c.role))
         }
         .lineLimit(1).fixedSize()
     }
@@ -1249,7 +1288,7 @@ struct TimingLaneView: View {
             model.run(.showLength(frames: frames))
             choosing = false
         } label: {
-            Text(title).font(.system(size: 12, weight: .semibold)).padding(.bottom, 5).frame(maxWidth: .infinity, minHeight: 30).contentShape(Rectangle())
+            Text(title).font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 30).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: lit))
     }
@@ -1257,14 +1296,16 @@ struct TimingLaneView: View {
 
 // MARK: - The panels' frame
 
-/// A piece of glass with its name, and at its foot its line of light: what
-/// the thing in it is doing, told before a word of it is read.
+/// A panel with its name, lit where the thing in it wants a look, and its
+/// meter at its foot.
 struct ZonePanel<Content: View, Trailing: View>: View {
     let title: String
     /// What it says where there is no room for that.
     var short: String?
-    var line: LampLine? = .dark
+    var line: LampLine = .dark
     var spacing = 8.0
+    /// A key stands under it on the same glass, which is then its owner's.
+    var keyed = false
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
 
@@ -1273,9 +1314,9 @@ struct ZonePanel<Content: View, Trailing: View>: View {
             HStack(spacing: 6) { heading; Spacer(minLength: 4); trailing }
             content
         }
-        .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 15)
+        .padding(.horizontal, 14).padding(.top, 11).padding(.bottom, keyed ? 3 : 13)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background { if let line { Live(line: line) { GlassTile(line: $0, foot: .panel) } } else { GlassTile(line: nil, foot: .panel) } }
+        .background { if !keyed { GlassTile(line: line) } }
     }
 
     @ViewBuilder private var heading: some View {
@@ -1288,8 +1329,18 @@ struct ZonePanel<Content: View, Trailing: View>: View {
 }
 
 extension ZonePanel where Trailing == EmptyView {
-    init(title: String, line: LampLine? = .dark, spacing: Double = 8, @ViewBuilder content: () -> Content) {
-        self.init(title: title, line: line, spacing: spacing, trailing: { EmptyView() }, content: content)
+    init(title: String, line: LampLine = .dark, spacing: Double = 8, keyed: Bool = false, @ViewBuilder content: () -> Content) {
+        self.init(title: title, line: line, spacing: spacing, keyed: keyed, trailing: { EmptyView() }, content: content)
+    }
+}
+
+/// One output on its glass: how it is, and under it its key.
+struct OutPiece<Content: View>: View {
+    var light: GlassLight = .dark
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) { content }.padding(.bottom, 6).background(GlassTile(light: light))
     }
 }
 
@@ -1311,7 +1362,7 @@ struct RowButton: View {
     var body: some View {
         Button { model.run(command) } label: {
             if let symbol {
-                Mark(symbol, size: 11).padding(.bottom, 5).frame(width: 20, height: 27).contentShape(Rectangle())
+                Image(systemName: symbol).font(.system(size: 11)).frame(width: 16, height: 27).contentShape(Rectangle())
             } else {
                 KeyWord(title)
             }
@@ -1330,8 +1381,8 @@ struct KeyWord: View {
     init(_ word: String) { self.word = word }
 
     var body: some View {
-        Text(word).font(.system(size: 9.5, weight: .bold)).fontWidth(.expanded).tracking(0.3).lineLimit(1).fixedSize()
-            .padding(.horizontal, 4).padding(.bottom, 5).frame(minWidth: 46, minHeight: 27).contentShape(Rectangle())
+        Text(word).font(.system(size: 11, weight: .semibold)).tracking(0.18).lineLimit(1).fixedSize()
+            .padding(.horizontal, 2).frame(minWidth: 42, minHeight: 27).contentShape(Rectangle())
     }
 }
 

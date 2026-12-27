@@ -50,19 +50,28 @@ public enum StreamPlaces {
         }
     }
 
+    /// Each place's own colour, while the show goes out there.
+    static func lamp(_ place: String) -> Lamp {
+        switch place {
+        case "youtube": .red
+        case "twitch": .purple
+        default: .blue
+        }
+    }
+
     private static func state(_ p: ShowStateView.StreamPlace, _ now: [StreamPlaceLine], _ stream: String?) -> (String, BoardRole, LampLine) {
         guard p.ready else { return (p.place == "custom" ? "no address" : "no key", .neutral, .dark) }
         guard p.on else { return ("off", .neutral, .dark) }
-        guard ["live", "starting", "reconnecting"].contains(stream ?? "") else { return ("ready", .next, .on(.green)) }
+        guard ["live", "starting", "reconnecting"].contains(stream ?? "") else { return ("ready", .neutral, .on(.gold)) }
         guard let it = now.first(where: { $0.id == p.place }) else {
             // Live with no place at all: started for an address of its own.
             return stream == "live" && now.isEmpty ? ("not used", .neutral, .dark) : ("starting", .neutral, .bead(.white))
         }
-        if it.state == "live" { return ("live", .fallback, .running(.blue)) }
+        if it.state == "live" { return ("live", .live, .running(lamp(p.place))) }
         switch it.trouble {
-        case "refused": return ("refused", .warning, .on(.amber))
-        case "unreachable": return ("no contact", .warning, .on(.amber))
-        case "lost": return ("lost", .warning, .on(.amber))
+        case "refused": return ("refused", .warning, .on(.orange))
+        case "unreachable": return ("no contact", .warning, .on(.orange))
+        case "lost": return ("lost", .warning, .on(.orange))
         default: return ("starting", .neutral, .bead(.white))
         }
     }

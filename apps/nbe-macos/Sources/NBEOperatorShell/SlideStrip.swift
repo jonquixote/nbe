@@ -16,7 +16,7 @@ struct SlideStepper: View {
     var body: some View {
         HStack(spacing: 2) {
             step(-1, "chevron.left", "Back to the picture before")
-            Text(words).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1).fixedSize()
+            Text(words).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Color.etched).lineLimit(1).fixedSize()
             step(1, "chevron.right", "On to the next picture")
         }
     }
@@ -24,9 +24,9 @@ struct SlideStepper: View {
     private func step(_ by: Int, _ symbol: String, _ help: String) -> some View {
         let command = Slideshow.step(by, row, in: scene)
         return Button { model.run(command) } label: {
-            Image(systemName: symbol).font(.system(size: 11, weight: .bold)).padding(.bottom, 4).frame(width: 24, height: 24).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: 11, weight: .bold)).frame(width: 24, height: 24).contentShape(Rectangle())
         }
-        .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .next, lit: false, inset: 0))
+        .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .next, lit: false, acts: true, inset: 0))
         .disabled(!model.may(command)).help(help).accessibilityLabel(help)
     }
 }
@@ -70,7 +70,7 @@ struct SlideStrip: View {
                 .overlay(alignment: .topLeading) { light(p.range) }
                 if p.of > 1 { turn(1, "chevron.right", "The pictures after", p.number + 1 < p.of) }
                 Button(action: add) {
-                    Mark("plus", size: 11).padding(.bottom, 4).frame(width: Self.add - 2, height: Slideshow.pictureHeight).contentShape(Rectangle())
+                    Image(systemName: "plus").font(.system(size: 11)).frame(width: Self.add - 2, height: Slideshow.pictureHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, inset: 0))
                 .disabled(!model.may(.sceneSet(sceneId: scene.id, elements: [])))
@@ -91,7 +91,7 @@ struct SlideStrip: View {
         // On no monitor it cannot be shown; it can be dragged all the same.
         let may = now != .away && model.may(go)
         return Button { if may { model.run(go) } } label: {
-            SlidePicture(picture: p, number: i + 1, lamp: at == i ? (scene.live ? .red : .green) : nil)
+            SlidePicture(picture: p, number: i + 1, lamp: at == i ? (scene.live ? .gold : .green) : nil)
                 .frame(width: Slideshow.pictureWidth, height: Slideshow.pictureHeight).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -161,14 +161,14 @@ private struct SlidePicture: View {
             }
             if picture.state == "failed" || picture.state == "missing" {
                 Color.black.opacity(0.5)
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(Color.core(.amber))
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(Color.core(.orange))
             }
         }
         .opacity(lamp != nil ? 1 : 0.72)
         .overlay(alignment: .bottom) {
             if let lamp { Rectangle().fill(Color.core(lamp)).frame(height: 3).shadow(color: Color.core(lamp), radius: 3) }
         }
-        .clipped().padding(.horizontal, 1)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous)).padding(.horizontal, 1.5)
         .task(id: "\(picture.path ?? "")\(picture.state)") {
             guard let path = picture.path else { return }
             image = await SmallPictures.of(path)
@@ -192,8 +192,8 @@ struct SlideSettings: View {
                         }
                     }
                 } label: {
-                    Text(s.word).font(.system(size: 9, weight: .bold)).fontWidth(.expanded).lineLimit(1).minimumScaleFactor(0.65)
-                        .padding(.horizontal, 3).padding(.bottom, height > 20 ? 5 : 3)
+                    Text(s.word).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                        .padding(.horizontal, 5)
                         .frame(maxWidth: .infinity).frame(height: height).contentShape(Rectangle())
                 }
                 .menuStyle(.button).menuIndicator(.hidden)
@@ -217,11 +217,11 @@ struct FileOverSlides: View {
 
     var body: some View {
         if let drag = feed.drag {
-            let lamp: Lamp = !drag.hasPictures ? .amber : live ? .red : .green
+            let lamp: Lamp = !drag.hasPictures ? .orange : live ? .red : .green
             Text(drag.hasPictures ? "Let go: into the slideshow" : "A slideshow shows pictures").font(.system(size: 12, weight: .bold)).foregroundStyle(Color.core(lamp))
                 .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(GlassTile(line: .on(lamp), foot: .panel, flood: 1))
+                .background(GlassTile(light: .within(lamp), cut: .row))
                 .allowsHitTesting(false)
         }
     }

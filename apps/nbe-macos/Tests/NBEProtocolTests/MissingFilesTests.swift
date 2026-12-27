@@ -75,7 +75,7 @@ final class MissingFilesTests: XCTestCase {
         // Found, it is as any scene of the show, and says so while it waits.
         let waits = item("B", waits: found(storm, "loading"))
         let after = SceneTile.of(waits, show: show([found(storm, "loading")], items: [waits]), viewItem: nil, previewItem: nil, fallback: false, rate: 30)
-        XCTAssertEqual([after.word, after.detail], ["GETTING READY", "B · 0:03"], "by its own name, not as a dropped file")
+        XCTAssertEqual([after.word, after.detail], ["GETTING READY", "0:03"], "by its own name, not as a dropped file")
         XCTAssertEqual(RunningOrder.title("Undo", .init(did: "find", itemId: nil), show: s), "Undo Find Missing Files")
     }
 
@@ -187,7 +187,7 @@ final class MissingFilesTests: XCTestCase {
         let s = show([storm, found(map, "loading"), keyed], items: items)
         let over = { (i: Int) in
             let tile = SceneGrid.frame(i, count: 4, in: layout.tilesFrame)
-            return FileDrag(files: [URL(fileURLWithPath: "/v/new.mp4")], at: CGPoint(x: tile.minX + 10, y: tile.midY)).target(in: layout, items: items, show: s, previewOn: true)
+            return FileDrag(files: [URL(fileURLWithPath: "/v/new.mp4")], at: CGPoint(x: tile.minX + 10, y: tile.midY)).target(in: layout, show: s, viewItem: nil, previewItem: nil, previewOn: true)
         }
         XCTAssertEqual([over(0), over(1), over(2), over(3)], [.gap(0), .missing(1), .gap(2), .gap(3)], "elsewhere it is a scene more")
         XCTAssertEqual(FileDrag(files: [], at: .zero).words(.missing(1)), "Let go: this is the missing file")

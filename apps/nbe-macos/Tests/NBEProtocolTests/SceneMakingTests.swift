@@ -26,13 +26,13 @@ final class SceneMakingTests: XCTestCase {
         show.cameraIds = ["main", "wide"]
         show.guestIds = ["guest1"]
         show.browsers = [.init(browserId: "page1", url: nil), .init(browserId: "screen1", url: "screen:")]
-        show.files = [.init(id: "media-storm", name: "Storm", kind: "video", state: "loading"), .init(id: "media-x", name: "Broken", kind: "image", state: "failed")]
+        show.media = [.init(id: "desk_loop", kind: "video"), .init(id: "media-storm", name: "Storm", kind: "video", state: "loading"), .init(id: "media-x", name: "Broken", kind: "image", state: "failed")]
         let desk = InputRow(id: "camera:main", kind: .camera, name: "Desk", detail: "", role: .ready, level: nil, muted: false, defaultName: "Camera 1")
         let menu = AddMenu.sources(show: show, inputs: [desk])
-        XCTAssertEqual(menu.map { $0.map(\.title) }, [["Desk", "Camera 2"], ["Guest", "New Guest"], ["Web page", "New Web page"], ["Screen share", "New Screen share"], ["Storm"]],
+        XCTAssertEqual(menu.map { $0.map(\.title) }, [["Desk", "Camera 2"], ["Guest", "New Guest"], ["Web page", "New Web page"], ["Screen share", "New Screen share"], ["Desk loop", "Storm"]],
                        "a file that cannot be shown is not offered")
         XCTAssertEqual(menu.flatMap { $0.map(\.id) },
-                       ["camera:main", "camera:wide", "guest:guest1", "guest:guest2", "browser:page1", "browser:page2", "screen:screen1", "screen:screen2", "media:media-storm"],
+                       ["camera:main", "camera:wide", "guest:guest1", "guest:guest2", "browser:page1", "browser:page2", "screen:screen1", "screen:screen2", "media:desk_loop", "media:media-storm"],
                        "a new one never takes the id of one there is")
         XCTAssertEqual(menu[1][1].name, "Guest 2", "a scene made of it is called what the IN column will call it")
     }

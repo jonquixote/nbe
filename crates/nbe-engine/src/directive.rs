@@ -2,6 +2,7 @@
 //! to the engine's clock/state, verify fallback residency at show.load, and
 //! acknowledge independently of the command path.
 
+use crate::entrance::{Entrance, Showing};
 use crate::lock::LockExt;
 use crate::media::{GivenMedia, Landing, Picture};
 use crate::page::PageLevel;
@@ -323,8 +324,9 @@ impl DirectiveHandler {
                     scenes: read_given(d, "scenes")?,
                     patches: given_patches(d)?,
                 };
-                self.set_added(added, changes)?;
+                self.set_added(added, changes, true)?;
                 self.sync_cameras_aside();
+                self.close_cameras_that_leave();
                 self.set_item_graphics(graphics).await;
             }
             nbe_protocol::command::ELEMENT_PATCHES => self.on_element_patches(d)?,
@@ -384,7 +386,7 @@ impl DirectiveHandler {
         if result.is_ok() {
             self.record_load(path, d.state_version);
             if let Some(added) = added {
-                self.set_added(added, changes)?;
+                self.set_added(added, changes, false)?;
             }
             self.sync_live(|_| false);
             if let Some(graphics) = graphics {
@@ -399,10 +401,13 @@ impl DirectiveHandler {
     /// so is what `changes` names of the files put into the show (row 36), whose
     /// scenes are here at once and their pictures when they are ready, of the
     /// scenes that are not as written (row 37), and of the elements' changes.
+    /// `softly`: what of it is on a monitor comes and goes (row 65); a load and
+    /// a resync say how the show stands, and it stands so at once.
     fn set_added(
         &self,
         added: Vec<crate::scene::AddedItem>,
         changes: Changes,
+        softly: bool,
     ) -> Result<(), DirectiveError> {
         let Changes {
             media,
@@ -410,16 +415,7 @@ impl DirectiveHandler {
             patches,
         } = changes;
         let count = added.len();
-        // What draws now, read before the package's lock is taken.
-        let mut showing: Vec<String> = Vec::new();
-        showing.extend(self.state.view_item.locked().clone());
-        showing.extend(self.state.preview_item.locked().clone());
-        let now = self.state.master_frame().unwrap_or(0);
-        if let Some(t) = self.state.transition.locked().as_ref() {
-            if !t.is_complete(now) {
-                showing.extend(t.from_item.clone());
-            }
-        }
+        let showing = self.showing();
         let (audio, captions) = {
             let mut pkg = self.state.package.locked();
             let Some(index) = pkg.as_mut() else {
@@ -427,17 +423,26 @@ impl DirectiveHandler {
                     "rundown.items: no show package loaded".into(),
                 ));
             };
-            index.set_added_items(added, |id| showing.iter().any(|s| s == id));
+            let before = if softly {
+                index.before(&showing)
+            } else {
+                index.before(&Showing::default())
+            };
+            index.set_added_items(added, |id| showing.items.iter().any(|s| s == id));
             if let Some(scenes) = scenes {
                 index.set_changed_scenes(scenes);
             }
             if let Some(media) = &media {
-                self.set_media(index, media);
+                self.set_media(index, media, |id| before.shows(id));
                 index.lay_changed_scenes();
             }
+            let rate = self.state.house_rate();
+            let mut glide = None;
             if let Some(patches) = patches {
                 index.replace_element_patches(patches);
+                glide = Some(Entrance::usual(rate).frames_in);
             }
+            index.soften(before, glide, rate);
             (Self::item_audio_of(index), index.item_captions.clone())
         };
         crate::record::captions::set_items(captions);
@@ -450,11 +455,40 @@ impl DirectiveHandler {
         Ok(())
     }
 
+    /// What draws now, read before the package's lock is taken: the items on
+    /// the monitors, one that is still leaving in a transition among them, and
+    /// the overlays that are up.
+    fn showing(&self) -> Showing {
+        let mut items: Vec<String> = Vec::new();
+        items.extend(self.state.view_item.locked().clone());
+        items.extend(self.state.preview_item.locked().clone());
+        let now = self.state.master_frame();
+        if let Some(t) = self.state.transition.locked().as_ref() {
+            if !t.is_complete(now.unwrap_or(0)) {
+                items.extend(t.from_item.clone());
+            }
+        }
+        let overlays = self.state.overlays.locked();
+        Showing {
+            items,
+            overlays: overlays.keys().cloned().collect(),
+            now,
+        }
+    }
+
     /// The files in the show are now exactly these, and any an item still
-    /// draws: what is gone leaves the index, the libraries and the card.
-    fn set_media(&self, index: &mut crate::scene::PackageIndex, given: &[GivenMedia]) {
+    /// draws, or that is `leaving` a scene: what is gone leaves the index, the
+    /// libraries and the card.
+    fn set_media(
+        &self,
+        index: &mut crate::scene::PackageIndex,
+        given: &[GivenMedia],
+        leaving: impl Fn(&str) -> bool,
+    ) {
         let mut shelf = self.state.media.shelf.locked();
-        let change = shelf.set(given, |id| index.is_media_shown_by_an_item(id));
+        let change = shelf.set(given, |id| {
+            index.is_media_shown_by_an_item(id) || leaving(id)
+        });
         let mut sounds = Vec::new();
         for id in &change.gone {
             if !index.remove_media(id) {
@@ -469,6 +503,8 @@ impl DirectiveHandler {
                 shelf.refuse(&m.id, "The show has something of this name already.");
             }
         }
+        let kept = shelf.reports().into_iter().map(|r| r.id);
+        index.take_back(kept.filter(|id| !given.iter().any(|g| g.id == *id)));
         drop(shelf);
         if !change.gone.is_empty() || !change.new.is_empty() {
             info!(gone = ?change.gone, new = change.new.len(), "the files in the show changed");
@@ -747,6 +783,41 @@ impl DirectiveHandler {
         }
     }
 
+    /// A camera that was taken out of the show on the air is seen until it has
+    /// left the picture, and closed then (v0.4.46 row 65); at once when the
+    /// clock stops, since nothing leaves any more.
+    fn close_cameras_that_leave(&self) {
+        let until = |index: &crate::scene::PackageIndex| index.camera_leaves_until();
+        let Some(mut last) = self.state.package.locked().as_ref().and_then(until) else {
+            return;
+        };
+        const LOOK: f64 = 0.25;
+        let handler = self.clone();
+        let started = std::thread::Builder::new()
+            .name("nbe-camera-leaves".into())
+            .spawn(move || {
+                let state = &handler.state;
+                loop {
+                    let now = state.master_frame();
+                    let ahead = last.saturating_sub(now.unwrap_or(last)) as f64;
+                    let wait = (ahead / state.house_rate() as f64).clamp(0.02, LOOK);
+                    std::thread::sleep(std::time::Duration::from_secs_f64(wait));
+                    let now = state.master_frame();
+                    let mut pkg = state.package.locked();
+                    let Some(index) = pkg.as_mut() else { return };
+                    index.forget_what_left(now);
+                    match index.camera_leaves_until() {
+                        Some(later) => last = later,
+                        None => break,
+                    }
+                }
+                handler.sync_cameras(false);
+            });
+        if let Err(e) = started {
+            tracing::error!(err = %e, "the thread that closes a camera did not start");
+        }
+    }
+
     fn sync_devices_aside(&self) {
         let handler = self.clone();
         let started = std::thread::Builder::new()
@@ -816,9 +887,11 @@ impl DirectiveHandler {
         if on_the_card && has_landed.recv().is_err() {
             return None;
         }
+        let showing = self.showing();
         let audio = {
             let mut pkg = self.state.package.locked();
             let index = pkg.as_mut()?;
+            let before = index.before(&showing);
             let shelf = media.shelf.locked();
             if !shelf.holds(id, turn) {
                 return None;
@@ -839,6 +912,7 @@ impl DirectiveHandler {
                 None => crate::scene::FULL_RECT,
             };
             index.place_media(id, rect, report.has_audio);
+            index.soften(before, None, self.state.house_rate());
             Self::item_audio_of(index)
         };
         // Its sound is new to every item that shows it: one already on the
@@ -2953,7 +3027,7 @@ impl DirectiveHandler {
         // v0.4.46 row 30: the added items, the whole set, before the View and
         // the Preview name one of them.
         if let Some(added) = added_items.filter(|_| self.holds_a_package()) {
-            self.set_added(added, changes)?;
+            self.set_added(added, changes, false)?;
         }
         if let Some(inputs) = inputs {
             self.state.live.devices.set_all(inputs);
@@ -3840,6 +3914,21 @@ impl DirectiveHandler {
             )
             .map_err(|r| DirectiveError::Invalid(format!("{}: {command}: {}", r.code, r.reason)))?
         };
+        // How long it takes to go where it is to be (v0.4.46 row 65); what
+        // comes and goes does it as it always does.
+        let over = match d.payload.get("overFrames") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|n| (1..=600).contains(n))
+                    .ok_or_else(|| {
+                        DirectiveError::Invalid(format!(
+                            "E_BAD_PAYLOAD: {command}: overFrames is not a number from 1 to 600"
+                        ))
+                    })?,
+            ),
+        };
+        let showing = self.showing();
         let audio = {
             let mut pkg = self.state.package.locked();
             let Some(index) = pkg.as_mut() else {
@@ -3891,7 +3980,9 @@ impl DirectiveHandler {
             if let Some(why) = refusal {
                 return Err(DirectiveError::Invalid(why));
             }
+            let before = index.before(&showing);
             index.patch_element(element_id, scope, &patch);
+            index.soften(before, over, self.state.house_rate());
             Self::item_audio_of(index)
         };
         info!(element = element_id, scope, ?patch, "{command} applied");
@@ -3935,6 +4026,7 @@ impl DirectiveHandler {
             d.payload.get("patches").unwrap_or(&serde_json::Value::Null),
         )?;
         let count = patches.len();
+        let showing = self.showing();
         let audio = {
             let mut pkg = self.state.package.locked();
             let Some(index) = pkg.as_mut() else {
@@ -3943,7 +4035,10 @@ impl DirectiveHandler {
                     d.command
                 )));
             };
+            let rate = self.state.house_rate();
+            let before = index.before(&showing);
             index.replace_element_patches(patches);
+            index.soften(before, Some(Entrance::usual(rate).frames_in), rate);
             Self::item_audio_of(index)
         };
         info!(count, "every element's changes replaced");

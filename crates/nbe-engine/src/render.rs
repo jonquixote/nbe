@@ -1408,7 +1408,7 @@ impl RenderLoop {
             }
         }
         // An overlay's loop is streamed when its file was found (row 44).
-        for (asset_id, looping, t0) in self.overlay_videos() {
+        for (asset_id, looping, t0) in self.overlay_videos(frame) {
             shown.push((Bus::View, asset_id, looping, t0));
         }
         for (bus, asset_id, looping, t0) in shown {
@@ -2188,6 +2188,7 @@ impl RenderLoop {
     /// part: the View's item or its transition, or the Preview's item).
     fn transition_scenes_for(&self, bus: Bus, frame: u64) -> Vec<BusScene> {
         let snapshot = self.state.frame_snapshot();
+        let at = Some(frame);
         let index = self.state.package.locked();
         let Some(index) = index.as_ref() else {
             return Vec::new();
@@ -2197,7 +2198,7 @@ impl RenderLoop {
             // it to 0 made an armed clip preview as black once the master clock
             // passed the clip's own length.
             return vec![BusScene {
-                scene: index.resolve(snapshot.preview_item.as_deref()),
+                scene: index.resolve_at(snapshot.preview_item.as_deref(), at),
                 alpha: 1.0,
                 t0: snapshot.preview_item_start_frame,
                 clip_t0: snapshot
@@ -2212,7 +2213,7 @@ impl RenderLoop {
             // item is still what is on air: no transition begins mid-frame.
             Some(t) if frame < t.start_frame => {
                 vec![BusScene {
-                    scene: index.resolve(t.from_item.as_deref()),
+                    scene: index.resolve_at(t.from_item.as_deref(), at),
                     alpha: 1.0,
                     t0: t.from_start_frame,
                     clip_t0: t.from_start_frame,
@@ -2225,8 +2226,8 @@ impl RenderLoop {
             // clock: an element only in the outgoing scene reads the
             // outgoing item's, every other the incoming item's.
             Some(t) if t.kind == crate::scene::TransitionKind::Move && !t.is_complete(frame) => {
-                let from = index.resolve_identified(t.from_item.as_deref());
-                let to = index.resolve_identified(Some(&t.to_item));
+                let from = index.resolve_identified(t.from_item.as_deref(), at);
+                let to = index.resolve_identified(Some(&t.to_item), at);
                 crate::scene::move_between(&from, &to, t.progress(frame), t.easing)
                     .into_iter()
                     .map(|(layer, side)| {
@@ -2262,7 +2263,7 @@ impl RenderLoop {
                 if let Some(from) = t.from_item.as_deref() {
                     out.push(BusScene {
                         scene: crate::scene::shifted(
-                            index.resolve(Some(from)),
+                            index.resolve_at(Some(from), at),
                             outgoing.unwrap_or([0.0, 0.0]),
                         ),
                         alpha: 1.0,
@@ -2273,7 +2274,7 @@ impl RenderLoop {
                     });
                 }
                 out.push(BusScene {
-                    scene: crate::scene::shifted(index.resolve(Some(&t.to_item)), incoming),
+                    scene: crate::scene::shifted(index.resolve_at(Some(&t.to_item), at), incoming),
                     alpha: 1.0,
                     t0: t.start_frame,
                     clip_t0: t.start_frame,
@@ -2292,7 +2293,7 @@ impl RenderLoop {
                 if colour < 1.0 {
                     if let Some(from) = t.from_item.as_deref() {
                         out.push(BusScene {
-                            scene: index.resolve(Some(from)),
+                            scene: index.resolve_at(Some(from), at),
                             alpha: 1.0,
                             t0: t.from_start_frame,
                             clip_t0: t.from_start_frame,
@@ -2313,7 +2314,7 @@ impl RenderLoop {
                 }
                 if incoming > 0.0 {
                     out.push(BusScene {
-                        scene: index.resolve(Some(&t.to_item)),
+                        scene: index.resolve_at(Some(&t.to_item), at),
                         alpha: incoming,
                         t0: t.start_frame,
                         clip_t0: t.start_frame,
@@ -2339,7 +2340,7 @@ impl RenderLoop {
                     // ordinary mix reads.
                     for f in &u.layers {
                         out.push(BusScene {
-                            scene: index.resolve(Some(&f.item)),
+                            scene: index.resolve_at(Some(&f.item), at),
                             alpha: f.alpha,
                             t0: f.t0,
                             clip_t0: f.t0,
@@ -2350,7 +2351,7 @@ impl RenderLoop {
                 } else if let Some(from) = t.from_item.as_deref() {
                     // The outgoing scene keeps reading from its own start.
                     out.push(BusScene {
-                        scene: index.resolve(Some(from)),
+                        scene: index.resolve_at(Some(from), at),
                         alpha: 1.0,
                         t0: t.from_start_frame,
                         clip_t0: t.from_start_frame,
@@ -2359,7 +2360,7 @@ impl RenderLoop {
                     });
                 }
                 out.push(BusScene {
-                    scene: index.resolve(Some(&t.to_item)),
+                    scene: index.resolve_at(Some(&t.to_item), at),
                     alpha,
                     t0: t.start_frame,
                     clip_t0: t.start_frame,
@@ -2380,7 +2381,7 @@ impl RenderLoop {
                     }
                 }
                 vec![BusScene {
-                    scene: index.resolve(snapshot.view_item.as_deref()),
+                    scene: index.resolve_at(snapshot.view_item.as_deref(), at),
                     alpha: 1.0,
                     t0,
                     clip_t0: t0,
@@ -3212,7 +3213,7 @@ impl RenderLoop {
 
     /// The videos the overlays on air show: each one's asset, whether it
     /// loops, and the frame it reads from.
-    fn overlay_videos(&self) -> Vec<(String, bool, u64)> {
+    fn overlay_videos(&self, frame: u64) -> Vec<(String, bool, u64)> {
         let on_air: Vec<(String, u64)> = {
             let overlays = self.state.overlays.locked();
             overlays
@@ -3229,7 +3230,7 @@ impl RenderLoop {
         };
         let mut videos = Vec::new();
         for (id, t0) in on_air {
-            for (layer, _) in index.resolve_overlay(&id).pictures() {
+            for (layer, _) in index.resolve_overlay_at(&id, Some(frame)).pictures() {
                 if let LayerSource::Video { asset_id, looping } = &layer.source {
                     videos.push((asset_id.clone(), *looping, t0));
                 }
@@ -3267,7 +3268,7 @@ impl RenderLoop {
             return;
         };
         for (id, alpha, t0) in on_air {
-            for layer in index.resolve_overlay(&id).layers {
+            for layer in index.resolve_overlay_at(&id, Some(frame)).layers {
                 // Overlay timelines key off the master clock. A video overlay
                 // reads from its own went-on-air frame (`anim_start`, the first
                 // frame it was visible), independent of any take — §12.1's t0.

@@ -18,7 +18,7 @@ struct WebPageKeys: View {
                 RowButton(model: model, title: "Fill the picture", symbol: "arrow.up.left.and.arrow.down.right", command: WebPages.fill(line), lit: line.filled == true,
                           tip: line.filled == true ? "Back to the whole page" : "The page's clip fills the picture")
             }
-            RowButton(model: model, title: "Close the page", symbol: "xmark", command: .browserClose(browserId: line.browserId), role: .onAir,
+            RowButton(model: model, title: "Close the page", symbol: "xmark", command: .browserClose(browserId: line.browserId), role: .live,
                       tip: "Close the page; its scene is empty until another opens")
         }
         .fixedSize()
@@ -41,7 +41,7 @@ struct ScreenShareKeys: View {
                 .disabled(!press.allSatisfy { model.may($0) })
                 .help("Choose a window, an app or the whole screen of this Mac, in macOS's own list")
             if let line {
-                RowButton(model: model, title: "Stop sharing", symbol: "xmark", command: .browserClose(browserId: line.browserId), role: .onAir,
+                RowButton(model: model, title: "Stop sharing", symbol: "xmark", command: .browserClose(browserId: line.browserId), role: .live,
                           tip: "Stop showing it; its scene is empty until you choose again")
             }
         }
@@ -51,7 +51,7 @@ struct ScreenShareKeys: View {
 
 /// A web page's sound: its key, as a browser's own tab has one, and its
 /// fader (v0.4.46 row 45). The key is lit while the page plays: green when
-/// viewers can hear it, amber when they cannot.
+/// viewers can hear it, orange when they cannot.
 struct WebPageSound: View {
     @ObservedObject var model: ShellModel
     let row: InputRow
@@ -114,13 +114,13 @@ struct WebAddressLine: View {
                 Button { open(text) } label: {
                     KeyWord("GO")
                 }
-                // Red when the viewers would see it change.
+                // Gold under the hand when the viewers would see it change.
                 .buttonStyle(BoardButtonStyle(role: row.role == .onAir ? .onAir : .next, lit: false))
                 .disabled(text.isEmpty || !(command.map { model.may($0) } ?? true))
                 .help(row.role == .onAir ? "Open this on the page that is on the air" : "Open this, off the air")
             }
             if refused {
-                Text("That is not a web address").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.core(.amber)).lineLimit(1)
+                Text("That is not a web address").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.core(.orange)).lineLimit(1)
             }
         }
         .padding(.leading, 29)

@@ -176,7 +176,7 @@ final class ElementHandsTests: XCTestCase {
         }
         XCTAssertEqual(title("place", "TWO"), "Undo Move Guest")
         XCTAssertEqual(title("opacity", nil), "Undo Fade Guest")
-        XCTAssertEqual([title("crop", "TWO"), title("wall", "TWO")], ["Undo Crop Guest", "Undo Background of Guest"])
+        XCTAssertEqual([title("crop", "TWO"), title("wall", "TWO"), title("entrance", "TWO")], ["Undo Crop Guest", "Undo Background of Guest", "Undo Entrance of Guest"])
         XCTAssertEqual([title("show", nil), title("hide", nil), title("element", "TWO")], ["Undo Show Guest", "Undo Hide Guest", "Undo Change Guest"])
         XCTAssertEqual(title("place", "GONE"), "Undo Move Guest", "of a scene the show no longer has: as another scene names it")
         XCTAssertEqual(title("place", "GONE", "name_box"), "Undo Move Name box", "no scene has it")

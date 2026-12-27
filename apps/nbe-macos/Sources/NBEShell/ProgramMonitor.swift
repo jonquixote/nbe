@@ -19,22 +19,22 @@ public enum ProgramMonitor: Equatable, Sendable {
     public static func decide(streamState: String?, url: String?) -> ProgramMonitor {
         let text = url ?? defaultURL
         guard let u = URL(string: text), let host = u.host, ["http", "https"].contains(u.scheme ?? "") else {
-            return .off("no program picture: \(text) is not a reader page URL")
+            return .off("no picture of the View: \(text) is not a reader page URL")
         }
         guard ["127.0.0.1", "localhost", "::1"].contains(host) else {
-            return .off("no program picture: \(host) is not this machine (loopback only)")
+            return .off("no picture of the View: \(host) is not this machine (loopback only)")
         }
         switch streamState {
         case "live":
             return .playing(u)
         case "starting":
-            return .off("program picture: waiting for the stream to go live")
+            return .off("the View's picture: waiting for the stream to go live")
         case "reconnecting":
-            return .off("program picture: the stream is reconnecting")
+            return .off("the View's picture: the stream is reconnecting")
         case "failed":
-            return .off("no program picture: the stream FAILED")
+            return .off("no picture of the View: the stream FAILED")
         default:
-            return .off("no program picture: STREAM is off (the picture is the local stream)")
+            return .off("no picture of the View: STREAM is off (the picture is the local stream)")
         }
     }
 }

@@ -12,7 +12,6 @@ extension Color {
         self.init(.sRGB, red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255, opacity: 1)
     }
 
-    static func fill(_ role: BoardRole) -> Color { Color(BoardPalette.fill(role)) }
     static func ink(_ role: BoardRole) -> Color { Color(BoardPalette.ink(role)) }
 }
 
@@ -110,7 +109,7 @@ struct NoContactCurtain: View {
 
     var body: some View {
         GlassCurtain(
-            lamp: .white, line: retryAttempt == nil ? .dark : .running(.white), title: "NO CONTACT, \(seconds) s",
+            lamp: .white, title: "NO CONTACT, \(seconds) s",
             words: ["This screen is blind. The show may still be running.",
                     "Values beneath are from \(seconds) s ago. No command can be sent.",
                     retryAttempt.map { "Reconnecting by itself (attempt \($0)). R: try now." } ?? "R: reconnect now."],

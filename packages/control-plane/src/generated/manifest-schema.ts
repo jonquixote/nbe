@@ -116,6 +116,7 @@ export type Element = {
   pluginId?: Id;
   children?: Id[];
   slides?: Slides;
+  entrance?: Entrance;
   enterAnimation?: Animation;
   exitAnimation?: Animation;
 };
@@ -376,6 +377,10 @@ export interface Slides {
   hideWhenDone?: boolean;
   byHand?: boolean;
   fill?: boolean;
+}
+export interface Entrance {
+  kind: "cut" | "fade" | "slide" | "grow";
+  durationFrames?: number;
 }
 export interface Animation {
   durationFrames?: number;

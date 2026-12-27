@@ -167,7 +167,7 @@ final class GroupTests: XCTestCase {
     private func sent(_ id: String, _ part: ElementGrip.Part, _ rows: [ElementRow], from: (Double, Double), to: (Double, Double)) throws -> (seen: ShowStateView.Box, kept: ShowStateView.Box) {
         let drag = try XCTUnwrap(ElementDrag(grip: .init(element: id, part: part), rows: rows, start: CGPoint(x: from.0, y: from.1)))
         let seen = drag.box(at: CGPoint(x: to.0, y: to.1), reach: reach, free: true).box
-        guard case .elementSet(id, "S", nil, nil, let kept?, nil, nil) = ElementInspector.put(seen, rows.first { $0.id == id }!, in: scene, everyScene: false) else { throw XCTSkip("not a place") }
+        guard case .elementSet(id, "S", nil, nil, let kept?, nil, nil, nil, nil) = ElementInspector.put(seen, rows.first { $0.id == id }!, in: scene, everyScene: false) else { throw XCTSkip("not a place") }
         return (seen, kept)
     }
 
@@ -177,7 +177,7 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(kept, Box(x: -0.4, y: 0.2, w: 0.4, h: 1), "in parts of the group")
         let after = rows([element("duo", "group", Box(x: 0.5, y: 0, w: 0.5, h: 0.5)), element("left", in: "duo", kept)])
         XCTAssertTrue(after[1].box.isAbout(seen))
-        guard case .elementSet(_, _, _, _, let corner?, _, _) = ElementInspector.place(.topLeft, duo[2], in: scene, everyScene: false) else { return XCTFail("no place") }
+        guard case .elementSet(_, _, _, _, let corner?, _, _, _, _) = ElementInspector.place(.topLeft, duo[2], in: scene, everyScene: false) else { return XCTFail("no place") }
         XCTAssertTrue(corner.part(of: Box(x: 0.5, y: 0, w: 0.5, h: 0.5)).isAbout(BoxPreset.topLeft.box), "a place is a place on the screen, in a group too")
         XCTAssertEqual(BoxPreset.of(rows([element("g", "group", Box(x: 0.5, y: 0, w: 0.5, h: 0.5)), element("left", in: "g", corner)])[1]), .topLeft)
     }
@@ -199,7 +199,7 @@ final class GroupTests: XCTestCase {
         XCTAssertTrue(small[1].box.isAbout(Box(x: 0.2, y: 0.4, w: 0.1, h: 0.1)), "and what is in it with it: \(small[1].box)")
 
         // A place takes as much of it as is seen, in its own shape.
-        guard case .elementSet(_, _, _, _, let full?, _, _) = ElementInspector.place(.full, small[0], in: scene, everyScene: false) else { return XCTFail("no place") }
+        guard case .elementSet(_, _, _, _, let full?, _, _, _, _) = ElementInspector.place(.full, small[0], in: scene, everyScene: false) else { return XCTFail("no place") }
         XCTAssertTrue(of(full)[0].box.isAbout(Box(x: 0, y: 1.0 / 6, w: 1, h: 2.0 / 3)), "\(of(full)[0].box)")
         XCTAssertEqual(BoxPreset.of(of(full)[0]), .full)
     }
