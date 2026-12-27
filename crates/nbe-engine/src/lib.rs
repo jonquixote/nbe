@@ -25,6 +25,7 @@ pub mod directive;
 /// Hardware H.264 encode lives in `nbe-decode` (the `unsafe` crate); the
 /// session surface is re-exported through `encode` (WU2).
 pub mod encode;
+pub mod entrance;
 pub mod gpu;
 pub mod graphics;
 pub mod guest;

@@ -17,13 +17,13 @@ final class BoardEdgeTests: XCTestCase {
     func testStreamingInTheFallbackShowsBothRings() throws {
         let t = try telemetry(#"{"showState":"RUNNING","streamState":"live","engineConnected":true}"#)
         let r = BoardEdge.rings(status: StatusSnapshot(), telemetry: t, fallback: true)
-        XCTAssertEqual(r, EdgeRings(outer: .fallback, inner: .onAir), "blue outside, red inside: neither hides the other")
+        XCTAssertEqual(r, EdgeRings(outer: .fallback, inner: .live), "blue outside, red inside: neither hides the other")
         XCTAssertEqual(r.single, .fallback, "one ring only: the fallback first")
     }
 
     func testOnAirStartingAndIdle() throws {
         let rec = try telemetry(#"{"showState":"RUNNING","recordState":"recording","streamState":"starting","engineConnected":true}"#)
-        XCTAssertEqual(BoardEdge.rings(status: StatusSnapshot(), telemetry: rec, fallback: false), EdgeRings(outer: nil, inner: .onAir), "on air beats starting")
+        XCTAssertEqual(BoardEdge.rings(status: StatusSnapshot(), telemetry: rec, fallback: false), EdgeRings(outer: nil, inner: .live), "on air beats starting")
         let starting = try telemetry(#"{"showState":"RUNNING","streamState":"starting","engineConnected":true}"#)
         XCTAssertEqual(BoardEdge.rings(status: StatusSnapshot(), telemetry: starting, fallback: false).inner, .preparing)
         let idle = try telemetry(#"{"showState":"READY","recordState":"idle","streamState":"idle","engineConnected":true}"#)
@@ -42,7 +42,7 @@ final class BoardEdgeTests: XCTestCase {
 
     func testAFaultIsTheOuterRing() throws {
         let lost = try telemetry(#"{"showState":"RUNNING","streamState":"live","engineConnected":true,"audioDevice":{"state":"lost","name":"X","rateHz":null,"reason":"gone"}}"#)
-        XCTAssertEqual(BoardEdge.rings(status: StatusSnapshot(), telemetry: lost, fallback: false), EdgeRings(outer: .fault, inner: .onAir))
+        XCTAssertEqual(BoardEdge.rings(status: StatusSnapshot(), telemetry: lost, fallback: false), EdgeRings(outer: .fault, inner: .live))
         let failed = try telemetry(#"{"showState":"RUNNING","recordState":"failed","engineConnected":true}"#)
         XCTAssertEqual(BoardEdge.rings(status: StatusSnapshot(), telemetry: failed, fallback: false).outer, .fault)
         let critical = try status(#"{"alerts":[{"id":"disk.low","severity":"critical","reason":"200 MiB left","since":0}]}"#)
@@ -53,8 +53,8 @@ final class BoardEdgeTests: XCTestCase {
     }
 
     func testThePriorityOrder() {
-        XCTAssertEqual(EdgeRings.priority, [.fallback, .fault, .onAir, .preparing, .ready])
-        XCTAssertEqual(EdgeRings(outer: .fault, inner: .onAir).single, .fault)
+        XCTAssertEqual(EdgeRings.priority, [.fallback, .fault, .live, .preparing, .ready])
+        XCTAssertEqual(EdgeRings(outer: .fault, inner: .live).single, .fault)
         XCTAssertEqual(EdgeRings(outer: nil, inner: .preparing).single, .preparing)
         XCTAssertNil(EdgeRings(outer: nil, inner: nil).single)
     }

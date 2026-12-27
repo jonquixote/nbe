@@ -125,8 +125,8 @@ public enum TransitionMenu {
     }
 
     /// The lengths offered, and the one it has when that is none of them; each once by its words.
-    static func lengths(_ now: Int?, rate: Int) -> [(Int, String)] {
-        let offered = [0.3, 0.5, 0.7, 1, 1.5, 2, 3].map { max(1, Int(($0 * Double(rate)).rounded())) }
+    static func lengths(_ now: Int?, of seconds: [Double] = [0.3, 0.5, 0.7, 1, 1.5, 2, 3], rate: Int) -> [(Int, String)] {
+        let offered = seconds.map { max(1, Int(($0 * Double(rate)).rounded())) }
         let words = { (frames: Int) in TransitionChoice(kind: .mix, durationFrames: frames).length(rate: rate) ?? "" }
         let own = now.map { n in offered.filter { $0 != n && words($0) != words(n) } + [n] } ?? offered
         return own.filter { $0 <= 600 }.sorted().map { ($0, words($0)) }

@@ -368,7 +368,7 @@ final class BoardHandsTests: XCTestCase {
     }
 
     private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?, crop: ShowStateView.Crop?)] {
-        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _) = $0 { (id, scope, box, crop) } else { nil } }
+        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
     }
 
     private func turnThePreviewOff() {
@@ -446,7 +446,7 @@ final class BoardHandsTests: XCTestCase {
         mouse(.leftMouseDown, cam)
         mouse(.leftMouseUp, cam)
         XCTAssertEqual(model.fixtureSent, [
-            .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46), wall: .init(enabled: false)),
+            .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46), wall: .init(enabled: false), over: 9),
         ])
     }
 
@@ -765,7 +765,7 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(sent.count, 1, "in the show, and not on the air yet: \(sent)")
         let item = try XCTUnwrap(model.show?.rundown?.items.first { $0.media != nil })
         model.show?.come(item.id, .init(name: "Storm surge", file: item.media!.file, state: "ready"))
-        turn(0.3)
+        for _ in 0..<60 where sent.count == 1 { turn() }
         XCTAssertGreaterThan(sent.count, 1, "ready: it goes")
         XCTAssertTrue(model.fixtureSent.contains(.previewSet(itemRef: item.id)) || model.fixtureSent.contains(.cut(itemRef: item.id)), "\(sent)")
     }
@@ -805,6 +805,113 @@ final class BoardHandsTests: XCTestCase {
         taker(at: CGPoint(x: 40, y: 500)).draggingExited(over)
     }
 
+    // MARK: Carried from the left (v0.4.46 row 64)
+
+    /// The mark of an input's row, where a hand takes hold of it.
+    private func input(_ id: String) throws -> CGPoint {
+        let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show)
+        let at = try XCTUnwrap(rows.firstIndex { $0.id == id })
+        let tight = InputFold.isTight(rows, width: layout.side, height: layout.body)
+        let above = rows[..<at].reduce(0) { $0 + (tight ? InputFold.line : InputFold.height($1, width: layout.side)) }
+        return CGPoint(x: 24, y: OperateLayout.strip + 24 + above + 20)
+    }
+
+    func testACameraCarriedOntoThePreviewWaitsThereAsASceneOfItsOwn() throws {
+        drag(from: try input("camera:main"), to: middle(layout.previewFrame), letGo: false)
+        picture("camera-preview")
+        mouse(.leftMouseUp, middle(layout.previewFrame))
+        turn(0.4)
+        let made = model.show?.scenes?.first { $0.name == "Camera 1" }?.id
+        let item = try XCTUnwrap(model.show?.rundown?.items.first { $0.sceneRef == made }, "\(model.fixtureSent)")
+        XCTAssertEqual(model.fixtureSent, [.rundownAdd(.made(name: "Camera 1", [.source(.camera, "main", box: nil)]), before: "B3"), .previewSet(itemRef: item.id)])
+    }
+
+    func testInACornerOfThePreviewItGoesIntoTheSceneThatIsThere() throws {
+        model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest")])
+        let picture = layout.picture(.next), box = BoxPreset.bottomRight.box
+        let corner = CGPoint(x: picture.minX + picture.width * (box.x + box.w / 2), y: picture.minY + picture.height * (box.y + box.h / 2))
+        let edge = CGRect(x: picture.minX + picture.width * box.x, y: picture.minY + picture.height * box.y + 8, width: 3, height: 20)
+        let before = light(in: edge)
+        drag(from: try input("camera:main"), to: corner, letGo: false)
+        self.picture("camera-corner")
+        XCTAssertGreaterThan(light(in: edge).g, max(0.7, before.g + 0.3), "the corner is lit, as large as it will be")
+        mouse(.leftMouseUp, corner)
+        turn(0.4)
+        XCTAssertEqual(contents?.scene, "SCN_GUEST")
+        XCTAssertEqual(contents?.elements, ["guest", "camera main"], "over what is there")
+    }
+
+    func testOnTheSceneListItGoesIntoItsSceneAndEscapePutsItBack() throws {
+        let row = sceneList()
+        model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest")])
+        turn(0.2)
+        drag(from: try input("camera:main"), to: row(3), letGo: false)
+        picture("camera-list")
+        key("\u{1b}")
+        mouse(.leftMouseUp, row(3))
+        turn(0.3)
+        XCTAssertEqual(model.fixtureSent, [], "put back")
+        drag(from: try input("camera:main"), to: row(3))
+        turn(0.3)
+        XCTAssertEqual(contents?.elements, ["guest", "camera main"])
+    }
+
+    // MARK: The library's Media side (v0.4.46 row 64)
+
+    /// The middle of its `n`th tile in the first row; the first is a video, the second a picture.
+    private func mediaTiles() throws -> (Int) -> CGPoint {
+        let (clip, picture) = try someFiles()
+        model.show?.media = [.init(id: "storm", kind: "video", path: clip.path, durationFrames: 300), .init(id: "map", kind: "image", path: picture.path), .init(id: "lost", kind: "video", state: "missing")]
+        UserDefaults.standard.set("media", forKey: "operate.library")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        turn(0.6)
+        return { CGPoint(x: 72 + Double($0) * 120, y: 565) }
+    }
+
+    func testAVideoIsPressedIntoThePreviewAndCarriedIntoACorner() throws {
+        let tile = try mediaTiles()
+        picture("media")
+        click(tile(0))
+        turn(0.4)
+        let made = model.show?.scenes?.first { $0.name == "Storm" }?.id
+        let item = try XCTUnwrap(model.show?.rundown?.items.first { $0.sceneRef == made }, "\(model.fixtureSent)")
+        XCTAssertEqual(model.fixtureSent, [.rundownAdd(.made(name: "Storm", [.source(.media, "storm", box: nil)]), before: "B3"), .previewSet(itemRef: item.id)])
+        // Onto what is on the air, in its corner.
+        let box = BoxPreset.topLeft.box, view = layout.picture(.onAir)
+        drag(from: tile(1), to: CGPoint(x: view.minX + view.width * (box.x + box.w / 2), y: view.minY + view.height * (box.y + box.h / 2)), letGo: false)
+        picture("media-corner")
+        mouse(.leftMouseUp, CGPoint(x: view.minX + view.width * (box.x + box.w / 2), y: view.minY + view.height * (box.y + box.h / 2)))
+        turn(0.3)
+        XCTAssertEqual(contents?.scene, "SCN_TWO_SHOT")
+        XCTAssertEqual(contents?.elements.last, "media map")
+    }
+
+    func testAMissingOneIsNotCarriedAndAPressSaysWhatToDo() throws {
+        let tile = try mediaTiles()
+        // Known to be missing by its state alone, then with where it was.
+        for missing in [[], [ShowStateView.Missing(id: "lost", kind: "video", source: "media/lost.mp4")]] {
+            model.show?.missing = missing
+            turn(0.2)
+            click(tile(2))
+            drag(from: tile(2), to: middle(layout.previewFrame))
+            turn(0.3)
+            XCTAssertEqual(model.fixtureSent, [])
+        }
+        picture("media-missing")
+    }
+
+    func testFilesLetGoOverItGoIntoTheShowAtItsEnd() throws {
+        let tile = try mediaTiles()
+        let (clip, _) = try someFiles()
+        let (drag, does) = carry([clip], to: tile(1))
+        picture("media-file")
+        XCTAssertEqual(does, .copy)
+        letGo(drag)
+        guard case .rundownAdd(.file(_, let name), let before, _)? = model.fixtureSent.first else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertEqual(name, "Storm surge")
+        XCTAssertNil(before)
+    }
+
     // MARK: The Scene list (v0.4.46 row 37)
 
     /// The Scene list, holding the Preview's scene, a camera over the guest:
@@ -814,7 +921,7 @@ final class BoardHandsTests: XCTestCase {
         UserDefaults.standard.set("scene", forKey: "operate.library")
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.3)
-        return { CGPoint(x: 130, y: 585 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
+        return { CGPoint(x: 130, y: 590 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
     }
 
     /// What was last asked to be in a scene, the lowest first.
@@ -848,7 +955,7 @@ final class BoardHandsTests: XCTestCase {
         UserDefaults.standard.set("scene", forKey: "operate.library")
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.3)
-        return { CGPoint(x: 130, y: 585 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
+        return { CGPoint(x: 130, y: 590 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
     }
 
     /// Row 62: on its row it goes on and back; open, a press shows a picture
@@ -1056,6 +1163,18 @@ final class BoardHandsTests: XCTestCase {
         let ids = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements).map(\.id)
         try choose("Take Out of the Scene", at: row(0))
         XCTAssertEqual(contents?.elements, ids.dropFirst().reversed())
+    }
+
+    /// Row 65: how a picture comes and goes is set by a right-click on its
+    /// row, for the scenes that the open row says.
+    func testHowAPictureComesAndGoesIsSetOnItsRow() throws {
+        let row = sceneList()
+        try choose("Slide", from: "Comes and Goes", at: row(0))
+        try choose("0.5 s", from: "Comes and Goes", at: row(1))
+        XCTAssertEqual(model.fixtureSent, [
+            .elementSet(elementId: "camera-main", scope: "SCN_GUEST", entrance: .init(kind: .slide)),
+            .elementSet(elementId: "guest", scope: "SCN_GUEST", entrance: .init(durationFrames: 15)),
+        ])
     }
 
     /// Row 60: two things made one by a right-click, the third dragged in

@@ -40,7 +40,7 @@ final class AlertMeaningTests: XCTestCase {
             AlertMeaning.Entry(
                 title: "TICKER ITEM COUNT MISMATCH",
                 meaning: "After the settling period, the engine reports a different ticker override item count from the control plane.",
-                action: "Check the programme output and engine log before changing or clearing the override."))
+                action: "Check the View and the engine log before changing or clearing the override."))
         XCTAssertFalse(e.meaning.contains("does not know"), "the known id must not fall back to the unknown entry")
     }
 

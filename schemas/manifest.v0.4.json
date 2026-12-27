@@ -1030,6 +1030,9 @@
         "slides": {
           "$ref": "#/$defs/Slides"
         },
+        "entrance": {
+          "$ref": "#/$defs/Entrance"
+        },
         "enterAnimation": {
           "$ref": "#/$defs/Animation"
         },
@@ -1253,6 +1256,40 @@
           "type": "boolean",
           "default": false
         }
+      }
+    },
+    "Entrance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "cut",
+            "fade",
+            "slide",
+            "grow"
+          ]
+        },
+        "durationFrames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "cut"
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "durationFrames"
+        ]
       }
     },
     "Animation": {

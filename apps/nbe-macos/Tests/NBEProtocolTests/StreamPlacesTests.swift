@@ -24,15 +24,17 @@ final class StreamPlacesTests: XCTestCase {
         XCTAssertEqual(line(on, [other], stream: "live").word, "starting", "switched on, and not yet heard of")
         XCTAssertEqual(line(on, [], stream: "live").word, "not used", "the stream was started for an address of its own")
         for (state, trouble, word, lamp) in [
-            ("live", nil, "live", Lamp.blue), ("reconnecting", nil, "starting", .white), ("reconnecting", "refused", "refused", .amber),
-            ("reconnecting", "unreachable", "no contact", .amber), ("reconnecting", "lost", "lost", .amber),
+            ("live", nil, "live", Lamp.purple), ("reconnecting", nil, "starting", .white), ("reconnecting", "refused", "refused", .orange),
+            ("reconnecting", "unreachable", "no contact", .orange), ("reconnecting", "lost", "lost", .orange),
         ] as [(String, String?, String, Lamp)] {
             let l = line(on, [other, StreamPlaceLine(id: "twitch", state: state, trouble: trouble)], stream: "live")
             XCTAssertEqual(l.word, word)
-            XCTAssertEqual(l.light.light?.lamp, lamp, word)
+            XCTAssertEqual(l.light.lamp, lamp, word)
             XCTAssertEqual(l.live, word == "live")
         }
-        XCTAssertNil(line(Kept("twitch", ready: true)).light.light, "off is dark")
+        XCTAssertEqual(line(Kept("twitch", ready: true)).light, .dark, "off is dark")
+        XCTAssertEqual(line(on).light.glass, .within(.gold), "it goes there when the stream starts")
+        XCTAssertEqual(["youtube", "twitch", "custom"].map(StreamPlaces.lamp), [.red, .purple, .blue], "each place's own colour")
         XCTAssertNil(StreamPlaces.lines(nil, [], stream: "idle"), "an older control plane, or a role with no say")
     }
 
@@ -107,7 +109,7 @@ final class StreamPlacesTests: XCTestCase {
         t.streamPlaces = [.init(id: "youtube", state: "live"), .init(id: "twitch", state: "reconnecting", trouble: "refused")]
         let half = TopBar.stream(StatusSnapshot(), t, 0, Date())
         XCTAssertEqual(half.alert, .warning)
-        XCTAssertEqual(half.lamp, .amber)
+        XCTAssertEqual(half.lamp, .orange)
         XCTAssertTrue(half.words.hasSuffix("Twitch did not take it"), half.words)
         XCTAssertEqual(half.press, [.streamStop], "and it can still be ended")
     }

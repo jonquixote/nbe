@@ -2,33 +2,33 @@ import Foundation
 import NBEClient
 import NBEProtocol
 
-// The board's design system (GUI design PR, 2026-12-04). Pure values, so the
-// rules hold in tests: colour carries meaning, the deck's meanings only.
+// The board's design system. Pure values, so the rules hold in tests: colour
+// carries meaning, and one colour has one meaning in every window. What each
+// state is lit with is `Lamps.swift`'s.
 
-/// What a colour means on the board. Each matches a key colour on the deck
-/// (`companion-layout.ts` COLOUR, `armed-png.ts` ARMED_RGB), so the screen
-/// and the keys say the same thing.
+/// What a state means on the board.
 public enum BoardRole: Equatable, Sendable, CaseIterable {
-    /// On air: the View, a live record or stream (the deck's stop keys, red).
+    /// Active: the scene on air, and everything in it.
     case onAir
-    /// Next: the Preview, what TAKE puts on air (the deck's TAKE, green).
+    /// Going out live: the View itself, a stream, a recording.
+    case live
+    /// Next: the Preview, what TAKE puts on air.
     case next
-    /// The fallback slate (the deck's FALLBACK, blue).
+    /// The fallback slate.
     case fallback
-    /// A guarded stop armed, waiting for its second press (the deck's CONFIRM, amber).
+    /// A guarded stop armed, waiting for its second press.
     case armed
     /// Needs attention soon: reconnecting, low space, a warning alert.
     case warning
     /// Wrong now: a failed output, a lost device, a missing item, a critical alert.
     case fault
-    /// Ready to go: connected and unmuted but not on air; an output that can
-    /// start (the deck's TAKE green: "go").
+    /// Well: connected and unmuted but not on air; the show running.
     case ready
     /// Muted: gray with a slash, never red (a muted mic is not on air).
     case muted
     /// Started, not yet live: no color of its own, a spinner.
     case preparing
-    /// Everything else (the deck's grey).
+    /// Everything else.
     case neutral
     /// Over: a played item.
     case done
@@ -41,39 +41,24 @@ public struct BoardRGB: Equatable, Sendable {
 }
 
 public enum BoardPalette {
-    /// The fill: the deck's own key colour for the role.
-    public static func fill(_ role: BoardRole) -> BoardRGB {
-        switch role {
-        case .onAir, .fault: BoardRGB(0xB00000)   // COLOUR.guarded
-        case .next, .ready: BoardRGB(0x006400)    // COLOUR.take
-        case .fallback: BoardRGB(0x1F4E9B)        // COLOUR.fallback
-        case .armed: BoardRGB(0xFFB000)           // ARMED_RGB
-        case .warning: BoardRGB(0x6B5600)
-        case .neutral, .done, .muted, .preparing: BoardRGB(0x202020)  // COLOUR.normal
-        }
-    }
-
-    /// Text and lines in the role's hue, bright enough to read on the dark
-    /// background from a few feet away.
+    /// Words and lines in the role's own light, bright enough to read on dark
+    /// glass from a few feet away.
     public static func ink(_ role: BoardRole) -> BoardRGB {
         switch role {
-        case .onAir, .fault: BoardRGB(0xFF6B62)
-        case .next, .ready: BoardRGB(0x98EB80)
-        case .fallback: BoardRGB(0x7FA9F7)
-        case .armed: BoardRGB(0xFFB000)
-        case .warning: BoardRGB(0xF2C94C)
-        case .neutral, .preparing: BoardRGB(0xE4E5EA)
-        case .muted: BoardRGB(0x9C9EA6)
-        case .done: BoardRGB(0x6C6E77)
+        case .muted: BoardRGB(0x9C9C9A)
+        case .done: BoardRGB(0x6E6E6C)
+        default: Lamp.of(role)!.core
         }
     }
 
-    /// The sheet of black glass the whole app is (the operator's words of
-    /// 2026-12-21: "one unified piece of glass, divided only by those gaps").
-    public static let background = BoardRGB(0x0D0F11)
-    /// A gap in it: nothing there but the light that spills in.
-    public static let gap = BoardRGB(0x000000)
-    public static let label = BoardRGB(0x8C9296)
+    /// Behind everything: nothing there but the light that gets out.
+    public static let ground = BoardRGB(0x050505)
+    /// A panel of dark glass.
+    public static let panel = BoardRGB(0x131313)
+    /// A key of it, a little paler.
+    public static let key = BoardRGB(0x232323)
+    /// Words that name things.
+    public static let label = BoardRGB(0x9E9E9B)
 }
 
 /// One rundown row's meaning: its role and the word shown.
@@ -183,7 +168,7 @@ public struct TimingLane: Equatable, Sendable {
             if let p = plan(item) { toGo += p } else { untimed += 1 }
         }
 
-        let onAir = Cell(label: "ON AIR", value: up(now), role: running ? .onAir : .neutral)
+        let onAir = Cell(label: "ON AIR", value: up(now), role: running ? .live : .neutral)
         let toGoCell = Cell(label: untimed > 0 ? "TO GO (\(untimed) UNTIMED)" : "TO GO", value: down(toGo), role: .neutral)
         guard let length = lengthFrames, length > 0 else {
             return TimingLane(onAir: onAir, toGo: toGoCell, runs: nil, end: nil, untimed: untimed)
@@ -220,7 +205,7 @@ public enum BoardBanners {
     public static func of(status: StatusSnapshot, telemetry: Telemetry, fallback: Bool = false, armed: [ArmedKey] = []) -> [BoardBanner] {
         var out: [BoardBanner] = []
         // A stop armed on the deck, first: the operator is in the middle of
-        // it, and the window closes in seconds (the deck's amber CONFIRM).
+        // it, and the window closes in seconds (the deck's CONFIRM).
         for a in armed {
             let name = stopName(a.command)
             out.append(BoardBanner(
@@ -258,12 +243,12 @@ public func stopName(_ command: String) -> String {
     }
 }
 
-/// An output's meaning: on (red, as the deck's stop keys), off, or in trouble.
+/// An output's meaning: on (red: it goes out live), off, or in trouble.
 public enum OutputRole {
     public static func of(_ state: String?) -> (role: BoardRole, word: String) {
         switch state {
-        case "live": (.onAir, "LIVE")
-        case "recording": (.onAir, "RECORDING")
+        case "live": (.live, "LIVE")
+        case "recording": (.live, "RECORDING")
         case "starting": (.neutral, "STARTING")
         case "stopping": (.neutral, "STOPPING")
         case "reconnecting": (.warning, "RECONNECTING")

@@ -173,7 +173,8 @@ impl Engine {
         payload: Value,
     ) -> Result<(), DirectiveError> {
         self.sv += 1;
-        self.handler
+        let done = self
+            .handler
             .apply(&DirectiveFrame {
                 v: PROTOCOL_VERSION.into(),
                 kind: DirectiveKind::Directive,
@@ -183,7 +184,19 @@ impl Engine {
                 target,
                 payload,
             })
-            .await
+            .await;
+        if [command::RUNDOWN_ITEMS, "element.set"].contains(&command) {
+            self.softly();
+        }
+        done
+    }
+
+    /// What a change brings in and takes out, and a file that is ready, comes
+    /// and goes over 9 frames (v0.4.46 row 65): these tests ask for what is
+    /// there then.
+    fn softly(&mut self) {
+        let now = self.state.master_frame().unwrap_or(0);
+        self.frame = self.frame.max(now + 10);
     }
 
     async fn change(&mut self, to: &Changed) {
@@ -217,6 +230,7 @@ impl Engine {
                 if let EngineFrame::Media { media, .. } = f {
                     if media.iter().all(|m| m.state != MediaState::Loading) {
                         assert!(media.iter().all(|m| m.state == MediaState::Ready));
+                        self.softly();
                         return;
                     }
                 }
@@ -296,6 +310,15 @@ impl Engine {
         self.slate_within(1_000).await
     }
 
+    /// Until these are the sources that run.
+    async fn runs_only(&mut self, these: &[&str]) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while runs(self) != these {
+            assert!(Instant::now() < until, "still {:?}", runs(self));
+            self.slate_within(10).await;
+        }
+    }
+
     /// Draw for so long, as the show would; whether the slate was ever up.
     async fn slate_within(&mut self, ms: u64) -> bool {
         let until = Instant::now() + Duration::from_millis(ms);
@@ -319,6 +342,10 @@ fn pixel(bytes: &[u8], w: u32, h: u32, (x, y): (f32, f32)) -> Px {
 /// The coding of the clip moves its flat colours a few levels.
 fn near(a: Px, b: Px) -> bool {
     a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 6)
+}
+
+fn runs(e: &Engine) -> Vec<String> {
+    e.state.live.video_source_ids()
 }
 
 fn made(elements: Vec<Value>) -> Changed {
@@ -358,6 +385,40 @@ async fn a_scene_made_shows_what_is_in_it_the_lowest_first() {
     // And nothing in it at all.
     e.change(&made(vec![])).await;
     assert_eq!(e.view([LEFT, RIGHT]).await, [BLACK; 2]);
+}
+
+/// v0.4.46 row 65: on the air it comes and goes over a few frames, in every
+/// one of them a little more, or less.
+#[tokio::test]
+async fn what_is_put_in_on_the_air_comes_softly_and_goes_softly() {
+    let mut e = Engine::new(json!({})).await;
+    let red = || fill("back", "#ff0000", 0);
+    e.change(&made(vec![red()])).await;
+    e.cut("scene-x-item").await;
+    e.draw();
+    for comes in [true, false] {
+        let mut now = vec![red()];
+        now.extend(comes.then(|| fill("over", "#0000ff", 1)));
+        // What the last change began is over, by the show's clock too.
+        while e.state.master_frame().unwrap() <= e.frame {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let from = e.state.master_frame().unwrap();
+        e.change(&made(now)).await;
+        let there = e.frame;
+        e.frame = from - 1;
+        let mut blue = Vec::new();
+        while e.frame < there {
+            let [[_, _, b]] = e.view([LEFT]).await;
+            blue.push(b);
+        }
+        let ends = (blue[0], *blue.last().unwrap());
+        assert_eq!(ends, if comes { (0, 255) } else { (255, 0) }, "{blue:?}");
+        let on = |w: &[u8]| if comes { w[1] >= w[0] } else { w[1] <= w[0] };
+        assert!(blue.windows(2).all(on), "{blue:?}");
+        let steps: std::collections::BTreeSet<u8> = blue.iter().copied().collect();
+        assert_eq!(steps.len(), 10, "nine frames: {blue:?}");
+    }
 }
 
 #[tokio::test]
@@ -564,7 +625,6 @@ async fn a_load_and_a_resync_carry_them() {
 #[tokio::test]
 async fn a_camera_opens_when_a_scene_has_it_and_nothing_waits_for_it() {
     let mut e = Engine::new(json!({})).await;
-    let runs = |e: &Engine| e.state.live.video_source_ids();
     assert_eq!(runs(&e), ["camera:own"], "the package's");
     let show = made(vec![fill("fill", "#00ff00", 0), camera("late", 1)]);
 
@@ -607,6 +667,51 @@ async fn a_camera_opens_when_a_scene_has_it_and_nothing_waits_for_it() {
     // It keeps its place, with no device: the board has a row for it, to
     // choose another one on (row 39).
     assert_eq!(runs(&e), ["camera:dead", "camera:own"]);
+}
+
+/// The show with the camera `late` on the View, which takes `frames` to leave.
+async fn with_a_camera_that_leaves(frames: u64) -> Engine {
+    let mut e = Engine::new(json!({})).await;
+    let slow = json!({ "kind": "fade", "durationFrames": frames });
+    let late = with(camera("late", 0), "entrance", slow);
+    e.change(&made(vec![late])).await;
+    e.cut("scene-x-item").await;
+    e.runs_only(&["camera:late", "camera:own"]).await;
+    e
+}
+
+/// v0.4.46 row 65: one that is taken out on the air is seen until it has left
+/// the picture, and is closed then with nobody asking.
+#[tokio::test]
+async fn a_camera_taken_out_on_the_air_runs_until_it_has_left() {
+    let mut e = with_a_camera_that_leaves(60).await;
+    let from = e.state.master_frame().unwrap();
+    e.change(&made(vec![])).await;
+    while e.state.master_frame().unwrap() < from + 50 {
+        assert_eq!(runs(&e), ["camera:late", "camera:own"]);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    e.runs_only(&["camera:own"]).await;
+}
+
+/// It does not stay open when the show is stopped meanwhile, or when a resync
+/// says that it is not there.
+#[tokio::test]
+async fn a_camera_on_its_way_out_is_closed_with_the_clock_and_by_a_resync() {
+    let mut e = with_a_camera_that_leaves(600).await;
+    e.change(&made(vec![])).await;
+    assert_eq!(runs(&e), ["camera:late", "camera:own"]);
+    e.state.clock.lock().unwrap().stop();
+    e.runs_only(&["camera:own"]).await;
+
+    let mut e = with_a_camera_that_leaves(600).await;
+    let show = made(vec![]);
+    let without = json!({
+        "packagePath": e.dir.path().to_string_lossy(), "viewItem": "scene-x-item",
+        "addedItems": show.items, "addedMedia": show.media, "changedScenes": show.scenes,
+    });
+    e.send(command::RESYNC, json!({}), without).await.unwrap();
+    e.runs_only(&["camera:own"]).await;
 }
 
 /// v0.4.46 row 43: a camera is lost when it gives nothing while the show goes
@@ -815,7 +920,7 @@ async fn a_camera_in_it_is_the_shows_camera() {
     let mut show = made(vec![inset("CAM", 0, [0.0, 0.0, 1.0, 1.0])]);
     show.scenes.push(scene("CAM", vec![camera("dead", 0)]));
     e.change(&show).await;
-    assert!(e.slate_within(1_500).await);
+    assert!(e.slate_for_the_dead().await);
 }
 
 /// An overlay may be another scene too, over whatever is on.

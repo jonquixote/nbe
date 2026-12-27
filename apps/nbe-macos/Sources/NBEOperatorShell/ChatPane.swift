@@ -90,7 +90,7 @@ struct ChatPane: View {
     }
 
     private func turn(_ symbol: String, _ words: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { Mark(symbol, size: 11).padding(.bottom, 5).frame(width: 26, height: 27).contentShape(Rectangle()) }
+        Button(action: go) { Image(systemName: symbol).font(.system(size: 11)).frame(width: 14, height: 27).contentShape(Rectangle()) }
             .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(!may).help(words).accessibilityLabel(words)
     }
 
@@ -100,14 +100,14 @@ struct ChatPane: View {
         let since = model.onAirSeconds(rate: boardRate)
         switch ChatGraphic.of(m, show: model.show, letters: letters) {
         case .cannot(let why):
-            Button {} label: { ChatRow(message: m, both: both, height: height) }
+            Button {} label: { ChatRow(message: m, both: both, lit: false, height: height) }
                 .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(true).help("\(m.name): \(m.text)\n\(why)")
         case .page(let page):
             let role = page.role(show: model.show, viewItem: viewItem, previewItem: previewItem, onAirSeconds: since)
             let press = page.press(show: model.show, viewItem: viewItem, onAirSeconds: since, seconds: timed ? GraphicsPane.time : nil)
             Button {
                 if let press, model.using(m, as: page) { model.run(press) }
-            } label: { ChatRow(message: m, both: both, height: height) }
+            } label: { ChatRow(message: m, both: both, lit: role != .neutral, height: height) }
                 .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral))
                 .disabled(press.map { !model.may($0) } ?? true)
                 .help("\(m.name): \(m.text)\n" + (role == .onAir ? "Press to take it down" : "Press to put it on the air, or drag it onto a scene"))
@@ -126,11 +126,13 @@ struct ChatRow: View {
     let message: ChatFrame.Message
     /// More than one place is read: each says where it is from.
     let both: Bool
+    /// It is on the air, or comes in with what is next: its pane is full of light.
+    let lit: Bool
     let height: Double
 
     private static let nameFont = NSFont.systemFont(ofSize: 12, weight: .bold)
     private static let textFont = NSFont.systemFont(ofSize: 12, weight: .medium)
-    private static let side = 6.0, above = 5.0, below = 9.0, lines = 3.0
+    private static let side = 6.0, above = 7.0, below = 7.0, lines = 3.0
     private static let line = Double(NSLayoutManager().defaultLineHeight(for: textFont))
 
     static func height(_ m: ChatFrame.Message, both: Bool, width: Double) -> Double {
@@ -158,10 +160,10 @@ struct ChatRow: View {
     var body: some View {
         let m = message
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            if let s = Self.symbol(m) { Mark(s.name, size: 8).frame(width: 10).accessibilityLabel(s.says) }
-            (Text(Self.from(m, both)).font(Font(Self.nameFont)).foregroundStyle(Color.faint)
+            if let s = Self.symbol(m) { Image(systemName: s.name).font(.system(size: 8)).foregroundStyle(.secondary).frame(width: 10).accessibilityLabel(s.says) }
+            (Text(Self.from(m, both)).font(Font(Self.nameFont)).foregroundStyle(.secondary)
                 + Text(m.name + "  ").font(Font(Self.nameFont))
-                + Text(m.paid.map { $0 + "  " } ?? "").font(Font(Self.nameFont)).foregroundStyle(Color.core(.green))
+                + Text(m.paid.map { $0 + "  " } ?? "").font(Font(Self.nameFont)).foregroundStyle(lit ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.core(.green)))
                 + Text(m.text).font(Font(Self.textFont)))
                 .lineLimit(Int(Self.lines)).multilineTextAlignment(.leading)
             Spacer(minLength: 0)
@@ -187,11 +189,11 @@ struct ChatFoot<Keys: View>: View {
         VStack(alignment: .leading, spacing: 3) {
             if let words = ChatPlaces.words(telling) {
                 Text(words).font(.system(size: 10.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7).frame(height: 13)
-                    .foregroundStyle(away ? Color.core(.amber) : Color.faint)
+                    .foregroundStyle(away ? Color.core(.orange) : Color.faint)
             }
             HStack(spacing: 6) {
                 Button { choosing.toggle() } label: { KeyWord("CHATS") }
-                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, line: away ? .on(.amber) : telling != nil ? .bead(.white) : .bead(.green)))
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, line: away ? .bead(.orange) : telling != nil ? .bead(.white) : .bead(.green)))
                     .help(chat.rooms.map { "\(ChatPlaces.title($0.place)): \($0.channel)" }.joined(separator: "\n") + "\nPress to choose whose chat is read")
                     .popover(isPresented: $choosing, arrowEdge: .trailing) {
                         ChatFields(model: model, chat: chat).padding(14).frame(width: 340, alignment: .leading)
@@ -253,7 +255,7 @@ struct ChatFields: View {
                 }
                 if let words = refused ?? ChatPlaces.words(room) {
                     Text(words).font(.system(size: 10.5, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(refused != nil || room?.state == "away" ? Color.core(.amber) : Color.faint)
+                        .foregroundStyle(refused != nil || room?.state == "away" ? Color.core(.orange) : Color.faint)
                 }
                 if room == nil, !(youtube && keyed) {
                     Text(ChatPlaces.help(place)).font(.system(size: 10)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)

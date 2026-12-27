@@ -717,6 +717,9 @@ pub struct Element {
     /// The pictures of a `slideshow`, and how it goes (v0.4.46 row 62).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slides: Option<Slides>,
+    /// How it comes into a scene and leaves it (v0.4.46 row 65).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrance: Option<Entrance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter_animation: Option<Animation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -738,6 +741,25 @@ pub enum ElementKind {
     Group,
     Slideshow,
     Plugin,
+}
+
+/// How something comes into a picture, and leaves it the same way (SPEC §7.4).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Entrance {
+    pub kind: EntranceKind,
+    /// Only a `cut` may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_frames: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum EntranceKind {
+    Cut,
+    Fade,
+    Slide,
+    Grow,
 }
 
 /// Pictures of the show in one box, one after the other (SPEC §7.17).

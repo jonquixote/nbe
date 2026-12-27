@@ -3,9 +3,8 @@ import NBEProtocol
 import NBEShell
 import SwiftUI
 
-/// The top bar, as the operator drew it (the picture of 2026-12-21, evening):
-/// one slab of glass in twelve pieces: the name, ten marks each over its line
-/// of light, and the globe. No words on it: a hand over a mark reads them in
+/// The top bar: the name, ten keys of glass with a mark on each, and the
+/// globe. No words on it: a hand over a mark reads them in
 /// the glass just below, at once. Every mark is a button (`TopBarCell`). What
 /// ends a recording or a stream arms first, as the OUT column's do, and
 /// shares their arming (principle 10).
@@ -49,6 +48,7 @@ struct TopBarView: View {
                         globe(link).frame(width: plan.globe).onHover { over(Self.globeId, $0) }
                     }
                     .frame(height: h)
+                    .background { BarGlass() }
                     words(cells, link, plan, now: context.date, below: h + 3, within: g.size.width)
                 }
             }
@@ -101,13 +101,9 @@ struct TopBarView: View {
     }
 
     private var namePiece: some View {
-        GlassTile(line: nil)
-            .overlay(alignment: .leading) {
-                Text("NBE").font(.system(size: 25, weight: .heavy)).tracking(-0.4)
-                    .foregroundStyle(Etch.metal(1, nil))
-                    .overlay { Etch.grain.mask(Text("NBE").font(.system(size: 25, weight: .heavy)).tracking(-0.4)) }
-                    .padding(.leading, leading)
-            }
+        Color.clear.overlay(alignment: .leading) {
+            Text("NBE").font(.system(size: 25, weight: .bold)).foregroundStyle(Etch.metal(1)).padding(.leading, leading)
+        }
     }
 
     private func globe(_ link: TopBar.Link) -> some View {
@@ -115,16 +111,16 @@ struct TopBarView: View {
             .buttonStyle(.plain)
             .disabled(!link.loud || model.connection == .fixture)
             .background {
-                GlassTile(line: link.lamp.map { .bead($0) }, foot: .bar, hovering: hovered == Self.globeId)
+                GlassTile(light: link.loud ? link.lamp.map(GlassLight.within) : .dark, cut: .bar, hovering: hovered == Self.globeId)
             }
             .overlay(alignment: .trailing) {
                 HStack(spacing: 8) {
                     if let said = link.said {
                         Text(said).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                            .foregroundStyle(link.lamp.map(Color.body) ?? Color.faint)
+                            .foregroundStyle(link.lamp.map(Color.core) ?? Color.faint)
                     }
                     if let alert = link.alert { StateMark(role: alert, size: 11) }
-                    Mark("globe.americas.fill", size: 21, light: link.lamp, tinted: link.lamp != nil)
+                    Mark("globe.americas.fill", size: 21, lamp: link.lamp)
                 }
                 .padding(.trailing, 22).padding(.leading, 8)
                 .allowsHitTesting(false)
@@ -173,7 +169,7 @@ struct BarWords: View {
                 .font(.system(size: 12, weight: .medium))
             }
             if let armedLeft {
-                Text("Press again to confirm · \(armedLeft)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.body(.amber))
+                Text("Press again to confirm · \(armedLeft)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.core(.red))
             } else if let does = cell.pressWords, may {
                 Text(does).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint)
             } else if cell.here == .details, !cell.details.isEmpty {
@@ -191,14 +187,14 @@ private struct WordsGlass: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 12)
-            .background(GlassTile(line: alert == .fault ? .on(.red) : alert == .warning ? .on(.amber) : nil, foot: .key))
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .background(GlassTile(light: alert.flatMap(Lamp.of).map(GlassLight.within) ?? .dark, cut: Cut(inset: 0, radius: 8)))
             .shadow(color: .black.opacity(0.8), radius: 12, y: 5)
             .allowsHitTesting(false)
     }
 }
 
-/// One mark of the bar on its piece of glass, over its line of light.
+/// One key of the bar: its mark, and its meter where it measures something.
 struct TopBarKey: View {
     let cell: TopBarCell
     let scale: Double
@@ -246,10 +242,9 @@ struct TopBarKey: View {
 
     private func face(_ pressed: Bool) -> some View {
         ZStack {
-            Live(line: armedLeft != nil ? .on(.amber) : cell.line) { line in
-                GlassTile(line: line, foot: .bar, pressed: pressed, hovering: hovering || held, hint: cell.lamp ?? .white)
-                marks(line.lamp).scaleEffect(scale).padding(.bottom, 8)
-            }
+            GlassTile(light: armedLeft != nil ? .full(.red) : cell.lamp.map(GlassLight.within) ?? cell.line.glass, line: cell.line, cut: .bar,
+                      pressed: pressed, hovering: hovering || held)
+            marks.scaleEffect(scale).padding(.bottom, Self.measuring.contains(cell.kind) ? 7 : 0)
             if let alert = cell.alert {
                 StateMark(role: alert, size: 9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(7)
             }
@@ -257,24 +252,27 @@ struct TopBarKey: View {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func marks(_ light: Lamp?) -> some View {
-        let strength = cell.present ? 1.0 : 0.45
+    /// The keys that have a meter at their foot.
+    private static let measuring: Set<TopBarCell.Kind> = [.host, .guests, .cameras, .sound, .record, .engine]
+
+    @ViewBuilder private var marks: some View {
+        let strength = cell.present ? 1.0 : 0.4, lamp = armedLeft != nil ? Lamp.white : cell.lamp
         HStack(spacing: 9) {
             switch cell.kind {
             case .host:
-                Mark("person.fill", size: 23, strength: strength, light: light)
-                Mark(cell.struck ? "mic.slash.fill" : "mic.fill", size: 21, strength: strength, light: light)
+                Mark("person.fill", size: 23, strength: strength)
+                Mark(cell.struck ? "mic.slash.fill" : "mic.fill", size: 21, strength: strength)
                 dots
             case .guests:
-                Mark("person.fill", size: 23, strength: strength, light: light)
+                Mark("person.fill", size: 23, strength: strength)
                 dots
-            case .cameras: Mark("video.fill", size: 20, strength: strength, light: light)
+            case .cameras: Mark("video.fill", size: 20, strength: strength)
             case .sound:
-                Mark("speaker.wave.2.fill", size: 19, strength: strength, light: light)
+                Mark("speaker.wave.2.fill", size: 19, strength: strength)
                 LiveBars(tick: cell.bars).frame(width: 36, height: 25)
-            case .chat: Mark("text.bubble.fill", size: 20, strength: strength, light: light); dots
-            case .record: RecordMark(lamp: armedLeft != nil ? .amber : cell.lamp, strength: strength)
-            case .stream: WavesMark(lamp: armedLeft != nil ? .amber : cell.lamp, strength: strength)
+            case .chat: Mark("text.bubble.fill", size: 20, strength: strength); dots
+            case .record: RecordMark(lamp: lamp, strength: strength)
+            case .stream: WavesMark(lamp: lamp, strength: strength)
             case .engine: EngineMark(gauge: cell.gauge, strength: strength)
             case .destination: ShareMark(strength: strength).frame(width: 23, height: 23)
             case .safety: SafetyMark(lamp: cell.lamp)
@@ -294,73 +292,42 @@ struct TopBarKey: View {
 
 // MARK: - The marks
 
-/// How a mark is etched: a fine ground grey, a little paler at its top,
-/// catching the piece's own light at its foot.
+/// A mark on glass: pale metal, a little darker towards its foot.
 enum Etch {
-    static func metal(_ strength: Double, _ light: Lamp?) -> LinearGradient {
-        LinearGradient(stops: [.init(color: Color(BoardRGB(0xB6BCBF)).opacity(strength), location: 0), .init(color: Color(BoardRGB(0x8F969A)).opacity(strength), location: 0.62),
-                               .init(color: foot(light).opacity(strength), location: 1)], startPoint: .top, endPoint: .bottom)
+    static func metal(_ strength: Double) -> LinearGradient {
+        LinearGradient(colors: [Color(BoardRGB(0xE6E5E2)).opacity(strength), Color(BoardRGB(0xA3A29F)).opacity(strength)], startPoint: .top, endPoint: .bottom)
     }
-
-    private static func foot(_ light: Lamp?) -> Color {
-        guard let c = light?.body else { return Color(BoardRGB(0x7E8589)) }
-        let b = BoardRGB(0x8F969A)
-        func v(_ x: Int, _ y: Int) -> Double { (Double(x) * 0.42 + Double(y) * 0.58) / 255 }
-        return Color(red: v(c.r, b.r), green: v(c.g, b.g), blue: v(c.b, b.b))
-    }
-
-    /// The ground surface of an etched mark: one tile of fine grain.
-    static let tile: Image = {
-        let n = 96
-        var bytes = [UInt8](repeating: 0, count: n * n * 4)
-        // A small fixed generator: the same grain in every run and snapshot.
-        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
-        for i in 0..<(n * n) {
-            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
-            bytes[i * 4 + 3] = UInt8(truncatingIfNeeded: seed >> 24) / 5
-        }
-        let data = CFDataCreate(nil, bytes, bytes.count)!
-        let image = CGImage(width: n, height: n, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: n * 4,
-                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                            provider: CGDataProvider(data: data)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-        return Image(decorative: image, scale: 2)
-    }()
-
-    static var grain: some View { tile.resizable(resizingMode: .tile).allowsHitTesting(false) }
 }
 
-/// A mark etched in the glass.
+/// A mark on the glass: metal, or lit.
 struct Mark: View {
     let symbol: String
     let size: Double
     let strength: Double
-    let light: Lamp?
-    /// The mark itself lit, not only catching the light.
-    let tinted: Bool
+    let lamp: Lamp?
 
-    init(_ symbol: String, size: Double, strength: Double = 1, light: Lamp? = nil, tinted: Bool = false) {
+    init(_ symbol: String, size: Double, strength: Double = 1, lamp: Lamp? = nil) {
         self.symbol = symbol
         self.size = size
         self.strength = strength
-        self.light = light
-        self.tinted = tinted
+        self.lamp = lamp
     }
 
-    private var image: some View { Image(systemName: symbol).font(.system(size: size, weight: .regular)) }
-
     var body: some View {
-        if tinted, let light {
-            image.foregroundStyle(Color.body(light))
-        } else {
-            image.foregroundStyle(Etch.metal(strength, light))
-                .overlay { if size >= 17 { Etch.grain.mask(image) } }
-        }
+        Image(systemName: symbol).font(.system(size: size, weight: .regular))
+            .foregroundStyle(lamp.map { AnyShapeStyle(Color.core($0)) } ?? AnyShapeStyle(Etch.metal(strength)))
     }
 }
 
-/// The program's six buses as columns of light.
-/// The buses' bars as the sound has them now.
+/// What the bar's keys stand on: a strip of glass from side to side.
+struct BarGlass: View {
+    var body: some View {
+        LinearGradient(colors: [Color(BoardRGB(0x1D1D1C)), Color(BoardRGB(0x141414))], startPoint: .top, endPoint: .bottom)
+            .overlay(alignment: .bottom) { Color(BoardRGB(0x32322F)).frame(height: 1) }
+    }
+}
+
+/// The six buses as columns of light, as the sound has them now.
 struct LiveBars: View {
     let tick: [Double]
     @Environment(\.liveLevels) private var levels
@@ -387,15 +354,12 @@ struct BusBars: View {
                 // Each a little taller than the last, as the picture has them.
                 let h = (size.height * (0.5 + 0.5 * Double(i) / Double(max(1, n - 1)))).rounded()
                 let x = Double(i) * step
-                g.fill(Path(CGRect(x: x, y: size.height - h, width: w, height: h)), with: .color(Color(BoardRGB(0x23282A))))
+                g.fill(Path(CGRect(x: x, y: size.height - h, width: w, height: h)), with: .color(.white.opacity(0.09)))
                 guard v > 0.01 else { continue }
                 let lit = max(2, h * v)
-                let box = CGRect(x: x - 3.5, y: size.height - lit - 3, width: w + 7, height: lit + 6)
-                g.fill(Path(box), with: .radialGradient(Gradient(colors: [.glow(.green).opacity(0.34), .glow(.green).opacity(0)]),
-                                                        center: CGPoint(x: box.midX, y: size.height - 3), startRadius: 0, endRadius: max(7, lit)))
                 g.fill(Path(CGRect(x: x, y: size.height - lit, width: w, height: lit)),
-                       with: .linearGradient(Gradient(colors: [.body(.green).opacity(0.7), .core(.green)]),
-                                             startPoint: CGPoint(x: 0, y: size.height - lit), endPoint: CGPoint(x: 0, y: size.height)))
+                       with: .linearGradient(Gradient(colors: [.body(.gold), .body(.green)]),
+                                             startPoint: CGPoint(x: 0, y: size.height - h), endPoint: CGPoint(x: 0, y: size.height - h * 0.6)))
             }
         }
     }
@@ -407,10 +371,9 @@ struct RecordMark: View {
 
     var body: some View {
         ZStack {
-            if let lamp { Halo(lamp: lamp, strength: 0.6).frame(width: 70, height: 56) }
-            Circle().stroke(lamp.map { Color.body($0).opacity(0.72) } ?? Color(BoardRGB(0x858C90)).opacity(strength), lineWidth: 1.8).frame(width: 27, height: 27)
-            Circle().fill(lamp.map { AnyShapeStyle(LinearGradient(colors: [.body($0), .core($0)], startPoint: .top, endPoint: .bottom)) } ?? AnyShapeStyle(Etch.metal(0.95 * strength, nil)))
-                .frame(width: 14, height: 14)
+            let ink = lamp.map { AnyShapeStyle(Color.core($0)) } ?? AnyShapeStyle(Etch.metal(strength))
+            Circle().stroke(ink, lineWidth: 1.8).frame(width: 25, height: 25)
+            Circle().fill(ink).frame(width: 14, height: 14)
         }
         .frame(width: 30, height: 30)
     }
@@ -421,12 +384,9 @@ struct WavesMark: View {
     let strength: Double
 
     var body: some View {
-        ZStack {
-            if let lamp { Halo(lamp: lamp, strength: 0.35).frame(width: 80, height: 54) }
-            Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 24, weight: .medium))
-                .foregroundStyle(lamp.map { AnyShapeStyle(Color.body($0)) } ?? AnyShapeStyle(Etch.metal(strength, nil)))
-        }
-        .frame(width: 34, height: 28)
+        Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 24, weight: .medium))
+            .foregroundStyle(lamp.map { AnyShapeStyle(Color.core($0)) } ?? AnyShapeStyle(Etch.metal(strength)))
+            .frame(width: 34, height: 28)
     }
 }
 
@@ -444,17 +404,12 @@ struct EngineMark: View {
 
     private func paint(_ g: GraphicsContext, _ size: CGSize) {
         let share = gauge ?? 0
-        let lamp: Lamp = share >= 1 ? .red : share > 0.8 ? .amber : .green
+        let lamp: Lamp = share >= 1 ? .red : share > 0.8 ? .orange : .green
         let lit = gauge == nil ? 0 : max(1, Int((share * Double(Self.teeth)).rounded(.up)))
         let c = CGPoint(x: size.width / 2, y: size.height / 2)
         let r: Double = size.width / 2 - 4
-        let metal = Gradient(colors: [Color(BoardRGB(0xB0B7BA)).opacity(strength), Color(BoardRGB(0x7E8589)).opacity(strength)])
+        let metal = Gradient(colors: [Color(BoardRGB(0xD6D5D2)).opacity(strength), Color(BoardRGB(0x9A9996)).opacity(strength)])
         let ink = GraphicsContext.Shading.linearGradient(metal, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height))
-        if lit > 0 {
-            let halo = CGRect(origin: .zero, size: size).insetBy(dx: -3, dy: -3)
-            let light = Gradient(colors: [.glow(lamp).opacity(0.3), .glow(lamp).opacity(0)])
-            g.fill(Path(ellipseIn: halo), with: .radialGradient(light, center: CGPoint(x: c.x + 5, y: c.y - 7), startRadius: 1, endRadius: size.width * 0.5))
-        }
         let hub: Double = r - 2.4
         g.stroke(Path(ellipseIn: CGRect(x: c.x - hub, y: c.y - hub, width: 2 * hub, height: 2 * hub)), with: ink, lineWidth: 4.8)
         for i in 0..<Self.teeth {
@@ -490,7 +445,7 @@ struct ShareMark: View {
             let a = CGPoint(x: r + 1, y: size.height * 0.5)
             let b = CGPoint(x: right, y: r + 1)
             let c = CGPoint(x: right, y: size.height - r - 1)
-            let metal = Gradient(colors: [Color(BoardRGB(0xB6BCBF)).opacity(strength), Color(BoardRGB(0x858C90)).opacity(strength)])
+            let metal = Gradient(colors: [Color(BoardRGB(0xE6E5E2)).opacity(strength), Color(BoardRGB(0xA3A29F)).opacity(strength)])
             let ink = GraphicsContext.Shading.linearGradient(metal, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height))
             for p in [b, c] {
                 let arm = Path { $0.move(to: a); $0.addLine(to: p) }
@@ -506,13 +461,13 @@ struct SafetyMark: View {
 
     var body: some View {
         ZStack {
-            Mark("shield.lefthalf.filled", size: 23, light: lamp, tinted: lamp != nil).offset(x: -5)
+            Mark("shield.lefthalf.filled", size: 23, lamp: lamp).offset(x: -5)
             // The latch: what the Preview holds back until it is pressed.
             Path { p in
                 p.move(to: CGPoint(x: 23.5, y: 17.5)); p.addLine(to: CGPoint(x: 30, y: 19.5))
                 p.addEllipse(in: CGRect(x: 30, y: 17.2, width: 5.4, height: 5.4))
             }
-            .stroke(Color(BoardRGB(0x8F969A)), lineWidth: 1.3)
+            .stroke(Color(BoardRGB(0xA3A29F)), lineWidth: 1.3)
         }
         .frame(width: 38, height: 28)
     }

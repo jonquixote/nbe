@@ -110,7 +110,7 @@ final class InputDevicesTests: XCTestCase {
         func host(_ input: Input) throws -> TopBarCell { TopBar.host(StatusSnapshot(), try rows([input])) }
         XCTAssertEqual(try host(Input("mic", device: "desk")).dots, [.lit(.green)])
         let gone = try host(Input("mic", device: "desk", state: "unplugged", runs: false))
-        XCTAssertEqual(gone.dots, [.lit(.amber)])
+        XCTAssertEqual(gone.dots, [.lit(.orange)])
         XCTAssertEqual(gone.line, .dark)
         XCTAssertFalse(try host(Input("mic", state: "off", runs: false)).present, "none was asked for: no mark")
     }

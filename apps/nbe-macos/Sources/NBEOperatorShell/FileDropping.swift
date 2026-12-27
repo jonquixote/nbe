@@ -142,27 +142,21 @@ struct FileDragView: View {
     @ObservedObject var feed: FileDragFeed
     let layout: OperateLayout
     let show: ShowStateView?
+    let viewItem: String?
+    let previewItem: String?
     let previewOn: Bool
     let running: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             if let drag = feed.drag {
-                let items = show?.rundown?.items ?? []
-                let target = drag.target(in: layout, items: items, show: show, previewOn: previewOn)
-                switch target {
-                case .gap(let gap): GapLight(gap: gap, count: items.count, tiles: layout.tilesFrame)
-                case .preview: MonitorLight(frame: layout.previewFrame, lamp: .green, words: drag.words(target)!)
-                case .view where running: MonitorLight(frame: layout.viewFrame, lamp: .red, words: drag.words(target)!)
-                case .missing(let i):
-                    let tile = SceneGrid.frame(i, count: items.count, in: layout.tilesFrame)
-                    LampFrame(lamp: .green, width: 4, strength: 1).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
-                    OverTile(name: drag.title, words: drag.words(target)!, lamp: .green, tile: tile, row: layout.tilesFrame)
-                case .view, .nowhere: EmptyView()
-                }
-                if case .missing = target {} else {
-                    InHand(name: drag.title, width: drag.cannot == nil ? 190 : 380,
-                           lamp: drag.cannot != nil ? .amber : target == .view && running ? .red : target == .preview ? .green : .white, at: drag.at)
+                let target = drag.target(in: layout, show: show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+                if let cannot = drag.cannot {
+                    InHand(name: cannot, width: 380, lamp: .orange, at: drag.at)
+                } else {
+                    let scene = Loose.scene(target, show: show, viewItem: viewItem, previewItem: previewItem)
+                    LooseLight(target: target, name: drag.title, words: scene.map { Loose.words(target, into: $0) } ?? drag.words(target), scene: scene,
+                               layout: layout, count: show?.rundown?.items.count ?? 0, running: running, at: drag.at)
                 }
             }
         }

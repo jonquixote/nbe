@@ -265,7 +265,7 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(cell(.init()).present)
         let quiet = cell(.init(rooms: open)), new = cell(.init(rooms: open, new: true))
         XCTAssertTrue(quiet.present && quiet.alert == nil)
-        XCTAssertEqual(new.line, .on(.white))
+        XCTAssertEqual(new.line, .on(.gold))
         XCTAssertNotEqual(quiet.line, new.line)
         let gone = ChatFrame.Room(channel: "a", state: "away", why: "Twitch's chat cannot be reached")
         let waits = ChatFrame.Room(place: "youtube", channel: "@a", state: "joining", why: "Waits for your stream")
@@ -275,7 +275,7 @@ final class ChatTests: XCTestCase {
         // One of two that is away is said, and the other's new messages light it still.
         let half = cell(.init(rooms: [waits, gone, open[0]], new: true))
         XCTAssertEqual([half.words, half.alert == .warning ? "warns" : ""], ["Twitch's chat cannot be reached", "warns"])
-        XCTAssertTrue(half.present && half.line == .on(.white))
+        XCTAssertTrue(half.present && half.line == .on(.gold))
         XCTAssertEqual([[waits], [waits, open[0]], [.init(channel: "a", state: "joining")]].map { cell(.init(rooms: $0)).words },
                        ["Waits for your stream", "open, nothing new", "joining"])
         XCTAssertEqual([ChatGlance(), .init(rooms: open)].map { TopBar.chat($0).here }, [.chat, .chat])

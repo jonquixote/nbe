@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The soundboard: a window of its own (v0.4.46 row 12; sheet 2 A10,
 /// "soundboard: modal window"; principle 10 keeps it the one window over the
-/// board while live). It floats above the board, so the program stays in
+/// board while live). It floats above the board, so the show stays in
 /// sight while the hand is on the pads. It takes none of the board's keys:
 /// 1 to 0, Space and Esc act on the board's window alone (`KeyCatcher` hears
 /// that window only), so a key pressed here does nothing it did not say.
@@ -19,7 +19,7 @@ struct SoundboardWindow: View {
             HStack(spacing: 8) {
                 Plate("SOUNDBOARD", size: 10.5)
                 Spacer()
-                RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .onAir, enabled: anyPlaying)
+                RowButton(model: model, title: "STOP ALL SOUNDS", command: .soundboardStopAll, role: .live, enabled: anyPlaying)
             }
             if pads.isEmpty {
                 Text("No sounds in this show").font(.system(size: 13)).foregroundStyle(Color.faint)
@@ -36,15 +36,15 @@ struct SoundboardWindow: View {
         }
         .padding(14)
         .frame(minWidth: 420, maxWidth: .infinity, minHeight: 240, maxHeight: .infinity, alignment: .topLeading)
-        .background(GlassBody().ignoresSafeArea())
+        .background(Ground().ignoresSafeArea())
         .background(FloatAbove())
         .environment(\.colorScheme, .dark)
     }
 }
 
 /// One pad: a click plays it (again over itself if it is playing, as the
-/// Sounds tab's pad does); while it plays it is red, says its time left (its
-/// line is how far it has played) and carries a STOP of its own, apart from the pad so a stop is never a play.
+/// Sounds tab's pad does); while it plays it is gold, says its time left (its
+/// meter is how far it has played) and carries a STOP of its own, apart from the pad so a stop is never a play.
 struct SoundPadView: View {
     @ObservedObject var model: ShellModel
     let pad: SoundPad
@@ -61,17 +61,17 @@ struct SoundPadView: View {
                     .padding(.trailing, on ? 56 : 0)
                     Spacer(minLength: 0)
                     Text(pad.missing == nil ? pad.line ?? " " : "missing").font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(pad.missing == nil ? AnyShapeStyle(.foreground) : AnyShapeStyle(Color.ink(.fault)))
+                        .foregroundStyle(pad.missing == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.ink(.fault)))
                 }
-                .padding(.horizontal, 6).padding(.top, 10).padding(.bottom, 16)
+                .padding(.horizontal, 3).padding(.top, 13).padding(.bottom, 17)
                 .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading).contentShape(Rectangle())
             }
-            .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on, line: on ? pad.progress.map { .along(.red, $0, of: 1) } : nil, foot: .panel))
+            .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on, line: on ? pad.progress.map { .along(.gold, $0, of: 1) } ?? .dark : .dark, cut: .tile))
             .disabled(pad.missing != nil || !model.may(.soundboardPlay(assetId: pad.assetId)))
             .help(pad.missing ?? (on ? "Play \(pad.name) again, over itself" : "Play \(pad.name)"))
             if on {
-                RowButton(model: model, title: "STOP", command: .soundboardStop(assetId: pad.assetId), role: .onAir)
-                    .padding(6)
+                RowButton(model: model, title: "STOP", command: .soundboardStop(assetId: pad.assetId), role: .live)
+                    .padding(7)
             }
         }
     }
@@ -100,7 +100,7 @@ struct OpenSoundboardButton: View {
         Button { openWindow(id: SoundboardWindow.id) } label: {
             if let more {
                 Text("\(more) more\u{2026}").font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 4).padding(.bottom, 6).frame(maxWidth: .infinity, minHeight: SoundTiles.height, alignment: .leading).contentShape(Rectangle())
+                    .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: SoundTiles.height, alignment: .leading).contentShape(Rectangle())
             } else {
                 KeyWord("SOUNDBOARD")
             }

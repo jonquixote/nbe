@@ -4,35 +4,8 @@ import XCTest
 
 @testable import NBEShell
 
-/// The board's design system (2026-12-04): colour carries the deck's
-/// meanings only; the layout puts the View first and fits the window.
+/// The board's design system: one colour, one meaning; the layout puts the View first and fits the window.
 final class BoardDesignTests: XCTestCase {
-    /// The repo root, from this file's path (Tests/NBEProtocolTests/...).
-    private var repo: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    }
-
-    private func hex(_ name: String, in source: String) -> Int? {
-        guard let r = source.range(of: "\(name): 0x"), let end = source[r.upperBound...].firstIndex(where: { !$0.isHexDigit }) else { return nil }
-        return Int(source[r.upperBound..<end], radix: 16)
-    }
-
-    private func value(_ c: BoardRGB) -> Int { c.r << 16 | c.g << 8 | c.b }
-
-    /// The fills are the deck's own key colours, read from the deck's code:
-    /// the board and the deck cannot drift apart unnoticed.
-    func testTheFillsAreTheDecksColours() throws {
-        let layout = try String(contentsOf: repo.appendingPathComponent("packages/control-plane/src/companion-layout.ts"), encoding: .utf8)
-        XCTAssertEqual(value(BoardPalette.fill(.onAir)), try XCTUnwrap(hex("guarded", in: layout)), "stops red")
-        XCTAssertEqual(value(BoardPalette.fill(.next)), try XCTUnwrap(hex("take", in: layout)), "TAKE green")
-        XCTAssertEqual(value(BoardPalette.fill(.fallback)), try XCTUnwrap(hex("fallback", in: layout)), "FALLBACK blue")
-        XCTAssertEqual(value(BoardPalette.fill(.neutral)), try XCTUnwrap(hex("normal", in: layout)), "the rest grey")
-        let armed = try String(contentsOf: repo.appendingPathComponent("packages/control-plane/src/armed-png.ts"), encoding: .utf8)
-        XCTAssertTrue(armed.contains("ARMED_RGB: readonly [number, number, number] = [0xff, 0xb0, 0x00]"))
-        XCTAssertEqual(value(BoardPalette.fill(.armed)), 0xFFB000, "CONFIRM amber")
-    }
-
     /// Green means "ready to go" and nothing else (board v2's table: the
     /// Preview, NEXT, and a source or output that could go on air, READY;
     /// the deck's TAKE): no other role's ink is green-led.
@@ -61,8 +34,8 @@ final class BoardDesignTests: XCTestCase {
     }
 
     func testTheOutputsMeaning() {
-        XCTAssertEqual(OutputRole.of("recording").role, .onAir)
-        XCTAssertEqual(OutputRole.of("live").role, .onAir)
+        XCTAssertEqual(OutputRole.of("recording").role, .live)
+        XCTAssertEqual(OutputRole.of("live").role, .live)
         XCTAssertEqual(OutputRole.of("failed").role, .fault)
         XCTAssertEqual(OutputRole.of("reconnecting").role, .warning)
         XCTAssertEqual(OutputRole.of("starting").role, .neutral)
@@ -118,7 +91,7 @@ final class BoardDesignTests: XCTestCase {
         // View and C2 is missing, so neither counts: 2640 frames, 1:28.
         // On air 54000 (30:00) + 2640 against 63000 (35:00): 212 s short.
         var l = lane(laneItems(), length: 63000)
-        XCTAssertEqual(l.onAir, .init(label: "ON AIR", value: "30:00", role: .onAir))
+        XCTAssertEqual(l.onAir, .init(label: "ON AIR", value: "30:00", role: .live))
         XCTAssertEqual(l.toGo, .init(label: "TO GO", value: "1:28", role: .neutral))
         XCTAssertEqual(l.runs, .init(label: "RUNS", value: "3:32 SHORT", role: .neutral))
         XCTAssertEqual(l.end, .init(label: "OFF AIR IN", value: "5:00", role: .neutral))

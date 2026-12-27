@@ -1,81 +1,156 @@
 import Foundation
 import NBEProtocol
 
-// The board's look (the operator's picture and words of 2026-12-21, evening):
-// the app is one sheet of black glass, divided only by gaps a pixel or two
-// wide. Each button's mark is etched into the middle of its piece; light comes
-// through a hole behind its foot, glows up through the glass and spills into
-// the gap round it. Straight corners, crisp light.
-// A dark lamp says nothing; a lit one says one thing, in one colour. Pure
-// values here, so tests hold what lights and why; the drawing is the shell's
+// The board's look (the operator's picture and words of 2026-12-24): "dark
+// glass, warm amber from within, gold active, green next, red only for
+// danger". Every piece is a pane of dark glass with a rounded, lit rim. What
+// it is lit with says how it is, and why it is lit is decided here, as pure
+// values that tests hold; how the light is painted is the shell's
 // (`Glass.swift`).
 
-/// A lamp behind the glass.
+/// A light in the glass: one colour, one meaning, in every window.
 public enum Lamp: Equatable, Sendable, CaseIterable {
-    /// Present and well: an open microphone, a guest, a level.
+    /// Active: the scene on air and what is in it, the tab open, a switch on.
+    /// Low in the glass it is the amber of a key that acts on the show.
+    case gold
+    /// Next: the Preview, and what waits in it. Present and well.
     case green
-    /// On air, recording, or wrong (a fault carries its own mark as well).
+    /// Danger: the View and what goes out live, what ends it, what is wrong.
     case red
+    /// Look here soon.
+    case orange
     /// Going out to the audience; the slate.
     case blue
-    /// Quietly in place: a destination set, the safety on.
-    case cyan
-    /// Look here soon, or press again.
-    case amber
-    /// Chosen, or simply on.
+    /// Twitch.
+    case purple
+    /// There, with nothing to say.
     case white
 
-    /// Its heart, where the light is brightest. Sampled from the picture.
+    /// Words and marks in its light, on dark glass.
     public var core: BoardRGB {
         switch self {
-        case .green: BoardRGB(0xA7F8AB)
-        case .red: BoardRGB(0xFF8472)
-        case .blue: BoardRGB(0xCAF5FF)
-        case .cyan: BoardRGB(0xAAFEFF)
-        case .amber: BoardRGB(0xFFE0A0)
-        case .white: BoardRGB(0xFFFFFF)
+        case .gold: BoardRGB(0xF5C469)
+        case .green: BoardRGB(0x7BE495)
+        case .red: BoardRGB(0xFF7468)
+        case .orange: BoardRGB(0xFFA25C)
+        case .blue: BoardRGB(0x8FCBFF)
+        case .purple: BoardRGB(0xC9A8FF)
+        case .white: BoardRGB(0xF2F2F0)
         }
     }
 
-    /// The lamp itself: a lit segment, a lit mark, a dot.
+    /// The lamp itself: a dot, a lit segment, a pane full of it.
     public var body: BoardRGB {
         switch self {
-        case .green: BoardRGB(0x6DF078)
-        case .red: BoardRGB(0xF84948)
-        case .blue: BoardRGB(0x74B4FF)
-        case .cyan: BoardRGB(0x55DDE8)
-        case .amber: BoardRGB(0xFFB42E)
-        case .white: BoardRGB(0xD3D8DB)
+        case .gold: BoardRGB(0xF9D475)
+        case .green: BoardRGB(0x5BDD7E)
+        case .red: BoardRGB(0xF0504A)
+        case .orange: BoardRGB(0xFF9442)
+        case .blue: BoardRGB(0x54A4F1)
+        case .purple: BoardRGB(0x9A62F0)
+        case .white: BoardRGB(0xCFCFCD)
         }
     }
 
-    /// Its light inside the glass, deep and unfiltered.
+    /// Its light deep in the glass, and what gets out round it.
     public var glow: BoardRGB {
         switch self {
-        case .green: BoardRGB(0x1FD43E)
-        case .red: BoardRGB(0xE8181C)
-        case .blue: BoardRGB(0x1668E8)
-        case .cyan: BoardRGB(0x10A9BC)
-        case .amber: BoardRGB(0xE88A00)
-        case .white: BoardRGB(0x8E989E)
+        case .gold: BoardRGB(0xE8A238)
+        case .green: BoardRGB(0x2FB457)
+        case .red: BoardRGB(0xD32B28)
+        case .orange: BoardRGB(0xE26A14)
+        case .blue: BoardRGB(0x2A7BE0)
+        case .purple: BoardRGB(0x7440D8)
+        case .white: BoardRGB(0x8C8C8A)
+        }
+    }
+
+    /// Dark glass with the light low inside it.
+    public var glass: BoardRGB {
+        switch self {
+        case .gold: BoardRGB(0x3A2A15)
+        case .green: BoardRGB(0x0E3620)
+        case .red: BoardRGB(0x4A171A)
+        case .orange: BoardRGB(0x45250F)
+        case .blue: BoardRGB(0x172E4C)
+        case .purple: BoardRGB(0x2F2047)
+        case .white: BoardRGB(0x242424)
         }
     }
 
     /// The lamp a state lights; nil for a dark one.
     public static func of(_ role: BoardRole) -> Lamp? {
         switch role {
-        case .onAir, .fault: .red
+        case .onAir: .gold
         case .next, .ready: .green
+        case .live, .fault, .armed: .red
         case .fallback: .blue
-        case .armed, .warning: .amber
+        case .warning: .orange
         case .neutral, .preparing: .white
         case .muted, .done: nil
         }
     }
 }
 
-/// The line of light at the foot of a piece of glass: a flat spectrograph,
-/// split into segments where each stands for something.
+/// How a pane is lit.
+public enum GlassLight: Equatable, Sendable {
+    /// Dark glass: a panel, and every key that is off or waits.
+    case dark
+    /// The light low inside, its rim bright: amber for the keys a show is run
+    /// with (the scenes, the transitions, the library), red for one that ends
+    /// something, a state's own for a state.
+    case within(Lamp)
+    /// Full of light, its words dark on it: gold for what is active, green
+    /// for what is next.
+    case full(Lamp)
+
+    /// A key's: `lit` while its state is on; `acts` for one the show is run
+    /// with, so that the hand finds it.
+    public static func key(_ role: BoardRole, lit: Bool, acts: Bool = false) -> GlassLight {
+        switch role {
+        // What ends the show, the stream or the recording looks like it before
+        // it is pressed, and fills with red while it waits for the second.
+        case .live: lit || acts ? .within(.red) : .dark
+        case .fault: .within(.red)
+        case .armed: .full(.red)
+        case .fallback: lit ? .within(.blue) : .dark
+        case .next, .ready: lit ? .full(.green) : acts ? .within(.gold) : .dark
+        case .warning: lit ? .full(.orange) : .dark
+        case .onAir, .neutral, .preparing: lit ? .full(.gold) : acts ? .within(.gold) : .dark
+        case .muted, .done: .dark
+        }
+    }
+
+    public var lamp: Lamp? {
+        switch self {
+        case .dark: nil
+        case .within(let l), .full(let l): l
+        }
+    }
+
+    /// Words on a full pane are dark, all but red's.
+    public var ink: BoardRGB {
+        switch self {
+        case .full(.red), .full(.blue), .full(.purple), .dark, .within: BoardRGB(0xF4F3F0)
+        case .full: BoardRGB(0x120D04)
+        }
+    }
+
+    /// What its words stand on.
+    public var ground: BoardRGB {
+        switch self {
+        case .dark: BoardPalette.key
+        case .within(let l): l.glass
+        // Red full of light still takes white words.
+        case .full(.red): BoardRGB(0xC4302C)
+        case .full(let l): l.body
+        }
+    }
+}
+
+/// What a pane shows beside its words: a light in the glass, a meter at its
+/// foot, split into segments where each stands for something, or a small dot
+/// in its corner.
 public enum LampLine: Equatable, Sendable {
     /// One segment: what it lights in, how far along it is lit, how brightly,
     /// and its share of the line.
@@ -95,17 +170,19 @@ public enum LampLine: Equatable, Sendable {
         public var isLit: Bool { lamp != nil && fill > 0 && strength > 0 }
     }
 
-    /// Unlit: a groove in the glass.
+    /// Nothing.
     case dark
+    /// Simply lit: the light is in the glass, and there is nothing to measure.
+    case on(Lamp)
     case segments([Segment])
     /// A bus's level, dBFS: it moves with the sound (`LiveLevels`), and is
     /// this where nothing faster is heard.
     case sound(bus: String, dbfs: Double?)
     /// The program's spectrum, the analyzer's bands, as live as `sound`.
     case spectrum([Double])
-    /// Going out: dashes running from the middle.
+    /// Going out, or under way: lit as `on` is.
     case running(Lamp)
-    /// One quiet point.
+    /// One small dot, in the corner.
     case bead(Lamp)
 
     /// The line as it is drawn: a sound's in its segments, the rest as they are.
@@ -124,9 +201,6 @@ public enum LampLine: Equatable, Sendable {
         default: false
         }
     }
-
-    /// Lit end to end.
-    public static func on(_ lamp: Lamp) -> LampLine { .segments([Segment(lamp)]) }
 
     /// Lit that far, 0 to 1, over `count` equal segments.
     public static func along(_ lamp: Lamp, _ v: Double, of count: Int = 4) -> LampLine {
@@ -150,33 +224,39 @@ public enum LampLine: Equatable, Sendable {
     public var isLit: Bool {
         switch drawn {
         case .segments(let all): all.contains(where: \.isLit)
-        case .running, .bead: true
+        case .on, .running, .bead: true
         default: false
         }
     }
 
-    /// The light that fills the glass: the lamp the most of the line is lit
-    /// in, and how much of it, 0 to 1.
-    public var light: (lamp: Lamp, strength: Double)? {
-        switch drawn {
-        case .running(let l): return (l, 0.8)
-        case .bead(let l): return (l, 0.22)
-        case .segments(let all):
-            let whole = all.reduce(0) { $0 + $1.weight }
-            guard whole > 0 else { return nil }
-            var shares: [(Lamp, Double)] = []
-            for s in all where s.isLit {
-                let share = s.weight / whole * s.fill * s.strength
-                if let i = shares.firstIndex(where: { $0.0 == s.lamp! }) { shares[i].1 += share } else { shares.append((s.lamp!, share)) }
-            }
-            guard let most = shares.max(by: { $0.1 < $1.1 }) else { return nil }
-            // A little light already fills a small room.
-            return (most.0, min(1, 0.3 + 0.7 * shares.reduce(0) { $0 + $1.1 }))
-        default: return nil
+    /// What it lights the glass itself with.
+    public var glass: GlassLight {
+        switch self {
+        case .on(let l), .running(let l): .within(l)
+        default: .dark
         }
     }
 
-    public var lamp: Lamp? { light?.lamp }
+    /// What it measures, drawn at the foot; nil for one that measures nothing.
+    public var meter: [Segment]? {
+        guard case .segments(let all) = drawn, !all.isEmpty else { return nil }
+        return all
+    }
+
+    /// The colour the most of it is lit in.
+    public var lamp: Lamp? {
+        switch drawn {
+        case .on(let l), .running(let l), .bead(let l): return l
+        case .segments(let all):
+            var shares: [(Lamp, Double)] = []
+            for s in all where s.isLit {
+                let share = s.weight * s.fill * s.strength
+                if let i = shares.firstIndex(where: { $0.0 == s.lamp! }) { shares[i].1 += share } else { shares.append((s.lamp!, share)) }
+            }
+            return shares.max { $0.1 < $1.1 }?.0
+        default: return nil
+        }
+    }
 }
 
 /// Where a level starts to matter, and how much of the line each part gets:
@@ -189,7 +269,7 @@ public enum SoundScale {
 
     public static let zones = [
         Zone(from: -60, to: -18, weight: 0.52, lamp: .green), Zone(from: -18, to: -6, weight: 0.26, lamp: .green),
-        Zone(from: -6, to: -1, weight: 0.14, lamp: .amber), Zone(from: -1, to: 0, weight: 0.08, lamp: .red),
+        Zone(from: -6, to: -1, weight: 0.14, lamp: .orange), Zone(from: -1, to: 0, weight: 0.08, lamp: .red),
     ]
 
     public static func lamp(_ dbfs: Double) -> Lamp { (zones.last { dbfs >= $0.from } ?? zones[0]).lamp }
@@ -260,7 +340,7 @@ public struct FrameLog: Equatable, Sendable {
         .segments(marks.map { m in
             switch m {
             case .well: .init(nil)
-            case .late: .init(.amber, strength: 0.8)
+            case .late: .init(.orange, strength: 0.8)
             case .dropped: .init(.red)
             }
         })
@@ -291,7 +371,7 @@ public enum RecordRoom {
 }
 
 /// The rundown as one line of light: a segment for each scene, as long as
-/// its plan. What has aired is dim, the scene on air is red as far as it has
+/// its plan. What has aired is dim, the scene on air is gold as far as it has
 /// run, the one waiting in the Preview is green, the rest is dark.
 public enum RundownLine {
     /// A scene with no plan still gets a segment, the average of the others; a
@@ -308,7 +388,7 @@ public enum RundownLine {
         return .segments(items.enumerated().map { i, item in
             let weight = max(least, plans[i] ?? usual)
             if i == on {
-                return .init(.red, fill: SceneTile.progress(item, startFrame: startFrame, masterFrame: masterFrame) ?? 1, weight: weight)
+                return .init(.gold, fill: SceneTile.progress(item, startFrame: startFrame, masterFrame: masterFrame) ?? 1, weight: weight)
             }
             if item.id == previewItem { return .init(.green, weight: weight) }
             if let on, i < on { return .init(.white, strength: 0.32, weight: weight) }
@@ -319,8 +399,7 @@ public enum RundownLine {
 
 // MARK: - The top bar
 
-/// One piece of the top bar: a mark, the line of light at its foot, and the
-/// plain words a hand hovering over it reads. Every piece is a button: some
+/// One piece of the top bar: a mark, a meter at its foot, and the plain words a hand hovering over it reads. Every piece is a button: some
 /// act on the show, the shield switches the Preview, and the rest open what
 /// they know in the glass below, until pressed again.
 public struct TopBarCell: Equatable, Sendable, Identifiable {
@@ -423,19 +502,19 @@ public enum TopBar {
         }
         var c = TopBarCell(.host, mic.name, mic.detail)
         if s.talkback != nil {
-            c.dots = [.lit(.amber)]
-            c.line = .along(.amber, MeterRole.fraction(mic.level))
+            c.dots = [.lit(.orange)]
+            c.line = .along(.orange, MeterRole.fraction(mic.level))
         } else if mic.role == .warning || mic.role == .preparing {
             // It has no device to hear with.
-            c.dots = [.lit(.amber)]
+            c.dots = [.lit(.orange)]
         } else if mic.role == .muted {
             c.struck = true
             c.dots = [.dark]
             if mutedTalk {
                 c.words = MutedTalk.words
                 c.alert = .warning
-                c.dots = [.lit(.amber)]
-                c.line = .on(.amber)
+                c.dots = [.lit(.orange)]
+                c.line = .on(.orange)
             }
         } else {
             c.dots = [.lit(.green)]
@@ -459,7 +538,7 @@ public enum TopBar {
             switch g.role {
             case .done: .dark
             case .muted: .dim(.green)
-            case .warning: .lit(.amber)
+            case .warning: .lit(.orange)
             default: .lit(.green)
             }
         }
@@ -495,15 +574,15 @@ public enum TopBar {
         return c
     }
 
-    /// The tally, a segment for each: red on air, green next, amber in
+    /// The tally, a segment for each: gold on air, green next, orange in
     /// trouble, dark otherwise.
     static func tally(_ rows: [InputRow]) -> LampLine { .segments(rows.map { .init(tallyLamp($0), strength: 0.75) }) }
 
     static func tallyLamp(_ row: InputRow) -> Lamp? {
         switch row.role {
-        case .onAir: .red
+        case .onAir: .gold
         case .next: .green
-        case .warning: .amber
+        case .warning: .orange
         default: nil
         }
     }
@@ -548,7 +627,7 @@ public enum TopBar {
         } else {
             c.words = telling?.why ?? "joining"
         }
-        if c.present { c.line = g.new ? .on(.white) : .bead(.green) }
+        if c.present { c.line = g.new ? .on(.gold) : .bead(.green) }
         return c
     }
 
@@ -582,9 +661,9 @@ public enum TopBar {
         var c = TopBarCell(.stream, "Stream", [base, on ? StreamDelay.behind(s.streamDelaySeconds) : nil].compactMap { $0 }.joined(separator: ", "))
         light(&c, out.0, on: .blue, line: .running(.blue))
         // v0.4.46 row 42: live, and not everywhere it should be.
-        if out.0 == .onAir, let trouble = StreamPlaces.trouble(t.streamPlaces) {
+        if out.0 == .live, let trouble = StreamPlaces.trouble(t.streamPlaces) {
             c.words += ", " + trouble
-            light(&c, .warning, on: .blue, line: .running(.amber))
+            light(&c, .warning, on: .blue, line: .running(.orange))
         }
         c.press = [on ? .streamStop : .streamStart(outputId: nil, delaySeconds: delaySeconds)]
         c.pressWords = on ? "Press twice to end it" : "Press to go live"
@@ -602,7 +681,7 @@ public enum TopBar {
 
     private static func words(_ out: (BoardRole, String), since: String?, on: String, why: String?) -> String {
         switch out.0 {
-        case .onAir: since.map { "\(on) \($0)" } ?? on
+        case .live: since.map { "\(on) \($0)" } ?? on
         case .fault: why ?? "failed"
         default: out.1 == BoardSignals.configured ? "off" : out.1.lowercased()
         }
@@ -610,13 +689,13 @@ public enum TopBar {
 
     private static func light(_ c: inout TopBarCell, _ role: BoardRole, on lamp: Lamp, line: LampLine) {
         switch role {
-        case .onAir:
+        case .live:
             c.lamp = lamp
             c.line = line
         case .preparing: c.line = .bead(.white)
         case .warning:
-            c.lamp = .amber
-            c.line = .running(.amber)
+            c.lamp = .orange
+            c.line = .running(.orange)
             c.alert = .warning
         case .fault:
             c.lamp = .red
@@ -644,16 +723,16 @@ public enum TopBar {
         c.line = frames.line
         c.here = .details
         c.details = [.init(name: "Slowest frame", value: String(format: "%.1f of %.1f ms", work, 1000 / Double(max(1, rate))),
-                           lamp: share >= 1 ? .red : share > 0.8 ? .amber : .green),
+                           lamp: share >= 1 ? .red : share > 0.8 ? .orange : .green),
                      .init(name: "Dropped", value: dropped == 0 ? "none" : "\(dropped) since it started", lamp: dropped == 0 ? nil : .red),
-                     .init(name: "Last two minutes", value: frames.words ?? "every frame on time", lamp: frames.words == nil ? nil : .amber)]
+                     .init(name: "Last two minutes", value: frames.words ?? "every frame on time", lamp: frames.words == nil ? nil : .orange)]
         if let free { c.details.append(.init(name: "Disk", value: free)) }
         if let cpu = t.engineCpuPercent, cpu >= 0 { c.details.append(.init(name: "Processor", value: "\(Int(cpu.rounded()))% of one core")) }
         // Which of the Mac's two graphics chips draws the show.
         if let gpu = t.gpu, gpu.adapter != "none" { c.details.append(.init(name: "Graphics", value: gpu.adapter)) }
         if let low = BoardSignals.lowDisk(t) {
             c.alert = low.role
-            c.line = .on(low.role == .fault ? .red : .amber)
+            c.line = .on(low.role == .fault ? .red : .orange)
             c.words = "nearly out of room to record: \(low.words)"
         } else if share >= 1 {
             c.alert = .warning
@@ -668,13 +747,13 @@ public enum TopBar {
         var c = TopBarCell(.destination, "Destination", "none until a show is loaded")
         c.here = .details
         switch out.0 {
-        case .onAir:
+        case .live:
             c.words = "receiving the stream"
-            c.line = .bead(.cyan)
+            c.line = .bead(.green)
         case .preparing: c.words = "connecting"
         case .warning:
             c.words = "reconnecting"
-            c.line = .bead(.amber)
+            c.line = .bead(.orange)
             c.alert = .warning
         case .fault:
             c.words = "refused or lost"
@@ -683,7 +762,7 @@ public enum TopBar {
         default:
             if out.1 == BoardSignals.configured {
                 c.words = "set, and tried when the stream starts"
-                c.line = .bead(.cyan)
+                c.line = .bead(.green)
             } else {
                 c.present = false
             }
@@ -701,7 +780,7 @@ public enum TopBar {
             return c
         }
         var c = TopBarCell(.safety, "Safety", previewOn ? "on: scenes wait in the Preview first" : "off: a scene you click goes straight to air")
-        c.line = .bead(previewOn ? .cyan : .amber)
+        c.line = .bead(previewOn ? .green : .orange)
         c.here = .previewSwitch
         c.pressWords = previewOn ? "Press to turn the Preview off" : "Press to turn the Preview on"
         return c
@@ -726,7 +805,7 @@ public enum TopBar {
         case .connected: Link(words: "connected to the show", said: nil, lamp: nil, alert: nil)
         case .fixture: Link(words: "a drawing, not a show", said: nil, lamp: nil, alert: nil)
         case .connecting: Link(words: "connecting to the show", said: "connecting…", lamp: .white, alert: nil)
-        case .disconnected: Link(words: "not connected to the show", said: "not connected", lamp: .amber, alert: .warning)
+        case .disconnected: Link(words: "not connected to the show", said: "not connected", lamp: .orange, alert: .warning)
         case .lost: Link(words: "lost contact with the show; it may still be running", said: "LOST CONTACT", lamp: .red, alert: .fault)
         case .failed(let why): Link(words: "failed: \(why)", said: "FAILED", lamp: .red, alert: .fault)
         }

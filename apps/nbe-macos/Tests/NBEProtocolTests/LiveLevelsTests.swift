@@ -95,9 +95,23 @@ final class LiveLevelsTests: XCTestCase {
         XCTAssertEqual(lines["mic"], .sound(bus: "mic", dbfs: -12))
         XCTAssertEqual(lines["guest:g1"], .dark, "muted")
         XCTAssertEqual(lines["guest:g2"], .sound(bus: "guest:g2", dbfs: -25))
-        XCTAssertEqual(lines["camera:main"], .each([Lamp.of(rows.first { $0.kind == .camera }!.role)]))
-        XCTAssertEqual(lines["sound:4"], .along(.red, 0.25, of: 1), "a quarter played")
+        XCTAssertEqual(lines["camera:main"], .dark, "ready, and not seen")
+        XCTAssertEqual(lines["sound:4"], .along(.gold, 0.25, of: 1), "a quarter played")
         XCTAssertEqual(lines["sound:5"], .dark, "of no known length")
+    }
+
+    /// The operator's look: gold is what viewers have, green what is next. A
+    /// row is lit for what is seen of it; what is heard of it is its meter.
+    func testARowIsLitForWhatIsSeenOfIt() {
+        let row = { (kind: InputRow.Kind, role: BoardRole, muted: Bool) in
+            InputRow(id: "x", kind: kind, name: "It", detail: "", role: role, level: -20, muted: muted).light
+        }
+        for kind in [InputRow.Kind.camera, .guest, .page, .screen] {
+            XCTAssertEqual([row(kind, .onAir, false), row(kind, .next, false), row(kind, .ready, false), row(kind, .neutral, false), row(kind, .warning, false), row(kind, .fault, false)],
+                           [.within(.gold), .within(.green), .dark, .dark, .within(.orange), .within(.red)])
+        }
+        XCTAssertEqual(row(.guest, .onAir, true), .within(.gold), "muted, and seen all the same")
+        XCTAssertEqual([row(.microphone, .onAir, false), row(.sound, .onAir, false)], [.dark, .dark])
     }
 
     /// The words on the wire, both ways.

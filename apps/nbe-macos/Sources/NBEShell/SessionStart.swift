@@ -67,7 +67,7 @@ public struct StartLog: Equatable, Sendable {
         let at = step.flatMap { order.firstIndex(of: $0) } ?? -1
         return .segments(parts.map { p in
             let i = order.firstIndex(of: p)!
-            return .init(.white, strength: up || i < at ? 1 : i == at ? 0.45 : 0.08)
+            return .init(.gold, strength: up || i < at ? 1 : i == at ? 0.45 : 0.08)
         })
     }
 }

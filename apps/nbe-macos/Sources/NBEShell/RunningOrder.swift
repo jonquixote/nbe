@@ -73,6 +73,7 @@ public enum RunningOrder {
         case "graphicOff": "Graphic off"
         case "place": "Move"
         case "crop": "Crop"
+        case "entrance": "Entrance of"
         case "wall": "Background of"
         case "opacity": "Fade"
         case "show": "Show"
@@ -119,6 +120,12 @@ public struct SceneDrag: Equatable, Sendable {
         case view
         /// On the tile of a scene whose file is missing: a file is for it.
         case missing(Int)
+        /// In that corner of the scene a monitor shows, into the scene of a
+        /// tile, and into the one the Scene list has: for what is no scene
+        /// itself (v0.4.46 row 64; `Loose`).
+        case corner(InspectedScene.Place, BoxPreset)
+        case tile(Int)
+        case list(InspectedScene)
         case nowhere
     }
 
@@ -147,7 +154,7 @@ public struct SceneDrag: Equatable, Sendable {
     ) -> SceneClick? {
         let items = show?.rundown?.items ?? []
         switch target {
-        case .nowhere, .missing: return nil
+        case .nowhere, .missing, .corner, .tile, .list: return nil
         case .gap(let gap):
             guard let at = items.firstIndex(where: { $0.id == item.id }), gap != at, gap != at + 1 else { return nil }
             return .send([.rundownMove(itemId: item.id, before: items.indices.contains(gap) ? items[gap].id : nil)])
@@ -171,7 +178,7 @@ public struct SceneDrag: Equatable, Sendable {
         case .view:
             "Let go: ON AIR, " + (TransitionSwitches.pair(to: item, from: viewItem, show: show) ?? transition).label(rate: rate)
         case .preview: "Let go: into the Preview"
-        case .gap, .missing, .nowhere: nil
+        case .gap, .missing, .corner, .tile, .list, .nowhere: nil
         }
     }
 }

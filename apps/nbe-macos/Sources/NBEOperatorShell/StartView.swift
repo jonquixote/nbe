@@ -10,7 +10,7 @@ struct StartView: View {
 
     var body: some View {
         ZStack {
-            GlassBody().ignoresSafeArea()
+            Ground().ignoresSafeArea()
             VStack(spacing: 22) {
                 AppIcon(size: 96)
                 switch starter.state {
@@ -26,18 +26,18 @@ struct StartView: View {
     @ViewBuilder private func working(_ log: StartLog) -> some View {
         VStack(spacing: 14) {
             Text(log.asking.map { "macOS asks whether nbe may use your \($0). Allow it, and it does not ask again" } ?? log.step?.words ?? "Starting")
-                .font(.system(size: 17, weight: .medium)).foregroundStyle(log.asking == nil ? Color.white.opacity(0.92) : Color.core(.amber))
+                .font(.system(size: 17, weight: .medium)).foregroundStyle(log.asking == nil ? Color.white.opacity(0.92) : Color.core(.orange))
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            GlassTile(line: log.line, foot: .panel).frame(width: 360, height: 26)
+            GlassTile(line: log.line, cut: Cut(rise: 10, thickness: 4)).frame(width: 360, height: 26)
             ForEach(log.warnings, id: \.self) { w in
-                Text(w).font(.system(size: 13)).foregroundStyle(Color.core(.amber)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Text(w).font(.system(size: 13)).foregroundStyle(Color.core(.orange)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     @ViewBuilder private func failed(_ why: [String], _ turnOff: Bool) -> some View {
         VStack(spacing: 14) {
-            Text("nbe did not start").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.core(.amber))
+            Text("nbe did not start").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.core(.orange))
             ForEach(why, id: \.self) { w in
                 Text(w).font(.system(size: 14)).foregroundStyle(Color.white.opacity(0.92)).multilineTextAlignment(.center).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

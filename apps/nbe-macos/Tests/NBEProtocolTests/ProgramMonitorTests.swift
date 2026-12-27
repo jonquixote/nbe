@@ -15,10 +15,10 @@ final class ProgramMonitorTests: XCTestCase {
             }
             XCTAssertFalse(why.isEmpty)
         }
-        XCTAssertEqual(ProgramMonitor.decide(streamState: "failed", url: nil), .off("no program picture: the stream FAILED"))
+        XCTAssertEqual(ProgramMonitor.decide(streamState: "failed", url: nil), .off("no picture of the View: the stream FAILED"))
         XCTAssertEqual(
             ProgramMonitor.decide(streamState: "idle", url: nil),
-            .off("no program picture: STREAM is off (the picture is the local stream)"))
+            .off("no picture of the View: STREAM is off (the picture is the local stream)"))
     }
 
     func testTheDefaultIsTheFirstShowsLocalReaderPage() {
@@ -30,10 +30,10 @@ final class ProgramMonitorTests: XCTestCase {
     func testAReaderPageOffThisMachineIsRefused() {
         XCTAssertEqual(
             ProgramMonitor.decide(streamState: "live", url: "http://192.168.1.20:8889/live/first-show/"),
-            .off("no program picture: 192.168.1.20 is not this machine (loopback only)"))
+            .off("no picture of the View: 192.168.1.20 is not this machine (loopback only)"))
         XCTAssertEqual(
             ProgramMonitor.decide(streamState: "live", url: "https://example.com/live/"),
-            .off("no program picture: example.com is not this machine (loopback only)"))
+            .off("no picture of the View: example.com is not this machine (loopback only)"))
         XCTAssertEqual(
             ProgramMonitor.decide(streamState: "live", url: "http://localhost:9889/live/other/"),
             .playing(URL(string: "http://localhost:9889/live/other/")!))

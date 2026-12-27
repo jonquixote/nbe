@@ -61,6 +61,10 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     /// A picture with a background of its own that a colour can be taken out
     /// of: what is in a group or in another scene has its own row for that.
     public internal(set) var hasWall = true
+    /// How it comes and goes (row 65); nil from a control plane that does not
+    /// say. Words are not drawn again at every size: they do not grow.
+    public internal(set) var entrance: ShowStateView.Entrance? = nil
+    var grows: Bool { movable }
     /// It airs otherwise than the show's own plan for it in this scene.
     public let changed: Bool
     let declared: ShowStateView.SceneElement.Declared
@@ -268,10 +272,11 @@ public enum ElementInspector {
             shape: e.source?.kind == "asset" && plan.w > 0 && plan.h > 0 ? plan.h / planned.h / (plan.w / planned.w) : 1,
             movable: !e.boxFixed,
             changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box
-                || crop != planned || e.wall != e.declared.wall,
+                || crop != planned || e.wall != e.declared.wall || e.entrance != e.declared.entrance,
             declared: e.declared)
         row.hasWall = row.movable && e.kind != "group" && e.kind != "sceneRef" && e.kind != "slideshow"
         row.slides = e.slides
+        row.entrance = e.entrance
         return row
     }
 
@@ -286,6 +291,8 @@ public enum ElementInspector {
             let row = inputs.first { $0.id == "browser:\(id)" }
             if row?.kind == .screen { return (row?.name ?? WebPages.screenShare, "screen share", "macwindow") }
             return (row?.name ?? "Web page", "web page", "globe")
+        case ("asset", let id?) where show?.media?.contains { $0.id == id && $0.kind == "image" } == true:
+            return (SoundName.of(id), "picture", "photo.fill")
         case ("asset", let id?):
             return (SoundName.of(id), e.kind == "videoLoop" ? "video, looping" : "clip", "film.fill")
         case ("scene", let id?):
@@ -316,12 +323,18 @@ public enum ElementInspector {
         .elementSet(elementId: row.id, scope: scope(scene, everyScene), opacity: (min(1, max(0, value)) * 100).rounded() / 100)
     }
 
-    public static func place(_ preset: BoxPreset, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
-        put(preset.box(for: row), row, in: scene, everyScene: everyScene)
+    /// How long a picture takes to where one press sends it (v0.4.46 row 65),
+    /// in frames of the house's 30: 0.3 s.
+    static let glide = 9
+
+    /// `shown`: it is seen from now on, where it was hidden: it comes there.
+    public static func place(_ preset: BoxPreset, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool, shown: Bool = false) -> ShellCommand {
+        .elementSet(elementId: row.id, scope: scope(scene, everyScene), visible: shown && !row.visible ? true : nil, box: row.kept(at: preset.box(for: row)), over: glide)
     }
 
-    /// `crop`: this part of its picture from now on, where a hand on its edge
-    /// changed it.
+    /// Where the hand has it, at once: it is the hand that moves it. `crop`:
+    /// this part of its picture from now on, where a hand on its edge changed
+    /// it.
     public static func put(_ box: ShowStateView.Box, crop: ShowStateView.Crop? = nil, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
         .elementSet(elementId: row.id, scope: scope(scene, everyScene), box: row.kept(at: box), crop: crop)
     }
@@ -331,6 +344,29 @@ public enum ElementInspector {
     public static func wall(_ color: WallColor, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
         let on = row.wall?.color.lowercased() == color.rawValue
         return .elementSet(elementId: row.id, scope: scope(scene, everyScene), wall: on ? .init(enabled: false) : .init(enabled: true, color: color.rawValue))
+    }
+
+    /// How it comes and goes (v0.4.46 row 65), as a right-click on its row
+    /// offers it: the ways, then how long. A cut takes no time.
+    public static func entrance(_ row: ElementRow, in scene: InspectedScene, everyScene: Bool, rate: Int) -> [[TransitionMenu.Choice]] {
+        guard let now = row.entrance else { return [] }
+        let set = { (change: EntranceChange) in ShellCommand.elementSet(elementId: row.id, scope: scope(scene, everyScene), entrance: change) }
+        let ways = ShowStateView.Entrance.Kind.allCases.filter { $0 != .grow || row.grows }.map { kind in
+            TransitionMenu.Choice(title: words(kind), command: set(.init(kind: kind)), on: kind == now.kind)
+        }
+        guard now.kind != .cut else { return [ways] }
+        return [ways, TransitionMenu.lengths(now.durationFrames, of: [0.2, 0.3, 0.5, 1, 2], rate: rate).map { frames, title in
+            TransitionMenu.Choice(title: title, command: set(.init(durationFrames: frames)), on: frames == now.durationFrames)
+        }]
+    }
+
+    private static func words(_ kind: ShowStateView.Entrance.Kind) -> String {
+        switch kind {
+        case .cut: "Cut"
+        case .fade: "Fade"
+        case .slide: "Slide"
+        case .grow: "Grow"
+        }
     }
 
     /// How much of it goes.
@@ -355,7 +391,9 @@ public enum ElementInspector {
         let crop = row.declared.crop ?? .all
         return .elementSet(elementId: row.id, scope: scene.id, visible: row.declared.visible, opacity: row.declared.opacity,
                            box: row.movable ? row.declared.box : nil, crop: crop == row.crop ? nil : crop,
-                           wall: row.declared.wall == row.wall ? nil : .init(row.declared.wall))
+                           wall: row.declared.wall == row.wall ? nil : .init(row.declared.wall),
+                           entrance: row.declared.entrance == row.entrance ? nil : row.declared.entrance.map { .init(kind: $0.kind, durationFrames: $0.durationFrames) },
+                           over: glide)
     }
 
     // MARK: The room it has

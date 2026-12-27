@@ -51,7 +51,7 @@ import {
   type Snapshot,
 } from "./automation.js";
 import type { JournalBody, PersistenceHooks } from "./persistence.js";
-import { indexPackage } from "./package.js";
+import { indexPackage, readReport } from "./package.js";
 import { describeTarget, LoudnessTargetWatch } from "./loudness-target.js";
 import { buildTick, ENGINE_TELEMETRY_TTL_MS, ingestEngineFrame, masterClockState, newWorldTelemetry, PeakCursor, type WorldTelemetry } from "./telemetry.js";
 import { ALERT, AlertLane, OperatorSignals } from "./alerts.js";
@@ -574,7 +574,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     }
     let pkg: PackageInfo;
     try {
-      pkg = indexPackage(hello.package.path);
+      pkg = indexPackage(hello.package.path, readReport(hello.package.path));
     } catch (err) {
       throw new CpError("E_NOT_FOUND", `the held render node's package cannot be read: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -654,7 +654,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     }
     let pkg: PackageInfo;
     try {
-      pkg = indexPackage(hello.package!.path);
+      pkg = indexPackage(hello.package!.path, readReport(hello.package!.path));
     } catch (err) {
       notAdopted("index", { ...identities, error: err instanceof Error ? err.message : String(err) });
       return { kind: "refuse", reason: "index" };

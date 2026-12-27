@@ -163,6 +163,15 @@ impl Engine {
         )
         .await
         .unwrap();
+        self.softly();
+    }
+
+    /// What a change brings in and takes out, and a file that is ready, comes
+    /// and goes over 9 frames (v0.4.46 row 65): these tests ask for what is
+    /// there then.
+    fn softly(&mut self) {
+        let now = self.state.master_frame().unwrap_or(0);
+        self.frame = self.frame.max(now + 10);
     }
 
     fn draw(&mut self) {
@@ -182,6 +191,7 @@ impl Engine {
             });
             if let Some(r) = newest {
                 if r.iter().all(|m| m.state != MediaState::Loading) {
+                    self.softly();
                     return r;
                 }
             }
@@ -357,8 +367,8 @@ async fn a_found_picture_makes_no_scene_and_takes_none() {
     pic["transform"] = json!({ "x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0 });
     let file = e.dir.path().join("media/slate.png");
     let card = json!({ "id": "card", "file": file, "kind": "image" });
-    e.find(vec![card], vec![scene("card", json!([green, pic]))])
-        .await;
+    let there_again = scene("card", json!([green, pic]));
+    e.find(vec![card.clone()], vec![there_again.clone()]).await;
     e.cut("card-item").await;
     assert_eq!(e.view([SIDE]).await, [GREEN], "the scene, ready or not");
     e.settled().await;
@@ -368,8 +378,28 @@ async fn a_found_picture_makes_no_scene_and_takes_none() {
     let [middle, left, above, beside] = e.view(at).await;
     assert!(near(middle, [12, 200, 90]) && near(left, [12, 200, 90]));
     assert_eq!([above, beside], [GREEN, GREEN]);
+
+    // Taken back on the air it goes softly, as whatever is taken out does,
+    // and it is gone then (v0.4.46 row 65).
+    while e.state.master_frame().unwrap() <= e.frame {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let before = e.state.master_frame().unwrap();
     e.find(vec![], vec![]).await;
+    let there = std::mem::replace(&mut e.frame, before - 1);
+    let mut blue = Vec::new();
+    while e.frame < there {
+        let [[_, _, b]] = e.view([(0.75, 0.5)]).await;
+        blue.push(b);
+    }
+    assert!(blue.is_sorted_by(|a, b| a >= b), "{blue:?}");
+    let steps: std::collections::BTreeSet<u8> = blue.iter().copied().collect();
+    assert_eq!((blue[0], steps.len()), (90, 10), "nine frames: {blue:?}");
     assert_eq!(e.view([MIDDLE, (0.75, 0.5)]).await, [GREEN, GREEN]);
+    // The same file again is there as it was: nothing of it is to be prepared.
+    e.find(vec![card.clone()], vec![there_again]).await;
+    let [middle] = e.view([(0.75, 0.5)]).await;
+    assert!(near(middle, [12, 200, 90]), "{middle:?}");
 }
 
 #[tokio::test]

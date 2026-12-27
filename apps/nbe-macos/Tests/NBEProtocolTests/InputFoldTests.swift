@@ -18,7 +18,7 @@ final class InputFoldTests: XCTestCase {
     private var rows: [InputRow] { Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show) }
 
     private func height(_ row: InputRow, _ fold: InputFold.Row, width: Double) -> Double {
-        let view = InputRowView(model: model, row: row, fold: fold, toggle: {}, link: nil, newLink: { _, _ in }, rename: { _ in })
+        let view = InputRowView(model: model, row: row, sourcing: SourceDragFeed(), put: { _ in }, fold: fold, toggle: {}, link: nil, newLink: { _, _ in }, rename: { _ in })
         let hosting = NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true))
         return hosting.fittingSize.height
     }

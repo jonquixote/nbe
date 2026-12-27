@@ -644,10 +644,18 @@ public struct InputRow: Equatable, Sendable, Identifiable {
         case .microphone, .guest: return .sound(bus: id, dbfs: level)
         case .page where level != nil, .screen where level != nil: return .sound(bus: id, dbfs: level)
         case .camera, .page, .screen:
-            let quiet = role == .neutral || role == .preparing
-            return .each([quiet ? nil : Lamp.of(role)])
-        case .sound: return played.map { .along(.red, $0, of: 1) } ?? .dark
+            // Lit while it is seen, is next, or wants a look.
+            return [.onAir, .next, .warning, .fault].contains(role) ? .on(Lamp.of(role)!) : .dark
+        case .sound: return played.map { .along(.gold, $0, of: 1) } ?? .dark
         }
+    }
+
+    /// The light in its glass: gold while viewers see it, green while it is
+    /// next, orange or red when something is wrong with it. What is only heard
+    /// has its meter.
+    public var light: GlassLight {
+        guard kind != .microphone, kind != .sound, [.onAir, .next, .warning, .fault].contains(role), let lamp = Lamp.of(role) else { return .dark }
+        return .within(lamp)
     }
 }
 
@@ -852,8 +860,8 @@ public struct SoundPad: Equatable, Sendable, Identifiable {
 
 // MARK: - A scene tile
 
-/// A scene tile's words and colour: the scene's own name, its item's id and
-/// length small (principle 1: plain words).
+/// A scene tile's words and colour: the scene's own name, and small what it is
+/// and how long (principle 1: plain words). Its item's id is in its help.
 public struct SceneTile: Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
@@ -876,7 +884,7 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
                           fallback: Bool, rate: Int) -> SceneTile {
         let scene = item.sceneRef.flatMap { ref in show?.scenes?.first { $0.id == ref } }
         let name = scene?.name ?? item.sceneRef.map(SoundName.of) ?? item.id
-        let length = item.durationFrames.map { " · " + BoardTime.clock(($0 + rate - 1) / max(1, rate)) } ?? ""
+        let length = item.durationFrames.map { BoardTime.clock(($0 + rate - 1) / max(1, rate)) }
         var (role, word) = RundownRole.of(state: item.state, onView: item.id == viewItem, onPreview: item.id == previewItem, fallback: fallback)
         // A skipped scene can still be played by hand; until it is, that it
         // will not come on by itself is what there is to know about it.
@@ -886,12 +894,12 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
         if waits { word = "GETTING READY" }
         if item.media?.state == "failed" { (role, word) = (.fault, "CANNOT BE SHOWN") }
         if item.media?.state == "missing" { (role, word) = (.fault, "MISSING") }
-        // A file's item has no name of the show's to go by: what it is, is.
+        // A file is said to be one; the show's own scenes go by their names.
         let own = item.media == nil || show?.missing?.contains { $0.id == item.media?.id } == true
-        let what = own ? item.id : item.clip == true ? "VIDEO" : "PICTURE"
+        let what = own ? nil : item.clip == true ? "VIDEO" : "PICTURE"
         // That its file is missing is all there is to say of it (row 44).
         let missing = MissingFiles.of(item.media?.id, show)
-        var tile = SceneTile(id: item.id, name: name, detail: missing == nil ? what + length : "", role: role, word: word)
+        var tile = SceneTile(id: item.id, name: name, detail: missing == nil ? [what, length].compactMap { $0 }.joined(separator: " · ") : "", role: role, word: word)
         tile.waits = waits
         tile.reason = missing.map { MissingFiles.words($0) } ?? item.media?.reason
         if item.id != viewItem {

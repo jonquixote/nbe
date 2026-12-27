@@ -19,6 +19,7 @@ extension SceneDrag: HeldInHand { var what: String { item } }
 extension GraphicDrag: HeldInHand { var what: String { page.id } }
 extension FileDrag: HeldInHand { var what: String { title } }
 extension RowDrag: HeldInHand { var what: String { element } }
+extension SourceDrag: HeldInHand { var what: String { source.id } }
 
 /// The drag, apart from the board: only what draws it follows the pointer.
 @MainActor
@@ -59,10 +60,13 @@ typealias SceneDragFeed = DragFeed<SceneDrag>
 typealias GraphicDragFeed = DragFeed<GraphicDrag>
 typealias FileDragFeed = DragFeed<FileDrag>
 typealias RowDragFeed = DragFeed<RowDrag>
+typealias SourceDragFeed = DragFeed<SourceDrag>
 
 /// What can be picked up. A press that does not travel is a click still.
 struct Draggable<Held: HeldInHand>: ViewModifier {
     let feed: DragFeed<Held>
+    /// Not while its name is being typed: a drag picks letters then.
+    var may = true
     let held: (CGPoint) -> Held
     let drop: (Held) -> Void
     /// Falls back by itself when the drag ends, or is cut short.
@@ -73,7 +77,7 @@ struct Draggable<Held: HeldInHand>: ViewModifier {
             .highPriorityGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named(BoardSpace.name))
                 .updating($inHand) { _, state, _ in state = true }
                 .onChanged { feed.move(held($0.location)) }
-                .onEnded { v in if let end = feed.letGo(at: v.location) { drop(end) } })
+                .onEnded { v in if let end = feed.letGo(at: v.location) { drop(end) } }, including: may ? .all : .subviews)
             .onChange(of: inHand) { now in if !now { feed.over() } }
             .onDisappear { if feed.drag?.what == held(.zero).what { feed.over() } }
     }
@@ -118,7 +122,7 @@ struct SceneDragView: View {
         return switch target {
         case .view: .red
         case .preview: .green
-        case .gap, .missing, .nowhere: .white
+        case .gap, .missing, .corner, .tile, .list, .nowhere: .white
         }
     }
 
@@ -132,7 +136,84 @@ struct SceneDragView: View {
         case .view, .preview:
             MonitorLight(frame: target == .view ? layout.viewFrame : layout.previewFrame, lamp: target == .view ? .red : .green,
                          words: SceneDrag.words(target, item: item, show: show, viewItem: viewItem, transition: transition, rate: boardRate) ?? "")
-        case .missing, .nowhere: EmptyView()
+        case .missing, .corner, .tile, .list, .nowhere: EmptyView()
+        }
+    }
+}
+
+/// A camera, a guest, a page or a screen share in the hand (v0.4.46 row 64),
+/// and the light where it would land.
+struct SourceDragView: View {
+    @ObservedObject var feed: SourceDragFeed
+    let layout: OperateLayout
+    let show: ShowStateView?
+    let viewItem: String?
+    let previewItem: String?
+    let running: Bool
+    let transition: TransitionChoice
+    /// Where the Scene list is, while it is open.
+    let list: () -> CGRect?
+    let target: (SourceDrag) -> SceneDrag.Target
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let drag = feed.drag {
+                let target = target(drag)
+                LooseLight(target: target, name: drag.source.name,
+                           words: drag.words(target, show: show, viewItem: viewItem, previewItem: previewItem, transition: transition, rate: boardRate),
+                           scene: Loose.scene(target, show: show, viewItem: viewItem, previewItem: previewItem),
+                           layout: layout, count: show?.rundown?.items.count ?? 0, running: running, list: list(), at: drag.at)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Where something that is no scene yet would land: a file from the Mac, or
+/// something of the show. The place itself is lit, as large as it will be, and
+/// says what letting go does.
+struct LooseLight: View {
+    let target: SceneDrag.Target
+    let name: String
+    let words: String?
+    /// The scene it would go into.
+    let scene: InspectedScene?
+    let layout: OperateLayout
+    let count: Int
+    let running: Bool
+    var list: CGRect? = nil
+    let at: CGPoint
+    var width = 190.0
+
+    private var lamp: Lamp {
+        switch target {
+        case .view: running ? .red : .white
+        case .preview, .missing: .green
+        case .corner, .tile, .list: scene?.live == true ? .red : .green
+        case .gap, .nowhere: .white
+        }
+    }
+
+    var body: some View {
+        switch target {
+        case .gap(let gap): GapLight(gap: gap, count: count, tiles: layout.tilesFrame)
+        case .preview: MonitorLight(frame: layout.previewFrame, lamp: lamp, words: words ?? "")
+        case .view where running: MonitorLight(frame: layout.viewFrame, lamp: lamp, words: words ?? "")
+        case .corner(let place, let corner):
+            MonitorLight(frame: place == .onAir ? layout.viewFrame : layout.previewFrame, lamp: lamp, words: words ?? "", box: corner.box, name: name)
+        case .tile(let i), .missing(let i):
+            let tile = SceneGrid.frame(i, count: count, in: layout.tilesFrame)
+            LampFrame(lamp: lamp, width: 3).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
+            OverTile(name: name, words: words ?? "", lamp: lamp, tile: tile, row: layout.tilesFrame)
+        case .list:
+            if let list { LampFrame(lamp: lamp, width: 2, radius: 7).frame(width: list.width, height: list.height).offset(x: list.minX, y: list.minY) }
+        case .view, .nowhere: EmptyView()
+        }
+        switch target {
+        // Its name is on the place itself: nothing covers what it says.
+        case .tile, .missing, .corner: EmptyView()
+        default: InHand(name: name, width: width, lamp: lamp, at: at)
         }
     }
 }
@@ -163,9 +244,9 @@ struct InHand: View {
 
     var body: some View {
         Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-            .padding(.horizontal, 12).padding(.bottom, 6)
+            .padding(.horizontal, 13)
             .frame(width: width, height: 38, alignment: .leading)
-            .background(GlassTile(line: .on(lamp), hovering: true))
+            .background(GlassTile(light: .within(lamp), hovering: true))
             .offset(x: at.x - width / 2, y: at.y - 46)
     }
 }
@@ -186,9 +267,9 @@ struct OverTile: View {
             Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.core(lamp)).minimumScaleFactor(0.7)
         }
         .lineLimit(1)
-        .padding(.horizontal, 12).padding(.bottom, 6)
+        .padding(.horizontal, 15)
         .frame(width: Self.width, height: 56, alignment: .leading)
-        .background(GlassTile(line: .on(lamp), hovering: true))
+        .background(GlassTile(light: .within(lamp), hovering: true))
         .offset(x: min(max(tile.midX - Self.width / 2, row.minX), row.maxX - Self.width), y: tile.minY - 58)
     }
 }
@@ -200,18 +281,35 @@ struct MonitorLight: View {
     let frame: CGRect
     let lamp: Lamp
     let words: String
+    /// The part of the picture it is about, where it is not all of it: that is
+    /// lit, and the words stand clear of it in the middle.
+    var box: ShowStateView.Box? = nil
+    /// What would be there, written on that part.
+    var name = ""
 
     var body: some View {
         VStack {
             Spacer()
-            Text(words).font(.system(size: 17, weight: .bold)).fontWidth(.expanded).foregroundStyle(Color.core(lamp))
+            Text(words).font(.system(size: 19.5, weight: .semibold)).foregroundStyle(Color.core(lamp))
                 .lineLimit(1).minimumScaleFactor(0.6)
-                .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 18)
-                .background(GlassTile(line: .on(lamp), foot: .bar, flood: 1))
+                .padding(.horizontal, 20).padding(.vertical, 15)
+                .background(GlassTile(light: .within(lamp), cut: Cut(inset: 0, radius: 11)))
                 .padding(.horizontal, 8).padding(.bottom, 16)
+            if box != nil { Spacer() }
         }
         .frame(width: frame.width, height: frame.height - OperateLayout.label)
-        .background { LampFrame(lamp: lamp, width: 5, strength: 1) }
+        .background(alignment: .topLeading) {
+            let part = box ?? .full
+            let (w, h) = (frame.width, frame.height - OperateLayout.label)
+            LampFrame(lamp: lamp, width: 4, radius: 3)
+                .background {
+                    if box != nil {
+                        Color.black.opacity(0.55)
+                        Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.etched).lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 8)
+                    }
+                }
+                .frame(width: w * part.w, height: h * part.h).offset(x: w * part.x, y: h * part.y)
+        }
         .offset(x: frame.minX, y: frame.minY + OperateLayout.label)
     }
 }
@@ -238,7 +336,7 @@ struct GraphicDragView: View {
                 }
                 if case .with(_, let i?) = target {
                     let tile = SceneGrid.frame(i, count: show?.rundown?.items.count ?? 0, in: layout.tilesFrame)
-                    LampFrame(lamp: lamp, width: 4, strength: 1).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
+                    LampFrame(lamp: lamp, width: 3).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
                     OverTile(name: drag.page.title(t), words: GraphicDrag.words(target!), lamp: lamp, tile: tile, row: layout.tilesFrame)
                 } else {
                     if let target {
@@ -313,7 +411,7 @@ struct AddSceneKey: View {
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, foot: .panel, inset: 0))
+        .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, cut: .tile, inset: 0))
         .disabled(model.show?.rundown == nil || !model.may(.rundownAdd(.scene(""), before: nil)))
         .help("Add a scene: a camera, a guest, a web page, your screen, a video, a picture or a slideshow. Files can be dropped on the board too")
     }
@@ -326,10 +424,9 @@ struct RowEndKey: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Mark(symbol, size: 11)
-            Text(word).font(.system(size: 7.5, weight: .bold)).fontWidth(.expanded).tracking(0.3).lineLimit(1).fixedSize()
+            Image(systemName: symbol).font(.system(size: 11))
+            Text(word).font(.system(size: 8.5, weight: .semibold)).tracking(0.18).lineLimit(1).fixedSize()
         }
-        .padding(.bottom, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
     }
@@ -342,7 +439,7 @@ struct BreakingKey: View {
 
     var body: some View {
         Button { open.toggle() } label: { RowEndKey(symbol: "bolt.fill", word: "BREAKING") }
-            .buttonStyle(BoardButtonStyle(role: .onAir, lit: open, inset: 0))
+            .buttonStyle(BoardButtonStyle(role: .live, lit: open, acts: true, light: open ? .full(.red) : nil, cut: .tile, inset: 0))
             .disabled(not != nil)
             .help(not ?? "Breaking news: type a headline, and a scene with its banner up is next. Key B")
     }
@@ -382,17 +479,17 @@ struct BreakingDesk: View {
                     .help("The scene that carries the banner")
                 }
             }
-            .padding(.horizontal, 12).padding(.bottom, 5)
+            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(GlassTile(line: .on(.red), foot: .panel))
+            .background(GlassTile(light: .within(.red)))
             Button(action: go) {
                 VStack(spacing: 3) {
-                    Mark("bolt.fill", size: 14)
+                    Image(systemName: "bolt.fill").font(.system(size: 14))
                     KeyWord(previewOn ? "INTO PREVIEW" : "ON AIR")
                 }
-                .padding(.top, 6).frame(width: 116).frame(maxHeight: .infinity).contentShape(Rectangle())
+                .frame(width: 100).frame(maxHeight: .infinity).contentShape(Rectangle())
             }
-            .buttonStyle(BoardButtonStyle(role: previewOn ? .next : .onAir, lit: ready != nil, foot: .panel))
+            .buttonStyle(BoardButtonStyle(role: previewOn ? .next : .live, lit: ready != nil, light: ready != nil && !previewOn ? .full(.red) : nil, cut: .tile))
             .disabled(ready.map { !model.may($0) } ?? true)
             .help(previewOn ? "Put it in the Preview, next to go. Return" : "Put it on the air now. Return")
         }

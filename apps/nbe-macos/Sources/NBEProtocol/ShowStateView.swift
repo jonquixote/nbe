@@ -340,6 +340,31 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.state = state
         }
     }
+    /// v0.4.46 row 64: every video and picture there is to put into a scene, the
+    /// show's own before the files put into it.
+    public var media: [Media]?
+    public struct Media: Decodable, Equatable, Sendable, Identifiable {
+        /// What an element that shows it names: its asset.
+        public let id: String
+        /// What the operator calls it; nil for one of the show's own.
+        public let name: String?
+        /// video, image.
+        public let kind: String
+        /// loading, ready, failed, missing.
+        public let state: String
+        /// Where it is, on the Mac the control plane runs on.
+        public let path: String?
+        /// A video's, when it has an end.
+        public let durationFrames: Int?
+        public init(id: String, name: String? = nil, kind: String, state: String = "ready", path: String? = nil, durationFrames: Int? = nil) {
+            self.id = id
+            self.name = name
+            self.kind = kind
+            self.state = state
+            self.path = path
+            self.durationFrames = durationFrames
+        }
+    }
     /// v0.4.46 row 44: the files the show was opened without. Nil without a
     /// show and from an older control plane.
     public var missing: [Missing]?
@@ -432,6 +457,19 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         }
     }
 
+    /// How an element comes into the picture, and goes the same way back
+    /// (v0.4.46 row 65).
+    public struct Entrance: Decodable, Equatable, Sendable {
+        public enum Kind: String, Decodable, Sendable, CaseIterable { case cut, fade, slide, grow }
+        public let kind: Kind
+        /// Nil for a cut that says none.
+        public let durationFrames: Int?
+        public init(kind: Kind, durationFrames: Int?) {
+            self.kind = kind
+            self.durationFrames = durationFrames
+        }
+    }
+
     /// v0.4.46 row 23: one element of a scene as it airs in that scene.
     public struct SceneElement: Decodable, Equatable, Sendable, Identifiable {
         public struct Source: Decodable, Equatable, Sendable {
@@ -449,15 +487,18 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             /// Nil: all of it, as from a control plane that does not say.
             public let crop: Crop?
             public let wall: Wall?
-            public init(visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil) {
+            public let entrance: Entrance?
+            public init(visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil, entrance: Entrance? = nil) {
                 self.visible = visible
                 self.opacity = opacity
                 self.box = box
                 self.crop = crop
                 self.wall = wall
+                self.entrance = entrance
             }
-            /// Seen, all of it, at `box`: as anything put in a scene is.
-            init(_ box: Box) { self.init(visible: true, opacity: 1, box: box) }
+            /// Seen, all of it, at `box`, and it comes and goes as most do:
+            /// as anything put in a scene is.
+            init(_ box: Box) { self.init(visible: true, opacity: 1, box: box, entrance: .init(kind: .fade, durationFrames: 9)) }
         }
         public let id: String
         public let kind: String
@@ -469,6 +510,8 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public let box: Box
         public let crop: Crop?
         public let wall: Wall?
+        /// How it comes and goes (v0.4.46 row 65).
+        public let entrance: Entrance?
         public let boxFixed: Bool
         /// How a slideshow goes, and its pictures (v0.4.46 row 62); nil for what is none.
         public var slides: Slides?
@@ -477,7 +520,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// every element with the id holds.
         public let changedHere: [String]
         public let changedEverywhere: [String]
-        public init(id: String, kind: String, source: Source?, group: String? = nil, visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil,
+        public init(id: String, kind: String, source: Source?, group: String? = nil, visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil, entrance: Entrance? = nil,
                     boxFixed: Bool, declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
             self.id = id
             self.kind = kind
@@ -488,6 +531,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.box = box
             self.crop = crop
             self.wall = wall
+            self.entrance = entrance
             self.boxFixed = boxFixed
             self.declared = declared
             self.changedHere = changedHere
@@ -676,16 +720,16 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         let now = elements?.reversed().compactMap { content -> SceneElement? in
             let made = { (kind: String, source: String, asset: String, box: Box?) in
                 let at = Declared(box ?? .full)
-                return SceneElement(id: "\(source)-\(asset)", kind: kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, boxFixed: false, declared: at)
+                return SceneElement(id: "\(source)-\(asset)", kind: kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, entrance: at.entrance, boxFixed: false, declared: at)
             }
             return switch content {
             case .has(let e), .holds(let e, _): was.elements?.first { $0.id == e }?.within(groups[e])
-            case .group: SceneElement(id: "group", kind: "group", source: nil, visible: true, opacity: 1, box: .full, boxFixed: false, declared: Declared(.full))
+            case .group: SceneElement(id: "group", kind: "group", source: nil, visible: true, opacity: 1, box: .full, entrance: Declared(.full).entrance, boxFixed: false, declared: Declared(.full))
             case .source(let kind, let source, let box): made(kind == .media ? "clip" : kind == .scene ? "sceneRef" : kind.rawValue, kind == .media ? "asset" : kind.rawValue, source, box)
             case .file(let file, _, let box): made("clip", "asset", file, box)
             case .slides(let e, let change): was.elements?.first { $0.id == e }.map { $0.showing(($0.slides ?? Slides([])).after(change)) }
             case .slideshow(let pictures, let box):
-                SceneElement(id: "slideshow", kind: "slideshow", source: nil, visible: true, opacity: 1, box: box ?? .full, boxFixed: false, declared: Declared(box ?? .full))
+                SceneElement(id: "slideshow", kind: "slideshow", source: nil, visible: true, opacity: 1, box: box ?? .full, entrance: Declared(.full).entrance, boxFixed: false, declared: Declared(box ?? .full))
                     .showing(Slides([]).after(.init(pictures: pictures)))
             }
         }

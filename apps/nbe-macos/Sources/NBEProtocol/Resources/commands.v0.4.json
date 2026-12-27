@@ -1076,9 +1076,56 @@
                     },
                     "strict": true
                   }
+                },
+                "entrance": {
+                  "required": false,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "object",
+                    "keys": {
+                      "kind": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string",
+                          "enum": [
+                            "cut",
+                            "fade",
+                            "slide",
+                            "grow"
+                          ]
+                        }
+                      },
+                      "durationFrames": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "number",
+                          "integer": true,
+                          "min": 1,
+                          "max": 600
+                        }
+                      }
+                    },
+                    "strict": true
+                  }
                 }
               },
               "strict": true
+            }
+          },
+          "overFrames": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 1,
+              "max": 600
             }
           }
         },

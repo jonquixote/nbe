@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The app's icon: one black piece of the board, its light on.
+/// The app's icon: one key of the board, dark glass with the amber in it.
 struct AppIcon: View {
     let size: Double
 
@@ -12,14 +12,16 @@ struct AppIcon: View {
                 .fill(LinearGradient(colors: [Color(white: 0.13), Color(white: 0.035)], startPoint: .top, endPoint: .bottom))
             // The light comes up through the glass from the line at its foot.
             RoundedRectangle(cornerRadius: 96 * g, style: .continuous)
-                .fill(RadialGradient(colors: [Color(red: 1, green: 0.13, blue: 0.1).opacity(0.55), .clear], center: UnitPoint(x: 0.5, y: 0.97), startRadius: 0, endRadius: 470 * g))
+                .fill(RadialGradient(colors: [Color.glow(.gold).opacity(0.6), .clear], center: UnitPoint(x: 0.5, y: 0.97), startRadius: 0, endRadius: 470 * g))
+            RoundedRectangle(cornerRadius: 96 * g, style: .continuous).inset(by: 7 * g)
+                .strokeBorder(LinearGradient(colors: [.core(.gold), .body(.gold).opacity(0.5), .core(.gold)], startPoint: .top, endPoint: .bottom), lineWidth: 14 * g)
             Text("nbe").font(.system(size: 330 * g, weight: .semibold)).fontWidth(.expanded).foregroundStyle(.white.opacity(0.94)).offset(y: -50 * g)
             HStack(spacing: 14 * g) {
                 ForEach(0..<7, id: \.self) { i in
-                    Capsule().fill(i < 5 ? Color(red: 1, green: 0.27, blue: 0.22) : Color(white: 0.3)).frame(width: 76 * g, height: 22 * g)
+                    Capsule().fill(i < 5 ? Color.body(.gold) : Color(white: 0.3)).frame(width: 76 * g, height: 22 * g)
                 }
             }
-            .shadow(color: Color(red: 1, green: 0.15, blue: 0.1).opacity(0.9), radius: 34 * g)
+            .shadow(color: Color.glow(.gold).opacity(0.9), radius: 34 * g)
             .offset(y: 318 * g)
         }
         // A Mac's icons leave a margin round their piece.

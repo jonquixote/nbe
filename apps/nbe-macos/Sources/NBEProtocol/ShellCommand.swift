@@ -40,9 +40,10 @@ public enum ShellCommand: Equatable, Sendable {
     /// v0.4.46 row 22: `scope` a scene, for that scene's own change.
     case elementToggle(elementId: String, scope: String? = nil, visible: Bool?)
     /// v0.4.46 row 22-23: an element's visibility, opacity or box, in one
-    /// scene (`scope`) or in every scene.
+    /// scene (`scope`) or in every scene. It gets there `over` so many frames
+    /// (row 65), or at once.
     case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil,
-                    crop: ShowStateView.Crop? = nil, wall: WallChange? = nil)
+                    crop: ShowStateView.Crop? = nil, wall: WallChange? = nil, entrance: EntranceChange? = nil, over: Int? = nil)
     /// v0.4.46 row 62: a slideshow one picture on or back, or to one of them,
     /// in the scene `scope` where that is on a monitor.
     case slidesStep(elementId: String, scope: String? = nil, SlidesStep)
@@ -542,14 +543,16 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
-        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall):
+        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let entrance, let over):
             ["elementId": .string(id), "patch": .object(
                 (visible.map { ["visible": JSONValue.bool($0)] } ?? [:])
                     .merging(opacity.map { ["opacity": .number($0)] } ?? [:]) { a, _ in a }
                     .merging(box == nil && crop == nil ? [:] : ["transform": .object(
                         (box?.json ?? [:]).merging(crop.map { ["crop": .object($0.json)] } ?? [:]) { a, _ in a })]) { a, _ in a }
                     .merging(wall.map { ["chromaKey": .object($0.json)] } ?? [:]) { a, _ in a }
+                    .merging(entrance.map { ["entrance": .object($0.json)] } ?? [:]) { a, _ in a }
             )].merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
+                .merging(over.map { ["overFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
         case .slidesStep(let id, let scope, let step):
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
@@ -592,6 +595,7 @@ public enum ShellCommand: Equatable, Sendable {
         .elementSet(elementId: "cam", scope: "SCN_HOST", opacity: 0.5),
         .elementSet(elementId: "cam", scope: nil, visible: true, opacity: 1, box: .init(x: 0.65, y: 0.05, w: 0.3, h: 0.3)),
         .elementSet(elementId: "cam", scope: "SCN_HOST", crop: .init(u: 0.25, v: 0, w: 0.5, h: 1), wall: .init(enabled: true, color: "#000000", tolerance: 0.4)),
+        .elementSet(elementId: "cam", scope: nil, box: .full, entrance: .init(kind: .slide, durationFrames: 15), over: 9),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
@@ -681,6 +685,21 @@ extension ShowStateView.Box {
 
 extension ShowStateView.Crop {
     fileprivate var json: [String: JSONValue] { ["u": .number(u), "v": .number(v), "w": .number(w), "h": .number(h)] }
+}
+
+/// What a press changes of how an element comes and goes: the rest stays.
+public struct EntranceChange: Equatable, Sendable {
+    public let kind: ShowStateView.Entrance.Kind?
+    public let durationFrames: Int?
+    public init(kind: ShowStateView.Entrance.Kind? = nil, durationFrames: Int? = nil) {
+        self.kind = kind
+        self.durationFrames = durationFrames
+    }
+
+    fileprivate var json: [String: JSONValue] {
+        (kind.map { ["kind": JSONValue.string($0.rawValue)] } ?? [:])
+            .merging(durationFrames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
+    }
 }
 
 /// What a press changes about what is taken out of a picture's background

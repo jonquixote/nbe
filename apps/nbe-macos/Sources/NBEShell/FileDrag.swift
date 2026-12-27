@@ -35,13 +35,14 @@ public struct FileDrag: Equatable, Sendable {
         return names.count == 1 ? first : "\(first) and \(names.count - 1) more"
     }
 
-    public func target(in layout: OperateLayout, items: [ShowStateView.Item], show: ShowStateView?, previewOn: Bool) -> SceneDrag.Target {
+    public func target(in layout: OperateLayout, show: ShowStateView?, viewItem: String?, previewItem: String?, previewOn: Bool) -> SceneDrag.Target {
         guard cannot == nil else { return .nowhere }
+        let items = show?.rundown?.items ?? []
         if items.isEmpty, layout.tilesFrame.contains(at) { return .gap(0) }
         // On the tile of a scene whose file is missing, it is that file.
         if let i = items.indices.first(where: { SceneGrid.frame($0, count: items.count, in: layout.tilesFrame).contains(at) }),
            MissingFiles.of(items[i].media?.id, show).map(MissingFiles.canFind) == true { return .missing(i) }
-        return SceneDrag(item: "", at: at).target(in: layout, count: items.count, previewOn: previewOn)
+        return Loose.target(at, in: layout, show: show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
     }
 
     /// The item they go in front of: where the light is, and from a monitor
@@ -57,7 +58,7 @@ public struct FileDrag: Equatable, Sendable {
         case .view: pictures > 1 ? "Let go: a slideshow ON AIR as soon as it is ready" : "Let go: ON AIR as soon as it is ready"
         case .preview: pictures > 1 ? "Let go: a slideshow into the Preview" : "Let go: into the Preview"
         case .missing: "Let go: this is the missing file"
-        case .gap, .nowhere: nil
+        case .gap, .corner, .tile, .list, .nowhere: nil
         }
     }
 

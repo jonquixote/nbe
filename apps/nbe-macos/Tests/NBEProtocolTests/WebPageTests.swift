@@ -209,7 +209,7 @@ final class WebPageSoundTests: XCTestCase {
             return try XCTUnwrap(WebPages.rows(status: try status(onAir: true), telemetry: t, show: show, names: [:]).first)
         }
         XCTAssertEqual(try row(#""browser:web":-12"#).line, .sound(bus: "browser:web", dbfs: -12))
-        XCTAssertEqual(try row(#""clip":-12"#).line, .each([.red]), "on the air, and nothing is heard of it")
+        XCTAssertEqual(try row(#""clip":-12"#).line, .on(.gold), "on the air, and nothing is heard of it")
         XCTAssertNil(try row(#""browser:web":-12"#, page: false).level, "closed, it has no sound")
     }
 

@@ -17,9 +17,15 @@ final class FileDragTests: XCTestCase {
         return i
     }
 
+    private func show(_ count: Int) -> ShowStateView {
+        var show = ShowStateView()
+        show.rundown = .init(id: "r", items: (0..<count).map { item("I\($0)") })
+        return show
+    }
+
     func testItLandsWhereAScenesTileWould() {
         let target = { (p: CGPoint, count: Int, preview: Bool) in
-            FileDrag(files: self.files("storm.mp4"), at: p).target(in: self.layout, items: (0..<count).map { self.item("I\($0)") }, show: nil, previewOn: preview)
+            FileDrag(files: self.files("storm.mp4"), at: p).target(in: self.layout, show: self.show(count), viewItem: "I0", previewItem: "I1", previewOn: preview)
         }
         XCTAssertEqual(target(at(layout.viewFrame), 6, true), .view)
         XCTAssertEqual(target(at(layout.previewFrame), 6, true), .preview)
@@ -40,7 +46,7 @@ final class FileDragTests: XCTestCase {
         XCTAssertEqual(drag(files("notes.txt")).title, "notes.txt cannot be shown: drop a video or a picture")
         XCTAssertEqual(drag(files("a.txt", "b.pdf")).cannot, "None of these is a video or a picture")
         XCTAssertEqual(drag([]).title, "A video or a picture", "from an app that gives no file yet")
-        XCTAssertEqual(FileDrag(files: files("notes.txt"), at: at(layout.viewFrame)).target(in: layout, items: (0..<6).map { item("I\($0)") }, show: nil, previewOn: true), .nowhere)
+        XCTAssertEqual(FileDrag(files: files("notes.txt"), at: at(layout.viewFrame)).target(in: layout, show: show(6), viewItem: nil, previewItem: nil, previewOn: true), .nowhere)
     }
 
     func testFromAMonitorItGoesStraightAfterWhatIsOnTheAir() {
@@ -97,7 +103,7 @@ final class FileDragTests: XCTestCase {
         let ready = tile(item("media-map-2", media: "ready", clip: false))
         XCTAssertEqual(ready.detail, "PICTURE")
         XCTAssertFalse(ready.waits)
-        XCTAssertEqual(tile(item("A")).detail, "A · 0:03", "the show's own go by what they were")
+        XCTAssertEqual(tile(item("A")).detail, "0:03", "the show's own go by their names")
     }
 
     func testTheShowsAnswerIsRead() throws {

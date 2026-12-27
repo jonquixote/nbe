@@ -49,6 +49,14 @@ final class ElementInspectorTests: XCTestCase {
 
     // MARK: Its rows
 
+    /// v0.4.46 row 64: a still of the show's own is no clip.
+    func testAPictureOfTheShowIsAPicture() {
+        var show = show
+        show.media = [.init(id: "studio_loop", kind: "image")]
+        let row = ElementInspector.rows(show: show, scene: "SCN_TWO_SHOT", inputs: inputs()).last
+        XCTAssertEqual([row?.name, row?.detail, row?.symbol], ["Studio loop", "picture", "photo.fill"])
+    }
+
     func testTheStackReadsInTheOperatorsWordsTopFirst() {
         let rows = ElementInspector.rows(show: show, scene: "SCN_TWO_SHOT", inputs: inputs(["camera:main": "Desk"]))
         XCTAssertEqual(rows.map(\.name), ["Name box", "Ana", "Desk", "Studio loop"], "a camera and a guest are called what the IN column calls them")
@@ -91,9 +99,11 @@ final class ElementInspectorTests: XCTestCase {
     func testAChangeIsThisScenesUnlessEverySceneIsAsked() {
         let guest = row("guest", "SCN_GUEST")
         XCTAssertEqual(ElementInspector.place(.topRight, guest, in: next, everyScene: false),
-                       .elementSet(elementId: "guest", scope: "SCN_GUEST", box: BoxPreset.topRight.box))
+                       .elementSet(elementId: "guest", scope: "SCN_GUEST", box: BoxPreset.topRight.box, over: 9), "it glides there")
         XCTAssertEqual(ElementInspector.place(.topRight, guest, in: next, everyScene: true),
-                       .elementSet(elementId: "guest", scope: nil, box: BoxPreset.topRight.box))
+                       .elementSet(elementId: "guest", scope: nil, box: BoxPreset.topRight.box, over: 9))
+        XCTAssertEqual(ElementInspector.put(BoxPreset.topRight.box, guest, in: next, everyScene: false),
+                       .elementSet(elementId: "guest", scope: "SCN_GUEST", box: BoxPreset.topRight.box), "under a hand it is where the hand is")
         XCTAssertEqual(ElementInspector.opacity(0.5, guest, in: next, everyScene: true), .elementSet(elementId: "guest", scope: nil, opacity: 0.5))
         XCTAssertEqual(ElementInspector.eye(guest, in: next, everyScene: true), .elementSet(elementId: "guest", scope: nil, visible: false))
     }
@@ -108,7 +118,7 @@ final class ElementInspectorTests: XCTestCase {
 
     func testAsPlannedPutsBackWhatTheShowHasInThisSceneAndIsQuietWhenItIsThere() {
         XCTAssertEqual(ElementInspector.asPlanned(row("cam"), in: onAir),
-                       .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46), wall: .init(enabled: false)))
+                       .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46), wall: .init(enabled: false), over: 9))
         XCTAssertNil(ElementInspector.asPlanned(row("guest"), in: onAir))
     }
 
@@ -123,7 +133,7 @@ final class ElementInspectorTests: XCTestCase {
         let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))
         let gfx = try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)
         XCTAssertEqual(ElementInspector.asPlanned(gfx, in: InspectedScene(place: .onAir, id: "S", item: "A", name: "S", live: true)),
-                       .elementSet(elementId: "gfx", scope: "S", visible: true, opacity: 1, box: nil))
+                       .elementSet(elementId: "gfx", scope: "S", visible: true, opacity: 1, box: nil, over: 9))
     }
 
     // MARK: Places
@@ -148,7 +158,7 @@ final class ElementInspectorTests: XCTestCase {
         XCTAssertEqual(BoxPreset.topRight.box(for: half), .init(x: 0.76, y: 0.04, w: 0.14, h: 0.28))
         for p in BoxPreset.allCases { XCTAssertEqual(BoxPreset.of(half.at(p.box(for: half), half.crop)), p) }
         XCTAssertEqual(ElementInspector.place(.full, half, in: onAir, everyScene: false),
-                       .elementSet(elementId: "guest", scope: "SCN_TWO_SHOT", box: .init(x: 0.25, y: 0, w: 0.5, h: 1)), "and the same part of it is shown")
+                       .elementSet(elementId: "guest", scope: "SCN_TWO_SHOT", box: .init(x: 0.25, y: 0, w: 0.5, h: 1), over: 9), "and the same part of it is shown")
         // A file has the shape the show gave it: here a picture on its side.
         let json = """
         {"scenes":[{"id":"S","name":"S","elements":[{"id":"pic","kind":"clip","source":{"kind":"asset","id":"a"},"visible":true,"opacity":1,
@@ -161,7 +171,38 @@ final class ElementInspectorTests: XCTestCase {
         XCTAssertEqual(BoxPreset.full.box(for: pic), .init(x: 0.4375, y: 0, w: 0.125, h: 1), "an eighth as wide as it is high")
         XCTAssertTrue(pic.changed)
         XCTAssertEqual(ElementInspector.asPlanned(pic, in: onAir), .elementSet(
-            elementId: "pic", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.4, y: 0.1, w: 0.2, h: 0.8), crop: .all, wall: .init(enabled: false)))
+            elementId: "pic", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.4, y: 0.1, w: 0.2, h: 0.8), crop: .all, wall: .init(enabled: false), over: 9))
+    }
+
+    /// v0.4.46 row 65.
+    func testHowAThingComesAndGoesIsOneOfAFewWaysAndTimes() throws {
+        let guest = row("guest")
+        func menu(_ r: ElementRow, everyScene: Bool = false) -> [[TransitionMenu.Choice]] { ElementInspector.entrance(r, in: onAir, everyScene: everyScene, rate: 30) }
+        XCTAssertEqual(menu(guest).map { $0.map(\.title) }, [["Cut", "Fade", "Slide", "Grow"], ["0.2 s", "0.3 s", "0.5 s", "1.0 s", "2.0 s"]])
+        XCTAssertEqual(menu(guest).flatMap { $0 }.filter(\.on).map(\.title), ["Fade", "0.3 s"])
+        XCTAssertEqual(menu(row("name_box"))[0].map(\.title), ["Cut", "Fade", "Slide"], "words do not grow")
+        // Each press says one thing, and the rest stays.
+        XCTAssertEqual(menu(guest)[0][2].command.payload, ["elementId": "guest", "scope": "SCN_TWO_SHOT", "patch": .object(["entrance": .object(["kind": "slide"])])])
+        XCTAssertEqual(menu(guest, everyScene: true)[1][2].command.payload, ["elementId": "guest", "patch": .object(["entrance": .object(["durationFrames": 15])])])
+        // As it is on the air: a cut takes no time, and one of its own length has it in the list.
+        let json = { (way: String) in """
+            {"scenes":[{"id":"S","name":"S","elements":[{"id":"pic","kind":"clip","source":{"kind":"asset","id":"a"},"visible":true,"opacity":1,
+              "box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"entrance":\(way),
+              "declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"entrance":{"kind":"grow","durationFrames":12}},
+              "changedHere":["entrance"],"changedEverywhere":[]}]}]}
+            """ }
+        func pic(_ way: String) throws -> ElementRow {
+            let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json(way).utf8))
+            return try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)
+        }
+        let cut = try pic(#"{"kind":"cut"}"#), slow = try pic(#"{"kind":"grow","durationFrames":36}"#), plan = try pic(#"{"kind":"grow","durationFrames":12}"#)
+        XCTAssertEqual(menu(cut).count, 1)
+        XCTAssertEqual(menu(slow)[1].filter(\.on).map(\.title), ["1.2 s"])
+        XCTAssertEqual([cut.changed, slow.changed, plan.changed], [true, true, false])
+        XCTAssertEqual(ElementInspector.asPlanned(cut, in: onAir), .elementSet(
+            elementId: "pic", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .full, entrance: .init(kind: .grow, durationFrames: 12), over: 9))
+        // From a control plane that does not say: nothing is offered.
+        XCTAssertEqual(menu(try pic("null")), [])
     }
 
     func testAColourIsTakenOutAndASecondPressLeavesItIn() throws {
