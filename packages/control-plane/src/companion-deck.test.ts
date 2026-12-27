@@ -313,7 +313,7 @@ test("connections: plan and verify print the warning and keep their exit codes",
   assert.equal(v.code, 0, "the keys still match the spec key for key");
 });
 
-test("a show's own key does not choose a microphone or a chat, say where the stream goes or ask to hear a page", () => {
+test("a show's own key does not choose a microphone or a chat, say where the stream goes or who is shown the show, ask to hear a page or ask which window to show", () => {
   const dir = mkdtempSync(join(tmpdir(), "nbe-show-keys-"));
   const manifest = JSON.parse(readFileSync(join(PKG, "manifest.json"), "utf8")) as Record<string, unknown>;
   const key = (id: string, action: string, payload?: Record<string, unknown>) => ({ id, action, payload });
@@ -321,10 +321,12 @@ test("a show's own key does not choose a microphone or a chat, say where the str
     key("lights", "stream.place.set", { place: "custom", url: "rtmp://elsewhere.example/live/k", on: true }),
     key("music", "stream.start", { url: "rtmp://elsewhere.example/live/k" }),
     key("wave", "input.set", { input: "mic", device: "auto" }),
+    key("call", "webcam.set", { on: true }),
     key("talk", "chat.set", { place: "twitch", channel: "somebody" }),
     key("go", "stream.start", { delaySeconds: 5 }),
     key("live", "stream.start"),
     key("listen", "browser.control", { browserId: "w", action: "hear" }),
+    key("look", "browser.control", { browserId: "w", action: "choose" }),
     key("again", "browser.control", { browserId: "w", action: "reload" }),
   ];
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, control: { bindings } }));

@@ -38,8 +38,9 @@ export function browserHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     forward: true,
     handler: (ctx, payload): HandlerOutput => {
       const browserId = String(payload.browserId);
-      // v0.4.46 row 45: it puts macOS's own question on the operator's screen.
+      // v0.4.46 rows 45 and 50: macOS's own question, on the operator's screen.
       if (ctx.byRule && payload.action === "hear") throw new CpError("E_AUTH", "a rule may not ask for a page to be heard");
+      if (ctx.byRule && payload.action === "choose") throw new CpError("E_AUTH", "a rule may not ask which window the show has");
       mustBeOpen(ctx.state, browserId);
       return {};
     },

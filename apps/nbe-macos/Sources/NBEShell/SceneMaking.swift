@@ -18,6 +18,8 @@ public struct AddSource: Equatable, Sendable, Identifiable {
     public let title: String
     /// A camera of this Mac that the show has not got yet (v0.4.46 row 39).
     public var device: String? = nil
+    /// The show has none such yet.
+    public var fresh = false
 
     public var id: String { device.map { "device:\($0)" } ?? "\(kind.rawValue):\(source)" }
 
@@ -26,14 +28,15 @@ public struct AddSource: Equatable, Sendable, Identifiable {
         case .camera: "video"
         case .guest: "person.crop.circle"
         case .browser: "globe"
+        case .screen: "macwindow"
         case .media: "film"
         }
     }
 }
 
 public enum AddMenu {
-    /// What the show has, a kind at a time, and one more guest and web page: a
-    /// link or an address is all they take. The cameras of this Mac that the
+    /// What the show has, a kind at a time, and one more guest, web page and
+    /// screen share: a link, an address or a choice is all they take. The cameras of this Mac that the
     /// show has not got are offered by their own names (v0.4.46 row 39); where
     /// none is known, a show with no camera is offered the one macOS would
     /// give. `inputs` are the IN column's rows, for their names.
@@ -41,33 +44,39 @@ public enum AddMenu {
         func has(_ kind: ShellCommand.SourceKind, _ ids: [String]?, plain: String) -> [AddSource] {
             let ids = ids ?? []
             return ids.enumerated().map { n, id in
-                let name = inputs.first { $0.id == "\(kind.rawValue):\(id)" }?.name ?? (ids.count == 1 ? plain : "\(plain) \(n + 1)")
+                let row = kind == .screen ? WebPages.prefix + id : "\(kind.rawValue):\(id)"
+                let name = inputs.first { $0.id == row }?.name ?? (ids.count == 1 ? plain : "\(plain) \(n + 1)")
                 return AddSource(kind: kind, source: id, name: name, title: name)
             }
         }
         func another(_ kind: ShellCommand.SourceKind, _ ids: [String]?, stem: String, plain: String) -> AddSource {
             let ids = ids ?? []
             let id = (1...).lazy.map { "\(stem)\($0)" }.first { !ids.contains($0) }!
-            return AddSource(kind: kind, source: id, name: ids.isEmpty ? plain : "\(plain) \(ids.count + 1)", title: ids.isEmpty ? plain : "New \(plain)")
+            return AddSource(kind: kind, source: id, name: ids.isEmpty ? plain : "\(plain) \(ids.count + 1)", title: ids.isEmpty ? plain : "New \(plain)", fresh: true)
         }
         let cameras = has(.camera, show?.cameraIds, plain: "Camera")
         let new = another(.camera, show?.cameraIds, stem: "cam", plain: "Camera")
         let taken = Set(show?.devices?.inputs.compactMap(\.device) ?? [])
         let more = (show?.devices?.cameras ?? []).filter { !taken.contains($0.id) }
             .map { AddSource(kind: .camera, source: new.source, name: $0.name, title: $0.name, device: $0.id) }
+        let pages = (show?.browsers ?? []).filter { !$0.isScreen }.map(\.browserId)
+        let screens = (show?.browsers ?? []).filter(\.isScreen).map(\.browserId)
         let files = (show?.files ?? []).filter { $0.state != "failed" }
         return [
             cameras.isEmpty && more.isEmpty ? [new] : cameras + more,
             has(.guest, show?.guestIds, plain: "Guest") + [another(.guest, show?.guestIds, stem: "guest", plain: "Guest")],
-            has(.browser, show?.browsers?.map(\.browserId), plain: "Web page") + [another(.browser, show?.browsers?.map(\.browserId), stem: "page", plain: "Web page")],
+            has(.browser, pages, plain: "Web page") + [another(.browser, pages, stem: "page", plain: "Web page")],
+            has(.screen, screens, plain: WebPages.screenShare) + [another(.screen, screens, stem: "screen", plain: WebPages.screenShare)],
             files.map { AddSource(kind: .media, source: $0.id, name: $0.name, title: $0.name) },
         ].filter { !$0.isEmpty }
     }
 
     /// What adds `source` by `command`: a camera the show has not got is given
-    /// its device first, so that no other is opened for it.
+    /// its device first, so that no other is opened for it, and a new screen
+    /// share asks at once what to show.
     public static func adding(_ source: AddSource, _ command: ShellCommand) -> [ShellCommand] {
         (source.device.map { [.inputSet(input: "camera:\(source.source)", device: $0, mirror: false)] } ?? []) + [command]
+            + (source.kind == .screen && source.fresh ? WebPages.choose(source.source, open: false) : [])
     }
 
     /// A new scene at the end of the show, of one thing over the whole

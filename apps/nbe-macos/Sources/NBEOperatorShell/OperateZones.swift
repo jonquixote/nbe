@@ -75,6 +75,7 @@ struct InputRowView: View {
         case .camera: "video.fill"
         case .guest: row.muted ? "person.crop.circle.badge.xmark" : "person.crop.circle"
         case .page: "globe"
+        case .screen: "macwindow"
         case .sound: "speaker.wave.2.fill"
         }
     }
@@ -110,16 +111,20 @@ struct InputRowView: View {
             if row.kind == .guest, let link {
                 GuestLinkLine(guestId: String(row.id.dropFirst("guest:".count)), link: link)
             }
-            if row.kind == .page {
-                WebAddressLine(model: model, row: row)
-                if let line = model.telemetry.browsers?.first(where: { $0.browserId == WebPages.id(of: row) }) {
-                    WebPageSound(model: model, row: row, line: line)
-                }
+            if row.kind == .page { WebAddressLine(model: model, row: row) }
+            if let line = page, row.kind == .page || !WebPages.empty(line) {
+                WebPageSound(model: model, row: row, line: line)
             }
         }
         .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Live(line: row.line) { GlassTile(line: $0, foot: .panel) })
+    }
+
+    /// The open web page or screen share the row stands for.
+    private var page: BrowserLine? {
+        guard row.kind == .page || row.kind == .screen else { return nil }
+        return model.telemetry.browsers?.first { $0.browserId == WebPages.id(of: row) }
     }
 
     /// The mark takes the state's colour; quiet states leave it grey.
@@ -185,8 +190,8 @@ struct InputRowView: View {
                 if model.status.guests?.isEmpty == false {
                     TalkKeyView(model: model, title: "TALK ALL", guestId: nil, to: "every guest")
                 }
-                RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .audioBusMute(bus: "mic", muted: !row.muted),
-                          role: .warning, lit: row.muted)
+                MuteKeyView(model: model, id: MuteHold.mic, name: "the microphone", muted: row.muted,
+                            command: .audioBusMute(bus: "mic", muted: !row.muted), key: "M")
             }
         case .camera:
             EmptyView()
@@ -202,15 +207,15 @@ struct InputRowView: View {
                 if connected {
                     HStack(spacing: 0) {
                         TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name)
-                        RowButton(model: model, title: row.muted ? "UNMUTE" : "MUTE", command: .guestMute(guestId: g, muted: !row.muted),
-                                  role: .warning, lit: row.muted)
+                        MuteKeyView(model: model, id: row.id, name: row.name, muted: row.muted,
+                                    command: .guestMute(guestId: g, muted: !row.muted))
                     }
                 }
             }
         case .page:
-            if let line = model.telemetry.browsers?.first(where: { $0.browserId == WebPages.id(of: row) }) {
-                WebPageKeys(model: model, line: line)
-            }
+            if let page { WebPageKeys(model: model, line: page) }
+        case .screen:
+            ScreenShareKeys(model: model, row: row, line: page)
         case .sound:
             if let asset = row.asset {
                 RowButton(model: model, title: "STOP", command: .soundboardStop(assetId: asset), role: .onAir)
@@ -270,7 +275,7 @@ struct DeviceMenu: View {
         .menuIndicator(.hidden)
         .padding(.vertical, -5)
         .disabled(!model.may(.inputSet(input: input.input, device: "auto")))
-        .help("\(InputDevices.label(input)). Click for another: this one stays on until the other is there")
+        .help("\(InputDevices.label(input)). Click for another\(input.sound == nil ? "" : ", or for how you sound"): this one stays on until the other is there")
     }
 }
 
@@ -314,6 +319,38 @@ struct TalkKeyView: View {
             )
             .help(lit ? "Talking to \(to), off the air. Tap to stop" : "Talk to \(to), off the air: hold to talk, tap to keep talking")
             .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// A MUTE key (v0.4.46 row 52; `MuteHold`): tap to mute or to open, hold to do
+/// it for a moment. Its word is the one it was pressed for until it is let go.
+struct MuteKeyView: View {
+    @ObservedObject var model: ShellModel
+    let id: String
+    let name: String
+    let muted: Bool
+    let command: ShellCommand
+    /// The keyboard's, where there is one.
+    var key: String?
+    @State private var pressedFor: Bool?
+
+    var body: some View {
+        Button {} label: { KeyWord(pressedFor ?? muted ? "UNMUTE" : "MUTE") }
+            .buttonStyle(BoardButtonStyle(role: .warning, lit: muted, down: { press($0) }))
+            .disabled(!model.may(command))
+            .help(model.may(command) ? MuteHold.help(name, muted: muted, key: key) : model.why(command))
+            .accessibilityAction {
+                press(true)
+                press(false)
+            }
+            // Its release is not heard once it is gone or may not be pressed.
+            .onDisappear { press(false) }
+            .onChange(of: model.may(command)) { _, may in if !may { press(false) } }
+    }
+
+    private func press(_ down: Bool) {
+        pressedFor = down ? muted : nil
+        model.muteKey(id, [command], down: down)
     }
 }
 
@@ -917,6 +954,7 @@ struct OutColumn: View {
                             enabled: recOn || outputsMayStart)
                     .help(recOn || outputsMayStart ? "" : ShowStep.outputsWait)
             }
+            if let camera = CameraOut.line(model.show?.devices?.webcam) { CameraOutPanel(model: model, camera: camera) }
             // Its line is the peak, split where a level starts to matter.
             let out = t.busPeakDbfs?["master"] ?? nil
             ZonePanel(title: "SOUND OUT", line: .sound(bus: "master", dbfs: out)) {
@@ -939,6 +977,29 @@ struct OutColumn: View {
             }
             NoticeList(notices: notices) { model.lastProblem = nil }.background(GlassTile(line: nil))
         }
+    }
+}
+
+/// The show as a camera in Zoom and the like (v0.4.46 row 51): on or off, and
+/// which camera to choose there.
+struct CameraOutPanel: View {
+    @ObservedObject var model: ShellModel
+    let camera: CameraOut.Line
+
+    var body: some View {
+        ZonePanel(title: "CAMERA FOR ZOOM, MEET", short: "ZOOM, MEET", line: camera.light, spacing: 2) {
+            HStack(spacing: 0) {
+                ForEach([false, true], id: \.self) { on in
+                    ChoiceKey(title: on ? "On" : "Off", lit: camera.on == on) { if camera.on != on { model.run(.webcamSet(on: on)) } }
+                        .disabled(!model.may(.webcamSet(on: on)))
+                }
+            }
+        } content: {
+            Text(camera.words).font(.system(size: 11, weight: .medium)).lineLimit(2)
+                .foregroundStyle(camera.trouble ? Color.core(.amber) : Color.faint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .help(CameraOut.help)
     }
 }
 
@@ -971,6 +1032,15 @@ struct SoundHoldRows: View {
                 }
             }
             .help("Keeps the whole program near its loudness target by itself, slowly")
+            row("Music", reading: SoundHold.under(t.audioUnderVoice)) {
+                ForEach(SoundHold.depths(t.audioUnderVoice), id: \.db) { d in
+                    let send: ShellCommand = .underVoice(depthDb: d.db == 0 ? nil : d.db)
+                    let lit = t.audioUnderVoice?.depthDb == d.db
+                    ChoiceKey(title: d.title, lit: lit) { if !lit { model.run(send) } }
+                        .disabled(t.audioUnderVoice == nil || !model.may(send))
+                }
+            }
+            .help("Music goes down by itself while you or a guest speaks, and comes back after: Some keeps it well heard, Low puts it far behind. Stings and other short sounds stay as they are")
         }
     }
 

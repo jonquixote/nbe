@@ -257,6 +257,8 @@ const OPERATOR_COMMANDS = new Set([
   // v0.4.46 row 39: which camera and which microphone. The operator's alone:
   // it opens one, and it may be on air.
   "input.set",
+  // v0.4.46 row 51: and whether other programs are shown the show.
+  "webcam.set",
   // v0.4.46 row 30: the running order, as the show runs.
   "rundown.move",
   "rundown.skip",

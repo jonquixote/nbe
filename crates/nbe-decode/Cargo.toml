@@ -36,6 +36,9 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 # dependency surface is unchanged.
 wgpu = { version = "=30.0.1", optional = true }
 objc2-io-surface = { version = "0.3.2", features = ["IOSurfaceRef", "IOSurfaceTypes", "libc"], optional = true }
+# `handover`: the right to a surface goes to one process in a Mach message.
+# Already in the lock file through cpal (0.6.0).
+mach2 = { version = "0.6", optional = true }
 objc2-metal = { version = "0.3.2", features = ["MTLDevice", "MTLTexture", "MTLPixelFormat", "MTLResource", "MTLAllocation", "objc2-io-surface"], optional = true }
 
 # Device audio (the device-audio design record, D1 b). The HAL property reads
@@ -46,12 +49,17 @@ objc2-metal = { version = "0.3.2", features = ["MTLDevice", "MTLTexture", "MTLPi
 # device, so its size-gated binary keeps its dependency surface. `nbe-engine`
 # turns it on.
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware"], optional = true }
+# `webcam`: the picture goes into a camera that is on this Mac already, through
+# CoreMediaIO's C calls (`unsafe`, so they live in this crate). OPTIONAL and
+# off by default, as above.
+objc2-core-media-io = { version = "0.3.2", default-features = false, features = ["std", "CMIOHardwareDevice", "CMIOHardwareObject", "CMIOHardwareStream", "CMIOHardwareSystem", "objc2-core-media"], optional = true }
 dispatch2 = { version = "0.3.1", optional = true }
 
 [features]
 default = []
-gpu-tap = ["dep:wgpu", "dep:objc2-io-surface", "dep:objc2-metal", "objc2-core-video/CVPixelBufferIOSurface", "objc2-core-video/objc2-io-surface"]
+gpu-tap = ["dep:wgpu", "dep:mach2", "dep:objc2-io-surface", "dep:objc2-metal", "objc2-core-video/CVPixelBufferIOSurface", "objc2-core-video/objc2-io-surface"]
 device-audio = ["dep:objc2-core-audio"]
+webcam = ["gpu-tap", "dep:objc2-core-media-io", "objc2-core-media/CMSimpleQueue", "objc2-core-media/CMSync"]
 # Camera capture (sprint PR C): AVCaptureSession and a sample-buffer
 # delegate on a serial dispatch queue. OPTIONAL and off by default, the
 # `gpu-tap` pattern: `nbe-preflight` never opens a camera, so its size-gated

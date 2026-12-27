@@ -1,10 +1,12 @@
 import AppKit
 import NBEPageKit
 
-// nbe-page: the web page on air (SPEC v0.4.46 row 28). A child of the render
-// node: orders come on standard input, pictures and news go out on standard
-// output, and it ends when its parent closes the pipe. Run by hand, it opens
-// the addresses typed to it: {"do":"open","url":"https://example.com"}.
+// nbe-page: the web page on air (SPEC v0.4.46 row 28), or a window or screen
+// of this Mac (row 50). A child of the render node: orders come on standard
+// input, news goes out on standard output, its pictures' surfaces go to the
+// Mach service its second argument names, and it ends when its parent closes
+// the pipe. Run by hand, it opens the addresses typed to it:
+// {"do":"open","url":"https://example.com"}.
 
 /// Lines out, one writer at a time. The parent gone is the end.
 let outLock = NSLock()
@@ -44,6 +46,8 @@ signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let rate = CommandLine.arguments.dropFirst().first.flatMap(Int.init).map { min(max($0, 1), 60) } ?? 30
+/// Where the render node waits for the pictures, by its Mach service.
+let place = CommandLine.arguments.dropFirst(2).first
 
 @available(macOS 14.4, *)
 @MainActor func menu(_ host: PageHost) -> NSMenu {
@@ -79,26 +83,46 @@ final class OrderItem: NSMenuItem {
     @MainActor @objc private func act() { run() }
 }
 
-/// The page, held for as long as the helper runs, and the orders read to it.
+/// What the first address asks for, held for as long as the helper runs.
+@MainActor var held: (any ShowsPictures)?
+
 @available(macOS 14.4, *)
-@MainActor func hold() {
-    guard let host = PageHost(rate: rate, say: say) else {
-        note("no shared surfaces on this Mac")
+@MainActor func hold(_ make: (SharedFrames) -> any ShowsPictures) {
+    guard let frames = SharedFrames.given(to: place) else {
+        note("its pictures cannot be handed over")
         exit(1)
     }
-    app.mainMenu = menu(host)
+    let host = make(frames)
+    held = host
     host.start()
-    Thread.detachNewThread {
-        while let line = readLine() {
-            guard let order = PageOrder(line: line) else { continue }
-            Task { @MainActor in host.order(order) }
+}
+
+@available(macOS 14.4, *)
+@MainActor func take(_ order: PageOrder) {
+    switch (order, held) {
+    case (.open, nil):
+        hold { frames in
+            let page = PageHost(rate: rate, frames: frames, say: say)
+            app.mainMenu = menu(page)
+            return page
         }
-        exit(0)
+    case (.screen, nil): hold { ScreenHost(rate: rate, frames: $0, say: say) }
+    // The other of the two is another helper's, which the render node starts
+    // at once, with the address it wants.
+    case (.open, is ScreenHost), (.screen, is PageHost): exit(0)
+    default: break
     }
+    held?.order(order)
 }
 
 if #available(macOS 14.4, *) {
-    MainActor.assumeIsolated { hold() }
+    Thread.detachNewThread {
+        while let line = readLine() {
+            guard let order = PageOrder(line: line) else { continue }
+            Task { @MainActor in take(order) }
+        }
+        exit(0)
+    }
 } else {
     note("a web page on air needs macOS 14.4 or later")
     exit(1)

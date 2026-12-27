@@ -10,11 +10,11 @@ public func note(_ text: String) { FileHandle.standardError.write(Data("nbe-page
 @available(macOS 14.4, *)
 @MainActor
 public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDelegate {
-    static let width = 1920, height = 1080
+    static let width = SharedFrames.frame.width, height = SharedFrames.frame.height
     /// The house rate the pictures are captured at while the page is watched,
     /// and the rate that keeps the last picture fresh when it is not.
     private let watchedRate: Int
-    private static let restingRate = 2
+    static let restingRate = 2
 
     let parked: ParkedWindow
     let web: WKWebView
@@ -44,12 +44,11 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
     private var turning = false
     private let say: @Sendable (PageSays) -> Void
 
-    public convenience init?(rate: Int, say: @escaping @Sendable (PageSays) -> Void) {
-        self.init(rate: rate, siteKey: PageKey(file: PageKey.file), say: say)
+    public convenience init(rate: Int, frames: SharedFrames, say: @escaping @Sendable (PageSays) -> Void) {
+        self.init(rate: rate, frames: frames, siteKey: PageKey(file: PageKey.file), say: say)
     }
 
-    init?(rate: Int, siteKey: PageKey, say: @escaping @Sendable (PageSays) -> Void) {
-        guard let frames = SharedFrames(width: PageHost.width, height: PageHost.height) else { return nil }
+    init(rate: Int, frames: SharedFrames, siteKey: PageKey, say: @escaping @Sendable (PageSays) -> Void) {
         self.frames = frames
         self.say = say
         sound = PageSound(send: say)
@@ -118,13 +117,13 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
         sound.onPlayers { [weak self] in Task { @MainActor in self?.listen() } }
         listen()
         let picture = controls.picture, frames = frames
-        capture.onPicture = { [weak controls] buffer in
+        capture.onPicture = { [weak controls] buffer, _ in
             if let put = frames.put(buffer) { say(.frame(slot: put.slot, seq: put.seq)) }
             guard let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else { return }
             DispatchQueue.main.async { if controls?.window.isVisible == true { picture.show(surface) } }
         }
         capture.onStop = { [weak self] why in
-            note("the capture ended: \(why); starting it again")
+            note("the capture ended: \(why.words); starting it again")
             self?.startCapture(after: 1)
         }
         startCapture(after: 0)
@@ -197,6 +196,8 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
             Task { @MainActor in await capture.rate(on ? watchedRate : Self.restingRate) }
         case let .air(on): sound.air(on)
         case .hear: letHear()
+        // A page has nothing to choose, and a screen is another helper's.
+        case .choose, .screen: break
         }
         tell()
     }

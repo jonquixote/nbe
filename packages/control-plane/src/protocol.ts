@@ -174,14 +174,20 @@ const inputId = z
 /** One of this Mac's cameras or microphones by its id, `auto` for the one macOS would give, or `none`. */
 const deviceId = z.string().min(1).max(256);
 /** What the operator set of an input. No `device`: the one the render node was started with. */
-export const InputSettingSchema = z.object({ device: deviceId.optional(), mirror: z.boolean() }).strict();
+/** v0.4.46 row 56: how the microphone sounds. A key left out is as it comes. */
+const voiceSound = {
+  hissOff: z.boolean().optional(),
+  tone: z.enum(["natural", "clear", "warm"]).optional(),
+  even: z.enum(["off", "gentle", "firm"]).optional(),
+};
+export const InputSettingSchema = z.object({ device: deviceId.optional(), mirror: z.boolean(), ...voiceSound }).strict();
 export type InputSetting = z.infer<typeof InputSettingSchema>;
 /** Where an element is, the whole View being 0 to 1 each way: the manifest's ranges. */
 export const ElementBoxSchema = z
   .object({ x: z.number().min(-2).max(3), y: z.number().min(-2).max(3), w: z.number().min(0).max(3), h: z.number().min(0).max(3) })
   .strict();
-/** What an element made on the board shows: a camera, a guest or a web page by its id, or a file put into the show by its own. */
-export const ElementSourceSchema = z.object({ kind: z.enum(["camera", "guest", "browser", "media"]), id: madeId }).strict();
+/** What an element made on the board shows: a camera, a guest, a web page, or a window or screen of this Mac by its id, or a file put into the show by its own. */
+export const ElementSourceSchema = z.object({ kind: z.enum(["camera", "guest", "browser", "screen", "media"]), id: madeId }).strict();
 /** What a command asks to be in a scene: something that is in it now, something another scene has, something new, or a file of the show's media folder. */
 export const AskedElementSchema = z.union([
   z.object({ id }).strict(),
@@ -204,7 +210,16 @@ const sceneElements = z.array(AskedElementSchema).max(SCENE_ELEMENTS_MAX);
 export function isWebAddress(url: string): boolean {
   return /^https?:\/\/[^/?#\s]/i.test(url) && !/[\s\u0000-\u001f\u007f-\u009f]/.test(url) && URL.canParse(url);
 }
-const webAddress = z.string().max(2048).refine(isWebAddress, { message: "a web page opens http and https addresses" });
+/**
+ * The address of what this Mac shows (v0.4.46 row 50): a window, an app or a
+ * whole screen, which the operator chooses in macOS's own list. It is the
+ * same for all of them: which one it is, only that list can say, so neither a
+ * show nor a command can name one.
+ */
+export const SCREEN = "screen:";
+/** What a page may open (the render node's `page::is_page_address`). */
+export const isPageAddress = (url: string): boolean => url === SCREEN || isWebAddress(url);
+const pageAddress = z.string().max(2048).refine(isPageAddress, { message: "a web page opens http and https addresses" });
 
 /**
  * A caption cue's text (SPEC §16.11 `caption.cue`, v0.4.42 row 2): one or two
@@ -460,9 +475,12 @@ export const CommandPayloadSchemas = {
       browserId: id.optional(),
       gainDb: gainDb.optional(),
       muted: z.boolean().optional(),
+      // v0.4.46 row 52: a hand holds it open; muted again when its connection goes.
+      held: z.literal(true).optional(),
     })
     .strict()
-    .refine((p) => p.browserId === undefined || (p.bus === "clip" && p.guestId === undefined), { message: "a web page's own level is on the clip bus" }),
+    .refine((p) => p.browserId === undefined || (p.bus === "clip" && p.guestId === undefined), { message: "a web page's own level is on the clip bus" })
+    .refine((p) => p.held === undefined || p.muted === false, { message: "only what is opened is held" }),
   // v0.4.46 row 17: the library's (the soundboard's) own level in one item,
   // or null to return that item to the shared level.
   "audio.sceneLevel.set": z.object({ itemId: id, bus: z.literal("sfx"), gainDb: gainDb.nullable() }).strict(),
@@ -487,13 +505,22 @@ export const CommandPayloadSchemas = {
   "audio.duck": z
     .object({
       bus: z.literal("music"),
+      // v0.4.46 row 55: `voice` is whether music goes down by itself while
+      // somebody speaks. Left out, it goes down now, until this says otherwise.
+      trigger: z.literal("voice").optional(),
       enabled: z.boolean(),
       depthDb: z.number().optional(),
       attackMs: z.number().optional(),
       releaseMs: z.number().optional(),
     })
-    .strict(),
-  "guest.mute": z.object({ guestId: id, muted: z.boolean() }).strict(),
+    .strict()
+    .refine((p) => p.trigger === undefined || (p.attackMs === undefined && p.releaseMs === undefined && (p.depthDb === undefined || (p.depthDb >= -60 && p.depthDb < 0))), {
+      message: "under a voice, music has a depthDb from -60 to under 0, and no times of its own",
+    }),
+  "guest.mute": z
+    .object({ guestId: id, muted: z.boolean(), held: z.literal(true).optional() })
+    .strict()
+    .refine((p) => p.held === undefined || !p.muted, { message: "only what is opened is held" }),
   // v0.4.46 row 11: the operator's microphone talks to one guest, or to
   // every guest when none is named, off the air; `on: false` ends it.
   "audio.talkback": z.object({ on: z.boolean(), guestId: id.optional() }).strict(),
@@ -528,21 +555,24 @@ export const CommandPayloadSchemas = {
   "guest.revokeLink": z.object({ jti: z.string().uuid() }).strict(),
 
   // 16.9a web pages (v0.4.46 row 28)
-  "browser.open": z.object({ browserId: id, url: webAddress }).strict(),
+  "browser.open": z.object({ browserId: id, url: pageAddress }).strict(),
   "browser.control": z
     .object({
       browserId: id,
-      action: z.enum(["back", "forward", "reload", "fill", "unfill", "bigger", "smaller", "showControls", "hideControls", "hear"]),
+      action: z.enum(["back", "forward", "reload", "fill", "unfill", "bigger", "smaller", "showControls", "hideControls", "hear", "choose"]),
     })
     .strict(),
   "browser.close": z.object({ browserId: id }).strict(),
 
   // 16.9b the show's inputs (v0.4.46 row 39)
   "input.set": z
-    .object({ input: inputId, device: deviceId.optional(), mirror: z.boolean().optional() })
+    .object({ input: inputId, device: deviceId.optional(), mirror: z.boolean().optional(), ...voiceSound })
     .strict()
-    .refine((p) => p.device !== undefined || p.mirror !== undefined, { message: "input.set needs a device or a mirror" })
+    .refine((p) => Object.keys(p).length > 1, { message: "input.set needs a device, a mirror or a sound" })
+    .refine((p) => p.input === "mic" || (p.hissOff === undefined && p.tone === undefined && p.even === undefined), { message: "a camera has no voice" })
     .refine((p) => p.mirror === undefined || p.input !== "mic", { message: "a microphone has no picture to mirror" }),
+  // 16.9c the show as a camera of this Mac (v0.4.46 row 51)
+  "webcam.set": z.object({ on: z.boolean() }).strict(),
 
   // 16.4a the running order (v0.4.46 row 30). `beforeItemId` is the item it
   // goes in front of; null is the end.
@@ -794,6 +824,10 @@ export const AutoLevelLineSchema = z
   })
   .strict();
 export type AutoLevelLine = z.infer<typeof AutoLevelLineSchema>;
+/** Music under a voice (v0.4.46 row 55): how far down it goes while somebody
+ *  speaks, 0 for never, and how far down it is now, in dB. */
+export const UnderVoiceLineSchema = z.object({ depthDb: z.number(), nowDb: z.number() }).strict();
+export type UnderVoiceLine = z.infer<typeof UnderVoiceLineSchema>;
 /** The master compressor in force (SPEC v0.4.29 row 1; §8.2 #1, U6). */
 export const CompressorLineSchema = z
   .object({
@@ -992,6 +1026,7 @@ export const EngineTelemetryFrameSchema = z
     // SPEC v0.4.30 row 1 (U7): the master auto-level; optional for an older
     // engine build.
     audioAutoLevel: AutoLevelLineSchema.optional(),
+    audioUnderVoice: UnderVoiceLineSchema.optional(),
     /** v0.4.39: the engine's one decision on this report's short-term
      *  reading. The loudness alerts count it only when `alertCountsReading`;
      *  the auto-level moves only when `autolevelMayAct`. An older engine omits
@@ -1232,6 +1267,8 @@ export const DevicesFrameSchema = z
         })
         .strict(),
     ),
+    // Row 51: how the show stands as a camera in other programs.
+    webcam: z.object({ state: z.enum(["off", "opening", "on", "missing", "failed"]), reason: z.string().optional() }).strict(),
   })
   .strict();
 export type DevicesFrame = z.infer<typeof DevicesFrameSchema>;

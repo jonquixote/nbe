@@ -58,6 +58,23 @@ final class ElementInspectorTests: XCTestCase {
         XCTAssertEqual(ElementInspector.rows(show: show, scene: "NOPE", inputs: []), [])
     }
 
+    /// v0.4.46 row 54: the name is the operator's, the id is the show's.
+    func testAnyElementIsCalledWhatTheOperatorCallsIt() throws {
+        let named = { (id: String, names: [String: String], package: String) in
+            ElementInspector.rows(show: self.show, scene: "SCN_TWO_SHOT", inputs: self.inputs(names), names: names, package: package).first { $0.id == id }!
+        }
+        let plain = try XCTUnwrap(ElementInspector.rows(show: show, scene: "SCN_TWO_SHOT", inputs: inputs(), package: "/a").first { $0.name == "Name box" })
+        let naming = try XCTUnwrap(plain.naming)
+        XCTAssertEqual(naming.plain, "Name box")
+        let names = InputNames.renamed([:], id: naming.key, to: "Lower third", defaultName: naming.plain)
+        XCTAssertEqual(named(plain.id, names, "/a").name, "Lower third")
+        XCTAssertEqual(named(plain.id, names, "/a").naming, naming, "and its plain name is not forgotten")
+        XCTAssertEqual(named(plain.id, names, "/b").name, "Name box", "in another show that id is another thing")
+        XCTAssertEqual(InputNames.renamed(names, id: naming.key, to: " ", defaultName: naming.plain), [:])
+        let desk = try XCTUnwrap(ElementInspector.rows(show: show, scene: "SCN_TWO_SHOT", inputs: inputs()).first { $0.detail == "camera" }?.naming)
+        XCTAssertEqual(desk, .init(key: "camera:main", plain: "Camera 1"), "a camera's is its input's: one thing has one name everywhere")
+    }
+
     func testAnOlderControlPlaneOffersAnEmptyStack() {
         XCTAssertEqual(ElementInspector.rows(show: show, scene: "SCN_OPEN", inputs: []), [])
     }

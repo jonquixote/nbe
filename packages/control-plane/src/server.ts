@@ -107,12 +107,12 @@ export function authenticate(
 // ---------------------------------------------------------------------------
 
 /**
- * What a hand holds and moves: a fader, the T-bar, an element. While it moves
+ * What a hand holds and moves: a fader, a MUTE, the T-bar, an element. While it moves
  * the board sends a value each frame, 30 a second (v0.4.46 row 32). Each is a
  * family of its own, with room for twice that, so a drag is never refused and
  * never uses up what a CUT or SLATE after it needs.
  */
-const HAND_HELD: ReadonlySet<string> = new Set(["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set"]);
+const HAND_HELD: ReadonlySet<string> = new Set(["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set", "guest.mute"]);
 /**
  * What a board reads by itself, again for each change of the show: a family of
  * its own too, so its reading never uses up what STOP SHOW needs (v0.4.46 row
@@ -985,6 +985,23 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     };
     client.push(frame);
   }
+  /**
+   * v0.4.46 row 52: what is still held open by a connection that is gone. Its
+   * mute was not accepted, or was refused and undone, now or later. It is
+   * muted here whatever the reason, and a render node that is connected is told
+   * by a resync; one that is not has it in its first.
+   */
+  function shutWhatIsLeft(): void {
+    const left = [...state.heldOpen].filter(([, held]) => held.by === null || !clients.has(held.by)).map(([key]) => key);
+    if (left.length === 0) return;
+    const keys = state.captureKeys();
+    for (const key of left) state.shut(key);
+    state.bump();
+    opts.persistence.onDirty();
+    broadcastStateChange(state.stateVersion, state.keysChangedSince(keys));
+    (opts.warn ?? ((m: string) => console.warn(m)))(`mute: ${left.join(", ")} was held open by a connection that is gone, and its mute was not taken: muted by a resync`);
+    for (const c of [...clients.values()]) c.render?.resync("a mute that was not taken");
+  }
   function lateApplied(version: number): void {
     const pending = unconfirmed.get(version);
     if (pending === undefined) return;
@@ -1013,6 +1030,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       stateVersionAfter: state.stateVersion,
     });
     pushOutcome(pending, { outcome: "refused", code, reason, restored: undo.restored, conflicted: undo.conflicted });
+    shutWhatIsLeft();
   }
 
   // -- SPEC v0.4.44 row 2 (split-brain finding C2): a dropped directive ------
@@ -1342,6 +1360,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       // SPEC v0.4.44 row 7: a refusal by the render node undid the command's
       // change after its bump; subscribers are told the state moved.
       if (state.stateVersion !== before) broadcastStateChange(state.stateVersion, state.keysChangedSince(keys));
+      shutWhatIsLeft();
       // The binding fired whether or not the command it carried was accepted.
       hotkeyFired(run.intentSource);
       return { ok: false, error: e };
@@ -1835,6 +1854,20 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         // Refused only with no render node connected, when nothing is mixing
         // at all; the next render node's resync ends the talk (state.ts).
         if (!r.ok) (opts.warn ?? ((m: string) => console.warn(m)))(`talkback: the release of a closed connection's talk was refused: ${r.error.message}`);
+      });
+      // v0.4.46 row 52: and what it held open is muted again, the same way.
+      session.tail = session.tail.then(async () => {
+        for (const [key, held] of [...state.heldOpen]) {
+          if (held.by !== connId || state.heldOpen.get(key) !== held) continue;
+          await runCommand({
+            envelope: { v: PROTOCOL_VERSION, id: randomUUID(), command: held.command, payload: held.payload },
+            role: session.role,
+            tokenId: session.tokenId,
+            connectionId: connId,
+            intentSource: null,
+          });
+        }
+        shutWhatIsLeft();
       });
     };
 

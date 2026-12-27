@@ -45,6 +45,8 @@ public final class ShellModel: ObservableObject {
     /// What the viewers write (v0.4.46 row 48), apart for the same reason.
     public let chat = ChatLog()
     @Published public private(set) var chatGlance = ChatGlance()
+    /// Somebody talks into a muted microphone.
+    @Published public private(set) var mutedTalk = MutedTalk()
     private var readingChat = false
     private var fromChat: [ChatUse] = []
     private var takingDown = false
@@ -404,30 +406,54 @@ public final class ShellModel: ObservableObject {
         hold("element/\(scope ?? "")/\(id)", command)
     }
 
-    private var talk = TalkQueue()
+    private var held: [String: TalkQueue] = [:]
+    private var mutes: [String: MuteHold] = [:]
 
     /// A TALK key's press or release (v0.4.46 row 11), by `TalkQueue`: one
     /// send at a time, the latest waiting, none dropped.
-    public func setTalk(_ command: ShellCommand) {
-        note("→ \(command.name) \(String(describing: command.payload))")
-        if case .fixture = connection { return }
-        guard session != nil else { return }
-        if let now = talk.want(command) { sendTalk(now) }
+    public func setTalk(_ command: ShellCommand) { setHeld(command, by: "talk") }
+
+    /// The MUTE key `id` goes down or comes up (v0.4.46 row 52; `MuteHold`):
+    /// what a press of it sends is `commands`.
+    public func muteKey(_ id: String, _ commands: [ShellCommand] = [], down: Bool, now: Date = Date()) {
+        var hold = mutes[id] ?? MuteHold()
+        let send = down ? hold.down(commands, now: now) : hold.up(now: now)
+        mutes[id] = hold
+        for c in send { setHeld(c, by: MuteHold.whose(c)) }
     }
 
-    private func sendTalk(_ command: ShellCommand) {
+    private func setHeld(_ command: ShellCommand, by key: String) {
+        note("→ \(command.name) \(String(describing: command.payload))")
+        if case .fixture = connection {
+            fixtureSent.append(command)
+            return
+        }
+        guard session != nil else { return }
+        if let now = held[key, default: TalkQueue()].want(command) { sendHeld(now, by: key) }
+    }
+
+    private func sendHeld(_ command: ShellCommand, by key: String, tries: Int = 10) {
         guard let session else {
-            talk = TalkQueue()
+            held[key] = nil
             return
         }
         Task {
+            var again = false
             do {
                 let r = try await session.send(command)
-                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+                if let e = r.error {
+                    lastProblem = "\(command.name): \(e.code) \(e.message)"
+                    again = MuteHold.again(command, refusal: e.code)
+                }
             } catch {
                 lastProblem = "\(command.name): \(error)"
+                again = MuteHold.again(command, refusal: nil)
             }
-            if let next = talk.answered() { sendTalk(next) }
+            if let next = held[key]?.answered() { return sendHeld(next, by: key) }
+            guard again, tries > 1 else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard held[key]?.last == command, let once = held[key]?.want(command) else { return }
+            sendHeld(once, by: key, tries: tries - 1)
         }
     }
 
@@ -534,7 +560,7 @@ public final class ShellModel: ObservableObject {
 
     private nonisolated static let drawnFrom: Set<String> = [
         "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages", "guests",
-        "devices", "inputSettings", "streamPlaces",
+        "devices", "inputSettings", "webcam", "streamPlaces",
         "previewPlaying", "visibleOverlays", "engine:adopted",
     ]
 
@@ -637,6 +663,9 @@ public final class ShellModel: ObservableObject {
     func heard(_ tick: Telemetry, at: Date) {
         contact.received(tickTs: tick.ts, at: at)
         frames.heard(workMs: tick.frameWorkMsMax, droppedTotal: tick.droppedFramesTotal, frameMs: 1000.0 / 30, at: at)
+        var talk = mutedTalk
+        talk.hear(tick, talkback: status.talkback != nil)
+        if talk != mutedTalk { mutedTalk = talk }
         var again = tick
         again.ts = telemetry.ts
         guard again != telemetry else { return }
@@ -726,7 +755,7 @@ public enum Fixture {
          "audioDriftMs":0.4,"busPeakDbfs":{"master":-12.3,"mic":-18.0,"sfx":-24.0,"clip":-120},
          "audioDevice":{"state":"open","name":"MacBook Pro Speakers","rateHz":48000,"reason":null},
          "audioCompressor":{"preset":"gentle","source":"default","bypassed":false},"masterCompressorGrDb":2.4,
-         "audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0,"profile":"streaming-16","targetSource":"default"},
+         "audioUnderVoice":{"depthDb":-14,"nowDb":-14},"audioAutoLevel":{"enabled":false,"source":"default","targetLufs":-16,"gainDb":0,"profile":"streaming-16","targetSource":"default"},
          "recordTapPath":"zeroCopy",
          "soundboardVoices":[{"playbackId":4,"assetId":"bed_news","elapsedMs":12133,"durationMs":60000}],
          "engineConnected":true,
@@ -817,7 +846,8 @@ public enum Fixture {
          "sounds":["hit_soft","bed_news","sting_breaking"],"guestIds":["g1"],"cameraIds":["main"],"browsers":[{"browserId":"web","url":null}],
          "devices":{"cameras":[{"id":"built-in","name":"FaceTime HD Camera"},{"id":"phone","name":"iPhone Camera"}],"microphones":[{"id":"desk","name":"Desk microphone"},{"id":"cable","name":"VB-Cable"}],
                     "inputs":[{"input":"camera:main","device":"built-in","name":"FaceTime HD Camera","state":"on","reason":null,"runs":true,"asked":null,"mirror":false},
-                              {"input":"mic","device":"desk","name":"Desk microphone","state":"on","reason":null,"runs":true,"asked":"desk","mirror":false}]},
+                              {"input":"mic","device":"desk","name":"Desk microphone","state":"on","reason":null,"runs":true,"asked":"desk","mirror":false,"sound":{"hissOff":true,"tone":"warm","even":"gentle"}}],
+                    "webcam":{"on":false,"state":"off","reason":null}},
          "streamPlaces":[{"place":"youtube","on":true,"ready":true},{"place":"twitch","on":true,"ready":true},{"place":"custom","on":false,"ready":false}],
          "streamOwn":{"host":"127.0.0.1","thisMac":true}}
         """

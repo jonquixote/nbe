@@ -164,6 +164,11 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
             "rule `eye`: a rule may not run input.set",
         ),
         (
+            r#"{ "id": "call", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "webcam.set", "payload": { "on": true } } }"#,
+            "rule `call`: a rule may not run webcam.set",
+        ),
+        (
             r#"{ "id": "key", "trigger": { "kind": "mediaEnd" },
                  "action": { "command": "stream.place.set", "payload": { "place": "custom", "on": true } } }"#,
             "rule `key`: a rule may not run stream.place.set",
@@ -182,6 +187,11 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
             r#"{ "id": "ear", "trigger": { "kind": "mediaEnd" },
                  "action": { "command": "browser.control", "payload": { "browserId": "w", "action": "hear" } } }"#,
             "rule `ear`: a rule may not ask for a page to be heard",
+        ),
+        (
+            r#"{ "id": "eye", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "browser.control", "payload": { "browserId": "w", "action": "choose" } } }"#,
+            "rule `eye`: a rule may not ask which window the show has",
         ),
     ] {
         let root = package(dir.path(), rule);

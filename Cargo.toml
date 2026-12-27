@@ -59,6 +59,15 @@ debug = "line-tables-only"
 [profile.dev.package.nbe-decode]
 opt-level = 3
 
+# v0.4.46 row 55: the network that hears a voice runs on the audio thread, once
+# every 10 ms for each who may speak. Optimized it takes 0.1 ms.
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3
+
 # R42 (docs/soak-protocol.md): two threads polling one submission can panic
 # `Device::maintain` in wgpu-core 30.0.1, and the panic kills an encode thread.
 # vendor/wgpu-core is 30.0.1 plus upstream's fix, gfx-rs/wgpu#9958, and nothing

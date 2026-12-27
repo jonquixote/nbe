@@ -269,6 +269,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "browser.control",
     "browser.close",
     "input.set",
+    "webcam.set",
     "automation.enable",
     "automation.disable",
     "automation.hold",
@@ -336,6 +337,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "browser.control" => &["browserId", "action"],
         "browser.close" => &["browserId"],
         "input.set" => &["input"],
+        "webcam.set" => &["on"],
         "stream.place.set" => &["place"],
         "chat.set" => &["place", "channel"],
         "automation.enable" | "automation.disable" => &["ruleId"],
@@ -350,13 +352,22 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
 /// Commands that are the operator's alone. A show can come from anyone and
 /// brings its rules and its deck keys with it, each under any label: none may
 /// open a camera or a microphone (v0.4.46 row 39), say where the operator's
-/// stream goes (row 42), or whose chat their Mac reads (row 48).
-const NOT_FOR_A_SHOW: &[&str] = &["input.set", "stream.place.set", "chat.set"];
+/// stream goes (row 42), whose chat their Mac reads (row 48), or whether their
+/// Zoom call is shown the show (row 51).
+const NOT_FOR_A_SHOW: &[&str] = &["input.set", "webcam.set", "stream.place.set", "chat.set"];
 
-/// Asking macOS to let a web page be heard (v0.4.46 row 45) puts its question
-/// on the operator's screen: theirs alone too, though a show may steer a page.
-fn asks_to_hear(action: &str, value: Option<&serde_json::Value>) -> bool {
-    action == "browser.control" && value.and_then(|v| v.as_str()) == Some("hear")
+/// Asking macOS to let a web page be heard (v0.4.46 row 45), or which window
+/// of this Mac the show has (row 50), puts its question on the operator's
+/// screen: theirs alone too, though a show may steer a page. What is asked.
+fn asks_macos(action: &str, value: Option<&serde_json::Value>) -> Option<&'static str> {
+    if action != "browser.control" {
+        return None;
+    }
+    match value.and_then(|v| v.as_str()) {
+        Some("hear") => Some("for a page to be heard"),
+        Some("choose") => Some("which window the show has"),
+        _ => None,
+    }
 }
 
 /// The files a show can be opened without (v0.4.46 row 44): what they show or
@@ -753,10 +764,10 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
             ));
             continue;
         }
-        if asks_to_hear(action, payload.and_then(|p| p.get("action"))) {
+        if let Some(what) = asks_macos(action, payload.and_then(|p| p.get("action"))) {
             had_errors = true;
             report.push_error(format!(
-                "automationRule: automation rule `{}`: a rule may not ask for a page to be heard (SPEC §16.9a)",
+                "automationRule: automation rule `{}`: a rule may not ask {what} (SPEC §16.9a)",
                 rule.id
             ));
             continue;
@@ -1142,12 +1153,12 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                     "invalidBinding: binding \"{id}\": a show's key may start the stream, but not say where it goes (SPEC §16.14)"
                 ));
             }
-            if canonical.is_some_and(|a| {
-                asks_to_hear(a, binding.get("payload").and_then(|p| p.get("action")))
-            }) {
+            if let Some(what) = canonical
+                .and_then(|a| asks_macos(a, binding.get("payload").and_then(|p| p.get("action"))))
+            {
                 had_errors = true;
                 report.push_error(format!(
-                    "invalidBinding: binding \"{id}\": a show's key may not ask for a page to be heard (SPEC §16.9a)"
+                    "invalidBinding: binding \"{id}\": a show's key may not ask {what} (SPEC §16.9a)"
                 ));
             }
             // Absent payload counts as `{}`: required keys are required.

@@ -208,6 +208,27 @@ test("a camera, a guest or a page out of its last scene can still be put back, a
   assert.deepEqual(has(), [["main"], ["guest1"], []], "let go, they are gone");
 });
 
+test("a window or a screen of this Mac is in a scene as a page is, and stays one out of its last scene (row 50)", async () => {
+  const { state, set, make, run, view, sent, inside } = board();
+  const screen = { source: { kind: "screen", id: "screen1" } };
+  await make("Share", [screen]);
+  assert.equal(inside("scene-share"), "screen-screen1");
+  const element = sent()[0]!.payload.scenes[0]!.elements[0]!;
+  assert.deepEqual([element.kind, element.browserId, element.url], ["browser", "screen1", "screen:"]);
+  assert.deepEqual(view().browsers, [{ browserId: "screen1", url: "screen:" }]);
+  // Beside the camera it is the same thing, under the same name.
+  await set("HOST", [{ id: "cam" }, { ...screen, box: CORNER }]);
+  assert.equal(inside("HOST"), "cam screen-screen1");
+
+  await run("browser.open", { browserId: "screen1", url: "screen:" });
+  await set("HOST", [{ id: "cam" }]);
+  await set("scene-share", []);
+  assert.deepEqual(view().browsers, [{ browserId: "screen1", url: "screen:" }], "still open, and still a screen");
+  await run("browser.close", { browserId: "screen1" });
+  assert.deepEqual(view().browsers, []);
+  assert.deepEqual(state.resyncSnapshot().browserPages, {});
+});
+
 test("the same source twice in one scene is two things", async () => {
   const { make, inside } = board();
   await make("Twice", [cam, { ...cam, box: CORNER }]);

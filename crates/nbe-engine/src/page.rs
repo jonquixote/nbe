@@ -9,8 +9,9 @@
 //! - **Orders** go to the helper's standard input and **news** comes from its
 //!   standard output, one JSON object a line. The other end's words are in
 //!   `apps/nbe-macos/Sources/NBEPageKit/PageWire.swift`.
-//! - **Pictures** are written by the helper into four shared surfaces, opened
-//!   here by id; a line names the one just finished.
+//! - **Pictures** are written by the helper into four surfaces it has handed
+//!   to this process and to no other ([`nbe_decode::handover`]); a line names
+//!   the one just finished.
 //! - **A helper that ends or stops answering is started again** and opens the
 //!   page it had. The layer holds its last picture meanwhile: a page on air
 //!   stands still for a moment and the slate never goes up for it
@@ -22,6 +23,12 @@
 //! - **Nobody watching**: when the page is on neither bus the helper sends
 //!   two pictures a second, so an open page costs next to nothing.
 //!
+//! - **A window or a screen of this Mac** (v0.4.46 row 50) is a page with one
+//!   address, [`SCREEN`]: the helper shows macOS's own list, and sends what
+//!   the operator chose there in place of a page. Which one it was, neither
+//!   this side nor a show can say, so a new helper has to ask again. Its app
+//!   goes on playing on this Mac, which then does not play the show's copy.
+//!
 //! An address may hold a private link: the log names a page's site alone.
 
 use crate::audio::CHANNELS;
@@ -29,11 +36,12 @@ use crate::audio_ring::RingProducer;
 use crate::live::{CaptureHandle, FrameMailbox, FramePixels, LiveAudio, LiveFrame};
 use crate::lock::LockExt;
 use base64::prelude::{Engine, BASE64_STANDARD};
+use nbe_decode::handover::Handover;
 use nbe_decode::surface::SharedPicture;
 use nbe_protocol::BrowserLine;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -79,7 +87,13 @@ pub enum PageAct {
     Controls(bool),
     /// Let the viewers hear the page: macOS asks the operator once.
     Hear,
+    /// Which window or screen of this Mac to show: macOS's list opens.
+    Choose,
 }
+
+/// The address of whatever window, app or screen of this Mac the operator
+/// chooses in macOS's list.
+pub const SCREEN: &str = "screen:";
 
 impl PageAct {
     /// `browser.control`'s `action`.
@@ -95,6 +109,7 @@ impl PageAct {
             "showControls" => Self::Controls(true),
             "hideControls" => Self::Controls(false),
             "hear" => Self::Hear,
+            "choose" => Self::Choose,
             _ => return None,
         })
     }
@@ -109,6 +124,7 @@ impl PageAct {
             Self::Smaller => ("smaller", None),
             Self::Controls(on) => ("controls", Some(on)),
             Self::Hear => ("hear", None),
+            Self::Choose => ("choose", None),
         };
         match on {
             Some(on) => serde_json::json!({ "do": what, "on": on }),
@@ -131,8 +147,16 @@ pub fn is_web_address(url: &str) -> bool {
     })
 }
 
+/// What a page may open: the web, or this Mac's own windows.
+pub fn is_page_address(url: &str) -> bool {
+    url == SCREEN || is_web_address(url)
+}
+
 /// An address's site, without its user, path or query: what a log line says.
 pub fn site(url: &str) -> &str {
+    if url == SCREEN {
+        return "this Mac";
+    }
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     authority.rsplit('@').next().unwrap_or("")
@@ -151,6 +175,37 @@ impl std::fmt::Debug for Sound {
     }
 }
 
+/// The way to the helper, while there is one.
+#[derive(Debug, Default)]
+struct Orders {
+    to: Option<ChildStdin>,
+    /// Asked which window to show with no helper there: the next one is.
+    choose: bool,
+}
+
+/// One helper's pictures: where it hands them over, and those it has.
+struct Pictures {
+    place: Handover,
+    /// The helper's process: nobody else's are taken.
+    from: u32,
+    opened: Vec<Arc<SharedPicture>>,
+}
+
+impl Pictures {
+    /// Opens the pictures of these ids, in their order, and says how many did.
+    /// An id says nothing here until its picture has been handed over.
+    fn open<'a>(&mut self, ids: impl Iterator<Item = &'a serde_json::Value>) -> usize {
+        let handed = self.place.take(self.from);
+        self.opened = ids
+            .filter_map(|v| u32::try_from(v.as_u64()?).ok())
+            .filter_map(SharedPicture::open)
+            .map(Arc::new)
+            .collect();
+        drop(handed);
+        self.opened.len()
+    }
+}
+
 /// One page, shared by its session's threads and by the commands.
 #[derive(Debug)]
 pub struct Page {
@@ -164,7 +219,7 @@ pub struct Page {
     drawn_at: AtomicU64,
     began: Instant,
     child: Mutex<Option<Child>>,
-    orders: Mutex<Option<ChildStdin>>,
+    orders: Mutex<Orders>,
     /// When the helper last said something, and how long it may be silent.
     heard: Mutex<(Instant, Duration)>,
     /// The page to open again when the helper is replaced: the one asked for,
@@ -222,7 +277,12 @@ impl Page {
     }
 
     pub fn act(&self, act: PageAct) {
-        self.say(&act.line());
+        let mut orders = self.orders.locked();
+        // The window is asked for in the same breath as the page it is for,
+        // whose helper is still starting: that one question waits for it.
+        if !Self::send(&mut orders, &act.line()) && act == PageAct::Choose {
+            orders.choose = true;
+        }
     }
 
     /// The render loop drew the page's layer, on the View or in the Preview.
@@ -248,6 +308,11 @@ impl Page {
         self.sound.set_level(level.linear());
     }
 
+    /// Whether it is a window, an app or a screen of this Mac.
+    pub fn is_of_this_mac(&self) -> bool {
+        *self.want.locked() == SCREEN
+    }
+
     /// What the page plays, as the programme reads it.
     pub fn sound(&self) -> Arc<LiveAudio> {
         self.sound.clone()
@@ -261,33 +326,67 @@ impl Page {
     /// An order to the helper. One that is away takes the page's address and
     /// its window when it is back; a key pressed meanwhile is not replayed.
     fn say(&self, line: &str) {
-        let mut orders = self.orders.locked();
-        if let Some(to) = orders.as_mut() {
-            if writeln!(to, "{line}").and_then(|()| to.flush()).is_err() {
-                *orders = None;
-            }
-        }
+        Self::send(&mut self.orders.locked(), line);
     }
 
-    fn start(&self) -> std::io::Result<std::process::ChildStdout> {
+    /// Whether the order went.
+    fn send(orders: &mut Orders, line: &str) -> bool {
+        if let Some(to) = orders.to.as_mut() {
+            if writeln!(to, "{line}").and_then(|()| to.flush()).is_err() {
+                orders.to = None;
+            }
+        }
+        orders.to.is_some()
+    }
+
+    /// A new helper's first orders: where the page is, and how the last helper
+    /// had it. No other order comes before them or between them.
+    fn begin(&self, to: Option<ChildStdin>) {
+        let mut orders = self.orders.locked();
+        orders.to = to;
+        let want = self.want.locked().clone();
+        if !want.is_empty() {
+            Self::send(&mut orders, &open_line(&want));
+        }
+        if self.line.locked().controls_shown {
+            Self::send(&mut orders, &PageAct::Controls(true).line());
+        }
+        if std::mem::take(&mut orders.choose) {
+            Self::send(&mut orders, &PageAct::Choose.line());
+        }
+        Self::send(&mut orders, &watched_line(self.watched()));
+        Self::send(&mut orders, &air_line(self.on_air.load(Ordering::SeqCst)));
+    }
+
+    /// A new helper: what it says, the way to it, and where it hands its
+    /// pictures over.
+    fn start(&self) -> std::io::Result<(ChildStdout, Option<ChildStdin>, Pictures)> {
+        let place = Handover::open()
+            .ok_or_else(|| std::io::Error::other("nowhere to hand pictures over"))?;
         let mut child = Command::new(&self.program)
             .arg(self.rate.to_string())
+            .arg(place.name())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()?;
         let out = child.stdout.take();
         let orders = child.stdin.take();
+        let pictures = Pictures {
+            place,
+            from: child.id(),
+            opened: Vec::new(),
+        };
         *self.child.locked() = Some(child);
         *self.heard.locked() = (Instant::now(), SLOW_START);
-        *self.orders.locked() = orders;
-        out.ok_or_else(|| std::io::Error::other("the helper has no output"))
+        let out = out.ok_or_else(|| std::io::Error::other("the helper has no output"))?;
+        Ok((out, orders, pictures))
     }
 
     /// The helper has closed its output, or has to end: its orders close, it
     /// gets a moment to end by itself, and then it is ended.
     fn end(&self) {
-        drop(self.orders.locked().take());
+        drop(self.orders.locked().to.take());
         let Some(mut child) = self.child.locked().take() else {
             return;
         };
@@ -304,7 +403,7 @@ impl Page {
 
     /// One line of news. Unreadable lines are dropped: WebKit or a library in
     /// the helper may print one.
-    fn hear(&self, line: &str, surfaces: &mut Vec<Arc<SharedPicture>>) {
+    fn hear(&self, line: &str, pictures: &mut Pictures) {
         let Ok(news) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
         };
@@ -317,15 +416,9 @@ impl Page {
         match on {
             Some("ready") => {
                 let ids = news.get("surfaces").and_then(|v| v.as_array());
-                *surfaces = ids
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| u32::try_from(v.as_u64()?).ok())
-                    .filter_map(SharedPicture::open)
-                    .map(Arc::new)
-                    .collect();
-                if surfaces.len() != ids.map(Vec::len).unwrap_or(0) || surfaces.is_empty() {
-                    tracing::warn!(page = %self.id, opened = surfaces.len(), "the web page helper's pictures did not all open");
+                let opened = pictures.open(ids.into_iter().flatten());
+                if opened != ids.map(Vec::len).unwrap_or(0) || opened == 0 {
+                    tracing::warn!(page = %self.id, opened, "the web page helper's pictures did not all open");
                 }
             }
             Some("frame") => {
@@ -333,7 +426,10 @@ impl Page {
                     .get("slot")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(u64::MAX);
-                let Some(picture) = usize::try_from(slot).ok().and_then(|s| surfaces.get(s)) else {
+                let Some(picture) = usize::try_from(slot)
+                    .ok()
+                    .and_then(|s| pictures.opened.get(s))
+                else {
                     return;
                 };
                 let (width, height) = picture.dimensions();
@@ -405,9 +501,12 @@ impl Page {
         };
         let on = |k: &str| page.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
         let url = text("url");
-        if is_web_address(&url) {
+        if is_page_address(&url) {
             *self.want.locked() = url.clone();
         }
+        // What a page plays is taken from this Mac's own loudspeaker while the
+        // show has it; what an app plays is not the helper's to take.
+        self.sound.set_heard_here(url == SCREEN);
         let mut line = self.line.locked();
         *line = BrowserLine {
             browser_id: line.browser_id.clone(),
@@ -439,23 +538,11 @@ impl Page {
         while !self.stop.load(Ordering::SeqCst) {
             let began = Instant::now();
             match self.start() {
-                Ok(out) => {
-                    let (want, controls) = (
-                        self.want.locked().clone(),
-                        self.line.locked().controls_shown,
-                    );
-                    if !want.is_empty() {
-                        self.say(&open_line(&want));
-                    }
-                    if controls {
-                        self.act(PageAct::Controls(true));
-                    }
-                    self.say(&watched_line(self.watched()));
-                    self.say(&air_line(self.on_air.load(Ordering::SeqCst)));
-                    let mut surfaces = Vec::new();
+                Ok((out, orders, mut pictures)) => {
+                    self.begin(orders);
                     for line in BufReader::new(out).lines() {
                         let Ok(line) = line else { break };
-                        self.hear(&line, &mut surfaces);
+                        self.hear(&line, &mut pictures);
                     }
                     self.end();
                 }
@@ -555,7 +642,7 @@ impl PageSession {
             drawn_at: AtomicU64::new(0),
             began: Instant::now(),
             child: Mutex::new(None),
-            orders: Mutex::new(None),
+            orders: Mutex::default(),
             heard: Mutex::new((Instant::now(), SLOW_START)),
             want: Mutex::new(url.to_string()),
             line: Mutex::new(BrowserLine::opening(browser_id)),
@@ -585,7 +672,7 @@ impl Drop for PageSession {
     /// helper ends by itself, and the session's thread sees it out.
     fn drop(&mut self) {
         self.page.stop.store(true, Ordering::SeqCst);
-        drop(self.page.orders.locked().take());
+        drop(self.page.orders.locked().to.take());
         tracing::info!(page = %self.page.id, "the web page closes");
     }
 }
@@ -614,7 +701,14 @@ mod tests {
             "https://example.com/\n{\"do\":\"open\"}",
         ] {
             assert!(!is_web_address(no), "{no:?}");
+            assert!(!is_page_address(no), "{no:?}");
         }
+        // This Mac's own windows are one address, which names none of them.
+        assert!(is_page_address(SCREEN) && !is_web_address(SCREEN));
+        for no in ["screen", "screen:1", "screen://main", "Screen:", " screen:"] {
+            assert!(!is_page_address(no), "{no:?}");
+        }
+        assert_eq!(site(SCREEN), "this Mac");
     }
 
     #[test]
@@ -639,6 +733,7 @@ mod tests {
             ("showControls", r#"{"do":"controls","on":true}"#),
             ("hideControls", r#"{"do":"controls","on":false}"#),
             ("hear", r#"{"do":"hear"}"#),
+            ("choose", r#"{"do":"choose"}"#),
         ] {
             assert_eq!(PageAct::named(name).expect(name).line(), line);
         }

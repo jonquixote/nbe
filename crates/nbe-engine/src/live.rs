@@ -323,6 +323,8 @@ pub struct LiveAudio {
     /// The loudest sample the programme had of it since `take_peak`, linear;
     /// not a number while it had none.
     peak: AtomicU32,
+    /// This Mac plays it already, by itself (v0.4.46 row 50).
+    heard_here: AtomicBool,
 }
 
 /// The most a level of its own moves in one sample: from nothing to unity in
@@ -344,6 +346,8 @@ struct LiveAudioBlock {
     /// Of a device that runs on a clock of its own: the ring has its frames as
     /// they came.
     retimer: Option<crate::voice::Retimer>,
+    /// How the operator wants it to sound.
+    desk: crate::voice_sound::Desk,
 }
 
 impl std::fmt::Debug for LiveAudio {
@@ -368,6 +372,7 @@ impl LiveAudio {
                     got: 0,
                     gain: 1.0,
                     retimer: None,
+                    desk: Default::default(),
                 }),
                 frames_in: AtomicU64::new(0),
                 underrun_frames: AtomicU64::new(0),
@@ -375,6 +380,7 @@ impl LiveAudio {
                 blocks_read: AtomicU64::new(0),
                 level: AtomicU32::new(1.0f32.to_bits()),
                 peak: AtomicU32::new(f32::NAN.to_bits()),
+                heard_here: AtomicBool::new(false),
             }),
             producer,
         )
@@ -391,9 +397,33 @@ impl LiveAudio {
         self.inner.locked().retimer = Some(retimer);
     }
 
+    /// How it sounds from now on (v0.4.46 row 56). Not for the audio thread:
+    /// what it takes is made here, and what was before is let go of here.
+    pub fn sounds(&self, sound: nbe_protocol::VoiceSound) {
+        if self.inner.locked().desk.sound() == sound {
+            return;
+        }
+        let made = crate::voice_sound::Made::new(sound);
+        let mut inner = self.inner.locked();
+        let heard = inner.cached.is_some();
+        let spent = inner.desk.set(made, heard);
+        drop(inner);
+        drop(spent);
+    }
+
     /// Its own level, linear: it moves there without a click.
     pub fn set_level(&self, level: f32) {
         self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
+
+    /// An app of this Mac plays it, and goes on playing it here while the show
+    /// has it: this Mac does not play the show's copy as well.
+    pub fn set_heard_here(&self, on: bool) {
+        self.heard_here.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_heard_here(&self) -> bool {
+        self.heard_here.load(Ordering::Relaxed)
     }
 
     /// The loudest sample the programme had of it since this was last asked;
@@ -446,6 +476,7 @@ impl LiveAudio {
                     Ordering::Relaxed,
                 );
             }
+            b.desk.run(&mut b.scratch[..got]);
             let level = f32::from_bits(self.level.load(Ordering::Relaxed));
             if !goes_on {
                 b.gain = level;
@@ -1069,6 +1100,9 @@ impl LiveInputs {
             if self.stops() != since {
                 return None;
             }
+            if let Some((input, _)) = mics.get(&own) {
+                input.sounds(self.devices.sound());
+            }
             let mut new = of_cameras.clone();
             new.retain(|(key, _)| !mics.contains_key(key));
             let step = self.devices.step(MIC, as_started);
@@ -1101,6 +1135,9 @@ impl LiveInputs {
         drop(gone);
         for (key, device) in new {
             let (input, producer) = LiveAudio::new();
+            if key == own {
+                input.sounds(self.devices.sound());
+            }
             let opened = open_mic(&device, producer, input.clone());
             let mut mics = self.mics.locked();
             if self.stops() != since {
@@ -1144,6 +1181,7 @@ impl LiveInputs {
     ) {
         let device = &change.device;
         let (input, producer) = LiveAudio::new();
+        input.sounds(self.devices.sound());
         let opened = open_mic(device, producer, input.clone()).and_then(|handle| {
             let frames = || input.frames_in.load(Ordering::Relaxed) > 0;
             let given = self.wait_for(MIC, device, since, MIC_START, frames);
@@ -1303,6 +1341,13 @@ impl LiveInputs {
     /// The open pages' ids.
     pub fn open_pages(&self) -> Vec<String> {
         self.pages.locked().keys().cloned().collect()
+    }
+
+    /// The open pages that are a window, an app or a screen of this Mac.
+    pub fn screen_shares(&self) -> Vec<String> {
+        let pages = self.pages.locked();
+        let shares = pages.iter().filter(|(_, page)| page.is_of_this_mac());
+        shares.map(|(id, _)| id.clone()).collect()
     }
 
     /// The telemetry lines of the open pages, by id.
@@ -2089,6 +2134,7 @@ mod tests {
         let set = |device: &str, mirror| nbe_protocol::InputSetting {
             device: Some(device.to_string()),
             mirror,
+            ..Default::default()
         };
         for (camera, mirror) in [("a", true), ("b", false)] {
             let input = camera_source_id(camera);
@@ -2364,6 +2410,53 @@ mod tests {
         let mut out = vec![0.0f32; 96 * crate::audio::CHANNELS];
         audio.mix_into(&mut out, 1.0, n);
         assert!(out.iter().all(|v| *v == 0.25), "{:?}", &out[..4]);
+    }
+
+    /// v0.4.46 row 56: what the operator chose is in the microphone that runs,
+    /// in the one that is opened, and in the one that takes its place.
+    #[test]
+    fn the_shows_microphone_sounds_as_it_was_chosen() {
+        use nbe_protocol::{Even, InputSetting, Tone, VoiceSound};
+        let live = LiveInputs {
+            devices: Devices::with_test_devices(true),
+            ..LiveInputs::default()
+        };
+        let mapped = [("main".to_string(), "synthetic:440".to_string())];
+        let chosen = |device: Option<&str>, tone| {
+            let sound = VoiceSound {
+                hiss_off: false,
+                tone,
+                even: Even::Off,
+            };
+            let setting = InputSetting {
+                device: device.map(str::to_string),
+                sound,
+                ..InputSetting::default()
+            };
+            live.devices.set(MIC, setting).unwrap();
+        };
+        let is = || {
+            let mic = live.mic_of(&mapped).expect("it runs");
+            let sound = mic.inner.locked().desk.sound();
+            sound.tone
+        };
+        chosen(None, Tone::Warm);
+        assert!(live.run_mics(&mapped, &[], live.stops(), &|| {}).is_none());
+        assert_eq!(is(), Tone::Warm, "opened with it");
+        chosen(None, Tone::Clear);
+        assert!(live.run_mics(&mapped, &[], live.stops(), &|| {}).is_none());
+        assert_eq!(is(), Tone::Clear, "changed while it runs");
+        chosen(Some("synthetic:880"), Tone::Warm);
+        let change = live.run_mics(&mapped, &[], live.stops(), &|| {});
+        let before = live.mic_of(&mapped).unwrap();
+        live.change_mic_of(
+            &mapped,
+            &change.expect("another device"),
+            live.stops(),
+            &|| {},
+        );
+        assert!(!Arc::ptr_eq(&before, &live.mic_of(&mapped).unwrap()));
+        assert_eq!(is(), Tone::Warm, "and the one that took its place");
     }
 
     /// SPEC v0.4.46 row 39: a camera that is being opened beside the one that

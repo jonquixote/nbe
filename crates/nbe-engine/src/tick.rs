@@ -641,6 +641,14 @@ pub async fn run_tick(
     }
     report.stream += preview_started.elapsed();
 
+    // The show as a camera (v0.4.46 row 51), the same: no free picture, and
+    // this frame is not shown there.
+    let webcam_started = Instant::now();
+    let webcam = state.webcam.locked().as_ref().map(|w| w.hand());
+    let webcam_surface = webcam.as_ref().and_then(|w| w.free_picture());
+    render.set_webcam_surface(webcam_surface.clone());
+    report.stream += webcam_started.elapsed();
+
     let render_started = Instant::now();
     report.before_draw = render_started - tick_started;
     let render_cpu = thread_cpu_time();
@@ -690,6 +698,12 @@ pub async fn run_tick(
     };
     if preview_surface.is_some() {
         let _ = render.set_preview_surface(None);
+    }
+    if let (Some(w), Some(surface)) = (webcam, webcam_surface) {
+        render.set_webcam_surface(None);
+        if let Some(drawn) = crate::record::DrawDone::of_view(render) {
+            w.give(surface, drawn);
+        }
     }
     // Both-live share: clone the record loan's surface BEFORE the record
     // branch moves the loan (read-only; record's path is untouched).

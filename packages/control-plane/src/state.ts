@@ -26,7 +26,8 @@ import {
   ElementPatchSchema,
   ResyncPackageSchema,
   ResyncViewItemEndSchema,
-  isWebAddress,
+  SCREEN,
+  isPageAddress,
   type ElementPatch,
   type EngineHelloFrame,
   type ErrorCode,
@@ -423,6 +424,8 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
     get: (s) => [...s.audioBuses],
     set: (s, v: Array<[string, { gainDb?: number; muted: boolean }]>) => void (s.audioBuses = new Map(v)),
   },
+  // With the mutes: a mute that was refused leaves it open, and still held.
+  heldOpen: { keyed: true, get: (s) => [...s.heldOpen], set: (s, v: Array<[string, HeldOpen]>) => void (s.heldOpen = new Map(v)) },
   libraryLevels: {
     keyed: true,
     get: (s) => [...s.libraryLevels],
@@ -437,6 +440,7 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
     get: (s) => [...s.inputSettings],
     set: (s, v: Array<[string, InputSetting]>) => void (s.inputSettings = new Map(v)),
   },
+  webcam: { get: (s) => s.webcam, set: (s, v: boolean) => void (s.webcam = v) },
   // Without the elements' changes it keeps: those are undone key by key, above.
   rundown: {
     get: (s) => {
@@ -453,7 +457,19 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
 
 /** A web page's own level is kept beside the buses' (v0.4.46 row 45), as a guest's is, by this and the page's id. */
 const PAGE_LEVEL = "browser:";
+/** How far music goes down while somebody speaks, unless the operator chooses otherwise: the render node's own (`under_voice::DEPTH_DB`). */
+export const UNDER_VOICE_DB = -14;
+
 export const pageLevelKey = (browserId: string): string => PAGE_LEVEL + browserId;
+
+/** What a hand holds open (v0.4.46 row 52): the connection it is on, and what mutes it again. */
+export interface HeldOpen {
+  by: string | null;
+  command: "audio.bus.set" | "guest.mute";
+  payload: Record<string, unknown>;
+}
+/** What is held open, by a key (`ControlPlaneState.heldOpen`): a bus by its own, a guest by this. */
+export const guestOpenKey = (guestId: string): string => `guest.mute:${guestId}`;
 
 export class ControlPlaneState {
   stateVersion = 0;
@@ -746,6 +762,13 @@ export class ControlPlaneState {
    * resync ends it: the engine turns talkback off on a resync.
    */
   talkback: { guestId: string | null; by: string | null } | null = null;
+  /**
+   * v0.4.46 row 52: what a hand holds open that was muted, by its key
+   * (`openKey`), and the connection the hand is on. When that connection goes,
+   * or this process does, it is muted again: a lost release leaves no
+   * microphone open.
+   */
+  heldOpen = new Map<string, HeldOpen>();
   fallbackActive = false;
   /** SPEC §7.16 (v0.4.20 row 1): the View faded to black (`view.ftb`). */
   ftbActive = false;
@@ -785,7 +808,9 @@ export class ControlPlaneState {
    *  (`show.length.set`), over the manifest's; null: the manifest's. A load
    *  clears it. */
   showLength: number | null = null;
-  ducking = { enabled: false, depthDb: -6, attackMs: 10, releaseMs: 250 };
+  /** Music down by the operator's hand; and, by itself, while somebody speaks
+   *  (v0.4.46 row 55: 0 never), which holds for the next show too. */
+  ducking = { enabled: false, depthDb: -6, attackMs: 10, releaseMs: 250, underVoiceDb: UNDER_VOICE_DB };
   soundboardPings: Array<{ playbackId: string; assetId: string; gainDb?: number | undefined }> = [];
   guests = new Map<string, GuestState>();
   /**
@@ -800,8 +825,13 @@ export class ControlPlaneState {
    * show's: another show keeps them, and so does a restart.
    */
   inputSettings = new Map<string, InputSetting>();
+  /**
+   * v0.4.46 row 51: whether the show is a camera in other programs. This
+   * Mac's too: it stays on, or off, until the operator says otherwise.
+   */
+  webcam = false;
   /** This Mac's cameras and microphones, as the render node last said. Never journaled. */
-  private devices: Pick<DevicesFrame, "cameras" | "microphones" | "inputs"> = { cameras: [], microphones: [], inputs: [] };
+  private devices: Pick<DevicesFrame, "cameras" | "microphones" | "inputs" | "webcam"> = { cameras: [], microphones: [], inputs: [], webcam: { state: "off" } };
   /**
    * v0.4.46 row 30: the operator's running orders, by show id, for each show
    * they changed. Journaled and read back at every start, so a show opens as
@@ -976,7 +1006,7 @@ export class ControlPlaneState {
   notePages(lines: readonly { browserId: string; url: string }[]): boolean {
     let changed = false;
     for (const { browserId, url } of lines) {
-      if (!this.pages.has(browserId) || !isWebAddress(url) || this.pages.get(browserId) === url) continue;
+      if (!this.pages.has(browserId) || !isPageAddress(url) || this.pages.get(browserId) === url) continue;
       this.pages.set(browserId, url);
       changed = true;
     }
@@ -1188,7 +1218,11 @@ export class ControlPlaneState {
       mediaFolder: this.mediaFolder(),
       // v0.4.46 row 28: the web pages the show has, each with the address it
       // is given to start from, if any.
-      browsers: pkg ? [...new Set([...(pkg.browsers?.keys() ?? []), ...this.pages.keys()])].map((browserId) => ({ browserId, url: pkg.browsers?.get(browserId) ?? null })) : null,
+      browsers: pkg ? [...new Set([...(pkg.browsers?.keys() ?? []), ...this.pages.keys()])].map((browserId) => ({
+        browserId,
+        // Out of its last scene, one that is open is still a screen or a page.
+        url: pkg.browsers?.get(browserId) ?? (this.pages.get(browserId) === SCREEN ? SCREEN : null),
+      })) : null,
     };
   }
 
@@ -1366,6 +1400,32 @@ export class ControlPlaneState {
     return ResyncViewItemEndSchema.parse({ itemRef, remainingFrames });
   }
 
+  /** Each connected guest's own mute and level, and those of what they hear (v0.4.46 rows 8 and 52). */
+  private guestLevels(): Record<string, unknown> {
+    const of = (id: string, g: GuestState): Record<string, unknown> => {
+      const { gainDb } = this.audioBuses.get(`guest:${id}`) ?? {};
+      const heard = this.audioBuses.get(`guestReturn:${id}`);
+      return { muted: g.muted, ...(gainDb !== undefined && { gainDb }), ...(heard && { return: heard }) };
+    };
+    return Object.fromEntries([...this.guests].map(([id, g]) => [id, of(id, g)]));
+  }
+
+  /** What was held open is muted again, and nobody holds it (v0.4.46 row 52). */
+  shut(key: string): void {
+    this.heldOpen.delete(key);
+    const bus = this.audioBuses.get(key);
+    if (bus) this.audioBuses.set(key, { ...bus, muted: true });
+    for (const g of this.guests.values()) if (guestOpenKey(g.guestId) === key) g.muted = true;
+  }
+
+  /** The buses and the guests as a restart is to find them: no hand is on a key any more. */
+  withNoHands(): { audioBuses: Map<string, { gainDb?: number; muted: boolean }>; guests: Map<string, GuestState> } {
+    return {
+      audioBuses: new Map([...this.audioBuses].map(([key, b]) => [key, this.heldOpen.has(key) ? { ...b, muted: true } : b])),
+      guests: new Map([...this.guests].map(([id, g]) => [id, this.heldOpen.has(guestOpenKey(id)) ? { ...g, muted: true } : g])),
+    };
+  }
+
   resyncSnapshot(nowMs: number = Date.now()): Record<string, unknown> {
     // v0.4.46 row 9: a resync shows the View's item whole, so building one
     // lets go of a take in the hand on the T-bar.
@@ -1423,6 +1483,11 @@ export class ControlPlaneState {
       // after their `guest.connect`, which makes their buses.
       audioBuses: Object.fromEntries([...this.audioBuses].filter(([bus]) => !bus.includes(":"))),
       libraryLevels: Object.fromEntries(this.libraryLevels),
+      // Row 55: what music does under a voice, or by the operator's hand.
+      ducking: { ...this.ducking },
+      // Row 52: but a render node that stayed has the guest, and hears of
+      // their mute and their levels here.
+      guestLevels: this.guestLevels(),
       // v0.4.46 row 28: the open web pages, the whole set. The engine leaves
       // one it has where it is, opens one it lacks, and closes any other.
       // Row 45: and how loud each is.
@@ -1430,6 +1495,7 @@ export class ControlPlaneState {
       browserLevels: this.pageLevels(),
       // v0.4.46 row 39: the devices the operator chose, the whole set.
       inputs: Object.fromEntries(this.inputSettings),
+      webcam: this.webcam,
       fallbackActive: this.fallbackActive,
       // SPEC §5.9.4, §7.16 (v0.4.20 row 1): a resynced render node lands at
       // the faded state at once, with no ramp.
@@ -1600,7 +1666,7 @@ export class ControlPlaneState {
     for (const e of all) if (!pkg.elements.has(e.id)) pkg.elements.set(e.id, { id: e.id, kind: e.kind, visible: true, boxFixed: BOX_FIXED_KINDS.has(e.kind) });
     pkg.assets = new Map([...this.written.assets, ...media.map((m) => [m.id, m.file] as const)]);
     pkg.browsers = new Map(this.written.browsers);
-    for (const e of all) if (e.browserId !== undefined && !pkg.browsers.has(e.browserId)) pkg.browsers.set(e.browserId, null);
+    for (const e of all) if (e.browserId !== undefined && !pkg.browsers.has(e.browserId)) pkg.browsers.set(e.browserId, e.url ?? null);
   }
 
   /** Whether the show is not as its package was written. */
@@ -1695,8 +1761,8 @@ export class ControlPlaneState {
   }
 
   /** What the render node says of this Mac's cameras and microphones; whether it is news. */
-  noteDevices({ cameras, microphones, inputs }: DevicesFrame): boolean {
-    const next = { cameras, microphones, inputs };
+  noteDevices({ cameras, microphones, inputs, webcam }: DevicesFrame): boolean {
+    const next = { cameras, microphones, inputs, webcam };
     if (JSON.stringify(next) === JSON.stringify(this.devices)) return false;
     this.devices = next;
     return true;
@@ -1704,13 +1770,14 @@ export class ControlPlaneState {
 
   /** The devices there are, and of each input the one it has and what the operator set. */
   devicesView(): Record<string, unknown> {
-    const { cameras, microphones, inputs } = this.devices;
+    const { cameras, microphones, inputs, webcam } = this.devices;
     return {
       cameras,
       microphones,
+      webcam: { on: this.webcam, state: webcam.state, reason: webcam.reason ?? null },
       inputs: inputs.map(({ input, device, name, state, reason, runs }) => {
         const set = this.inputSettings.get(input);
-        return { input, device: device ?? null, name: name ?? null, state, reason: reason ?? null, runs, asked: set?.device ?? null, mirror: set?.mirror ?? false };
+        return { input, device: device ?? null, name: name ?? null, state, reason: reason ?? null, runs, asked: set?.device ?? null, mirror: set?.mirror ?? false, ...(input === "mic" ? { sound: { hissOff: set?.hissOff ?? false, tone: set?.tone ?? "natural", even: set?.even ?? "off" } } : {}) };
       }),
     };
   }
@@ -2035,6 +2102,7 @@ export class ControlPlaneState {
     const now = this.captureOnAir();
     const restored: string[] = [];
     const conflicted: string[] = [];
+    const wereHeld = [...this.heldOpen.keys()];
     for (const [field, io] of Object.entries(ON_AIR_FIELDS)) {
       const b = before.get(field)!;
       const a = after.get(field)!;
@@ -2067,6 +2135,9 @@ export class ControlPlaneState {
         restored.push(field);
       } else conflicted.push(field);
     }
+    // v0.4.46 row 52: an opening that is undone was of something muted. It is
+    // muted again though its fader has moved since, now that nobody holds it.
+    for (const key of wereHeld) if (!this.heldOpen.has(key)) this.shut(key);
     return { restored, conflicted };
   }
 
@@ -2105,6 +2176,9 @@ export class ControlPlaneState {
     this.liveCaptions = [];
     this.airings = [];
     this.qualityProfile = pkg.qualityProfile ?? null;
+    // Row 50: what the operator chose to show of this Mac was for the show
+    // they had, not for whichever is loaded and calls an element the same.
+    this.closePages((id) => this.pages.get(id) !== SCREEN);
     this.keepPagesInShow();
     this.unrecoverableItems.clear();
     // `enabled` is honoured (Prompt 11 WU1). It used to be ignored: every
@@ -2199,7 +2273,7 @@ export class ControlPlaneState {
     this.guests = map(j.guests);
     // v0.4.46 row 28: the pages the adopted engine has open.
     for (const [id, url] of Object.entries((j.pages ?? {}) as Record<string, unknown>)) {
-      if (typeof url === "string" && isWebAddress(url)) this.pages.set(id, url);
+      if (typeof url === "string" && isPageAddress(url)) this.pages.set(id, url);
     }
     this.keepPagesInShow();
     this.automationHold = j.automationHold === true;

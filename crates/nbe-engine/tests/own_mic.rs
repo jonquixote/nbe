@@ -404,6 +404,68 @@ fn muted_it_stays_muted_through_every_take() {
     assert!(HEARD.contains(&voice(&desk.hear().program)), "opened again");
 }
 
+/// SPEC v0.4.46 row 52: a resync has the mute of a guest who was there all the
+/// time, and of what they hear; one that says nothing of them changes nothing.
+#[test]
+fn a_resync_mutes_a_guest_who_stayed() {
+    let mut desk = Desk::new();
+    let tone = Source::Tone {
+        hz: 1_000.0,
+        amplitude: 0.1,
+    };
+    desk.graph.upsert_guest("g1", vec![tone]);
+    let mut heard = |guests: Value| {
+        let snapshot = match guests {
+            Value::Null => json!({ "showState": "LOADED" }),
+            g => json!({ "showState": "LOADED", "guestLevels": g }),
+        };
+        desk.send("show.resync", snapshot).unwrap();
+        let heard = desk.hear();
+        (tone_at(&heard.program, 1_000.0), voice(&heard.guest))
+    };
+    let (guest, host) = heard(Value::Null);
+    assert!(HEARD.contains(&guest), "the guest on the air: {guest:.1}");
+    assert!(HEARD.contains(&host), "what they hear: {host:.1}");
+    let other = json!({ "muted": false });
+    let (guest, host) = heard(json!({ "g1": { "muted": true }, "gone": other }));
+    assert!(guest < SILENT, "muted: {guest:.1}");
+    assert!(HEARD.contains(&host), "they hear the host: {host:.1}");
+    let (guest, host) =
+        heard(json!({ "g1": { "muted": false, "gainDb": -12, "return": { "muted": true } } }));
+    assert!((-36.0..-29.0).contains(&guest), "12 dB down: {guest:.1}");
+    assert!(host < SILENT, "they hear nothing: {host:.1}");
+    let (guest, host) = heard(Value::Null);
+    assert!((-36.0..-29.0).contains(&guest), "as it was: {guest:.1}");
+    assert!(host < SILENT, "as it was: {host:.1}");
+}
+
+/// So that somebody who talks into a muted microphone can be told.
+#[test]
+fn muted_it_is_told_what_nobody_hears() {
+    let mut desk = Desk::new();
+    let unheard = |desk: &mut Desk| {
+        desk.graph.reset_meters();
+        desk.hear();
+        let levels = desk.graph.bus_peaks();
+        (levels["mic"], levels.get("micIn").copied())
+    };
+    desk.send("show.start", json!({})).unwrap();
+    let (open, none) = unheard(&mut desk);
+    assert_eq!(none, None, "open, its own level says it");
+    let mute = |on: bool| json!({ "bus": "mic", "muted": on, "gainDb": -20 });
+    desk.send("audio.bus.set", mute(true)).unwrap();
+    desk.hear();
+    let (air, heard) = unheard(&mut desk);
+    assert!(air < f64::from(SILENT), "on the air: {air:.1} dBFS");
+    let heard = heard.expect("what it hears");
+    assert!(
+        (heard - open).abs() < 1.5,
+        "as loud as it was, whatever the fader: {heard:.1} and {open:.1} dBFS"
+    );
+    desk.send("audio.bus.set", mute(false)).unwrap();
+    assert_eq!(unheard(&mut desk).1, None);
+}
+
 /// A show that is not there any more has no microphone open.
 #[test]
 fn it_is_closed_with_its_show() {
@@ -560,6 +622,46 @@ fn tone_input(hz: f32) -> (Arc<LiveAudio>, RingProducer) {
         .collect();
     producer.push(&samples);
     (input, producer)
+}
+
+/// SPEC v0.4.46 row 50: an app of this Mac that the show has the window of is
+/// on the air at the clips' level, and this Mac, which hears it from the app,
+/// does not play it a second time. What else is on the same bus it does.
+#[test]
+fn this_mac_does_not_play_its_own_app_twice() {
+    const N: usize = 2_400;
+    let (input, _producer) = tone_input(440.0);
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    let app = Source::Live {
+        input: input.clone(),
+        gain: 1.0,
+    };
+    g.set_source(BusId::Clip, vec![tone(1_000.0, 0.1), app]);
+    g.bus_mut(BusId::Clip).set_gain_db(-6.0, 5.0);
+    assert!(
+        !g.leaves_out_here(),
+        "a page is played here by the show alone"
+    );
+    input.set_heard_here(true);
+    assert!(g.leaves_out_here());
+    g.set_ifb(true);
+    let (mut air, mut here) = (Vec::new(), Vec::new());
+    for n in 0..3 {
+        let mut out = vec![0.0; N];
+        g.render_at(&mut out, (n * N / CHANNELS) as i64);
+        here.extend_from_slice(g.ifb_mix(N).unwrap());
+        air.extend_from_slice(&out);
+    }
+    let late = N..3 * N;
+    let (air, here) = (&air[late.clone()], &here[late]);
+    assert!(voice(air) > -45.0, "on the air: {:.1} dBFS", voice(air));
+    assert!(
+        voice(here) < voice(air) - 40.0,
+        "here: {:.1} dBFS",
+        voice(here)
+    );
+    let (a, h) = (tone_at(air, 1_000.0), tone_at(here, 1_000.0));
+    assert!((a - h).abs() < 0.1, "the clip beside it: {a:.1} and {h:.1}");
 }
 
 /// This Mac plays the program without the operator's own voice, which its

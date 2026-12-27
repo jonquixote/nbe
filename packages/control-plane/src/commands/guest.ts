@@ -5,6 +5,7 @@ import { createHmac } from "node:crypto";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 import { notBuilt } from "./element.js";
 import type { LinkPosture } from "../guest-links.js";
+import { guestOpenKey } from "../state.js";
 
 export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   reg.set("guest.connect", {
@@ -23,7 +24,7 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       });
       // v0.4.46 row 8: the engine starts the guest's level and return level
       // at 0 dB, open, at each connect; so does the belief.
-      forgetGuestLevels(ctx.state.audioBuses, guestId);
+      forgetGuestLevels(ctx.state, guestId);
       return {};
     },
   });
@@ -35,7 +36,7 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (!ctx.state.guests.delete(guestId)) {
         throw new CpError("E_NOT_FOUND", `no such guest: ${guestId}`);
       }
-      forgetGuestLevels(ctx.state.audioBuses, guestId);
+      forgetGuestLevels(ctx.state, guestId);
       // v0.4.46 row 11: talk to a guest who left ends (the engine's
       // remove_guest ends it too).
       if (ctx.state.talkback?.guestId === guestId) ctx.state.talkback = null;
@@ -168,8 +169,9 @@ function mustGuest(state: ControlPlaneState, guestId: string): GuestState {
   return g;
 }
 
-/** A guest's own level and return level (`guest:<id>`, `guestReturn:<id>`), forgotten. */
-function forgetGuestLevels(audioBuses: Map<string, unknown>, guestId: string): void {
-  audioBuses.delete(`guest:${guestId}`);
-  audioBuses.delete(`guestReturn:${guestId}`);
+/** A guest's own level and return level (`guest:<id>`, `guestReturn:<id>`), and a hand on their mute, forgotten. */
+function forgetGuestLevels(state: ControlPlaneState, guestId: string): void {
+  state.audioBuses.delete(`guest:${guestId}`);
+  state.audioBuses.delete(`guestReturn:${guestId}`);
+  state.heldOpen.delete(guestOpenKey(guestId));
 }

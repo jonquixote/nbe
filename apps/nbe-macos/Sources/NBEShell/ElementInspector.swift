@@ -32,8 +32,16 @@ public struct InspectedScene: Equatable, Sendable, Identifiable {
 public struct ElementRow: Equatable, Sendable, Identifiable {
     public let id: String
     /// Where it comes from, by the operator's own name for it ("Camera 1",
-    /// "Ana"); without a source, the element's plain name.
+    /// "Ana"); without a source, the element's plain name, or the operator's.
     public let name: String
+    /// Whose name that is, among `InputNames`, and what it is called without
+    /// one: of a camera, its input's (one thing has one name everywhere). Nil
+    /// for a guest who brought their own.
+    public internal(set) var naming: Naming? = nil
+    public struct Naming: Equatable, Sendable {
+        public let key: String
+        public let plain: String
+    }
     /// What it is.
     public let detail: String
     public let symbol: String
@@ -128,15 +136,19 @@ public enum ElementInspector {
 
     /// The scene's elements, top first, as the control plane sends them.
     /// `inputs` are the IN column's rows: a camera and a guest are called
-    /// here what they are called there (principle 10).
-    public static func rows(show: ShowStateView?, scene: String, inputs: [InputRow]) -> [ElementRow] {
+    /// here what they are called there (principle 10). `names` are the
+    /// operator's (`InputNames`), and `package` is the show they are of.
+    public static func rows(show: ShowStateView?, scene: String, inputs: [InputRow], names: [String: String] = [:], package: String? = nil) -> [ElementRow] {
         (show?.scenes?.first { $0.id == scene }?.elements ?? []).map { e in
             // v0.4.46 row 36: a file put into the show goes by its own name.
             let file = show?.files?.first { e.source?.kind == "asset" && $0.id == e.source?.id }
             let (name, detail, symbol) = file.map { ($0.name, $0.kind == "video" ? "video" : "picture", $0.kind == "video" ? "film.fill" : "photo.fill") }
                 ?? words(e, inputs: inputs)
+            let input = e.source.flatMap { s in inputs.first { $0.id == "\(s.kind):\(s.id ?? "")" } }
+            let key = InputNames.element(e.id, show: package)
+            let naming = input.map { i in i.defaultName.map { ElementRow.Naming(key: i.id, plain: $0) } } ?? ElementRow.Naming(key: key, plain: name)
             return ElementRow(
-                id: e.id, name: name, detail: detail, symbol: symbol, visible: e.visible, opacity: e.opacity, box: e.box,
+                id: e.id, name: input == nil ? names[key] ?? name : name, naming: naming, detail: detail, symbol: symbol, visible: e.visible, opacity: e.opacity, box: e.box,
                 movable: !e.boxFixed,
                 changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box,
                 declared: e.declared)
@@ -151,7 +163,9 @@ public enum ElementInspector {
         case ("guest", let id?):
             return (inputs.first { $0.id == "guest:\(id)" }?.name ?? "Guest", "guest", "person.crop.circle.fill")
         case ("browser", let id?):
-            return (inputs.first { $0.id == "browser:\(id)" }?.name ?? "Web page", "web page", "globe")
+            let row = inputs.first { $0.id == "browser:\(id)" }
+            if row?.kind == .screen { return (row?.name ?? WebPages.screenShare, "screen share", "macwindow") }
+            return (row?.name ?? "Web page", "web page", "globe")
         case ("asset", let id?):
             return (SoundName.of(id), e.kind == "videoLoop" ? "video, looping" : "clip", "film.fill")
         case ("template", _):

@@ -25,21 +25,39 @@ final class SceneMakingTests: XCTestCase {
         var show = ShowStateView()
         show.cameraIds = ["main", "wide"]
         show.guestIds = ["guest1"]
-        show.browsers = [.init(browserId: "page1", url: nil)]
+        show.browsers = [.init(browserId: "page1", url: nil), .init(browserId: "screen1", url: "screen:")]
         show.files = [.init(id: "media-storm", name: "Storm", kind: "video", state: "loading"), .init(id: "media-x", name: "Broken", kind: "image", state: "failed")]
         let desk = InputRow(id: "camera:main", kind: .camera, name: "Desk", detail: "", role: .ready, level: nil, muted: false, defaultName: "Camera 1")
         let menu = AddMenu.sources(show: show, inputs: [desk])
-        XCTAssertEqual(menu.map { $0.map(\.title) }, [["Desk", "Camera 2"], ["Guest", "New Guest"], ["Web page", "New Web page"], ["Storm"]],
+        XCTAssertEqual(menu.map { $0.map(\.title) }, [["Desk", "Camera 2"], ["Guest", "New Guest"], ["Web page", "New Web page"], ["Screen share", "New Screen share"], ["Storm"]],
                        "a file that cannot be shown is not offered")
         XCTAssertEqual(menu.flatMap { $0.map(\.id) },
-                       ["camera:main", "camera:wide", "guest:guest1", "guest:guest2", "browser:page1", "browser:page2", "media:media-storm"], "a new one never takes the id of one there is")
+                       ["camera:main", "camera:wide", "guest:guest1", "guest:guest2", "browser:page1", "browser:page2", "screen:screen1", "screen:screen2", "media:media-storm"],
+                       "a new one never takes the id of one there is")
         XCTAssertEqual(menu[1][1].name, "Guest 2", "a scene made of it is called what the IN column will call it")
     }
 
-    func testAShowWithNothingIsStillOfferedACameraAGuestAndAWebPage() {
+    func testAShowWithNothingIsStillOfferedOneOfEachKind() {
         let menu = AddMenu.sources(show: ShowStateView(), inputs: [])
-        XCTAssertEqual(menu.map { $0.map(\.title) }, [["Camera"], ["Guest"], ["Web page"]])
-        XCTAssertEqual(menu.flatMap { $0.map(\.id) }, ["camera:cam1", "guest:guest1", "browser:page1"])
+        XCTAssertEqual(menu.map { $0.map(\.title) }, [["Camera"], ["Guest"], ["Web page"], ["Screen share"]])
+        XCTAssertEqual(menu.flatMap { $0.map(\.id) }, ["camera:cam1", "guest:guest1", "browser:page1", "screen:screen1"])
+    }
+
+    /// Row 50: macOS's list comes with the thing it is for; one the show has
+    /// is only added, showing what it shows.
+    func testANewScreenShareAsksAtOnceWhatToShow() {
+        var show = ShowStateView()
+        let new = AddMenu.sources(show: show, inputs: [])[3][0]
+        XCTAssertEqual(AddMenu.adding(new, AddMenu.scene(of: new)), [
+            .rundownAdd(.made(name: "Screen share", [.source(.screen, "screen1", box: nil)]), before: nil),
+            .browserOpen(browserId: "screen1", url: "screen:"),
+            .browserControl(browserId: "screen1", action: .choose),
+        ], "in the show, open, and then the question")
+        show.browsers = [.init(browserId: "screen1", url: "screen:")]
+        let desk = InputRow(id: "browser:screen1", kind: .screen, name: "Slides", detail: "", role: .ready, level: nil, muted: false, defaultName: "Screen share")
+        let there = AddMenu.sources(show: show, inputs: [desk])[3][0]
+        XCTAssertEqual(there.name, "Slides")
+        XCTAssertEqual(AddMenu.adding(there, .rundownRestore), [.rundownRestore])
     }
 
     func testBesideTheScenesALineMakesASceneAtTheEnd() {

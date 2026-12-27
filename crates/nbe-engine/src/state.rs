@@ -289,6 +289,9 @@ pub struct EngineState {
     /// The master auto-level in force and its gain, written by the audio
     /// driver after every block (the tick's `audioAutoLevel`).
     pub audio_auto_level: Mutex<nbe_protocol::AutoLevelLine>,
+    /// How far down music goes under a voice, and is now, written by the audio
+    /// driver after every block (the tick's `audioUnderVoice`).
+    pub audio_under_voice: Mutex<nbe_protocol::UnderVoiceLine>,
     /// The compressor's most gain reduction, dB: since the tick last read it,
     /// and the last value sent (`program_true_peak`'s pattern).
     pub compressor_reduction: Mutex<(Option<f64>, f64)>,
@@ -467,6 +470,10 @@ pub struct EngineState {
     /// draw this frame (rung >= 1 draws it every other frame), a full queue.
     /// Never moves `droppedFramesTotal`.
     pub skipped_preview_frames: Arc<crate::record::SkipCount>,
+    /// The show as a camera of this Mac, while it is on (v0.4.46 row 51), and
+    /// what opens that camera.
+    pub webcam: Mutex<Option<crate::webcam::Webcam>>,
+    pub webcam_open: Mutex<crate::webcam::Open>,
     /// Accumulated stream-feed cost in milliseconds (loop-updated, off the
     /// render budget by construction; observable to tests, no wire change
     /// beyond `streamBufferMs` which reads the transport counter).
@@ -533,6 +540,10 @@ impl EngineState {
     }
 
     pub fn new(house_rate: u32) -> Self {
+        let webcam_open = match crate::devices::started_with_test_devices() {
+            true => crate::webcam::of_the_tests(),
+            false => crate::webcam::of_this_mac(),
+        };
         Self {
             clock: Mutex::new(MasterClock::new(house_rate)),
             clock_started: Notify::new(),
@@ -604,6 +615,7 @@ impl EngineState {
             program_true_peak: Mutex::new((None, crate::loudness::NO_MEASUREMENT)),
             audio_compressor: Mutex::new(nbe_protocol::CompressorLine::none()),
             audio_auto_level: Mutex::new(nbe_protocol::AutoLevelLine::none()),
+            audio_under_voice: Mutex::default(),
             compressor_reduction: Mutex::new((None, 0.0)),
             analyzer_on: std::sync::atomic::AtomicBool::new(false),
             analyzer_ring: Mutex::new(crate::analyzer::AnalyzerRing::default()),
@@ -647,6 +659,8 @@ impl EngineState {
             skipped_stream_frames: Arc::default(),
             preview_publish: Mutex::new(None),
             skipped_preview_frames: Arc::default(),
+            webcam: Mutex::new(None),
+            webcam_open: Mutex::new(webcam_open),
             stream_tap_ms: Mutex::new(0.0),
             degradation_rung: AtomicU64::new(0),
             loops_shed_total: AtomicU64::new(0),

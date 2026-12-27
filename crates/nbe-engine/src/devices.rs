@@ -17,7 +17,7 @@
 //!   microphone's place.
 
 use crate::lock::LockExt;
-use nbe_protocol::{InputDevice, InputReport, InputSetting, InputState};
+use nbe_protocol::{InputDevice, InputReport, InputSetting, InputState, WebcamReport};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -125,6 +125,10 @@ struct Inner {
     names: BTreeMap<String, String>,
     set: BTreeMap<String, InputSetting>,
     lines: BTreeMap<String, Line>,
+    /// How the show as a camera stands (v0.4.46 row 51), and how often it was
+    /// turned on or off: what an earlier turn still says is not heard.
+    webcam: WebcamReport,
+    webcam_turn: u64,
 }
 
 #[derive(Debug)]
@@ -135,10 +139,15 @@ pub struct Devices {
     test_devices: bool,
 }
 
+/// Whether this engine was started with a camera or a microphone of the tests.
+pub fn started_with_test_devices() -> bool {
+    let named = |var| std::env::var(var).is_ok_and(|v| v.contains("synthetic"));
+    named("NBE_CAMERAS") || named("NBE_MICS")
+}
+
 impl Default for Devices {
     fn default() -> Self {
-        let named = |var| std::env::var(var).is_ok_and(|v| v.contains("synthetic"));
-        Self::with_test_devices(named("NBE_CAMERAS") || named("NBE_MICS"))
+        Self::with_test_devices(started_with_test_devices())
     }
 }
 
@@ -288,6 +297,12 @@ impl Devices {
         self.inner.locked().set = settings;
     }
 
+    /// How the operator wants the show's microphone to sound.
+    pub fn sound(&self) -> nbe_protocol::VoiceSound {
+        let inner = self.inner.locked();
+        inner.set.get(MIC).map(|s| s.sound).unwrap_or_default()
+    }
+
     pub fn mirrored(&self, input: &str) -> bool {
         self.inner.locked().set.get(input).is_some_and(|s| s.mirror)
     }
@@ -303,6 +318,26 @@ impl Devices {
         news
     }
 
+    /// The show as a camera was turned on or off: how it stands from here on,
+    /// and the turn it is.
+    pub fn webcam_turned(&self, report: WebcamReport) -> u64 {
+        let mut inner = self.inner.locked();
+        inner.webcam = report;
+        inner.webcam_turn += 1;
+        inner.webcam_turn
+    }
+
+    /// How it stands now, from the one that was turned on as `turn`; whether
+    /// that is still the one there is.
+    pub fn webcam_says(&self, turn: u64, report: WebcamReport) -> bool {
+        let mut inner = self.inner.locked();
+        let current = inner.webcam_turn == turn;
+        if current {
+            inner.webcam = report;
+        }
+        current
+    }
+
     /// All of it, for the control plane.
     pub fn frame(&self) -> nbe_protocol::EngineFrame {
         let inner = self.inner.locked();
@@ -312,6 +347,7 @@ impl Devices {
             v: nbe_protocol::PROTOCOL_VERSION.to_string(),
             cameras: connected.cameras,
             microphones: connected.microphones,
+            webcam: inner.webcam.clone(),
             inputs: inner
                 .lines
                 .iter()
@@ -378,7 +414,7 @@ mod tests {
     fn setting(device: &str) -> InputSetting {
         InputSetting {
             device: Some(device.into()),
-            mirror: false,
+            ..InputSetting::default()
         }
     }
 
@@ -585,8 +621,8 @@ mod tests {
     fn a_mirror_is_an_inputs_own() {
         let d = Devices::with_test_devices(true);
         let mirror = InputSetting {
-            device: None,
             mirror: true,
+            ..InputSetting::default()
         };
         d.set_all([(CAM.to_string(), mirror)].into());
         assert!(d.mirrored(CAM) && !d.mirrored("camera:two"));

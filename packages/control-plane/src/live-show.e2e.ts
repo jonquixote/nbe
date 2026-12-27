@@ -589,7 +589,7 @@ test("the board is told which device each input has, and a camera is mirrored on
   // The microphone is off, as this engine was started, and can be chosen.
   assert.deepEqual(devicesThen, [
     { ...as, input: "camera:main", device: "synthetic", state: "on", runs: true },
-    { ...as, input: "mic", device: null, state: "off", runs: false },
+    { ...as, input: "mic", device: null, state: "off", runs: false, sound: { hissOff: false, tone: "natural", even: "off" } },
   ]);
   assert.equal(notConnected, "E_NOT_FOUND", "a device that is not connected is not taken");
   // The camera writes the number of its frame across its picture, sixteen

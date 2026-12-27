@@ -19,7 +19,7 @@ import { MockRenderBridge } from "./render-bridge.js";
 import { indexPackage } from "./package.js";
 import { journalOf } from "./persistence.js";
 import { buildTick, ingestEngineFrame, newWorldTelemetry, ENGINE_TELEMETRY_TTL_MS } from "./telemetry.js";
-import { EngineTelemetryFrameSchema, PROTOCOL_VERSION, isWebAddress } from "./protocol.js";
+import { EngineTelemetryFrameSchema, PROTOCOL_VERSION, SCREEN, isPageAddress, isWebAddress } from "./protocol.js";
 
 const noPersist = { onDirty: () => {}, flushNow: () => {} };
 
@@ -113,7 +113,19 @@ test("an address is http or https with a host, and nothing else", () => {
   for (const ok of [NEWS, "http://localhost:8080/", "HTTPS://Example.com", "https://example.com/a%20b#c"]) assert.ok(isWebAddress(ok), ok);
   for (const no of ["", "example.com", "https://", "https:///x", "javascript:alert(1)", "data:text/html,x", "https://e.com/a b", 'https://e.com/\n{"do":"open"}']) {
     assert.ok(!isWebAddress(no), JSON.stringify(no));
+    assert.ok(!isPageAddress(no), JSON.stringify(no));
   }
+});
+
+test("a window or a screen of this Mac is one address, and names none of them (row 50)", async () => {
+  assert.ok(isPageAddress(SCREEN) && !isWebAddress(SCREEN));
+  for (const no of ["screen", "screen:1", "screen://main", "Screen:", " screen:"]) assert.ok(!isPageAddress(no), no);
+  const { deps, state } = makeDeps("WEB");
+  await run(deps, "browser.open", { browserId: "WEB", url: SCREEN });
+  await run(deps, "browser.control", { browserId: "WEB", action: "choose" });
+  // A render node that restarts has it open again, showing nothing until the operator chooses.
+  assert.deepEqual(state.resyncSnapshot().browserPages, { WEB: SCREEN });
+  assert.equal(state.notePages([{ browserId: "WEB", url: SCREEN }]), false);
 });
 
 test("a page is the operator's: a producer or a monitor cannot touch one that may be on air", () => {
@@ -188,12 +200,13 @@ test("a resync carries the pages' levels with the pages, and not among the buses
   assert.deepEqual([...state.audioBuses.keys()], ["clip"]);
 });
 
-test("a rule may steer a page, but not ask for it to be heard: macOS asks the operator", async () => {
+test("a rule may steer a page, but not ask for it to be heard or which window to show: macOS asks the operator", async () => {
   const { deps, bridge } = makeDeps("WEB");
   await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
   const ask = { browserId: "WEB", action: "hear" };
   sent(bridge);
   await assert.rejects(run(deps, "browser.control", ask, true), { code: "E_AUTH" });
+  await assert.rejects(run(deps, "browser.control", { browserId: "WEB", action: "choose" }, true), { code: "E_AUTH" });
   await run(deps, "browser.control", { browserId: "WEB", action: "reload" }, true);
   await run(deps, "browser.control", ask);
   assert.deepEqual(sent(bridge).map((d) => d.payload.action), ["reload", "hear"]);
@@ -207,6 +220,19 @@ test("a load keeps the pages the new show has, as the engine does; an unload clo
   assert.deepEqual([...state.pages.keys()], ["WEB2"]);
   state.unloadPackage();
   assert.deepEqual([...state.pages.keys()], []);
+});
+
+test("a load ends what is shown of this Mac: it was chosen for the show there was, not for an element's name (row 50)", async () => {
+  const { deps, state } = makeDeps("WEB", "WEB2");
+  await run(deps, "browser.open", { browserId: "WEB", url: SCREEN });
+  await run(deps, "browser.open", { browserId: "WEB2", url: NEWS });
+  await run(deps, "audio.bus.set", level("WEB", { gainDb: 3 }));
+  state.loadPackage(showWith("WEB", "WEB2"));
+  assert.deepEqual(state.resyncSnapshot().browserPages, { WEB2: NEWS });
+  assert.deepEqual(state.resyncSnapshot().browserLevels, {});
+  // A tick from before the load does not bring it back.
+  state.notePages([{ browserId: "WEB", url: SCREEN }]);
+  assert.deepEqual(state.resyncSnapshot().browserPages, { WEB2: NEWS });
 });
 
 test("the journal keeps the open pages for a control plane that takes over", async () => {
@@ -234,16 +260,17 @@ test("the journal keeps the open pages for a control plane that takes over", asy
     streamTransportState: "none",
   };
   adopted.adopt(
-    showWith("WEB", "WEB2"),
+    showWith("WEB", "WEB2", "WEB3"),
     hello as never,
     {
       ...journal,
-      pages: { WEB: NEWS, GONE: NEWS, WEB2: "file:///etc/passwd" },
+      pages: { WEB: NEWS, GONE: NEWS, WEB2: "file:///etc/passwd", WEB3: SCREEN },
       audioBuses: { ...(journal.audioBuses as Record<string, unknown>), "browser:GONE": { muted: true } },
     },
     Date.now(),
   );
-  assert.deepEqual(adopted.resyncSnapshot().browserPages, { WEB: NEWS });
+  // The render node that is taken over goes on with its show, and with what is shown in it.
+  assert.deepEqual(adopted.resyncSnapshot().browserPages, { WEB: NEWS, WEB3: SCREEN });
   assert.deepEqual(adopted.resyncSnapshot().browserLevels, { WEB: { muted: true } });
 });
 

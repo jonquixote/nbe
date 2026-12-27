@@ -983,7 +983,7 @@
         },
         "url": {
           "type": "string",
-          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#]",
+          "pattern": "^(?:screen:$|[Hh][Tt][Tt][Pp][Ss]?://[^\\s/?#])",
           "maxLength": 2048
         },
         "templateId": {

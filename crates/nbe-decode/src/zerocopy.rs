@@ -130,6 +130,8 @@ pub struct SharedSurface {
     texture: wgpu::Texture,
     width: u32,
     height: u32,
+    /// The surface's use count with nobody showing it.
+    uses_at_rest: i32,
 }
 
 // SAFETY: the two CF handles inside are `!Send + !Sync` only because objc2
@@ -306,6 +308,7 @@ pub fn probe(
     };
 
     Ok(SharedSurface {
+        uses_at_rest: surface.use_count(),
         surface,
         pixel_buffer,
         texture,
@@ -493,6 +496,15 @@ impl SurfacePool {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         s
+    }
+
+    /// [`Self::acquire`], for pictures that go to another program: free is
+    /// one that no program on this Mac still shows. Neither of the counts
+    /// above knows of another program; the surface's own use count does.
+    pub fn acquire_unshown(&self) -> Option<std::sync::Arc<SharedSurface>> {
+        let shown = |s: &SharedSurface| s.surface.use_count() > s.uses_at_rest;
+        let s = self.surfaces.iter().find(|s| Self::is_free(s) && !shown(s));
+        s.map(std::sync::Arc::clone)
     }
 
     /// How many surfaces [`Self::acquire`] has handed out, ever, for tests

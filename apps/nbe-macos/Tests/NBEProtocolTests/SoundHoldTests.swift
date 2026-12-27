@@ -72,4 +72,16 @@ final class SoundHoldTests: XCTestCase {
         XCTAssertNil(SoundHold.riding(level(false, 3.5)))
         XCTAssertNil(SoundHold.riding(level(true, 3.5, source: "none")))
     }
+
+    /// Music under a voice (row 55): the choices, another depth as it is, and
+    /// how far down it is only while it is.
+    func testMusicUnderAVoice() {
+        func under(_ depth: Double, _ now: Double = 0) -> UnderVoiceLine { UnderVoiceLine(depthDb: depth, nowDb: now) }
+        XCTAssertEqual(SoundHold.depths(under(-14)).map(\.title), ["Off", "Some", "Low"])
+        XCTAssertEqual(SoundHold.depths(nil).map(\.title), ["Off", "Some", "Low"])
+        XCTAssertEqual(SoundHold.depths(under(-20)).last?.title, "\u{2212}20 dB")
+        XCTAssertEqual(SoundHold.under(under(-14, -13.6)), "\u{2212}14 dB")
+        XCTAssertNil(SoundHold.under(under(-14)))
+        XCTAssertNil(SoundHold.under(nil))
+    }
 }

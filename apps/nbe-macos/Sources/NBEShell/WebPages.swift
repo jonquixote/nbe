@@ -4,7 +4,8 @@ import NBEProtocol
 /// The show's web pages on the board (v0.4.46 row 28): a news site, a
 /// streamed clip, a page a guest asks to show. A page is an input like a
 /// camera: opened and driven at the entrance (the IN column), put on air by
-/// its scene.
+/// its scene. So is a window or a screen of this Mac (v0.4.46 row 50), which
+/// the operator chooses in macOS's own list instead of typing an address.
 public enum WebPages {
     static let prefix = "browser:"
 
@@ -12,21 +13,27 @@ public enum WebPages {
     public static func id(of row: InputRow) -> String { String(row.id.dropFirst(prefix.count)) }
 
     public static func rows(status: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?, names: [String: String]) -> [InputRow] {
-        let pages = show?.browsers ?? []
-        return pages.enumerated().map { n, page in
-            let source = prefix + page.browserId
-            let line = t.browsers?.first { $0.browserId == page.browserId }
-            let (role, detail) = says(line, source: source, status: status)
-            let plain = pages.count == 1 ? "Web page" : "Web page \(n + 1)"
-            return InputRow(id: source, kind: .page, name: names[source] ?? plain, detail: detail, role: role,
-                            level: line == nil ? nil : t.busPeakDbfs?[source] ?? nil, muted: false, defaultName: plain)
+        func rows(_ kind: InputRow.Kind, _ plain: String) -> [InputRow] {
+            let these = (show?.browsers ?? []).filter { $0.isScreen == (kind == .screen) }
+            return these.enumerated().map { n, page in
+                let source = prefix + page.browserId
+                let line = t.browsers?.first { $0.browserId == page.browserId }
+                let (role, detail) = says(line, screen: page.isScreen, source: source, status: status)
+                let plain = these.count == 1 ? plain : "\(plain) \(n + 1)"
+                return InputRow(id: source, kind: kind, name: names[source] ?? plain, detail: detail, role: role,
+                                level: line == nil ? nil : t.busPeakDbfs?[source] ?? nil, muted: false, defaultName: plain)
+            }
         }
+        return rows(.page, "Web page") + rows(.screen, screenShare)
     }
+
+    /// What everyone calls it, whether it is a window, an app or a screen.
+    public static let screenShare = "Screen share"
 
     /// Where the page is (its colour, as any input's), and which page it is.
     /// What went wrong is said before anything else.
-    private static func says(_ line: BrowserLine?, source: String, status: StatusSnapshot) -> (BoardRole, String) {
-        guard let line else { return (.done, "nothing open") }
+    private static func says(_ line: BrowserLine?, screen: Bool, source: String, status: StatusSnapshot) -> (BoardRole, String) {
+        guard let line else { return (.done, screen ? "nothing chosen" : "nothing open") }
         let (role, place) = BoardSignals.sourceRole(source, fresh: true, muted: false, status: status)
         let live = role == .onAir
         if let error = line.error { return (live ? .onAir : .warning, error) }
@@ -36,6 +43,7 @@ public enum WebPages {
         default: break
         }
         let called = [line.title, line.url.map(WebAddress.site)].compactMap { $0 }.first { !$0.isEmpty }
+        if screen, called == nil { return (live ? .onAir : .warning, live ? "on air, nothing chosen" : "choose what to show") }
         // A clip no viewer hears is known only here: in the room it plays.
         let silent = !live || line.playing != true ? nil : line.sound != .heard ? "on air, no sound" : muted(line, status) ? "on air, muted" : nil
         let word = line.loading == true ? (live ? "on air, loading" : "loading") : silent ?? (role == .ready ? "ready" : place)
@@ -59,6 +67,17 @@ public enum WebPages {
         return .browserOpen(browserId: browserId, url: url.absoluteString)
     }
 
+    // MARK: What of this Mac it shows
+
+    /// CHOOSE: macOS's own list of windows, apps and screens. One that is
+    /// closed is opened first.
+    public static func choose(_ browserId: String, open: Bool) -> [ShellCommand] {
+        (open ? [] : [.browserOpen(browserId: browserId, url: WebAddress.screen)]) + [.browserControl(browserId: browserId, action: .choose)]
+    }
+
+    /// Whether the operator has yet to say what it shows.
+    public static func empty(_ line: BrowserLine?) -> Bool { (line?.title ?? "").isEmpty }
+
     // MARK: Its sound
 
     /// Whether viewers hear the page, for the key beside its fader.
@@ -78,11 +97,12 @@ public enum WebPages {
         let hear = ShellCommand.browserControl(browserId: line.browserId, action: .hear)
         let (open, off) = (line.sound == .heard, muted(line, status))
         let mute = ShellCommand.audioPageMute(browserId: line.browserId, muted: !off)
+        let it = line.isScreen ? "this app" : "this page"
         let (says, press): (String, ShellCommand?) = switch line.sound {
-        case .heard: (off ? "Muted: viewers do not hear this page. Press to let them" : "Viewers hear this page while it is on the View. Press to mute it", mute)
+        case .heard: (off ? "Muted: viewers do not hear \(it). Press to let them" : "Viewers hear \(it) while it is on the View. Press to mute it", mute)
         case .ask: ("Viewers do not hear this page yet. Press to let them: macOS asks you once", hear)
         case .refused: ("macOS was told not to let viewers hear web pages. Press to change that in System Settings", hear)
-        case nil: ("Viewers see the page; they do not hear it", nil)
+        case nil: (line.isScreen ? "Viewers see the whole screen; they do not hear this Mac" : "Viewers see the page; they do not hear it", nil)
         }
         return Sound(open: open, heard: open && !off, playing: line.playing == true, says: says, press: press)
     }

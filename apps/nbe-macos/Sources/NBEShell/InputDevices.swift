@@ -32,7 +32,20 @@ public enum InputDevices {
         let last = isMic(input)
             ? choose("No Microphone", "none", input.state == "off")
             : Choice(title: "Mirror the Picture", on: input.mirror, command: .inputSet(input: input.input, mirror: !input.mirror))
-        return [[choose("Automatic", "auto", automatic)], devices, [last]].filter { !$0.isEmpty }
+        return ([[choose("Automatic", "auto", automatic)], devices, [last]] + sound(input)).filter { !$0.isEmpty }
+    }
+
+    /// How the microphone sounds (row 56): the hiss, its tone, and how even it
+    /// is. Each with the mark at what is so now.
+    static func sound(_ input: Devices.Input) -> [[Choice]] {
+        guard let now = input.sound, input.state != "off" else { return [] }
+        let tones: [(String, ShellCommand.MicSound.Tone)] = [("Tone: As It Is", .natural), ("Tone: Clear", .clear), ("Tone: Warm", .warm)]
+        let evens: [(String, ShellCommand.MicSound.Even)] = [("Level: As You Speak", .off), ("Level: Evened a Little", .gentle), ("Level: Evened a Lot", .firm)]
+        return [
+            [Choice(title: "Take the Hiss Out", on: now.hissOff, command: .micSound(.hissOff(!now.hissOff)))],
+            tones.map { Choice(title: $0.0, on: now.tone == $0.1.rawValue, command: .micSound(.tone($0.1))) },
+            evens.map { Choice(title: $0.0, on: now.even == $0.1.rawValue, command: .micSound(.even($0.1))) },
+        ]
     }
 
     /// The device on the row.

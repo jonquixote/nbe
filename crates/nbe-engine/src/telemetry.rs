@@ -356,6 +356,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
     let gpu = state.gpu_line.locked().clone();
     let audio_compressor = state.audio_compressor.locked().clone();
     let audio_auto_level = state.audio_auto_level.locked().clone();
+    let audio_under_voice = *state.audio_under_voice.locked();
     // v0.4.39: one decision on this report's reading, sent as both answers,
     // so the alerts and the auto-level cannot disagree on what counts.
     let reading_gate =
@@ -474,6 +475,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         master_compressor_gr_db: compressor_reduction_for_tick(state),
         master_spectrum_db: spectrum,
         audio_auto_level,
+        audio_under_voice,
         alert_counts_reading: reading_gate.alert_counts_reading,
         autolevel_may_act: reading_gate.autolevel_may_act,
         view_item_has_audio,

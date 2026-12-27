@@ -15,7 +15,7 @@ use nbe_engine::live::{CaptureHandle, FrameMailbox, FramePixels, LiveFrame};
 use nbe_engine::render::{RenderLoop, PREVIEW_H, PREVIEW_W, VIEW_H, VIEW_W};
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{
-    command, DirectiveFrame, DirectiveKind, EngineFrame, MediaState, PROTOCOL_VERSION,
+    command, DirectiveFrame, DirectiveKind, EngineFrame, InputState, MediaState, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -261,6 +261,24 @@ impl Engine {
         let map = self.state.item_audio.lock().unwrap();
         let sources = map.get(item).into_iter().flatten();
         sources.map(|s| s.asset_id.clone()).collect()
+    }
+
+    /// Whether the slate is up as soon as macOS has said that there is no
+    /// such camera, which takes it seconds on a hot Mac: not when the 5 s are
+    /// over that one that is starting is awaited.
+    async fn slate_for_the_dead(&mut self) -> bool {
+        let failed = |live: &nbe_engine::live::LiveInputs| match live.devices.frame() {
+            EngineFrame::Devices { inputs, .. } => inputs
+                .iter()
+                .any(|i| i.input == "camera:dead" && i.state == InputState::Failed),
+            other => panic!("{other:?}"),
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        while !failed(&self.state.live) {
+            assert!(Instant::now() < until, "macOS says nothing of it");
+            self.slate_within(1).await;
+        }
+        self.slate_within(1_000).await
     }
 
     /// Draw for so long, as the show would; whether the slate was ever up.
@@ -570,7 +588,7 @@ async fn a_camera_opens_when_a_scene_has_it_and_nothing_waits_for_it() {
     e.cut("scene-x-item").await;
     assert!(!e.slate_within(100).await);
     e.change(&made(vec![camera("dead", 0)])).await;
-    assert!(e.slate_within(1_500).await);
+    assert!(e.slate_for_the_dead().await);
     // It keeps its place, with no device: the board has a row for it, to
     // choose another one on (row 39).
     assert_eq!(runs(&e), ["camera:dead", "camera:own"]);

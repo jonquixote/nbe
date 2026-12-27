@@ -68,6 +68,11 @@ pub enum AudioCommand {
         attack_ms: Option<f32>,
         release_ms: Option<f32>,
     },
+    /// Music goes down by itself while somebody speaks (v0.4.46 row 55), so
+    /// far, in dB; 0 never.
+    UnderVoice {
+        depth_db: f32,
+    },
     GuestMute {
         guest_id: String,
         muted: bool,
@@ -206,6 +211,13 @@ impl AudioCommand {
                 })?,
                 guest_id: str_of("guestId"),
             },
+            "audio.duck" if p.get("trigger").and_then(|v| v.as_str()) == Some("voice") => {
+                let on = p.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                let depth_db = f32_of("depthDb").unwrap_or(crate::under_voice::DEPTH_DB);
+                AudioCommand::UnderVoice {
+                    depth_db: if on { depth_db } else { 0.0 },
+                }
+            }
             "audio.duck" => AudioCommand::Duck {
                 enabled: p.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
                 depth_db: f32_of("depthDb"),
@@ -426,6 +438,7 @@ pub fn apply(
                 attack_ms,
                 release_ms,
             } => graph.set_duck(enabled, depth_db, attack_ms, release_ms),
+            AudioCommand::UnderVoice { depth_db } => graph.set_under_voice(depth_db),
             AudioCommand::LibraryLevelNow { gain_db } => {
                 graph.set_bus_scene_db(BusId::Sfx, gain_db, DEFAULT_RAMP_MS);
             }

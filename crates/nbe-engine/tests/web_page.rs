@@ -101,6 +101,72 @@ echo end >> "$LOG""#,
     assert!(state.live.mailbox(&browser_source_id("WEB")).is_none());
 }
 
+/// SPEC v0.4.46 row 50: a window or a screen of this Mac. macOS's list of them
+/// is asked for in the same breath as the page is opened, while its helper is
+/// still starting, and comes up once: a helper that is started again shows
+/// nothing until the operator asks, and does not put a list on their screen.
+#[test]
+fn what_to_show_of_this_mac_is_asked_once_and_after_the_address() {
+    let helper = Helper::new(
+        r#"ready
+n=$(grep -c '^start' "$LOG")
+while read -r line; do
+  echo "$line" >> "$LOG"
+  case "$line$n" in *'"air"'*1) exit 0 ;; esac
+  say '{"on":"alive"}'
+done"#,
+    );
+    let state = EngineState::new(30);
+    open(&state, &helper, "SCREEN", nbe_engine::page::SCREEN);
+    let page = state.live.page("SCREEN").expect("the page");
+    page.act(PageAct::Choose);
+    until("the second helper", || {
+        let airs = helper.log().iter().filter(|l| l.contains("air")).count();
+        (airs == 2).then_some(())
+    });
+    let (open, choose) = (r#"{"do":"open","url":"screen:"}"#, r#"{"do":"choose"}"#);
+    let rest = [
+        r#"{"do":"watched","on":false}"#,
+        r#"{"do":"air","on":false}"#,
+    ];
+    let said = [
+        &["start 30", open, choose][..],
+        &rest,
+        &["start 30", open],
+        &rest,
+    ]
+    .concat();
+    assert_eq!(helper.log(), said);
+    page.act(PageAct::Choose);
+    helper.wait_for(choose);
+    until("the list, asked for again", || {
+        let asked = helper.log().iter().filter(|l| *l == choose).count();
+        (asked == 2).then_some(())
+    });
+}
+
+/// SPEC v0.4.46 row 50: an app goes on playing on this Mac while the show has
+/// its window, so this Mac does not play the show's copy; a page is silenced
+/// here by its helper, and is played.
+#[test]
+fn an_app_of_this_mac_is_not_played_here_twice() {
+    for (id, url, here) in [
+        ("APP", nbe_engine::page::SCREEN, true),
+        ("SITE", NEWS, false),
+    ] {
+        let helper = Helper::new(&format!(
+            "ready\npage {url}\nwhile read -r line; do say '{{\"on\":\"alive\"}}'; done"
+        ));
+        let state = EngineState::new(30);
+        open(&state, &helper, id, url);
+        until("news of it", || {
+            line(&state, id).filter(|l| l.state == "open")
+        });
+        let sound = live_audio(&page_audio_id(id)).expect("its sound");
+        assert_eq!(sound.is_heard_here(), here, "{url}");
+    }
+}
+
 /// A line of what a page plays: `frames` of the same left and right.
 fn sound_line(frame: [f32; 2], frames: usize) -> String {
     use base64::prelude::{Engine, BASE64_STANDARD};
@@ -565,6 +631,32 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
     assert_eq!(show.open_pages(), ["WEB"]);
     let e = show.send("browser.close", close).await.expect_err("gone");
     assert!(e.contains("E_NOT_FOUND"), "{e}");
+
+    // Row 50. A window of this Mac and a web page of the same name are not one
+    // another, for a resync; a window that is there goes on.
+    let screen = nbe_engine::page::SCREEN;
+    for (meant, shares) in [(screen, &["WEB"][..]), (NEWS, &[]), (screen, &["WEB"])] {
+        let s = resync(&show, Some(serde_json::json!({ "WEB": meant })));
+        show.send(RESYNC, s).await.unwrap();
+        assert_eq!(show.state.live.screen_shares(), shares, "{meant}");
+        assert_eq!(show.open_pages(), ["WEB"]);
+    }
+    let there = |show: &Show| show.state.live.page("WEB").expect("open");
+    let before = there(&show);
+    let s = resync(&show, Some(serde_json::json!({ "WEB": screen })));
+    show.send(RESYNC, s).await.unwrap();
+    assert!(Arc::ptr_eq(&before, &there(&show)), "the same helper");
+    // What the operator chose was for the show they had: a load ends it, of
+    // the same show too, and no element gets it by its name. One that a resync
+    // makes good is a load: the element has a helper that shows nothing yet.
+    let mut s = resync(&show, Some(serde_json::json!({ "WEB": screen })));
+    s["packageLoadStateVersion"] = serde_json::json!(99);
+    show.send(RESYNC, s).await.unwrap();
+    assert_eq!(show.state.live.screen_shares(), ["WEB"]);
+    assert!(!Arc::ptr_eq(&before, &there(&show)), "a new helper");
+    show.load().await;
+    assert!(show.open_pages().is_empty(), "to be chosen again");
+    show.send("browser.open", open("WEB", NEWS)).await.unwrap();
 
     // A load of a show that has the page keeps it; one that has not closes it.
     show.load().await;

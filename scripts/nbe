@@ -5,6 +5,8 @@
 #   scripts/nbe up [options]     check, build if stale, then start everything and load the show
 #   scripts/nbe status           what is running, and the show's state
 #   scripts/nbe down             stop everything, delete this session's tokens
+#   scripts/nbe app              make nbe.app in ~/Applications: opened from there or from the
+#                                Dock it starts all of this, or joins what is running
 #   scripts/nbe fetch-mediamtx   download the pinned MediaMTX (sha256-verified) into $NBE_HOME/cache
 #
 # up options:
@@ -39,14 +41,16 @@
 #   --no-board        do not open the board window
 #   --no-load         start everything but do not load the show
 #   --force           start even when a check FAILs
+#   --app             for nbe.app, whose window is the board: no other is
+#                     opened, and what a session left behind is cleared first
 #
 # The checks WARN and never change a setting: disk, power, lid, sleep, ports,
 # binaries. Fix what they name, or pass --force. Tokens are made fresh for each
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
-#   NBE_HOME, NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_PAGE_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
+#   NBE_HOME, NBE_AUDIO_SINK=null (no sound here), NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_PAGE_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
 #   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST, NBE_GUEST_PORT,
-#   NBE_DRY_RUN=1 (print what `up` would start; start nothing).
+#   NBE_DRY_RUN=1 (print what `up` would start; start nothing), NBE_APP_DIR (where `app` puts nbe.app).
 # A guest anywhere (SPEC v0.4.46 row 19): point an https tunnel at the guest
 # portal (127.0.0.1:NBE_GUEST_PORT) and set NBE_GUEST_ORIGIN to its address,
 # NBE_GUEST_TRUST_PROXY=1, and NBE_TURN_SECRET with NBE_TURN_URIS (a relay
@@ -91,10 +95,10 @@ MTX_CACHE=$NBE_HOME/cache/mediamtx-v$MTX_VERSION
 
 SHOW=$REPO/shows/live_show
 DECK=$CP_DIR/decks/first-show.deck.json
-AUDIO=device
+AUDIO=${NBE_AUDIO_SINK:-device}
 PREVIEW=${NBE_PREVIEW_PORT:-8471}
 VIEWTHUMBS=${NBE_VIEW_PORT:-8472}
-BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0
+BUILD=1; MEDIAMTX=1; DECKON=1; BOARD=1; LOAD=1; FORCE=0; LAN=0; APP=0
 # The host's voice, heard in every scene until it is muted: the default input
 # device, unless NBE_MICS says otherwise (an empty NBE_MICS, or --no-mic: no mic
 # at all).
@@ -102,9 +106,13 @@ MICS=${NBE_MICS-main=default}
 
 FAILS=0; WARNS=0; SESSION_TOKENS=0; UP_BG=
 ok()   { printf '  ok    %s\n' "$*"; }
-warn() { printf '  WARN  %s\n' "$*"; WARNS=$((WARNS + 1)); }
-fail() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
-die()  { printf 'nbe: %s\n' "$*" >&2; exit 1; }
+warn() { printf '  WARN  %s\n' "$*"; say "warn $*"; WARNS=$((WARNS + 1)); }
+fail() { printf '  FAIL  %s\n' "$*"; say "fail $*"; FAILS=$((FAILS + 1)); }
+die()  { printf 'nbe: %s\n' "$*" >&2; say "end $*"; exit 1; }
+# How `up` is getting on, for nbe.app's window (SPEC v0.4.46 row 49): one line
+# an event in $RUN/start. `by PID`, `step NAME`, `warn WORDS`, `fail WORDS`,
+# `again` (the board itself was built anew), then `up`, or `end WORDS`.
+say()  { [ "$APP" = 1 ] && [ "$DRY" != 1 ] && printf '%s\n' "$*" >> "$RUN/start"; return 0; }
 
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
@@ -136,6 +144,7 @@ alive() { ours "$1"; }
 # publishes (WebRTC/WHIP). Checked only when MediaMTX is to start.
 mediamtx_ports() { [ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT $RTSP_PORT $WEBRTC_PORT"; }
 
+BOARD_BUILT=$REPO/apps/nbe-macos/.build/debug/nbe-operator-shell
 engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}"; }
 # The helper that keeps a web page for the engine (SPEC v0.4.46 row 28).
 page_bin() { printf '%s' "${NBE_PAGE_BIN:-$REPO/apps/nbe-macos/.build/debug/nbe-page}"; }
@@ -282,6 +291,7 @@ start() {
   for i in $(seq 1 150); do grep -q "$ready" "$RUN/$name.log" 2>/dev/null && { echo "  started $name"; return 0; }
     kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
   echo "  $name did not start; its log ($RUN/$name.log) ends:"; tail -15 "$RUN/$name.log"
+  say "fail $name did not start"
   return 1
 }
 
@@ -289,6 +299,7 @@ abort_up() {
   trap - INT TERM
   echo "nbe up failed; stopping what started"
   [ "$DRY" = 1 ] || down >/dev/null 2>&1
+  say "end nbe up failed"
   exit 1
 }
 
@@ -303,6 +314,22 @@ interrupt_up() {
   [ -n "$UP_BG" ] && kill -9 "$UP_BG" 2>/dev/null
   if [ "$SESSION_TOKENS" = 1 ]; then down || true; fi
   exit 130
+}
+
+# What a board is told of this session, no token among it: its control plane
+# and media server (with NBE_CP_PORT or NBE_WEBRTC_PORT set, its built-in
+# defaults would be another session's), and what turns the session off. Also
+# in $RUN/board.env while the session is up, for nbe.app to join it.
+board_env() {
+  echo "NBE_SHELL_URL=ws://127.0.0.1:$CP_PORT/nbe/v0.3"
+  echo "NBE_SHELL_ROLE=admin"
+  echo "NBE_WEBRTC_PORT=$WEBRTC_PORT"
+  echo "NBE_GUEST_PORT=$GUEST_PORT"
+  echo "NBE_MONITOR_URL=${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}"
+  echo "NBE_DOWN_ON_QUIT=$REPO/scripts/nbe"
+  echo "NBE_DOWN_ON_QUIT_LOG=$RUN/down-on-quit.log"
+  [ -z "$PREVIEW" ] || echo "NBE_PREVIEW_THUMBS=$PREVIEW"
+  [ -z "$VIEWTHUMBS" ] || echo "NBE_VIEW_THUMBS=$VIEWTHUMBS"
 }
 
 make_tokens() {
@@ -326,10 +353,27 @@ make_tokens() {
 up() {
   local _rc
   trap 'interrupt_up' INT TERM
+  if [ "$APP" = 1 ] && [ "$DRY" != 1 ]; then
+    mkdir -p "$RUN" || die "cannot make $RUN"
+    say "by $$"
+    # A Mac that was restarted, or lost its power: the files of that session
+    # are all there is of it.
+    if [ -e "$TOK" ] && ! ours cp && ! ours engine; then say "step leftover"; down; fi
+  fi
+  say "step check"
   check || { [ "$FORCE" = 1 ] && echo "--force: starting despite the FAIL lines above" || die "fix the FAIL lines above, or pass --force"; }
   if [ "$BUILD" = 1 ] && engine_stale; then
     if [ "$DRY" = 1 ]; then echo "  would build: cargo build --release -p nbe-engine"
-    else echo "building the engine (cargo build --release -p nbe-engine)"; (cd "$REPO" && cargo build --release -p nbe-engine) || die "engine build failed"; fi
+    else say "step build"; echo "building the engine (cargo build --release -p nbe-engine)"; (cd "$REPO" && cargo build --release -p nbe-engine) || die "engine build failed"; fi
+  fi
+  # node may have moved since nbe.app was told where it is.
+  [ "$APP" = 1 ] || [ "$DRY" = 1 ] || [ ! -f "$NBE_HOME/path" ] || app_path
+  # The board is this session's window already: built anew, it opens again.
+  if [ "$APP" = 1 ] && [ "$BUILD" = 1 ] && [ "$DRY" != 1 ] && [ -z "${NBE_BOARD_BIN:-}" ]; then
+    local was; was=$(stat -f '%i %m' "$BOARD_BUILT" 2>/dev/null)
+    say "step board"
+    (cd "$REPO/apps/nbe-macos" && swift build -q --product nbe-operator-shell) || die "the board did not build"
+    [ "$(stat -f '%i %m' "$BOARD_BUILT" 2>/dev/null)" = "$was" ] || say "again"
   fi
   # A show runs without web pages: a helper that does not build stops nothing.
   if [ "$BUILD" = 1 ] && [ -z "${NBE_PAGE_BIN:-}" ]; then
@@ -355,6 +399,7 @@ up() {
   # interface; its HTTP side stays on loopback, reached only through the
   # control plane's token check.
   if [ "$MEDIAMTX" = 1 ]; then
+    say "step media"
     start mediamtx '\[RTMP\] started' env \
       "MTX_AUTHHTTPADDRESS=http://127.0.0.1:$CP_PORT/nbe/v0.3/media/auth" \
       "MTX_RTMPADDRESS=127.0.0.1:$RTMP_PORT" "MTX_RTSPADDRESS=127.0.0.1:$RTSP_PORT" \
@@ -385,6 +430,7 @@ up() {
       else unset NBE_STREAM_URL_FILE; fi
       start cp 'listening on' node --import tsx src/index.ts )
   }
+  say "step control"
   start_cp & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
   start_engine() {
     ( export NBE_CP_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_AUDIO_SINK="$AUDIO" NBE_HOUSE_RATE=30 \
@@ -398,6 +444,7 @@ up() {
       [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
       start engine 'show.resync applied' "$(engine_bin)" )
   }
+  say "step engine"
   start_engine & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
   if [ "$DECKON" = 1 ]; then
     start_bridge() {
@@ -405,12 +452,15 @@ up() {
         start bridge 'control plane connected' node --import tsx src/companion-bridge.ts --port "$BRIDGE_PORT" \
           --cp "ws://127.0.0.1:$CP_PORT/nbe/v0.3" --token-file "$TOK/operator.token" --deck "$DECK" --package "$SHOW" )
     }
+    say "step deck"
     start_bridge & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=; [ "$_rc" = 0 ] || abort_up
   fi
   if [ "$LOAD" = 1 ]; then
+    say "step show"
     if [ "$DRY" = 1 ]; then echo "  would load the show: $SHOW"
-    else node "$REPO/scripts/nbe-helper.mjs" load "$SHOW" "$CP_PORT" "$TOK/admin.token" || abort_up; fi
+    else node "$REPO/scripts/nbe-helper.mjs" load "$SHOW" "$CP_PORT" "$TOK/admin.token" || { say "fail the show did not open"; abort_up; }; fi
   fi
+  [ "$DRY" = 1 ] || { board_env; echo "NBE_SHELL_TOKEN_FILE=$TOK/admin.token"; } > "$RUN/board.env" || abort_up
   if [ "$BOARD" = 1 ]; then
     # One window runs the show (the goal of 2026-12-18; the operator's word of
     # 2026-12-21: one unified UI only). It connects as admin: §16.0 gives
@@ -423,10 +473,8 @@ up() {
       # it runs `scripts/nbe down`, detached, logging to $RUN/down-on-quit.log.
       # On the air its first Command-Q arms and the second stops the show
       # first; a window closed on the air, or a crash, leaves the show running.
-      # The board is told this session's control plane and media server:
-      # with NBE_CP_PORT or NBE_WEBRTC_PORT set, its built-in defaults
-      # (8462, 8889) would be another session's. NBE_BOARD_BIN names a
-      # board binary to run as given (the launcher's tests use a stand-in).
+      # NBE_BOARD_BIN names a board binary to run as given (the launcher's
+      # tests use a stand-in).
       start_board() {
         ( cd "$REPO/apps/nbe-macos" || exit 1
           bin=${NBE_BOARD_BIN:-}
@@ -434,12 +482,8 @@ up() {
             swift build -q --product nbe-operator-shell || exit 1
             bin="$(swift build --show-bin-path)/nbe-operator-shell"
           fi
-          export NBE_SHELL_URL="ws://127.0.0.1:$CP_PORT/nbe/v0.3" NBE_SHELL_ROLE=admin \
-            NBE_SHELL_TOKEN="$(cat "$TOK/admin.token")" NBE_WEBRTC_PORT="$WEBRTC_PORT" NBE_GUEST_PORT="$GUEST_PORT" \
-            NBE_MONITOR_URL="${NBE_MONITOR_URL:-http://127.0.0.1:$WEBRTC_PORT/live/first-show/}" \
-            NBE_DOWN_ON_QUIT="$REPO/scripts/nbe" NBE_DOWN_ON_QUIT_LOG="$RUN/down-on-quit.log"
-          [ -z "$PREVIEW" ] || export NBE_PREVIEW_THUMBS="$PREVIEW"
-          [ -z "$VIEWTHUMBS" ] || export NBE_VIEW_THUMBS="$VIEWTHUMBS"
+          local line; while IFS= read -r line; do export "$line"; done < <(board_env)
+          export NBE_SHELL_TOKEN="$(cat "$TOK/admin.token")"
           start board - "$bin" )
       }
       start_board & UP_BG=$!; wait $UP_BG; _rc=$?; UP_BG=
@@ -448,9 +492,55 @@ up() {
   fi
   [ "$LAN" = 1 ] && echo "  the program and the Preview over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program (or /whep/preview), Authorization: Bearer <a controller token from $TOK>"
   trap - INT TERM
+  say "up"
   echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
   echo "Running the show: docs/run-your-show.md"
 }
+
+# nbe.app (SPEC v0.4.46 row 49): the board under its own icon. It is signed
+# for this Mac alone, and macOS knows what it allowed by that signature: an
+# app that would come out the same is left as it is, so that the camera and
+# the microphone are asked for once.
+make_app() {
+  local to=${NBE_APP_DIR:-$HOME/Applications}/nbe.app src=$REPO/apps/nbe-macos board=${NBE_BOARD_BIN:-} tmp key
+  command -v clang >/dev/null && command -v swift >/dev/null || die "Apple's command line tools are missing: xcode-select --install"
+  [ ! -e "$to" ] || [ -f "$to/Contents/Resources/nbe.conf" ] || die "$to is another app: move it away first"
+  if [ -z "$board" ]; then
+    echo "building the board"
+    (cd "$src" && swift build -q --product nbe-operator-shell) || die "the board did not build"
+    board=$BOARD_BUILT
+  fi
+  app_path || die "cannot write in $NBE_HOME"
+  # An app made for a test takes its environment along and asks macOS nothing.
+  local kept=; [ "${NBE_APP_ENV:-}" != kept ] || kept=$'env kept\nask no\n'
+  key=$({ echo "$REPO $NBE_HOME $kept runtime"; cat "$src"/App/* "$src/Sources/NBEOperatorShell/AppIcon.swift"; } | shasum -a 256 | cut -d' ' -f1)
+  if [ "$(cat "$to/Contents/Resources/key" 2>/dev/null)" = "$key" ]; then echo "nbe.app is there already: $to"; return 0; fi
+  tmp=$(mktemp -d) || die "cannot make a temporary folder"
+  local app=$tmp/nbe.app
+  local show=$app/Contents/Helpers/nbe.app
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$show/Contents/MacOS" "$show/Contents/Resources" &&
+    clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -framework Foundation -framework AVFoundation -o "$app/Contents/MacOS/nbe" "$src/App/launch.m" &&
+    cp "$app/Contents/MacOS/nbe" "$show/Contents/MacOS/nbe" &&
+    cp "$src/App/Info.plist" "$app/Contents/Info.plist" &&
+    cp "$src/App/Show-Info.plist" "$show/Contents/Info.plist" &&
+    printf 'role board\nrepo %s\nhome %s\n%s' "$REPO" "$NBE_HOME" "$kept" > "$app/Contents/Resources/nbe.conf" &&
+    printf 'role show\nrepo %s\nhome %s\n%s' "$REPO" "$NBE_HOME" "$kept" > "$show/Contents/Resources/nbe.conf" &&
+    "$board" --icon "$tmp/nbe.iconset" &&
+    iconutil -c icns -o "$app/Contents/Resources/nbe.icns" "$tmp/nbe.iconset" &&
+    cp "$app/Contents/Resources/nbe.icns" "$show/Contents/Resources/nbe.icns" &&
+    echo "$key" > "$app/Contents/Resources/key" || { rm -rf "$tmp"; die "nbe.app could not be made"; }
+  # The hardened runtime: no other program puts a library of its own into the
+  # one that has the camera.
+  codesign -s - --force --options runtime --entitlements "$src/App/Show.entitlements" "$show" 2>/dev/null &&
+    codesign -s - --force --options runtime "$app" 2>/dev/null || { rm -rf "$tmp"; die "nbe.app could not be signed"; }
+  mkdir -p "$(dirname "$to")" && rm -rf "$to" && mv "$app" "$to" || { rm -rf "$tmp"; die "nbe.app could not be put in $(dirname "$to")"; }
+  rm -rf "$tmp"
+  echo "made $to. Open it, and keep it in the Dock: right-click its icon there, Options, Keep in Dock"
+}
+
+# An app opened from the Dock does not know where node and cargo are: it is
+# told where the terminal finds them.
+app_path() { ( umask 077; mkdir -p "$NBE_HOME" && printf '%s\n' "$PATH" > "$NBE_HOME/path" ); }
 
 status() {
   local n any=0
@@ -508,7 +598,7 @@ down() {
   # Tokens are deleted only once every component of this session is
   # confirmed gone; a survivor still holds them in its environment.
   if [ "$failed" = 0 ]; then
-    rm -rf "$TOK"
+    rm -rf "$TOK" "$RUN/board.env"
   else
     echo "  FAIL tokens kept: a component is still running; run scripts/nbe down again"
   fi
@@ -538,6 +628,7 @@ while [ $# -gt 0 ]; do
     --no-mic) MICS= ;;
     --no-load) LOAD=0 ;;
     --force) FORCE=1 ;;
+    --app) APP=1; BOARD=0 ;;
     *) die "unknown option: $1 (scripts/nbe with no command prints the usage)" ;;
   esac
   shift
@@ -551,5 +642,6 @@ case $cmd in
   status) status ;;
   down) down ;;
   fetch-mediamtx) fetch_mediamtx ;;
+  app) make_app ;;
   *) sed -n '2,/^#   --force/p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
 esac

@@ -60,7 +60,8 @@ public enum RunningOrder {
     /// The Edit menu's words for a change, e.g. "Undo Move Guest"; plain
     /// "Undo" where there is none. An element goes by its name in the Scene
     /// list, which `inputs` give it.
-    public static func title(_ verb: String, _ edit: ShowStateView.Rundown.Edit?, show: ShowStateView?, inputs: [InputRow] = []) -> String {
+    public static func title(_ verb: String, _ edit: ShowStateView.Rundown.Edit?, show: ShowStateView?, inputs: [InputRow] = [],
+                             names: [String: String] = [:], package: String? = nil) -> String {
         guard let edit else { return verb }
         let what: String = switch edit.did {
         case "move": "Move"
@@ -86,7 +87,7 @@ public enum RunningOrder {
         let element = edit.elementId.map { id in
             // One that was taken out has its name from another scene.
             let homes = [edit.sceneId].compactMap { $0 } + (show?.scenes ?? []).map(\.id)
-            return homes.lazy.compactMap { ElementInspector.rows(show: show, scene: $0, inputs: inputs).first { $0.id == id }?.name }.first ?? SoundName.of(id)
+            return homes.lazy.compactMap { ElementInspector.rows(show: show, scene: $0, inputs: inputs, names: names, package: package).first { $0.id == id }?.name }.first ?? SoundName.of(id)
         }
         // A change of the scene itself is said of the scene.
         let scene = element == nil && edit.itemId == nil ? edit.sceneId.map { id in show?.scenes?.first { $0.id == id }?.name ?? SoundName.of(id) } : nil

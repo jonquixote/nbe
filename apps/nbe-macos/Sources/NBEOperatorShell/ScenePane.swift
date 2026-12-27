@@ -16,6 +16,9 @@ struct ScenePane: View {
     /// Where the rows are, in the board's own coordinates.
     @State private var frames: [String: CGRect] = [:]
     @AppStorage("operate.previewOn") private var previewOn = true
+    @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
+    /// The element whose name is being typed.
+    @State private var renaming: String?
     @State private var page = 0
     @State private var everyScene = false
 
@@ -24,7 +27,7 @@ struct ScenePane: View {
         let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
         let scenes = ElementInspector.scenes(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
         if let scene = ElementInspector.held(scenes, picked: hands.place) {
-            let elements = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs)
+            let elements = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs, names: InputNames.decode(namesJSON), package: model.status.package?.path)
             let rows = GraphicRow.of(item: scene.item, show: model.show).map(StackRow.graphic) + elements.map(StackRow.element)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) {
@@ -45,7 +48,7 @@ struct ScenePane: View {
             .onDrop(of: FileDropping.types, delegate: FileDropping(
                 feed: hands.filing, may: { model.may(.sceneSet(sceneId: scene.id, elements: [])) },
                 target: { $0.cannot == nil ? .gap(0) : .nowhere }, drop: { _, files in Task { join(await files(), scene) } }))
-            .onChange(of: scene.id) { _, _ in page = 0 }
+            .onChange(of: scene.id) { _, _ in page = 0; renaming = nil }
         } else {
             Text("No scene on a monitor. Press one below to set it up here.")
                 .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
@@ -77,6 +80,12 @@ struct ScenePane: View {
         }
     }
 
+    /// An empty name is the plain one again.
+    private func call(_ row: ElementRow, _ name: String) {
+        guard let naming = row.naming else { return }
+        namesJSON = InputNames.encode(InputNames.renamed(InputNames.decode(namesJSON), id: naming.key, to: name, defaultName: naming.plain))
+    }
+
     private func stack(_ rows: [StackRow], _ elements: [ElementRow], scene: InspectedScene, height: Double) -> some View {
         let capacity = ElementInspector.capacity(height: height, count: rows.count)
         let p = ElementInspector.page(count: rows.count, capacity: capacity, asked: page)
@@ -91,6 +100,10 @@ struct ScenePane: View {
                 case .element(let row):
                     ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id,
                                    takeOut: Layers.takeOut(row.id, rows: elements, in: scene),
+                                   renamed: renaming == row.id ? { name in
+                                       if let name { call(row, name) }
+                                       renaming = nil
+                                   } : nil,
                                    lift: Draggable(feed: hands.lifting, held: { RowDrag(element: row.id, at: $0) }) { drag in
                                        let gap = first + Layers.gap(at: drag.at.y, rows: here.compactMap { frames[$0.id] })
                                        guard near(drag.at, here), let go = Layers.move(row.id, to: gap, rows: elements, in: scene), model.may(go) else { return }
@@ -99,6 +112,11 @@ struct ScenePane: View {
                         hands.picked = open == row.id ? nil : PickedElement(scene: scene.id, element: row.id)
                     }
                     .contextMenu {
+                        if let naming = row.naming {
+                            Button("Rename…") { renaming = row.id }
+                            if naming.plain != row.name { Button("Call It \(naming.plain) Again") { call(row, "") } }
+                            Divider()
+                        }
                         ForEach(Layers.menu(row, rows: elements, in: scene)) { c in
                             Button(c.not.map { "\(c.title) (\($0))" } ?? c.title) { model.run(c.command) }.disabled(c.not != nil || !model.may(c.command))
                         }
@@ -248,6 +266,8 @@ struct ElementRowView: View {
     @Binding var everyScene: Bool
     let isOpen: Bool
     let takeOut: ShellCommand
+    /// Its name is being typed: this is told it, or nil to leave it.
+    let renamed: ((String?) -> Void)?
     /// The row's name picked up: over or under another.
     let lift: Draggable<RowDrag>
     let toggle: () -> Void
@@ -266,7 +286,10 @@ struct ElementRowView: View {
                 }
                 .buttonStyle(.plain).disabled(!may)
                 .help(row.visible ? "Hide \(row.name)" : "Show \(row.name)")
-                Button(action: toggle) {
+                if let renamed {
+                    Mark(row.symbol, size: 12, strength: 0.8).frame(width: 18)
+                    NameField(name: row.name, size: 12.5, done: renamed).frame(height: ElementInspector.rowHeight)
+                } else { Button(action: toggle) {
                     HStack(spacing: 7) {
                         Mark(row.symbol, size: 12, strength: 0.8).frame(width: 18)
                         Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1)
@@ -282,7 +305,8 @@ struct ElementRowView: View {
                 }
                 .buttonStyle(.plain)
                 .modifier(lift)
-                .help(isOpen ? "Close \(row.name)" : "Change \(row.name). Drag it over or under another")
+                .help(isOpen ? "Close \(row.name)" : "Change \(row.name). Drag it over or under another, or right-click for more")
+                }
             }
             .opacity(row.visible ? 1 : 0.6)
             if isOpen { controls(may) }

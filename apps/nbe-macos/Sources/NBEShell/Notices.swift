@@ -12,10 +12,11 @@ public enum Notices {
 
     /// Most urgent first: a stop armed on the deck, the slate, what is
     /// broken, the last press that was refused, then warnings and news.
-    public static func of(status: StatusSnapshot, telemetry: Telemetry, slate: Bool, armed: [ArmedKey], problem: String?) -> [BoardBanner] {
+    public static func of(status: StatusSnapshot, telemetry: Telemetry, slate: Bool, armed: [ArmedKey], problem: String?,
+                          webcam: Devices.Webcam? = nil, mutedTalk: Bool = false) -> [BoardBanner] {
         var out = BoardBanners.of(status: status, telemetry: telemetry, fallback: false, armed: armed)
         // After the alerts that are critical: the other places go on.
-        let places = StreamPlaces.notices(telemetry.streamPlaces)
+        let places = (mutedTalk ? [MutedTalk.notice] : []) + StreamPlaces.notices(telemetry.streamPlaces) + CameraOut.notices(webcam)
         out.insert(contentsOf: places, at: out.firstIndex { ![.armed, .fallback, .fault].contains($0.role) } ?? out.count)
         if slate {
             // This board's key says SLATE, and any scene leaves it.

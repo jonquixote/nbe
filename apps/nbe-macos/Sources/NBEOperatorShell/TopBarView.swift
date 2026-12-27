@@ -31,7 +31,7 @@ struct TopBarView: View {
             let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
             let cells = TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: rows,
                                      previewOn: previewOn, fallback: fallback, delaySeconds: streamDelay, frames: model.frames,
-                                     rate: boardRate, chat: model.chatGlance, now: context.date)
+                                     rate: boardRate, chat: model.chatGlance, mutedTalk: model.mutedTalk.isOn, now: context.date)
             let link = TopBar.link(model.connection)
             GeometryReader { g in
                 let h = g.size.height
@@ -41,7 +41,8 @@ struct TopBarView: View {
                         namePiece.frame(width: plan.name)
                         ForEach(Array(cells.enumerated()), id: \.element.id) { i, cell in
                             TopBarKey(cell: cell, scale: min(1.15, plan.scale), armedLeft: secondsLeft(cell, context.date), hovering: hovered == cell.id,
-                                      held: held == cell.id, enabled: cell.press.allSatisfy { model.may($0) }) { press(cell) }
+                                      held: held == cell.id, enabled: cell.press.allSatisfy { model.may($0) },
+                                      down: MuteHold.holds(cell.press) ? { model.muteKey(cell.kind == .host ? MuteHold.mic : cell.id, cell.press, down: $0) } : nil) { press(cell) }
                                 .frame(width: plan.widths[i])
                                 .onHover { over(cell.id, $0) }
                         }
@@ -205,20 +206,41 @@ struct TopBarKey: View {
     let hovering: Bool
     let held: Bool
     let enabled: Bool
+    /// A key that is held as well as tapped (`MuteHold`) is told of both ends
+    /// of a press, and does nothing more at its release.
+    let down: ((Bool) -> Void)?
     let press: () -> Void
+    /// Who is told of the release: whoever was told of the press, whatever the
+    /// key has become under the hand.
+    @State private var hand: ((Bool) -> Void)?
 
     var body: some View {
-        Button(action: press) { Color.clear.contentShape(Rectangle()) }
-            .buttonStyle(FaceStyle(face: face))
+        Button { if down == nil, hand == nil { press() } } label: { Color.clear.contentShape(Rectangle()) }
+            .buttonStyle(FaceStyle(face: face, down: move))
+            .onDisappear { move(false) }
+            .onChange(of: enabled) { _, on in if !on { move(false) } }
+            .accessibilityAction {
+                guard let down else { return press() }
+                down(true)
+                down(false)
+            }
             .disabled(!enabled)
             .accessibilityLabel("\(cell.name), \(cell.words)")
             .accessibilityHint(cell.pressWords ?? "")
     }
 
+    private func move(_ pressed: Bool) {
+        if pressed { hand = down }
+        hand?(pressed)
+        if !pressed { hand = nil }
+    }
+
     private struct FaceStyle<Face: View>: ButtonStyle {
         let face: (Bool) -> Face
+        let down: (Bool) -> Void
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.overlay { face(configuration.isPressed) }
+                .onChange(of: configuration.isPressed) { _, pressed in down(pressed) }
         }
     }
 

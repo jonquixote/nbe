@@ -25,6 +25,30 @@ struct WebPageKeys: View {
     }
 }
 
+/// What a screen share shows (v0.4.46 row 50): macOS's own list of windows,
+/// apps and screens, lit until something of it is chosen, and closing it.
+struct ScreenShareKeys: View {
+    @ObservedObject var model: ShellModel
+    let row: InputRow
+    let line: BrowserLine?
+
+    var body: some View {
+        let press = WebPages.choose(WebPages.id(of: row), open: line != nil)
+        let empty = WebPages.empty(line)
+        HStack(spacing: 6) {
+            Button { Task { await model.runSequence(press) } } label: { KeyWord(empty ? "CHOOSE" : "CHANGE") }
+                .buttonStyle(BoardButtonStyle(role: row.role == .onAir ? .onAir : .next, lit: empty && line != nil))
+                .disabled(!press.allSatisfy { model.may($0) })
+                .help("Choose a window, an app or the whole screen of this Mac, in macOS's own list")
+            if let line {
+                RowButton(model: model, title: "Stop sharing", symbol: "xmark", command: .browserClose(browserId: line.browserId), role: .onAir,
+                          tip: "Stop showing it; its scene is empty until you choose again")
+            }
+        }
+        .fixedSize()
+    }
+}
+
 /// A web page's sound: its key, as a browser's own tab has one, and its
 /// fader (v0.4.46 row 45). The key is lit while the page plays: green when
 /// viewers can hear it, amber when they cannot.

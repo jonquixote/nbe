@@ -3,7 +3,8 @@ import NBEProtocol
 /// How the program's sound is held together on its way out (v0.4.46 row 27):
 /// how firmly loud and quiet are drawn together (the master compressor), and
 /// whether the level is kept near the target by itself (the auto-level). The
-/// engine's lines say what is in force; nothing is kept here.
+/// engine's lines say what is in force; nothing is kept here. And how far down
+/// music goes by itself while somebody speaks (row 55).
 public enum SoundHold {
     public struct Choice: Equatable, Sendable, Identifiable {
         /// The compressor's preset; `off` for none.
@@ -46,6 +47,20 @@ public enum SoundHold {
         if id == off { return [.dynamicsSet(processor: .compressor, active: false)] }
         let choose: [ShellCommand] = line.preset == id ? [] : [.compressorSet(.init(preset: id))]
         return choose + (line.bypassed == true ? [.dynamicsSet(processor: .compressor, active: true)] : [])
+    }
+
+    /// How far down music goes under a voice: not, a little, or right down;
+    /// and another depth, set elsewhere, as it is.
+    public static func depths(_ line: UnderVoiceLine?) -> [(title: String, db: Double)] {
+        var all = [(title: "Off", db: 0.0), ("Some", -8), ("Low", -14)]
+        if let own = line?.depthDb, !all.contains(where: { $0.1 == own }) { all.append((String(format: "\u{2212}%.0f dB", -own), own)) }
+        return all
+    }
+
+    /// How far down it is now, while it is.
+    public static func under(_ line: UnderVoiceLine?) -> String? {
+        guard let now = line?.nowDb, now < -0.5 else { return nil }
+        return String(format: "\u{2212}%.0f dB", -now)
     }
 
     /// How much it is holding back now, in plain dB; nil while it is not.

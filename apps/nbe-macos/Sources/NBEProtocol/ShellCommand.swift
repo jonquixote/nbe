@@ -63,6 +63,9 @@ public enum ShellCommand: Equatable, Sendable {
     case guestConnect(guestId: String, whipUrl: String)
     case guestDisconnect(guestId: String)
     case guestMute(guestId: String, muted: Bool)
+    /// Opened for as long as a hand is on the key (v0.4.46 row 52): the
+    /// control plane mutes them again if this board goes away.
+    case guestHoldOpen(guestId: String)
     /// v0.4.46 row 19: `trusted` mints a `direct` link (the guest may learn
     /// this Mac's address); otherwise `relay`, the address hidden.
     case guestLink(guestId: String, trusted: Bool = false)
@@ -77,6 +80,10 @@ public enum ShellCommand: Equatable, Sendable {
     /// 16.9b (v0.4.46 row 39): the camera or the microphone an input has
     /// (a device's id, `auto`, `none`), or whether its picture is mirrored.
     case inputSet(input: String, device: String? = nil, mirror: Bool? = nil)
+    /// v0.4.46 row 56: one thing about how the microphone sounds.
+    case micSound(MicSound)
+    /// 16.9c (v0.4.46 row 51): whether the show is a camera in other programs.
+    case webcamSet(on: Bool)
     /// 16.14 (v0.4.46 row 42): a place the stream goes to (`youtube`,
     /// `twitch`, `custom`), switched on or off, or given its stream key and
     /// (custom) its server's address. An empty one takes it away.
@@ -173,12 +180,12 @@ public enum ShellCommand: Equatable, Sendable {
     }
 
     public enum SourceKind: String, CaseIterable, Equatable, Sendable {
-        case camera, guest, browser, media
+        case camera, guest, browser, screen, media
     }
 
     /// What `browser.control` asks of a page.
     public enum PageAction: String, CaseIterable, Equatable, Sendable {
-        case back, forward, reload, fill, unfill, bigger, smaller, showControls, hideControls, hear
+        case back, forward, reload, fill, unfill, bigger, smaller, showControls, hideControls, hear, choose
     }
 
     /// The uses a board-minted guest link carries (`LINK_USES_MAX`).
@@ -193,6 +200,8 @@ public enum ShellCommand: Equatable, Sendable {
     case soundboardStop(assetId: String)
     /// 16.8: a bus muted or unmuted (board v3: the microphone's MUTE).
     case audioBusMute(bus: String, muted: Bool)
+    /// `guestHoldOpen`, of a bus.
+    case audioBusHoldOpen(bus: String)
     /// 16.8: a bus's level, dB (board v3: a fader, sheet 2 A1). With a
     /// guest, `guest` is that guest's own level and `guestReturn` what they
     /// hear (v0.4.46 row 8).
@@ -220,6 +229,9 @@ public enum ShellCommand: Equatable, Sendable {
     /// v0.4.34: the operator's runtime compressor control, over the settings
     /// in force: a preset, any parameter, or both.
     case compressorSet(CompressorChange)
+    /// v0.4.46 row 55: music goes this far down by itself while somebody
+    /// speaks; nil never.
+    case underVoice(depthDb: Double?)
     /// v0.4.35: the master spectrum analyzer on or off (off by default).
     case analyzerSet(active: Bool)
     // 16.14 outputs
@@ -239,6 +251,11 @@ public enum ShellCommand: Equatable, Sendable {
     case telemetrySubscribe(intervalMs: Int, levels: Bool = false, chat: Bool = false)
 
     public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, slide, swipe, dip, dve }
+    public enum MicSound: Equatable, Sendable {
+        case hissOff(Bool), tone(Tone), even(Even)
+        public enum Tone: String, CaseIterable, Sendable { case natural, clear, warm }
+        public enum Even: String, CaseIterable, Sendable { case off, gentle, firm }
+    }
     public enum DynamicsProcessor: String, CaseIterable, Sendable { case compressor, autoLevel }
     /// The compressor's presets (v0.4.29, v0.4.33): starting points, not tuned.
     public static let compressorPresets = ["gentle", "medium", "strong", "voiceSoft", "voice", "voiceLoud", "instruments", "off"]
@@ -296,13 +313,14 @@ public enum ShellCommand: Equatable, Sendable {
         case .tickerClearOverride: "ticker.clearOverride"
         case .guestConnect: "guest.connect"
         case .guestDisconnect: "guest.disconnect"
-        case .guestMute: "guest.mute"
+        case .guestMute, .guestHoldOpen: "guest.mute"
         case .audioTalkback: "audio.talkback"
         case .guestLink: "guest.link"
         case .browserOpen: "browser.open"
         case .browserControl: "browser.control"
         case .browserClose: "browser.close"
-        case .inputSet: "input.set"
+        case .inputSet, .micSound: "input.set"
+        case .webcamSet: "webcam.set"
         case .streamPlaceSet: "stream.place.set"
         case .chatSet: "chat.set"
         case .rundownMove: "rundown.move"
@@ -319,10 +337,11 @@ public enum ShellCommand: Equatable, Sendable {
         case .soundboardPlay: "soundboard.play"
         case .soundboardStopAll: "soundboard.stopAll"
         case .soundboardStop: "soundboard.stop"
-        case .audioBusMute: "audio.bus.set"
+        case .audioBusMute, .audioBusHoldOpen: "audio.bus.set"
         case .audioBusGain, .audioPageGain, .audioPageMute: "audio.bus.set"
         case .audioSceneLevel: "audio.sceneLevel.set"
         case .dynamicsSet: "audio.dynamics.set"
+        case .underVoice: "audio.duck"
         case .compressorSet: "audio.compressor.set"
         case .analyzerSet: "audio.analyzer.set"
         case .recordStart: "record.start"
@@ -361,8 +380,15 @@ public enum ShellCommand: Equatable, Sendable {
         case .browserOpen(let id, let url): ["browserId": .string(id), "url": .string(url)]
         case .browserControl(let id, let action): ["browserId": .string(id), "action": .string(action.rawValue)]
         case .browserClose(let id): ["browserId": .string(id)]
+        case .micSound(let sound):
+            switch sound {
+            case .hissOff(let off): ["input": "mic", "hissOff": .bool(off)]
+            case .tone(let tone): ["input": "mic", "tone": .string(tone.rawValue)]
+            case .even(let even): ["input": "mic", "even": .string(even.rawValue)]
+            }
         case .inputSet(let input, let device, let mirror):
             ["input": .string(input), "device": device.map { .string($0) }, "mirror": mirror.map { .bool($0) }].compactMapValues { $0 }
+        case .webcamSet(let on): ["on": .bool(on)]
         case .streamPlaceSet(let place, let on, let key, let url):
             ["place": .string(place), "on": on.map { .bool($0) }, "key": key.map { .string($0) }, "url": url.map { .string($0) }].compactMapValues { $0 }
         case .chatSet(let place, let channel, let key):
@@ -391,6 +417,7 @@ public enum ShellCommand: Equatable, Sendable {
             ["guestId": .string(id), "maxUses": .number(Double(ShellCommand.browserLinkUses)),
              "posture": .string(trusted ? "direct" : "relay")]
         case .guestMute(let id, let muted): ["guestId": .string(id), "muted": .bool(muted)]
+        case .guestHoldOpen(let id): ["guestId": .string(id), "muted": .bool(false), "held": .bool(true)]
         case .audioTalkback(let on, let id): id.map { ["on": .bool(on), "guestId": .string($0)] } ?? ["on": .bool(on)]
         case .audioSceneLevel(let item, let db): ["itemId": .string(item), "bus": .string("sfx"), "gainDb": db.map { .number($0) } ?? .null]
         case .viewFtb(let on): ["on": .bool(on)]
@@ -411,6 +438,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .itemReset(let id): ["itemId": .string(id)]
         case .soundboardStop(let asset): ["assetId": .string(asset)]
         case .audioBusMute(let bus, let muted): ["bus": .string(bus), "muted": .bool(muted)]
+        case .audioBusHoldOpen(let bus): ["bus": .string(bus), "muted": .bool(false), "held": .bool(true)]
         case .audioBusGain(let bus, let gainDb, let guestId):
             ["bus": .string(bus), "gainDb": .number(gainDb)].merging(guestId.map { ["guestId": .string($0)] } ?? [:]) { a, _ in a }
         case .audioPageGain(let id, let gainDb): ["bus": .string("clip"), "browserId": .string(id), "gainDb": .number(gainDb)]
@@ -432,6 +460,8 @@ public enum ShellCommand: Equatable, Sendable {
             (subhead.map { ["headline": .string(headline), "subhead": .string($0)] } ?? ["headline": .string(headline)]).with(seconds: seconds)
         case .soundboardPlay(let asset): ["assetId": .string(asset)]
         case .dynamicsSet(let processor, let active): ["processor": .string(processor.rawValue), "active": .bool(active)]
+        case .underVoice(let depth):
+            ["bus": "music", "trigger": "voice", "enabled": .bool(depth != nil)].merging(depth.map { ["depthDb": .number($0)] } ?? [:]) { a, _ in a }
         case .compressorSet(let change): change.payload
         case .analyzerSet(let active): ["active": .bool(active)]
         case .recordStart(let id): id.map { ["outputId": .string($0)] } ?? [:]
@@ -465,7 +495,7 @@ public enum ShellCommand: Equatable, Sendable {
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
         .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll, .soundboardStop(assetId: "stab"),
-        .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false),
+        .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false), .audioBusHoldOpen(bus: "mic"),
         .audioBusGain(bus: "mic", gainDb: -6.5), .audioBusGain(bus: "master", gainDb: 12), .audioBusGain(bus: "sfx", gainDb: -60),
         .audioBusGain(bus: "guest", gainDb: -6, guestId: "g1"),
         .audioPageGain(browserId: "web", gainDb: -12), .audioPageMute(browserId: "web", muted: true),
@@ -473,9 +503,11 @@ public enum ShellCommand: Equatable, Sendable {
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
         .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
-        .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
+        .guestMute(guestId: "g1", muted: true), .guestHoldOpen(guestId: "g1"), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
+        .micSound(.hissOff(true)), .micSound(.tone(.warm)), .micSound(.even(.gentle)),
         .inputSet(input: "mic", device: "auto"), .inputSet(input: "camera:main", device: "0x1420000005ac8600", mirror: false), .inputSet(input: "camera:main", mirror: true),
+        .webcamSet(on: true),
         .streamPlaceSet(place: "youtube", on: false), .streamPlaceSet(place: "twitch", on: true, key: "sample-key"),
         .streamPlaceSet(place: "custom", key: "", url: "rtmps://live.example.com/app"),
         .chatSet(place: "twitch", channel: "somebody"), .chatSet(place: "twitch", channel: ""), .chatSet(place: "youtube", channel: "@somebody", key: "a-key"),
@@ -493,6 +525,7 @@ public enum ShellCommand: Equatable, Sendable {
         .rundownRestore, .editUndo, .editRedo, .viewFtb(on: true), .viewFtb(on: false),
         .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
+        .underVoice(depthDb: -14), .underVoice(depthDb: nil),
         .compressorSet(.init(preset: "voice", ratio: 4)), .compressorSet(.init(thresholdDbfs: -22)),
         .analyzerSet(active: true),
         .recordStart(outputId: "ep01"), .recordStart(outputId: nil), .recordStop,

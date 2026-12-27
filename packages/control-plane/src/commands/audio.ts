@@ -2,8 +2,8 @@
 
 import { CpError } from "../protocol.js";
 import { randomUUID } from "node:crypto";
-import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
-import { pageLevelKey } from "../state.js";
+import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
+import { guestOpenKey, pageLevelKey, UNDER_VOICE_DB } from "../state.js";
 import { mustBeOpen } from "./browser.js";
 
 export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
@@ -48,6 +48,7 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   reg.set("audio.bus.set", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {
+      mustHaveHand(ctx, payload);
       const bus = String(payload.bus);
       const guestId = payload.guestId as string | undefined;
       if (bus === "guestReturn" && !guestId) {
@@ -78,6 +79,7 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
         ...(payload.gainDb !== undefined ? { gainDb: payload.gainDb as number } : {}),
         ...(payload.muted !== undefined ? { muted: payload.muted as boolean } : {}),
       });
+      holdOpen(ctx, key, existing.muted, "audio.bus.set", payload);
       return {};
     },
   });
@@ -102,7 +104,12 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   reg.set("audio.duck", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {
+      if (payload.trigger === "voice") {
+        ctx.state.ducking = { ...ctx.state.ducking, underVoiceDb: payload.enabled === true ? ((payload.depthDb as number | undefined) ?? UNDER_VOICE_DB) : 0 };
+        return {};
+      }
       ctx.state.ducking = {
+        ...ctx.state.ducking,
         enabled: payload.enabled as boolean,
         depthDb: (payload.depthDb as number | undefined) ?? -6,
         attackMs: (payload.attackMs as number | undefined) ?? 10,
@@ -148,9 +155,12 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   reg.set("guest.mute", {
     forward: true,
     handler: (ctx, payload): HandlerOutput => {
+      mustHaveHand(ctx, payload);
       const guest = ctx.state.guests.get(String(payload.guestId));
       if (!guest) throw new CpError("E_NOT_FOUND", `no such guest: ${String(payload.guestId)}`);
+      const was = guest.muted;
       guest.muted = payload.muted as boolean;
+      holdOpen(ctx, guestOpenKey(guest.guestId), was, "guest.mute", payload);
       return {};
     },
   });
@@ -175,4 +185,23 @@ export function audioHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   });
 
   void deps;
+}
+
+/** `held` is refused from a rule, before anything is changed (v0.4.46 row 52). */
+function mustHaveHand(ctx: HandlerCtx, payload: Record<string, unknown>): void {
+  if (payload.held === true && ctx.byRule) throw new CpError("E_BAD_PAYLOAD", "a rule has no hand to hold a mute with");
+}
+
+/**
+ * v0.4.46 row 52: `held` says a hand holds open what was muted, and
+ * `state.heldOpen` keeps whose. Any later word on its mute ends that, whoever's
+ * it is: a tap leaves it open, a release shuts it. What was open already is
+ * nobody's to shut.
+ */
+function holdOpen(ctx: HandlerCtx, key: string, was: boolean, command: "audio.bus.set" | "guest.mute", payload: Record<string, unknown>): void {
+  if (payload.muted === undefined) return;
+  if (payload.held === true && (was || ctx.state.heldOpen.has(key))) {
+    const { held: _, gainDb: __, ...whose } = payload;
+    ctx.state.heldOpen.set(key, { by: ctx.connectionId ?? null, command, payload: { ...whose, muted: true } });
+  } else ctx.state.heldOpen.delete(key);
 }

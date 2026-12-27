@@ -9,6 +9,9 @@ import SwiftUI
 /// (`--fixture`, a snapshot, `swift run`) turns nothing off.
 final class QuitDelegate: NSObject, NSApplicationDelegate {
     @MainActor static weak var model: ShellModel?
+    /// What `nbe up` this app is waiting for (row 49): quitting stops it, and
+    /// it takes down what it had started.
+    @MainActor static var starting: (() -> Int32?)?
 
     @MainActor private static var live: Bool {
         guard let t = model?.telemetry else { return false }
@@ -46,6 +49,7 @@ final class QuitDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let up = MainActor.assumeIsolated({ Self.model == nil ? Self.starting?() : nil }) { kill(up, SIGTERM) }
         if case .failed(let why) = DownOnQuit.run(environment: ProcessInfo.processInfo.environment) {
             NSLog("nbe: could not turn the session off on quit: \(why)")
         }

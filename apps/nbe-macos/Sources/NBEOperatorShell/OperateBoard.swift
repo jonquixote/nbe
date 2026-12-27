@@ -60,7 +60,8 @@ struct OperateBoard: View {
                             .frame(width: l.centre, height: l.body, alignment: .top)
                         OutColumn(model: model, armed: $armed,
                                   notices: Notices.of(status: model.status, telemetry: model.telemetry, slate: fallback,
-                                                      armed: boardFixture ? model.fixtureArmed : deck.keys, problem: model.lastProblem))
+                                                      armed: boardFixture ? model.fixtureArmed : deck.keys, problem: model.lastProblem,
+                                                      webcam: model.show?.devices?.webcam, mutedTalk: model.mutedTalk.isOn))
                             .frame(width: l.side, height: l.body, alignment: .top)
                     }
                 }
@@ -92,7 +93,7 @@ struct OperateBoard: View {
         }
         .environment(\.colorScheme, .dark)
         .environment(\.sayMissing) { say(MissingFiles.words($0), find: $0) }
-        .background(KeyCatcher { press($0) })
+        .background(KeyCatcher(handle: { press($0) }, letGo: { model.muteKey(MuteHold.mic, down: false) }))
     }
 
     /// A key does what a click does (`BoardKey`, `KeyAction`).
@@ -111,6 +112,10 @@ struct OperateBoard: View {
             model.run(command)
         case .disarm: armed.disarm()
         case .breaking: breakingOpen.toggle()
+        case .mute:
+            let mute = ShellCommand.audioBusMute(bus: "mic", muted: model.status.audioBuses?["mic"]?.muted != true)
+            guard model.may(mute) else { return say("The microphone cannot be muted now") }
+            model.muteKey(MuteHold.mic, [mute], down: true)
         case .nothing(let why): say(why)
         }
     }
@@ -917,24 +922,36 @@ extension SceneStrip {
     }
 }
 
-/// A scene's tile while its name is typed (v0.4.46 row 37): Return keeps it,
-/// Escape or a click elsewhere puts the old one back.
+/// A scene's tile while its name is typed (v0.4.46 row 37).
 private struct NameDesk: View {
+    let name: String
+    let done: (String?) -> Void
+
+    var body: some View {
+        NameField(name: name, size: 13, done: done)
+            .padding(.horizontal, 5).padding(.bottom, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(GlassTile(line: .on(.white), foot: .panel))
+    }
+}
+
+/// A name as it is typed, a scene's or an element's: Return keeps it, Escape
+/// or a click elsewhere puts the old one back.
+struct NameField: View {
     @State private var text: String
+    let size: Double
     let done: (String?) -> Void
     @FocusState private var typing: Bool
 
-    init(name: String, done: @escaping (String?) -> Void) {
+    init(name: String, size: Double, done: @escaping (String?) -> Void) {
         _text = State(initialValue: name)
+        self.size = size
         self.done = done
     }
 
     var body: some View {
         TextField("Name", text: $text)
-            .glassField().font(.system(size: 13, weight: .semibold)).focused($typing)
-            .padding(.horizontal, 5).padding(.bottom, 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(GlassTile(line: .on(.white), foot: .panel))
+            .glassField().font(.system(size: size, weight: .semibold)).focused($typing)
             .onSubmit {
                 let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 done(name.isEmpty ? nil : name)
@@ -1136,6 +1153,8 @@ struct TimingLaneView: View {
 /// the thing in it is doing, told before a word of it is read.
 struct ZonePanel<Content: View, Trailing: View>: View {
     let title: String
+    /// What it says where there is no room for that.
+    var short: String?
     var line: LampLine? = .dark
     var spacing = 8.0
     @ViewBuilder var trailing: Trailing
@@ -1143,12 +1162,20 @@ struct ZonePanel<Content: View, Trailing: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
-            HStack(spacing: 6) { Plate(title, size: 9.5); Spacer(minLength: 4); trailing }
+            HStack(spacing: 6) { heading; Spacer(minLength: 4); trailing }
             content
         }
         .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 15)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background { if let line { Live(line: line) { GlassTile(line: $0, foot: .panel) } } else { GlassTile(line: nil, foot: .panel) } }
+    }
+
+    @ViewBuilder private var heading: some View {
+        if let short {
+            ViewThatFits(in: .horizontal) { Plate(title, size: 9.5); Plate(short, size: 9.5) }
+        } else {
+            Plate(title, size: 9.5)
+        }
     }
 }
 
@@ -1205,35 +1232,54 @@ struct KeyWord: View {
 /// Hears the board's keys (`BoardKey`) while its window is in front, and
 /// leaves every other key where it was going: a key typed into a field (a
 /// name being changed), a key with Command, Control or Option (the menus'),
-/// a key held down (it does not repeat).
+/// a key held down does not repeat. **M** is held as well as tapped, and is let
+/// go when it comes up or when the board's window is no longer in front.
 struct KeyCatcher: NSViewRepresentable {
     let handle: (BoardKey) -> Void
+    /// M came up.
+    let letGo: () -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let v = CatcherView()
-        v.handle = handle
+        updateNSView(v, context: context)
         return v
     }
 
-    func updateNSView(_ v: CatcherView, context: Context) { v.handle = handle }
+    func updateNSView(_ v: CatcherView, context: Context) {
+        v.handle = handle
+        v.letGo = letGo
+    }
 
     final class CatcherView: NSView {
         var handle: ((BoardKey) -> Void)?
+        var letGo: (() -> Void)?
         private var monitor: Any?
+        private var away: (any NSObjectProtocol)?
+        private var isHeld = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            forget()
+            guard let window else { return }
+            away = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.release() }
+            }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 let menu = !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
-                guard let key = BoardKey.of(characters: event.charactersIgnoringModifiers, isRepeat: event.isARepeat,
-                                            menuModifier: menu) else { return event }
+                let (up, again) = (event.type == .keyUp, event.type == .keyDown && event.isARepeat)
+                guard let key = BoardKey.of(characters: event.charactersIgnoringModifiers, isRepeat: false, menuModifier: menu && !up) else { return event }
                 let from = event.window.map(ObjectIdentifier.init)
                 let heard = MainActor.assumeIsolated { () -> Bool in
-                    guard let self, let window = self.window, from == ObjectIdentifier(window),
-                          !(window.firstResponder is NSText) else { return false }
+                    guard let self else { return false }
+                    if up {
+                        guard key == .mute, self.isHeld else { return false }
+                        self.release()
+                        return true
+                    }
+                    guard let window = self.window, from == ObjectIdentifier(window), !(window.firstResponder is NSText) else { return false }
+                    // Held down: heard, or the Mac would beep at each repeat.
+                    if again { return true }
+                    if key == .mute { self.isHeld = true }
                     self.handle?(key)
                     return true
                 }
@@ -1241,9 +1287,21 @@ struct KeyCatcher: NSViewRepresentable {
             }
         }
 
-        override func removeFromSuperview() {
+        private func release() {
+            guard isHeld else { return }
+            isHeld = false
+            letGo?()
+        }
+
+        private func forget() {
+            release()
             if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
+            if let away { NotificationCenter.default.removeObserver(away) }
+            (monitor, away) = (nil, nil)
+        }
+
+        override func removeFromSuperview() {
+            forget()
             super.removeFromSuperview()
         }
     }
