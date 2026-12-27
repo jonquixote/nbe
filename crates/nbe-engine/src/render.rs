@@ -712,6 +712,10 @@ pub struct RenderLoop {
     uniforms: wgpu::Buffer,
     /// The clean pass's uniform slots (v0.4.22 row 1).
     uniforms_clean: wgpu::Buffer,
+    /// And of the picture for the camera (v0.4.46 row 51).
+    uniforms_webcam: wgpu::Buffer,
+    /// Where the View is drawn once more this frame, for that camera.
+    webcam_surface: Option<Arc<nbe_decode::zerocopy::SharedSurface>>,
     sampler: wgpu::Sampler,
     /// Test seam: extra work per View frame, to drive the deadline path. As
     /// long as it says, whatever the machine does meanwhile
@@ -860,6 +864,12 @@ impl RenderLoop {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let uniforms_webcam = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("layer-uniforms-webcam"),
+            size: UNIFORM_STRIDE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("layer-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -900,6 +910,8 @@ impl RenderLoop {
             bind_layout,
             uniforms,
             uniforms_clean,
+            uniforms_webcam,
+            webcam_surface: None,
             sampler,
             injected_view_delay: None,
             injected_preview_delay: None,
@@ -2293,6 +2305,15 @@ impl RenderLoop {
         Ok(())
     }
 
+    /// SPEC §9.8 (v0.4.46 row 51): draw the View once more this frame, into
+    /// `surface`, for the camera other programs show; `None`: not this frame.
+    pub fn set_webcam_surface(
+        &mut self,
+        surface: Option<Arc<nbe_decode::zerocopy::SharedSurface>>,
+    ) {
+        self.webcam_surface = surface;
+    }
+
     /// Whether this frame draws the clean feed.
     pub fn clean_feed(&self) -> bool {
         self.clean_feed
@@ -2511,6 +2532,26 @@ impl RenderLoop {
                 self.clean_target(),
                 clean,
                 &self.uniforms_clean,
+                wgpu::Color::BLACK,
+                split,
+                &mut phases.cpu,
+            );
+        }
+        // The camera's picture is the finished View, whichever of the two
+        // formats it was drawn in, and in the same submission too.
+        if let (Bus::View, Some(s)) = (bus, &self.webcam_surface) {
+            let whole = LayerUniform {
+                color: [1.0, 1.0, 1.0, 1.0],
+                rect: crate::scene::FULL_RECT,
+                uv: UV_FULL,
+                clip: NO_CLIP,
+                luma: NO_LUMA,
+            };
+            self.encode_composite(
+                &mut enc,
+                s.texture(),
+                &[(target.clone(), whole)],
+                &self.uniforms_webcam,
                 wgpu::Color::BLACK,
                 split,
                 &mut phases.cpu,

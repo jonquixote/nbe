@@ -304,7 +304,7 @@ struct AddSceneKey: View {
         .menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, foot: .panel, inset: 0))
         .disabled(model.show?.rundown == nil || !model.may(.rundownAdd(.scene(""), before: nil)))
-        .help("Add a scene: a camera, a guest, a web page, a video or a picture. Files can be dropped on the board too")
+        .help("Add a scene: a camera, a guest, a web page, your screen, a video or a picture. Files can be dropped on the board too")
     }
 }
 
@@ -402,9 +402,9 @@ struct EditCommands: Commands {
             // An element goes by the name it has on the board.
             let names = InputNames.decode(UserDefaults.standard.string(forKey: InputNames.storageKey) ?? "{}")
             let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
-            Button(RunningOrder.title("Undo", rundown?.undo, show: model.show, inputs: inputs)) { step("undo:", .editUndo, rundown?.undo != nil) }
+            Button(RunningOrder.title("Undo", rundown?.undo, show: model.show, inputs: inputs, names: names, package: model.status.package?.path)) { step("undo:", .editUndo, rundown?.undo != nil) }
                 .keyboardShortcut("z")
-            Button(RunningOrder.title("Redo", rundown?.redo, show: model.show, inputs: inputs)) { step("redo:", .editRedo, rundown?.redo != nil) }
+            Button(RunningOrder.title("Redo", rundown?.redo, show: model.show, inputs: inputs, names: names, package: model.status.package?.path)) { step("redo:", .editRedo, rundown?.redo != nil) }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
     }

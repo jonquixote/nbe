@@ -15,9 +15,12 @@ struct BoardButtonStyle: ButtonStyle {
     /// Room over what is on it, and under it down to its line: for a word or a
     /// mark that brings no size of its own.
     var room = 0.0
+    /// Told as the key goes down and as it comes up, or the hand leaves it.
+    var down: ((Bool) -> Void)?
 
     func makeBody(configuration: Configuration) -> some View {
         Key(role: role, lit: lit, line: line, foot: foot, inset: inset, room: room, configuration: configuration)
+            .onChange(of: configuration.isPressed) { _, pressed in down?(pressed) }
     }
 
     private struct Key: View {

@@ -24,7 +24,14 @@
 pub mod zerocopy;
 
 #[cfg(feature = "gpu-tap")]
+pub mod handover;
+#[cfg(feature = "gpu-tap")]
 pub mod surface;
+
+/// The show as a camera of this Mac (v0.4.46 row 51): CoreMediaIO is a C API,
+/// so it sits under this crate's exception.
+#[cfg(feature = "webcam")]
+pub mod webcam;
 
 pub mod encode;
 

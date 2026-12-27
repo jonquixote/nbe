@@ -26,6 +26,11 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 # `swash` is the rasterizer; `std` is the allocator. No fontconfig, no
 # fontdb source-loading of system directories.
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
+# What tells a voice from hiss (v0.4.46 row 55): RNNoise in Rust, its small
+# network inside the crate, BSD-3-Clause. No C, nothing of the system's, no lock;
+# it allocates in a thread's first step only. The default features are its
+# command-line program.
+nnnoiseless = { version = "0.5.2", default-features = false }
 # Free space on the record target (recordSpaceMib, record.start's E_DISK check)
 # through one statvfs-style call instead of forking `df` (R36's follow-up: a
 # process spawn from inside the engine measured 1.9-3.1 s). fs4 is the
@@ -56,7 +61,7 @@ base64 = "0.22"
 # (the target gate keeps cpal's Linux backend out).
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal = "0.18.2"
-nbe-decode = { path = "../nbe-decode", features = ["gpu-tap", "device-audio", "capture"] }
+nbe-decode = { path = "../nbe-decode", features = ["gpu-tap", "device-audio", "capture", "webcam"] }
 
 [dev-dependencies]
 # tests/lock_timing_probe.rs captures the vendored wgpu-core's `nbe_lock` records.

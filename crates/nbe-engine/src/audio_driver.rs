@@ -705,8 +705,9 @@ impl AudioDriver {
         self.sync_stream_tap();
         self.drain_commands();
         // v0.4.46 row 38: this Mac does not play the operator's own voice
-        // back to them. The record, the stream and the guests have it.
-        self.graph.set_ifb(self.graph.has_mic());
+        // back to them; nor, row 50, an app of its own a second time. The
+        // record, the stream and the guests have it.
+        self.graph.set_ifb(self.graph.leaves_out_here());
         self.collect_device_events();
 
         let epoch = self.state.clock.locked().epoch();
@@ -886,6 +887,13 @@ impl AudioDriver {
             line.enabled = al.enabled();
             line.target_lufs = al.target_lufs();
             line.gain_db = al.gain_db();
+        }
+        {
+            let (depth, now) = self.graph.under_voice_db();
+            *self.state.audio_under_voice.locked() = nbe_protocol::UnderVoiceLine {
+                depth_db: f64::from(depth),
+                now_db: f64::from(now),
+            };
         }
         {
             // The audio thread never waits for this lock (the operator's

@@ -19,16 +19,38 @@ If it isn't, that's a bug.
 
 ## Start
 
+Open **nbe**. Its window says what it is starting, one part of the line for
+each step, and turns into the board when it is done, with `shows/live_show`
+loaded. If nbe is running already, the window joins it.
+
+The first time, macOS asks whether nbe may use your **camera** and your
+**microphone**. Allow both; it does not ask again. If you said no, the window
+says where in System Settings to change that.
+
+If something is in the way, the window says what and offers what helps. After
+an update the engine builds itself first, which takes some minutes.
+
+### Once: make the app
+
+In Terminal, in this folder:
+
+```
+scripts/nbe app
+```
+
+It puts **nbe** in the Applications folder of your home folder. Open it from
+there, then right-click its icon in the Dock: Options, Keep in Dock.
+
+### From Terminal instead
+
 ```
 scripts/nbe up
 ```
 
-This rebuilds the engine if its sources are newer, then starts MediaMTX, the
-control plane, the engine and the Companion bridge. It loads
-`shows/live_show` and opens the board window (title: **nbe**).
-
-The first time, macOS asks your terminal app for the **camera** and the
-**microphone**. Allow both. If the View shows the fallback slate where your
+This does the same: it rebuilds the engine if its sources are newer, starts
+MediaMTX, the control plane, the engine and the Companion bridge, loads the
+show and opens the board. macOS then asks for the camera and the microphone in
+your terminal app's name. If the View shows the fallback slate where your
 camera should be, run `scripts/nbe down`, then `scripts/nbe up` again: the
 engine only gets the camera once access is granted.
 
@@ -93,8 +115,8 @@ View's clock counts a scene down to its planned length, then up past it
 (**+0:12 over**).
 
 **In (left).**
-- **IN** lists the microphone, each camera, each guest, each web page and
-  every sound that is playing. Each one has its own controls: **MUTE** for the microphone;
+- **IN** lists the microphone, each camera, each guest, each web page,
+  each screen share and every sound that is playing. Each one has its own controls: **MUTE** for the microphone;
   **CONNECT**, **MUTE** and a link button for a guest; **STOP** for a sound.
   A web page has a place for its address (see **A web page** below).
   Cameras are numbered (**Camera 1**, **Camera 2**) and a guest goes by the
@@ -106,6 +128,15 @@ View's clock counts a scene down to its planned length, then up past it
   until you press it again: through every transition, under **SLATE**, and if
   the engine has to restart. A scene the show file gives no microphone says
   **off in this scene**.
+- **Hold MUTE to cough.** While you hold it the microphone is off; let go and it
+  is open again. If it is muted, hold it to say a word. A guest's **MUTE**, the
+  microphone at the top of the board and the **M** key do the same.
+- **Music makes room for a voice.** While you or a guest speaks the music goes
+  down, and it comes back when you stop. Long sounds from **Sounds** (15 seconds
+  and more) do the same; stings and hits stay as loud as they are. How far is in
+  **SOUND OUT**, in the row **Music**: **Off**, **Some** or **Low**.
+- **NOBODY HEARS YOU** comes up when you talk into a muted microphone and the
+  show is silent. Press **MUTE**, or **M**.
 - **Which camera, which microphone.** The device's name is on its row. Click
   it and pick another, also while you are on the air: the one you have stays
   on until the new one is there. **Automatic** is the one your Mac would pick.
@@ -113,6 +144,9 @@ View's clock counts a scene down to its planned length, then up past it
   **No Microphone** lets go of it. A device you unplug is waited for, and the
   row says so; nothing else takes its place until you pick it. Your choice
   stays for the next show.
+- **How you sound.** The same menu has **Take the Hiss Out**, a **Tone** (as it
+  is, clear or warm) and a **Level** that brings your loud and your quiet words
+  together. Each is one click, also on the air. They stay for the next show.
 - **An audio interface** works as it is, with the microphone in either of its
   first two inputs. Set the interface's gain so that your loudest voice stays
   out of the red. The meter moves before you press START, so you can do this
@@ -208,8 +242,8 @@ View's clock counts a scene down to its planned length, then up past it
   again; the Edit menu says which.
 
   **Make a scene.** Press **SCENE** (the **+** at the end of the row) and
-  pick what it shows: a camera, a guest, a web page, a video or a picture, by
-  the names they have in IN. It is a new scene at the end of the show. Every
+  pick what it shows: a camera, a guest, a web page, your screen, a video or a
+  picture, by the names they have in IN. It is a new scene at the end of the show. Every
   camera connected to this Mac is in the list, also one the show has not used
   yet, an iPhone's among them.
   **Empty Scene** starts with nothing in it, and **Show a Scene Again** adds
@@ -221,8 +255,8 @@ View's clock counts a scene down to its planned length, then up past it
   fills the picture; the next ones go in a corner, and you move and size
   them in the Preview. You can also drop a file from the Finder on the list.
   What is higher in the list is in front: drag a name over or under another.
-  Right-click a name for **Bring to Front**, **Send to Back** and **Take Out
-  of the Scene**; an open row has an **✕** that takes it out too. Your show's
+  Right-click a name for **Rename…**, **Bring to Front**, **Send to Back** and
+  **Take Out of the Scene**; an open row has an **✕** that takes it out too. Your show's
   own scenes change the same way.
 
   **Breaking news.** Press **BREAKING** at the end of the row, or **B**.
@@ -287,12 +321,13 @@ View's clock counts a scene down to its planned length, then up past it
     the board says so.
     Nothing in the Preview means nothing happens.
   - **B**: breaking news (above).
+  - **M**: mutes your microphone, or opens it. Hold it to cough.
   - **Esc**: an armed button (STOP SHOW, END STREAM, STOP REC, TO BLACK)
     stands down; a scene, a picture, a graphic or a file in your hand goes
     back.
 
-  The stops have no key; they always take two presses by hand. Holding a
-  key down fires it once. While you type a name or a headline, keys go to it.
+  The stops have no key; they always take two presses by hand. Holding any
+  other key down fires it once. While you type a name or a headline, keys go to it.
 
 **Out (right).** **SHOW**, **STREAM** and **RECORDING**, each with its
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
@@ -426,6 +461,46 @@ your clips. While viewers hear the page, this Mac does not play it as well.
 
 What you sign in to and the cookie choices you make are kept on this Mac from
 show to show, apart from Safari's.
+
+## Your screen
+
+Slides, a video call, an app, or the whole screen of this Mac, in a scene.
+
+1. Press **SCENE** (or the **+** in a scene's own list) and pick **Screen
+   share**. macOS opens its own list: choose a window, an app or a screen.
+   Only what you choose there can be seen, and nothing is on the air yet.
+2. Take its scene like any other. In a scene with your camera it comes in a
+   corner; move and size it with the mouse.
+
+On its row in **IN**, **CHANGE** opens the list again: viewers see what they saw
+until you have chosen. The cross stops sharing, and so does **Stop Sharing** in
+macOS's menu bar: viewers no longer see it at once. If the window is closed or
+put in the Dock, its last picture stays and the row says so.
+
+**Its sound.** Viewers hear the window or app you share, with a mute and a fader
+on its row. You go on hearing it from the app itself. A whole screen has no
+sound: this Mac also plays your show, and that would be heard twice.
+
+After you load a show, choose again: what you share is for the show you have,
+and is never kept.
+
+## Your show in Zoom or Meet
+
+Be in a video call as your whole show: scenes, graphics and all.
+
+1. In **OUT**, under **CAMERA FOR ZOOM, MEET**, press **On**.
+2. In Zoom, Meet or any other program that asks for a camera, choose **OBS
+   Virtual Camera**. That is the camera macOS allows on this Mac; OBS itself
+   stays closed. If you do open OBS, do not start its virtual camera as well.
+
+The people in the call see what is on the air. Your own picture may look
+mirrored to you there; to them it is not.
+
+**The sound is chosen there too:** pick your microphone in the call. Clips and
+guests are not heard in the call.
+
+It stays on for your next show, until you press **Off**. If the call shows no
+picture, the panel and the notices under it say why.
 
 ## Your viewers' chat
 

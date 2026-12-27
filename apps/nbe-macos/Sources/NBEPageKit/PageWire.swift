@@ -9,6 +9,11 @@ import NBEProtocol
 public enum PageOrder: Equatable, Sendable {
     /// Open an http or https address.
     case open(URL)
+    /// Show what the operator chooses of this Mac's windows and screens
+    /// (v0.4.46 row 50).
+    case screen
+    /// macOS's list of them opens.
+    case choose
     case back, forward, reload
     /// The page's biggest clip fills the frame, or goes back in its place.
     case fill(Bool)
@@ -33,7 +38,9 @@ public enum PageOrder: Equatable, Sendable {
         let on = o["on"] as? Bool ?? true
         switch what {
         case "open":
-            guard let text = o["url"] as? String, let url = WebAddress.web(text) else { return nil }
+            guard let text = o["url"] as? String else { return nil }
+            if text == WebAddress.screen { self = .screen; return }
+            guard let url = WebAddress.web(text) else { return nil }
             self = .open(url)
         case "back": self = .back
         case "forward": self = .forward
@@ -45,6 +52,7 @@ public enum PageOrder: Equatable, Sendable {
         case "watched": self = .watched(on)
         case "air": self = .air(on)
         case "hear": self = .hear
+        case "choose": self = .choose
         default: return nil
         }
     }

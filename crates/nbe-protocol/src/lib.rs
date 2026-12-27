@@ -316,6 +316,8 @@ pub mod command {
         "browser.close",
         // 16.9b the inputs (v0.4.46 row 39)
         "input.set",
+        // 16.9c the show as a camera (v0.4.46 row 51)
+        "webcam.set",
         // 16.10 automation
         "automation.enable",
         "automation.disable",
@@ -841,6 +843,15 @@ impl AutoLevelLine {
     }
 }
 
+/// Music under a voice (§8.3, v0.4.46 row 55): how far down it goes while
+/// somebody speaks, 0 for never, and how far down it is now, in dB.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnderVoiceLine {
+    pub depth_db: f64,
+    pub now_db: f64,
+}
+
 /// The master compressor in force (SPEC v0.4.29 row 1; §8.2 #1, U6): the
 /// preset it started from, the parameters as applied, and the source,
 /// `"show"` (the show's `audio.compressor`), `"default"` (the show names
@@ -1218,6 +1229,10 @@ pub struct EngineTelemetry {
     /// to off on read from an older engine.
     #[serde(default = "AutoLevelLine::none")]
     pub audio_auto_level: AutoLevelLine,
+    /// Music under a voice ([`UnderVoiceLine`]). Always emitted; off on read
+    /// from an older engine.
+    #[serde(default)]
+    pub audio_under_voice: UnderVoiceLine,
     /// v0.4.39: this report's short-term reading counts for the loudness
     /// alerts (it exists and is over −70 LUFS). The same decision as
     /// [`Self::autolevel_may_act`]; false from an older engine.
@@ -1612,6 +1627,7 @@ pub enum EngineFrame {
         cameras: Vec<InputDevice>,
         microphones: Vec<InputDevice>,
         inputs: Vec<InputReport>,
+        webcam: WebcamReport,
     },
 }
 
@@ -1656,6 +1672,30 @@ pub struct InputReport {
     pub reason: Option<String>,
 }
 
+/// How the show stands as a camera of this Mac (`webcam.set`, v0.4.46 row 51).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebcamState {
+    #[default]
+    Off,
+    /// Turned on; the camera has had no picture yet.
+    Opening,
+    /// Other programs show it.
+    On,
+    /// This Mac has no camera to show it with; it is waited for.
+    Missing,
+    /// `reason` says why not; it is tried again.
+    Failed,
+}
+
+/// The same, in [`EngineFrame::Devices`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WebcamReport {
+    pub state: WebcamState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// One place the live stream goes to (`streamPlaces`, v0.4.46 row 42).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1684,6 +1724,57 @@ pub struct InputSetting {
     /// The camera's picture left to right as in a mirror.
     #[serde(default)]
     pub mirror: bool,
+    /// How the microphone sounds (v0.4.46 row 56). A key left out is as it
+    /// comes.
+    #[serde(flatten)]
+    pub sound: VoiceSound,
+}
+
+/// How the show's microphone sounds (v0.4.46 row 56): by default as it comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VoiceSound {
+    /// The hiss, a fan and the like are taken out of it.
+    #[serde(
+        rename = "hissOff",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub hiss_off: bool,
+    #[serde(default, skip_serializing_if = "Tone::is_natural")]
+    pub tone: Tone,
+    /// Its loud and its quiet words are brought together.
+    #[serde(default, skip_serializing_if = "Even::is_off")]
+    pub even: Even,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Natural,
+    Clear,
+    Warm,
+}
+
+impl Tone {
+    fn is_natural(&self) -> bool {
+        *self == Self::Natural
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Even {
+    #[default]
+    Off,
+    Gentle,
+    Firm,
+}
+
+impl Even {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 /// How far one file has come on its way into the show.

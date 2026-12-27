@@ -40,7 +40,7 @@ const run = (d: DispatchDeps, command: string, payload: Record<string, unknown>,
     envelope: { v: "0.3", id: randomUUID(), command, payload },
   });
 
-const devices = (inputs: DevicesFrame["inputs"] = []): DevicesFrame => ({
+const devices = (inputs: DevicesFrame["inputs"] = [], webcam: DevicesFrame["webcam"] = { state: "off" }): DevicesFrame => ({
   v: PROTOCOL_VERSION,
   kind: "devices",
   cameras: [
@@ -49,6 +49,7 @@ const devices = (inputs: DevicesFrame["inputs"] = []): DevicesFrame => ({
   ],
   microphones: [{ id: "desk", name: "USB desk" }],
   inputs,
+  webcam,
 });
 
 test("a rule of a show never chooses a camera or a microphone", async () => {
@@ -79,6 +80,23 @@ test("the render node is given the whole setting, whichever half of it was chang
   assert.deepEqual(state.changesForLoad(), { inputs: kept }, "and one that loads a show");
 });
 
+test("how the microphone sounds is kept a choice at a time, and said to the board (v0.4.46 row 56)", async () => {
+  const { deps, bridge, state } = makeDeps();
+  await run(deps, "input.set", { input: "mic", device: "desk" });
+  await run(deps, "input.set", { input: "mic", hissOff: true });
+  await run(deps, "input.set", { input: "mic", tone: "warm", even: "gentle" });
+  await run(deps, "input.set", { input: "mic", hissOff: false });
+  const all = { device: "desk", mirror: false, hissOff: false, tone: "warm", even: "gentle" };
+  assert.deepEqual(bridge.drain().at(-1)?.payload, { input: "mic", ...all }, "the whole of it");
+  assert.deepEqual(state.changesForLoad(), { inputs: { mic: all } }, "and with the next show");
+  state.noteDevices(devices([{ input: CAM, state: "on", runs: true }, { input: "mic", state: "on", runs: true }]));
+  const said = (state.devicesView() as { inputs: Array<{ input: string; sound?: unknown }> }).inputs;
+  assert.deepEqual(said.map((i) => i.sound), [undefined, { hissOff: false, tone: "warm", even: "gentle" }], "a camera has none");
+  state.inputSettings.delete("mic");
+  const untouched = (state.devicesView() as { inputs: Array<{ sound?: unknown }> }).inputs[1]!.sound;
+  assert.deepEqual(untouched, { hissOff: false, tone: "natural", even: "off" }, "as it comes");
+});
+
 test("only an input can be set, and only to something", async () => {
   const { deps, bridge, state } = makeDeps();
   for (const payload of [
@@ -87,6 +105,10 @@ test("only an input can be set, and only to something", async () => {
     { input: "camera:", device: "auto" },
     { input: "camera:a/b", device: "auto" },
     { input: "mic", mirror: true },
+    { input: CAM, hissOff: true },
+    { input: CAM, tone: "warm" },
+    { input: CAM, even: "off" },
+    { input: "mic", tone: "loud" },
     { input: CAM, device: "" },
     { input: CAM, device: "x".repeat(257) },
   ]) {
@@ -106,6 +128,7 @@ test("a device's name is told to who may choose it, and to nobody else", async (
   assert.deepEqual(await view("operator"), {
     cameras: devices().cameras,
     microphones: devices().microphones,
+    webcam: { on: false, state: "off", reason: null },
     inputs: [
       { input: CAM, device: "phone", name: "Ana's iPhone Camera", state: "failed", reason: "It gives no picture.", runs: true, asked: "phone", mirror: true },
     ],

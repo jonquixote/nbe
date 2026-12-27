@@ -205,6 +205,8 @@ public enum BoardKey: Equatable, Sendable {
     case scene(Int)
     case next
     case breaking
+    /// The microphone's MUTE, by the same hand: tapped or held.
+    case mute
     case escape
 
     public static func of(characters: String?, isRepeat: Bool, menuModifier: Bool) -> BoardKey? {
@@ -212,6 +214,7 @@ public enum BoardKey: Equatable, Sendable {
         switch c {
         case " ": return .next
         case "b", "B": return .breaking
+        case "m", "M": return .mute
         case "\u{1b}": return .escape
         case "0": return .scene(9)
         default:
@@ -239,6 +242,8 @@ public enum KeyAction: Equatable, Sendable {
     case disarm
     /// Open the place breaking news is typed.
     case breaking
+    /// The microphone's MUTE key, while it is down.
+    case mute
     /// Nothing, and why, for the board to say.
     case nothing(String)
 
@@ -248,6 +253,8 @@ public enum KeyAction: Equatable, Sendable {
         switch key {
         case .escape:
             return .disarm
+        case .mute:
+            return .mute
         case .breaking:
             if let not = Breaking.not(show) { return .nothing(not) }
             return may(.rundownAdd(.scene(""), before: nil)) ? .breaking : .nothing("A scene cannot be added now")
@@ -450,12 +457,15 @@ public enum TalkKey {
 public struct TalkQueue: Equatable, Sendable {
     private var waiting: ShellCommand?
     private var sending = false
+    /// The latest wanted.
+    public private(set) var last: ShellCommand?
 
     public init() {}
 
     /// `command` wanted: it, to send now, or nil while one is on its way (it
     /// is kept, replacing any kept before).
     public mutating func want(_ command: ShellCommand) -> ShellCommand? {
+        last = command
         if sending {
             waiting = command
             return nil
@@ -587,7 +597,7 @@ public struct ArmedStops: Equatable, Sendable {
 /// show (principle 7: physical devices are elements; the operator names
 /// them). Its colour says where it is: red on air, green in the Preview.
 public struct InputRow: Equatable, Sendable, Identifiable {
-    public enum Kind: Equatable, Sendable { case microphone, camera, guest, page, sound }
+    public enum Kind: Equatable, Sendable { case microphone, camera, guest, page, screen, sound }
     public let id: String
     public let kind: Kind
     public let name: String
@@ -622,8 +632,8 @@ public struct InputRow: Equatable, Sendable, Identifiable {
         if muted { return .dark }
         switch kind {
         case .microphone, .guest: return .sound(bus: id, dbfs: level)
-        case .page where level != nil: return .sound(bus: id, dbfs: level)
-        case .camera, .page:
+        case .page where level != nil, .screen where level != nil: return .sound(bus: id, dbfs: level)
+        case .camera, .page, .screen:
             let quiet = role == .neutral || role == .preparing
             return .each([quiet ? nil : Lamp.of(role)])
         case .sound: return played.map { .along(.red, $0, of: 1) } ?? .dark
@@ -639,6 +649,10 @@ public struct InputRow: Equatable, Sendable, Identifiable {
 /// on this Mac, by source (`camera:main`), so they hold across shows.
 public enum InputNames {
     public static let storageKey = "operate.names"
+
+    /// Where the name of an element that is no input is kept (v0.4.46 row 54):
+    /// by its show, since two shows may each have a `title`.
+    public static func element(_ id: String, show: String?) -> String { "element:\(show ?? "")/\(id)" }
 
     public static func decode(_ json: String) -> [String: String] {
         (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]

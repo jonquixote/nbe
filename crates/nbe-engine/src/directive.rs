@@ -299,6 +299,13 @@ impl DirectiveHandler {
             "guest.connect" => self.on_guest_connect(d)?,
             "guest.disconnect" => self.on_guest_disconnect(d),
             "input.set" => self.on_input_set(d)?,
+            "webcam.set" => {
+                let on = d.payload.get("on").and_then(|v| v.as_bool());
+                let on = on.ok_or_else(|| {
+                    DirectiveError::Invalid("E_BAD_PAYLOAD: webcam.set: no `on`".into())
+                })?;
+                self.set_webcam(on).map_err(DirectiveError::Invalid)?;
+            }
             "browser.open" => self.on_browser_open(d)?,
             "browser.control" => self.on_browser_control(d)?,
             "browser.close" => self.on_browser_close(d)?,
@@ -659,6 +666,41 @@ impl DirectiveHandler {
             .map_err(|why| DirectiveError::Invalid(format!("E_NOT_FOUND: {why}")))?;
         self.sync_devices_aside();
         Ok(())
+    }
+
+    /// The show is a camera in other programs, or no longer (v0.4.46 row 51).
+    /// Nothing waits for that camera; its pictures are made here, off the
+    /// render thread.
+    fn set_webcam(&self, on: bool) -> Result<(), String> {
+        use nbe_protocol::{WebcamReport, WebcamState};
+        let is_on = self.state.webcam.locked().is_some();
+        if is_on == on {
+            return Ok(());
+        }
+        let devices = &self.state.live.devices;
+        let report = |state, reason| WebcamReport { state, reason };
+        if !on {
+            *self.state.webcam.locked() = None;
+            devices.webcam_turned(report(WebcamState::Off, None));
+            self.report_devices();
+            return Ok(());
+        }
+        let turn = devices.webcam_turned(report(WebcamState::Opening, None));
+        let handler = self.clone();
+        let says = move |r| {
+            if handler.state.live.devices.webcam_says(turn, r) {
+                handler.report_devices();
+            }
+        };
+        let (device, rate) = (self.state.render_device(), self.state.house_rate());
+        let open = self.state.webcam_open.locked().clone();
+        let started = crate::webcam::Webcam::start(device, rate, open, says);
+        let refused = started.map(|w| *self.state.webcam.locked() = Some(w));
+        if let Err(why) = &refused {
+            devices.webcam_turned(report(WebcamState::Failed, Some(why.clone())));
+        }
+        self.report_devices();
+        refused.map_err(|why| format!("E_NOT_FOUND: the show cannot be a camera: {why}"))
     }
 
     /// The audio graph has the show's microphone as it is now: open, another
@@ -2767,12 +2809,18 @@ impl DirectiveHandler {
         let scene_graphics = read_given(d, "sceneGraphics")?;
         // v0.4.46 row 39: what the operator set of the inputs.
         let inputs = read_given(d, "inputs")?;
+        // v0.4.46 row 51: and whether the show is a camera in other programs.
+        let webcam = read_given(d, "webcam")?;
         let held_graphics = read_given::<Vec<HeldGraphic>>(d, "graphics")?;
         let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
         // v0.4.46 row 38: the faders and the mutes, and the library's level in
         // each item that has its own.
         let buses = read_given::<std::collections::BTreeMap<String, GivenBus>>(d, "audioBuses")?;
         let library_levels = read_given(d, "libraryLevels")?;
+        // v0.4.46 row 55: and what music does under a voice, or by the hand.
+        let ducking = read_given::<GivenDucking>(d, "ducking")?;
+        let guests =
+            read_given::<std::collections::BTreeMap<String, GivenGuest>>(d, "guestLevels")?;
         // SPEC v0.4.8 row 5: the package identity, also read before anything
         // applies. A load generation with no path refuses the resync.
         let package = nbe_protocol::ResyncPackage::read(serde_json::json!({
@@ -2817,14 +2865,37 @@ impl DirectiveHandler {
         // `sync_live` below puts into the graph; and that one is closed until
         // it is known whether the item on the air has it off.
         let fresh = self.state.package_generation.load(Ordering::SeqCst) != generation;
-        for (bus, level) in buses.into_iter().flatten() {
+        let set = |bus: String, guest_id: Option<String>, level: GivenBus| {
             self.state
                 .push_audio_command(crate::audio_control::AudioCommand::BusSet {
                     bus,
-                    guest_id: None,
+                    guest_id,
                     gain_db: level.gain_db,
                     muted: level.muted,
                 });
+        };
+        for (bus, level) in buses.into_iter().flatten() {
+            set(bus, None, level);
+        }
+        if let Some(duck) = ducking {
+            self.state
+                .push_audio_command(crate::audio_control::AudioCommand::Duck {
+                    enabled: duck.enabled,
+                    depth_db: Some(duck.depth_db),
+                    attack_ms: Some(duck.attack_ms),
+                    release_ms: Some(duck.release_ms),
+                });
+            self.state
+                .push_audio_command(crate::audio_control::AudioCommand::UnderVoice {
+                    depth_db: duck.under_voice_db,
+                });
+        }
+        // Row 52: and each guest's, of those this engine has.
+        for (id, guest) in guests.into_iter().flatten() {
+            set("guest".into(), Some(id.clone()), guest.own);
+            if let Some(heard) = guest.heard {
+                set("guestReturn".into(), Some(id), heard);
+            }
         }
         if let Some(levels) = library_levels.filter(|_| self.holds_a_package()) {
             *self.state.library_levels.locked() = levels;
@@ -2840,6 +2911,9 @@ impl DirectiveHandler {
         }
         if let Some(inputs) = inputs {
             self.state.live.devices.set_all(inputs);
+        }
+        if let Some(Err(why)) = webcam.map(|on| self.set_webcam(on)) {
+            tracing::error!(why, "the show as a camera did not start");
         }
         let (handler, pages) = (self.clone(), snapshot.get("browserPages").cloned());
         let named = move |id: &str| pages.as_ref().is_some_and(|p| p.get(id).is_some());
@@ -3179,8 +3253,14 @@ impl DirectiveHandler {
         }
     }
 
-    /// The identity of a package load that worked.
+    /// The identity of a package load that worked, a command's or a resync's.
     fn record_load(&self, path: &str, load_state_version: u64) {
+        // v0.4.46 row 50: what the operator chose to show of this Mac was for
+        // the show they had. One loaded now has not been given it, whatever it
+        // calls its elements.
+        let shares = self.state.live.screen_shares();
+        let live = &self.state.live;
+        live.close_pages(|id| !shares.iter().any(|s| s == id));
         *self.state.loaded_package.locked() = Some(crate::state::LoadedPackage {
             path: path.to_string(),
             load_state_version,
@@ -4009,7 +4089,7 @@ impl DirectiveHandler {
     /// helper starts and the page loads on their own time, and the telemetry
     /// line says how it goes.
     fn open_page(&self, id: &str, url: &str, level: PageLevel) -> Result<(), DirectiveError> {
-        if !crate::page::is_web_address(url) {
+        if !crate::page::is_page_address(url) {
             // The address is not repeated: it may hold a private link.
             return Err(DirectiveError::Invalid(
                 "E_BAD_PAYLOAD: a web page opens http and https addresses".into(),
@@ -4102,7 +4182,14 @@ impl DirectiveHandler {
         pages: &serde_json::Map<String, serde_json::Value>,
         levels: Option<&serde_json::Value>,
     ) {
-        self.state.live.close_pages(|id| pages.contains_key(id));
+        // One that is of this Mac where the snapshot has a web page, or the
+        // other way about, is not the one it means.
+        let shares = self.state.live.screen_shares();
+        self.state.live.close_pages(|id| {
+            let of_this_mac = shares.iter().any(|s| s == id);
+            let meant = pages.get(id).and_then(|url| url.as_str());
+            meant.is_some_and(|url| (url == crate::page::SCREEN) == of_this_mac)
+        });
         for (id, url) in pages {
             let known = self
                 .state
@@ -4342,6 +4429,28 @@ fn read_given<T: serde::de::DeserializeOwned>(
 struct GivenBus {
     gain_db: Option<f32>,
     muted: Option<bool>,
+}
+
+/// How music goes down: by the operator's hand, and under a voice (v0.4.46
+/// row 55).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GivenDucking {
+    enabled: bool,
+    depth_db: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    under_voice_db: f32,
+}
+
+/// A connected guest's own bus, and that of what they hear if it was ever set
+/// (v0.4.46 row 52).
+#[derive(serde::Deserialize)]
+struct GivenGuest {
+    #[serde(flatten)]
+    own: GivenBus,
+    #[serde(rename = "return")]
+    heard: Option<GivenBus>,
 }
 
 /// What of the show is not as its package was written, beside the added items;

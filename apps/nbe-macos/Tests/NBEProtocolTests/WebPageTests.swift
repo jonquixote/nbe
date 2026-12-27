@@ -1,4 +1,5 @@
 import AppKit
+import Bootstrap
 import CoreAudio
 import Network
 import XCTest
@@ -28,9 +29,11 @@ final class WebAddressTests: XCTestCase {
     }
 
     func testNothingButTheWebIsOpened() {
-        for typed in ["file:///etc/passwd", "file://localhost/etc/passwd", "javascript:alert(1)", "data:text/html,x", "ftp://example.com", "facetime:me", "x-apple.systempreferences:com.apple.preference", "http://", "https:///x", "", "   "] {
+        for typed in ["screen:", "file:///etc/passwd", "file://localhost/etc/passwd", "javascript:alert(1)", "data:text/html,x", "ftp://example.com", "facetime:me", "x-apple.systempreferences:com.apple.preference", "http://", "https:///x", "", "   "] {
             XCTAssertNil(opens(typed), typed)
         }
+        // With a number it reads as a machine's name and its port: words.
+        XCTAssertEqual(opens("screen:1"), "https://www.google.com/search?q=screen:1")
     }
 
     func testASiteIsNamedWithoutWhatMayBePrivate() {
@@ -49,13 +52,15 @@ final class PageWireTests: XCTestCase {
         XCTAssertEqual(PageOrder(line: #"{"do":"watched","on":false}"#), .watched(false))
         XCTAssertEqual(PageOrder(line: #"{"do":"air","on":false}"#), .air(false))
         XCTAssertEqual(PageOrder(line: #"{"do":"hear"}"#), .hear)
+        XCTAssertEqual(PageOrder(line: #"{"do":"open","url":"screen:"}"#), .screen)
+        XCTAssertEqual(PageOrder(line: #"{"do":"choose"}"#), .choose)
         for (word, order) in [("back", PageOrder.back), ("forward", .forward), ("reload", .reload), ("bigger", .bigger), ("smaller", .smaller)] {
             XCTAssertEqual(PageOrder(line: "{\"do\":\"\(word)\"}"), order)
         }
     }
 
     func testALineThatIsNoOrderIsNothing() {
-        for line in ["", "open", "{}", #"{"do":"format"}"#, #"{"do":"open"}"#, #"{"do":"open","url":"file://localhost/etc/passwd"}"#, #"{"do":"open","url":"javascript:1"}"#] {
+        for line in ["", "open", "{}", #"{"do":"format"}"#, #"{"do":"open"}"#, #"{"do":"open","url":"file://localhost/etc/passwd"}"#, #"{"do":"open","url":"javascript:1"}"#, #"{"do":"open","url":"screen:1"}"#] {
             XCTAssertNil(PageOrder(line: line), line)
         }
     }
@@ -232,6 +237,187 @@ final class WebPageSoundTests: XCTestCase {
     }
 }
 
+/// SPEC v0.4.46 row 50: a window, an app or a screen of this Mac on the board.
+final class ScreenShareTests: XCTestCase {
+    private func row(_ line: String, onAir: Bool = false, screen: Bool = true) throws -> InputRow {
+        let t = try JSONDecoder().decode(Telemetry.self, from: Data(#"{"browsers":[\#(line)]}"#.utf8))
+        var show = ShowStateView()
+        show.browsers = [.init(browserId: "s1", url: screen ? "screen:" : nil)]
+        let view = onAir ? #","viewSources":["browser:s1"]"# : ""
+        let status = try JSONDecoder().decode(StatusSnapshot.self, from: Data(#"{"stateVersion":1,"showState":"RUNNING"\#(view)}"#.utf8))
+        return try XCTUnwrap(WebPages.rows(status: status, telemetry: t, show: show, names: [:]).first)
+    }
+
+    func testItsRowSaysWhatItShowsOrThatNothingIsChosen() throws {
+        let closed = try row("")
+        XCTAssertEqual([closed.name, closed.detail], ["Screen share", "nothing chosen"])
+        XCTAssertEqual(closed.kind, .screen)
+        XCTAssertEqual(try row("", screen: false).kind, .page)
+        let open = #"{"browserId":"s1","state":"open","url":"screen:","title":"""#
+        XCTAssertEqual(try row(open + "}").detail, "choose what to show")
+        XCTAssertEqual(try row(open + "}", onAir: true).detail, "on air, nothing chosen")
+        XCTAssertEqual(try row(open + #","error":"You stopped showing it. Choose again."}"#).detail, "You stopped showing it. Choose again.")
+        let keynote = #"{"browserId":"s1","state":"open","url":"screen:","title":"Keynote: Budget"}"#
+        XCTAssertEqual(try row(keynote, onAir: true).detail, "on air: Keynote: Budget")
+        XCTAssertEqual(try row(keynote).detail, "ready: Keynote: Budget")
+    }
+
+    /// One press of its key brings macOS's list, closed or open; it never
+    /// opens the share anew, which would take what viewers see away.
+    func testItsKeyBringsTheListAndLeavesWhatIsShown() throws {
+        XCTAssertEqual(WebPages.choose("s1", open: true), [.browserControl(browserId: "s1", action: .choose)])
+        XCTAssertEqual(WebPages.choose("s1", open: false), [.browserOpen(browserId: "s1", url: "screen:"), .browserControl(browserId: "s1", action: .choose)])
+    }
+
+    func testAnAppIsHeardAndMutedAndAWholeScreenIsSilent() throws {
+        func line(_ more: String) throws -> BrowserLine {
+            try JSONDecoder().decode(BrowserLine.self, from: Data(#"{"browserId":"s1","url":"screen:","title":"Music"\#(more)}"#.utf8))
+        }
+        let status = try JSONDecoder().decode(StatusSnapshot.self, from: Data(#"{"stateVersion":1,"showState":"RUNNING"}"#.utf8))
+        let app = WebPages.sound(try line(#","sound":"heard""#), status: status)
+        XCTAssertEqual(app.press, .audioPageMute(browserId: "s1", muted: true))
+        XCTAssertTrue(app.says.contains("this app"), app.says)
+        let screen = WebPages.sound(try line(""), status: status)
+        XCTAssertNil(screen.press)
+        XCTAssertTrue(screen.says.contains("whole screen"), screen.says)
+    }
+}
+
+/// What the helper does with what the operator chose. Its list is macOS's own
+/// and only a hand can use it; a window of this process stands for the choice.
+/// Needs a screen.
+@available(macOS 14.4, *)
+@MainActor
+final class ScreenHostTests: XCTestCase {
+    final class Pictures: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [(CGRect, [UInt32])] = []
+        /// Where the content is, and the colour in the middle of it, just
+        /// outside it, and in the picture's corner.
+        func add(_ b: CVPixelBuffer, _ r: CGRect) {
+            CVPixelBufferLockBaseAddress(b, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(b, .readOnly) }
+            let (row, base) = (CVPixelBufferGetBytesPerRow(b), CVPixelBufferGetBaseAddress(b)!)
+            func at(_ x: Int, _ y: Int) -> UInt32 { base.load(fromByteOffset: y * row + x * 4, as: UInt32.self) }
+            let seen = [at(Int(r.midX), Int(r.midY)), at(min(Int(r.maxX) + 4, 1919), Int(r.midY)), at(1919, 1079)]
+            lock.withLock { all.append((r, seen)) }
+        }
+        var last: (CGRect, [UInt32])? { lock.withLock { all.last } }
+        var count: Int { lock.withLock { all.count } }
+    }
+
+    private func window(_ size: NSSize) throws -> NSWindow {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "no screen")
+        _ = NSApplication.shared
+        let w = ParkedWindow(size: size)
+        w.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+        w.orderFrontRegardless()
+        return w
+    }
+
+    /// A window of any size fills the picture as far as its shape lets it, in
+    /// the middle, with nothing round it.
+    func testAWindowOfAnyShapeIsInTheMiddle() async throws {
+        let w = try window(NSSize(width: 600, height: 600))
+        defer { w.orderOut(nil) }
+        let got = Pictures()
+        let capture = PageCapture(width: 1920, height: 1080, of: .thisMac)
+        capture.onPicture = { got.add($0, $1) }
+        try await capture.start(filter: try await PageCapture.own(w), fps: 30, sound: false)
+        let end = Date().addingTimeInterval(8)
+        while got.last == nil, Date() < end { try await Task.sleep(for: .milliseconds(30)) }
+        let (place, seen) = try XCTUnwrap(got.last, "a picture")
+        XCTAssertEqual(place.width, 1080, accuracy: 4, "\(place)")
+        XCTAssertEqual(place.height, 1080, accuracy: 4, "\(place)")
+        // Red, to a hair: the display's own colours are in between.
+        let (red, green, blue) = (seen[0] >> 16 & 0xFF, seen[0] >> 8 & 0xFF, seen[0] & 0xFF)
+        XCTAssert(red > 240 && green < 16 && blue < 16, "what is there: \(red) \(green) \(blue)")
+        XCTAssertEqual(seen[1], 0, "and nothing beside it")
+        // Let go, nothing it still hands over is passed on.
+        await capture.end()
+        XCTAssertNil(capture.stream)
+        let count = got.count
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(got.count, count)
+        // And the next choice is.
+        try await capture.start(filter: try await PageCapture.own(w), fps: 30, sound: false)
+        let again = Date().addingTimeInterval(8)
+        while got.count == count, Date() < again { try await Task.sleep(for: .milliseconds(30)) }
+        XCTAssertGreaterThan(got.count, count)
+        await capture.end()
+    }
+
+    func testAPictureIsCopiedToTheMiddle() throws {
+        let frames = try XCTUnwrap(SharedFrames(width: 64, height: 36))
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_32BGRA, nil, &made)
+        let b = try XCTUnwrap(made)
+        CVPixelBufferLockBaseAddress(b, [])
+        let row = CVPixelBufferGetBytesPerRow(b)
+        memset(CVPixelBufferGetBaseAddress(b)!, 7, row * 36)
+        CVPixelBufferUnlockBaseAddress(b, [])
+        func at(_ slot: Int, _ x: Int, _ y: Int) -> UInt8 {
+            let s = IOSurfaceLookup(frames.ids[slot])!
+            IOSurfaceLock(s, .readOnly, nil)
+            defer { IOSurfaceUnlock(s, .readOnly, nil) }
+            return IOSurfaceGetBaseAddress(s).load(fromByteOffset: y * IOSurfaceGetBytesPerRow(s) + x * 4, as: UInt8.self)
+        }
+        let whole = try XCTUnwrap(frames.put(b, content: CGRect(x: 0, y: 0, width: 64, height: 36)))
+        XCTAssertEqual([at(whole.slot, 0, 0), at(whole.slot, 63, 35)], [7, 7])
+        let part = try XCTUnwrap(frames.put(b, content: CGRect(x: 0, y: 0, width: 36, height: 36)))
+        XCTAssertEqual([13, 14, 49, 50].map { at(part.slot, $0, 18) }, [0, 7, 7, 0], "36 wide in 64")
+        let none = try XCTUnwrap(frames.clear())
+        XCTAssertEqual(at(none.slot, 32, 18), 0)
+        XCTAssertEqual([whole.seq, part.seq, none.seq], [1, 2, 3])
+    }
+
+    /// The surfaces are nobody's by their number: they go in one message to
+    /// the process that waits for them, in slot order, and the right to each
+    /// goes along, so that it is free to be written when it has been taken.
+    func testThePicturesGoToTheOneWhoWaitsForThem() throws {
+        let name = "nbe.test.\(getpid()).\(UInt32.random(in: 0...UInt32.max))"
+        var port = mach_port_t()
+        XCTAssertEqual(bootstrap_check_in(bootstrap_port, name, &port), KERN_SUCCESS)
+        defer { mach_port_mod_refs(mach_task_self_, port, MACH_PORT_RIGHT_RECEIVE, -1) }
+        let frames = try XCTUnwrap(SharedFrames.given(to: name))
+        let m = UnsafeMutableRawPointer.allocate(byteCount: 1024, alignment: 8)
+        defer { m.deallocate() }
+        let head = m.assumingMemoryBound(to: mach_msg_header_t.self)
+        XCTAssertEqual(mach_msg(head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, 1024, port, 0, 0), KERN_SUCCESS)
+        let base = m.load(as: mach_msg_base_t.self)
+        XCTAssertEqual(base.body.msgh_descriptor_count, 4)
+        let ids = (0..<Int(base.body.msgh_descriptor_count)).map { i -> UInt32 in
+            let at = MemoryLayout<mach_msg_base_t>.size + i * MemoryLayout<mach_msg_port_descriptor_t>.size
+            let right = m.loadUnaligned(fromByteOffset: at, as: mach_msg_port_descriptor_t.self)
+            return IOSurfaceLookupFromMachPort(right.name).map(IOSurfaceGetID) ?? 0
+        }
+        XCTAssertEqual(ids, frames.ids)
+        XCTAssertNil(frames.clear(tries: 1), "held for as long as the rights are on their way")
+        mach_msg_destroy(head)
+        XCTAssertEqual(frames.clear()?.seq, 1)
+        XCTAssertNil(SharedFrames.given(to: "nbe.test.nobody"), "with nobody there, no pictures")
+    }
+
+    func testWhatIsChosenIsCalledByItsAppAndItsWindow() {
+        XCTAssertEqual(Chosen.title(app: "Keynote", window: "Budget"), "Keynote: Budget")
+        XCTAssertEqual(Chosen.title(app: "Music", window: "Music"), "Music")
+        XCTAssertEqual(Chosen.title(app: "Music", window: ""), "Music")
+        XCTAssertEqual(Chosen.title(app: nil, window: "Budget"), "Budget")
+        XCTAssertEqual(Chosen.title(app: nil, window: nil), "A window")
+    }
+
+    func testAnAppIsSentWhileItPlays() {
+        let sent = PageHandTests.Said()
+        let ear = ChosenSound(send: { sent.add($0) })
+        XCTAssertFalse(ear.plays)
+        ear.hears([0, 0], rate: 48_000)
+        XCTAssertFalse(ear.plays)
+        ear.hears([0.5, -0.5], rate: 48_000)
+        XCTAssertTrue(ear.plays)
+        XCTAssertEqual(sent.sounds, [.sound(rate: 48_000, samples: [0.5, -0.5])], "silence before it plays is not sent")
+    }
+}
+
 /// A real page in a real parked window, driven through the control window as
 /// the operator's hand does it. Needs a screen.
 @available(macOS 14.4, *)
@@ -246,6 +432,7 @@ final class PageHandTests: XCTestCase {
         private var lines: [PageSays] = []
         func add(_ s: PageSays) { lock.lock(); lines.append(s); lock.unlock() }
         var alive: Int { lock.lock(); defer { lock.unlock() }; return lines.filter { $0 == .alive }.count }
+        var sounds: [PageSays] { lock.lock(); defer { lock.unlock() }; return lines.filter { if case .sound = $0 { true } else { false } } }
         var frames: Int { lock.lock(); defer { lock.unlock() }; return lines.filter { if case .frame = $0 { true } else { false } }.count }
         var report: PageReport? {
             lock.lock()
@@ -258,7 +445,8 @@ final class PageHandTests: XCTestCase {
         try XCTSkipIf(NSScreen.screens.isEmpty, "no screen")
         _ = NSApplication.shared
         siteKey = FileManager.default.temporaryDirectory.appending(path: "nbe-page-\(UUID().uuidString)/page.key")
-        host = try XCTUnwrap(PageHost(rate: 30, siteKey: PageKey(file: siteKey), say: { [said] in said.add($0) }))
+        let frames = try XCTUnwrap(SharedFrames.given(to: nil))
+        host = PageHost(rate: 30, frames: frames, siteKey: PageKey(file: siteKey), say: { [said] in said.add($0) })
         host.start()
     }
 

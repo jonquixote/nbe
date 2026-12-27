@@ -70,7 +70,7 @@ export interface PersistenceHooks {
 }
 
 /** Commands whose effect is on air: written before their response. */
-const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input.", "asset."];
+const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input.", "webcam.", "asset."];
 
 export function changesOnAirIntent(command: string): boolean {
   return ON_AIR_PREFIXES.some((p) => command.startsWith(p));
@@ -105,15 +105,19 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     breakingFields: state.breakingFields,
     tickerSource: state.tickerSource,
     tickerItems: state.tickerItems,
-    audioBuses: obj(state.audioBuses),
+    audioBuses: obj(state.withNoHands().audioBuses),
     libraryLevels: obj(state.libraryLevels),
     // v0.4.46 row 21: the show's planned length the operator set, or null.
     showLength: state.showLength,
-    guests: obj(state.guests),
+    guests: obj(state.withNoHands().guests),
     // v0.4.46 row 28: where each open web page is, so a restart opens it again.
     pages: obj(state.pages),
     // v0.4.46 row 39: the devices the operator chose.
     inputSettings: obj(state.inputSettings),
+    // v0.4.46 row 51: whether the show is a camera in other programs.
+    webcam: state.webcam,
+    // v0.4.46 row 55: how far music goes down under a voice.
+    underVoiceDb: state.ducking.underVoiceDb,
     // v0.4.46 row 30: each show's running order as the operator left it.
     rundownPlans: obj(state.rundownPlans),
     missing: [...(state.pkg?.missing ?? [])],
@@ -322,6 +326,9 @@ export class StatePersistence implements PersistenceHooks {
         const setting = InputSettingSchema.safeParse(kept);
         if (setting.success) this.state.inputSettings.set(input, setting.data);
       }
+      this.state.webcam = this.restored?.journal.webcam === true;
+      const under = this.restored?.journal.underVoiceDb;
+      if (typeof under === "number" && under >= -60 && under <= 0) this.state.ducking.underVoiceDb = under;
       return data.manifestIdentity != null;
     }
     return false;

@@ -80,7 +80,7 @@ final class OperateDesignTests: XCTestCase {
 
     // MARK: Keys
 
-    func testTheKeysAreTheTilesSpaceAndEscapeAndNothingElse() {
+    func testTheKeysAreTheTilesSpaceBreakingMuteAndEscapeAndNothingElse() {
         XCTAssertEqual(BoardKey.of(characters: "1", isRepeat: false, menuModifier: false), .scene(0))
         XCTAssertEqual(BoardKey.of(characters: "9", isRepeat: false, menuModifier: false), .scene(8))
         XCTAssertEqual(BoardKey.of(characters: "0", isRepeat: false, menuModifier: false), .scene(9), "0 is the tenth tile")

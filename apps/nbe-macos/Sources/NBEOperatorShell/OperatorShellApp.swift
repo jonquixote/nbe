@@ -9,10 +9,13 @@ import SwiftUI
 /// `NBE_SHELL_TOKEN`, `NBE_SHELL_ROLE` (default `admin`: §16.0 gives
 /// `show.start` to admin alone and `guest.connect` and `guest.link` to the
 /// producer, and the one person running this show holds every role).
-/// `--fixture` draws a sample show with no control plane.
+/// `--fixture` draws a sample show with no control plane. `--app`: opened as
+/// nbe.app, it joins the session that runs, or starts one (`Starter`).
 @main
 struct OperatorShellApp: App {
     @StateObject private var model = ShellModel()
+    @StateObject private var starter = Starter(home: Starting.home, hands: Starting.hands)
+    @State private var started = !Starting.asApp
     /// Quitting turns the session off (`QuitGuard`, `DownOnQuit`).
     @NSApplicationDelegateAdaptor(QuitDelegate.self) private var quitDelegate
 
@@ -22,15 +25,31 @@ struct OperatorShellApp: App {
         // a Dock icon and key windows.
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        if let icon = AppIcon.image(512) { NSApplication.shared.applicationIconImage = NSImage(cgImage: icon, size: NSSize(width: 512, height: 512)) }
     }
 
     var body: some Scene {
         WindowGroup("nbe") {
-            OperateBoard(model: model)
-                .frame(minWidth: OperateLayout.minWidth, minHeight: OperateLayout.minHeight)
-                .environment(\.liveLevels, model.sound)
-                .overlay(alignment: .top) { QuitBanner(model: model) }
-                .task { start() }
+            Group {
+                if started {
+                    OperateBoard(model: model)
+                        .environment(\.liveLevels, model.sound)
+                        .overlay(alignment: .top) { QuitBanner(model: model) }
+                } else {
+                    StartView(starter: starter)
+                }
+            }
+            .frame(minWidth: OperateLayout.minWidth, minHeight: OperateLayout.minHeight)
+            .task {
+                if started { return start() }
+                QuitDelegate.starting = { [starter] in starter.starting }
+                await starter.begin()
+            }
+            .onReceive(starter.$state) { state in
+                guard !started, case .ready(let token) = state else { return }
+                started = true
+                start(token)
+            }
         }
         .commands {
             // Where a Mac's hand goes for another show (v0.4.46 row 27).
@@ -48,14 +67,16 @@ struct OperatorShellApp: App {
             .keyboardShortcut("s", modifiers: [.command, .shift])
     }
 
-    @MainActor private func start() {
+    @MainActor private func start(_ given: String? = nil) {
         let env = ProcessInfo.processInfo.environment
+        // The window closed on the air and opened again: on its session still.
+        if QuitDelegate.model != nil { return }
         QuitDelegate.model = model
         if CommandLine.arguments.contains("--fixture") {
             Snapshot.fixture(model)
             return
         }
-        guard let token = env["NBE_SHELL_TOKEN"], !token.isEmpty else {
+        guard let token = given ?? env["NBE_SHELL_TOKEN"], !token.isEmpty else {
             model.connection = .failed("NBE_SHELL_TOKEN is not set (or run with --fixture)")
             return
         }
@@ -65,6 +86,54 @@ struct OperatorShellApp: App {
         }
         model.connect(url: url, token: token, role: env["NBE_SHELL_ROLE"].flatMap(Role.init(rawValue:)) ?? .admin)
     }
+}
+
+/// nbe.app's own start: what `App/launch.m` handed this program.
+@MainActor
+enum Starting {
+    private static let env = ProcessInfo.processInfo.environment
+    static let asApp = CommandLine.arguments.contains("--app")
+    static let home = URL(fileURLWithPath: env["NBE_HOME"] ?? NSHomeDirectory() + "/.nbe", isDirectory: true)
+    private static let app = env["NBE_APP"] ?? ""
+    private static let script = (env["NBE_REPO"] ?? "") + "/scripts/nbe"
+
+    static let hands = Starter.Hands(
+        start: {
+            // By macOS, not as a child: the camera is the helper's to be given.
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-g", "-n", app + "/Contents/Helpers/nbe.app"]
+            // Only the helper of an app made for a test would take them.
+            if env["NBE_APP_ENV"] == "kept" { p.arguments! += env.filter { $0.key.hasPrefix("NBE_") }.flatMap { ["--env", "\($0.key)=\($0.value)"] } }
+            try p.run()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
+        },
+        openAgain: {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec open \"$1\"", "\(getpid())", app]
+            try? p.run()
+            exit(0)
+        },
+        down: {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = [script, "down"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            await withCheckedContinuation { done in
+                p.terminationHandler = { _ in done.resume() }
+                do { try p.run() } catch { done.resume() }
+            }
+        },
+        alive: { kill($0, 0) == 0 },
+        answers: { url in
+            guard let port = url.port, let status = URL(string: "http://127.0.0.1:\(port)/nbe/v0.3/status") else { return false }
+            var ask = URLRequest(url: status)
+            ask.timeoutInterval = 2
+            return ((try? await URLSession.shared.data(for: ask))?.1 as? HTTPURLResponse)?.statusCode == 200
+        })
 }
 
 /// Choosing a show package (v0.4.46 row 27): the folder that holds its
@@ -125,6 +194,15 @@ enum Snapshot {
             fixture(model)
             let lines = StreamPlaces.lines(model.show?.streamPlaces, model.telemetry.streamPlaces, stream: model.telemetry.streamState) ?? []
             render(StreamKeyFields(model: model, lines: lines, streaming: true), size: NSSize(width: 340, height: 420), to: URL(fileURLWithPath: path))
+        } else if let path = value("--icon") {
+            do { try AppIcon.write(URL(fileURLWithPath: path, isDirectory: true)) } catch {
+                FileHandle.standardError.write(Data("icon: \(error)\n".utf8))
+                exit(1)
+            }
+        } else if let path = value("--snapshot-start") {
+            let starter = Starter(home: URL(fileURLWithPath: value("--home") ?? "/nowhere"), hands: .init(start: {}, openAgain: {}, down: {}, alive: { _ in true }, answers: { _ in false }), patience: .zero)
+            Task { await starter.begin() }
+            render(StartView(starter: starter), size: size, to: URL(fileURLWithPath: path))
         } else if let path = value("--snapshot-all") {
             let dir = URL(fileURLWithPath: path, isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

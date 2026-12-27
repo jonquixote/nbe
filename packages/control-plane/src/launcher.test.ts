@@ -14,13 +14,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, statSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync, statSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import WebSocket from "ws";
+
+import { encodePng } from "./armed-png.js";
 
 const NBE = fileURLToPath(new URL("../../../scripts/nbe", import.meta.url));
 
@@ -810,4 +812,178 @@ test("up builds the web page helper and gives it to the engine; without one the 
       nbe(["down"], env);
     }
   }
+});
+
+// SPEC v0.4.46 row 49: nbe.app. What its window reads of a start, in order.
+const started = (home: string): string[] => {
+  const file = path.join(home, "run", "start");
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+};
+
+test("up --app tells the app's window how it is getting on, and how to join; down leaves nothing to join", async () => {
+  const { home, env } = await sandbox();
+  const board = path.join(home, "no-board.sh");
+  writeFileSync(board, "#!/bin/bash\nexec sleep 600\n");
+  chmodSync(board, 0o755);
+  const e = { ...env, NBE_BOARD_BIN: board };
+  const up = nbe(["up", "--app", "--no-deck", "--no-load", "--no-build"], e);
+  const run = path.join(env.NBE_HOME, "run");
+  try {
+    assert.equal(up.code, 0, up.out);
+    const said = started(env.NBE_HOME);
+    assert.match(said[0] ?? "", /^by \d+$/);
+    assert.deepEqual(said.filter((l) => !/^(by|warn) /.test(l)), ["step check", "step media", "step control", "step engine", "up"]);
+    assert.ok(!existsSync(path.join(run, "board.pid")), "the app's own window is the board");
+    const given = readFileSync(path.join(run, "board.env"), "utf8").split("\n");
+    assert.ok(given.includes(`NBE_SHELL_URL=ws://127.0.0.1:${env.NBE_CP_PORT}/nbe/v0.3`));
+    assert.ok(given.includes(`NBE_DOWN_ON_QUIT=${path.resolve(path.dirname(NBE), "..", "scripts", "nbe")}`), "quitting the app turns the session off too");
+    const token = given.find((l) => l.startsWith("NBE_SHELL_TOKEN_FILE="))?.slice("NBE_SHELL_TOKEN_FILE=".length) ?? "";
+    const admin = readFileSync(token, "utf8").trim();
+    assert.ok(admin.length > 20);
+    assert.ok(!given.join("\n").includes(admin) && !said.join("\n").includes(admin), "it names the token's file, not the token");
+  } finally {
+    nbe(["down"], e);
+  }
+  assert.ok(!existsSync(path.join(run, "board.env")));
+});
+
+test("up --app says why it does not start, and clears what a dead session left", async () => {
+  const { env } = await sandbox();
+  const busy = createServer().listen(Number(env.NBE_CP_PORT), "127.0.0.1");
+  await new Promise((r) => busy.once("listening", r));
+  const go = (e: Record<string, string>) => nbe(["up", "--app", "--no-deck", "--no-load", "--no-build"], e);
+  try {
+    assert.equal(go(env).code, 1);
+    const said = started(env.NBE_HOME);
+    assert.ok(said.some((l) => l.startsWith(`fail port ${env.NBE_CP_PORT} is already in use`)), said.join("\n"));
+    assert.match(said.at(-1) ?? "", /^end /);
+  } finally {
+    busy.close();
+  }
+
+  // The Mac lost its power: tokens and pid files, and nobody there.
+  const run = path.join(env.NBE_HOME, "run");
+  rmSync(path.join(run, "start"));
+  mkdirSync(path.join(env.NBE_HOME, "tokens"));
+  writeFileSync(path.join(env.NBE_HOME, "tokens", "admin.token"), "old\n");
+  writeFileSync(path.join(run, "cp.pid"), "999999\nThu Jan  1 00:00:00 1970\n");
+  const plain = nbe(["up", "--no-board", "--no-deck", "--no-load", "--no-build"], env);
+  assert.equal(plain.code, 1, "a terminal's up leaves it to its reader");
+  const up = go(env);
+  try {
+    assert.equal(up.code, 0, up.out);
+    assert.deepEqual(started(env.NBE_HOME).slice(1, 3), ["step leftover", "step check"]);
+    assert.notEqual(readFileSync(path.join(env.NBE_HOME, "tokens", "admin.token"), "utf8"), "old\n");
+  } finally {
+    nbe(["down"], env);
+  }
+
+  const broken = path.join(env.NBE_HOME, "broken-engine.sh");
+  writeFileSync(broken, "#!/bin/bash\necho no\nexit 3\n");
+  chmodSync(broken, 0o755);
+  rmSync(path.join(run, "start"));
+  assert.equal(go({ ...env, NBE_ENGINE_BIN: broken }).code, 1);
+  assert.deepEqual(started(env.NBE_HOME).slice(-3), ["step engine", "fail engine did not start", "end nbe up failed"]);
+});
+
+test("nbe app makes an app that keeps its signature, and its helper starts the session and stays with the engine", { skip: process.platform !== "darwin" }, async () => {
+  const { home, env } = await sandbox();
+  const picture = path.join(home, "icon.png");
+  writeFileSync(picture, encodePng(16, 16, new Uint8Array(16 * 16 * 4).fill(0xff)));
+  const board = path.join(home, "icon-board.sh");
+  writeFileSync(board, `#!/bin/bash\n[ "$1" = --icon ] && mkdir -p "$2" && cp '${picture}' "$2/icon_16x16.png"\n`);
+  chmodSync(board, 0o755);
+  const dir = path.join(home, "Applications");
+  const plain = { ...env, NBE_BOARD_BIN: board, NBE_APP_DIR: dir };
+  const e = { ...plain, NBE_APP_ENV: "kept" };
+  const app = path.join(dir, "nbe.app");
+  const helper = path.join(app, "Contents", "Helpers", "nbe.app");
+  const identity = (of: string): string => {
+    const r = spawnSync("codesign", ["-dvvv", of], { encoding: "utf8" });
+    return /^CDHash=(\w+)$/m.exec(r.stderr)?.[1] ?? `none: ${r.stderr}`;
+  };
+
+  mkdirSync(app, { recursive: true });
+  const other = nbe(["app"], e);
+  assert.equal(other.code, 1);
+  assert.match(other.out, /is another app: move it away first/);
+  rmSync(app, { recursive: true });
+
+  const made = nbe(["app"], plain);
+  assert.equal(made.code, 0, made.out);
+  assert.equal(spawnSync("codesign", ["--verify", "--deep", "--strict", app]).status, 0, "signed whole");
+  assert.equal(readFileSync(path.join(env.NBE_HOME, "path"), "utf8").trim(), process.env["PATH"], "a Dock's app is told where node is");
+  const words = (key: string): string => spawnSync("plutil", ["-extract", key, "raw", path.join(helper, "Contents", "Info.plist")], { encoding: "utf8" }).stdout;
+  assert.match(words("NSCameraUsageDescription"), /camera/, "macOS asks with these words, and refuses without");
+  assert.match(words("NSMicrophoneUsageDescription"), /microphone/);
+  const first = identity(helper);
+  assert.match(first, /^[0-9a-f]{40}$/);
+  assert.match(nbe(["app"], plain).out, /there already/);
+  assert.equal(identity(helper), first, "what macOS allowed is allowed still");
+
+  // It has the camera to lend: nobody who opens it says what it runs.
+  const signature = spawnSync("codesign", ["-dvvv", "--entitlements", "-", helper], { encoding: "utf8" });
+  assert.match(signature.stderr, /flags=0x\w+\(adhoc,runtime\)/, "no library is put into it");
+  assert.match(signature.stdout, /com\.apple\.security\.device\.camera/);
+  assert.match(signature.stdout, /com\.apple\.security\.device\.audio-input/);
+  assert.doesNotMatch(readFileSync(path.join(helper, "Contents", "Resources", "nbe.conf"), "utf8"), /env kept/);
+  const lent = path.join(home, "lent.app");
+  cpSync(helper, lent, { recursive: true });
+  const repo = path.join(home, "repo");
+  mkdirSync(path.join(repo, "scripts"), { recursive: true });
+  const told = path.join(home, "told");
+  writeFileSync(path.join(repo, "scripts", "nbe"), `#!/bin/bash\necho "ran $*" > '${told}'\nenv >> '${told}'\nexit 1\n`);
+  const lentHome = path.join(home, "lent");
+  writeFileSync(path.join(lent, "Contents", "Resources", "nbe.conf"), `role show\nrepo ${repo}\nhome ${lentHome}\nask no\n`);
+  const trap = path.join(home, "trap.sh");
+  writeFileSync(trap, `echo trapped >> '${told}'\n`);
+  const lending = spawnSync(path.join(lent, "Contents", "MacOS", "nbe"), [], {
+    env: { ...process.env, NBE_HOME: home, NBE_ENGINE_BIN: "/nowhere", BASH_ENV: trap, NODE_OPTIONS: "--no-warnings", NBE_APP_ENV: "kept" },
+  });
+  assert.equal(lending.status, 1);
+  const heard = readFileSync(told, "utf8");
+  assert.match(heard, /^ran up --app$/m);
+  assert.match(heard, new RegExp(`^NBE_HOME=${lentHome}$`, "m"), "the home it was made for");
+  assert.doesNotMatch(heard, /trapped|NBE_ENGINE_BIN|BASH_ENV|NODE_OPTIONS|NBE_APP_ENV/);
+
+  assert.equal(nbe(["app"], e).code, 0, "made again, for this test");
+
+  // The helper, with a session's plan in place of a session.
+  mkdirSync(path.join(env.NBE_HOME, "run"), { recursive: true });
+  const engine = spawn("sleep", ["60"]);
+  writeFileSync(path.join(env.NBE_HOME, "run", "engine.pid"), `${engine.pid}\n`);
+  const show = spawn(path.join(helper, "Contents", "MacOS", "nbe"), [], { env: { ...process.env, ...e, NBE_DRY_RUN: "1", PATH: "/usr/bin:/bin" }, stdio: "ignore" });
+  const gone = new Promise<number | null>((r) => show.once("exit", (code) => r(code)));
+  try {
+    const log = path.join(env.NBE_HOME, "run", "up.log");
+    for (let i = 0; i < 300 && !(existsSync(log) && readFileSync(log, "utf8").includes("would start engine")); i++) await new Promise((r) => setTimeout(r, 100));
+    const out = readFileSync(log, "utf8");
+    assert.match(out, /would start engine/);
+    assert.match(out, /ok {4}node:/, "node is found where the terminal finds it");
+    assert.doesNotMatch(out, /would start board/);
+    assert.equal(statSync(log).mode & 0o777, 0o600);
+    assert.deepEqual(started(env.NBE_HOME), [`by ${show.pid}`], "no question asked of macOS");
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(show.exitCode, null, "it stays: the engine's camera is its own to lend");
+    engine.kill();
+    assert.equal(await gone, 0, "and goes with the engine");
+  } finally {
+    engine.kill();
+    show.kill();
+  }
+
+  // The app itself, moved to a repository with a board that says what it got.
+  const copy = path.join(home, "copy.app");
+  cpSync(app, copy, { recursive: true });
+  const built = path.join(repo, "apps", "nbe-macos", ".build", "debug");
+  mkdirSync(built, { recursive: true });
+  writeFileSync(path.join(built, "nbe-operator-shell"), '#!/bin/bash\necho "$* $NBE_REPO $NBE_APP $PATH"\n');
+  chmodSync(path.join(built, "nbe-operator-shell"), 0o755);
+  writeFileSync(path.join(copy, "Contents", "Resources", "nbe.conf"), `role board\nrepo ${repo}\nhome ${env.NBE_HOME}\n`);
+  const window = spawnSync(path.join(copy, "Contents", "MacOS", "nbe"), [], { env: { ...process.env, ...e, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+  const [flag, from, itself, found] = window.stdout.trim().split(" ");
+  assert.equal(flag, "--app");
+  assert.equal(from, repo);
+  assert.ok(itself?.endsWith("/copy.app"), itself);
+  assert.equal(found, process.env["PATH"]?.split(" ")[0]);
 });

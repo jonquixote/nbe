@@ -136,6 +136,14 @@
             "value": {
               "type": "boolean"
             }
+          },
+          "held": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
           }
         },
         "strict": true
@@ -243,6 +251,15 @@
             "value": {
               "type": "string",
               "literal": "music"
+            }
+          },
+          "trigger": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "literal": "voice"
             }
           },
           "enabled": {
@@ -556,7 +573,8 @@
                 "smaller",
                 "showControls",
                 "hideControls",
-                "hear"
+                "hear",
+                "choose"
               ]
             }
           }
@@ -1402,6 +1420,14 @@
             "value": {
               "type": "boolean"
             }
+          },
+          "held": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
           }
         },
         "strict": true
@@ -1522,6 +1548,40 @@
             "nullable": false,
             "value": {
               "type": "boolean"
+            }
+          },
+          "hissOff": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "tone": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "natural",
+                "clear",
+                "warm"
+              ]
+            }
+          },
+          "even": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "off",
+                "gentle",
+                "firm"
+              ]
             }
           }
         },
@@ -1979,6 +2039,7 @@
                                         "camera",
                                         "guest",
                                         "browser",
+                                        "screen",
                                         "media"
                                       ]
                                     }
@@ -2483,6 +2544,7 @@
                                   "camera",
                                   "guest",
                                   "browser",
+                                  "screen",
                                   "media"
                                 ]
                               }
@@ -3543,6 +3605,27 @@
             "nullable": false,
             "value": {
               "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "webcam.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "on": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
             }
           }
         },

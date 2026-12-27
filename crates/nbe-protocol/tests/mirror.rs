@@ -331,6 +331,11 @@ fn render_channel_frames_round_trip() {
                 profile: Some("broadcast-23".into()),
                 target_source: "profile".into(),
             },
+            // v0.4.46 row 55: while somebody speaks.
+            audio_under_voice: nbe_protocol::UnderVoiceLine {
+                depth_db: -14.0,
+                now_db: -13.5,
+            },
             // v0.4.39: the reading's two answers, set, so they round-trip.
             alert_counts_reading: true,
             autolevel_may_act: true,
@@ -657,6 +662,7 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         master_compressor_gr_db: 0.0,
         master_spectrum_db: None,
         audio_auto_level: nbe_protocol::AutoLevelLine::none(),
+        audio_under_voice: nbe_protocol::UnderVoiceLine::default(),
         alert_counts_reading: false,
         autolevel_may_act: false,
         // Some, so the key is in the audited set (None is not emitted).
@@ -967,6 +973,10 @@ fn rust_and_typescript_agree_on_the_device_fields() {
                 reason: None,
             },
         ],
+        webcam: nbe_protocol::WebcamReport {
+            state: nbe_protocol::WebcamState::Failed,
+            reason: Some("words".into()),
+        },
     })
     .unwrap();
     assert_eq!(
@@ -977,7 +987,8 @@ fn rust_and_typescript_agree_on_the_device_fields() {
         "inputs": [
             {"input": "camera:main", "device": "cam", "name": "A camera", "state": "failed", "runs": true, "reason": "words"},
             {"input": "mic", "state": "off", "runs": false},
-        ]})
+        ],
+        "webcam": {"state": "failed", "reason": "words"}})
     );
     let ts = ts_protocol();
     let start = ts
@@ -1001,6 +1012,17 @@ fn rust_and_typescript_agree_on_the_device_fields() {
         .0;
     use nbe_protocol::InputState as S;
     let ours: Vec<String> = [S::Opening, S::On, S::Unplugged, S::Failed, S::Off]
+        .iter()
+        .map(|s| serde_json::to_string(s).unwrap())
+        .collect();
+    assert_eq!(states, ours.join(", "));
+    let states = block
+        .split_once("webcam: z.object({ state: z.enum([")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .expect("the camera's states")
+        .0;
+    use nbe_protocol::WebcamState as W;
+    let ours: Vec<String> = [W::Off, W::Opening, W::On, W::Missing, W::Failed]
         .iter()
         .map(|s| serde_json::to_string(s).unwrap())
         .collect();
@@ -1666,6 +1688,7 @@ fn every_declared_tick_field_is_in_the_control_planes_strict_schema() {
         ("SoundboardVoiceLine", "SoundboardVoiceLineSchema"),
         ("AudioDeviceLine", "AudioDeviceLineSchema"),
         ("AutoLevelLine", "AutoLevelLineSchema"),
+        ("UnderVoiceLine", "UnderVoiceLineSchema"),
         ("CompressorLine", "CompressorLineSchema"),
         ("LimiterCeilingLine", "LimiterCeilingLineSchema"),
         ("OverlayStateLine", "OverlayStateLineSchema"),

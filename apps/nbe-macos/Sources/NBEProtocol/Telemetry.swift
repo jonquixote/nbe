@@ -66,6 +66,9 @@ public struct BrowserLine: Decodable, Equatable, Sendable {
     /// The page plays something now, in the show or not.
     public let playing: Bool?
     public let restarts: Int?
+
+    /// It is a window or a screen of this Mac, not a page (v0.4.46 row 50).
+    public var isScreen: Bool { url == WebAddress.screen }
 }
 
 /// One place the running stream goes to (`streamPlaces`, v0.4.46 row 42), as
@@ -183,6 +186,8 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     public var masterSpectrumDb: [Double]?
     /// The master auto-level in force (v0.4.30; off by default, v0.4.31).
     public var audioAutoLevel: AutoLevelLine?
+    /// Music under a voice (v0.4.46 row 55).
+    public var audioUnderVoice: UnderVoiceLine?
 
     public init() {}
 }
@@ -221,6 +226,18 @@ public enum SpectrumBands {
         2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
     ]
     public static let floorDb = -120.0
+}
+
+/// How far down music goes while somebody speaks, 0 for never, and how far
+/// down it is now, in dB (v0.4.46 row 55).
+public struct UnderVoiceLine: Decodable, Equatable, Sendable {
+    public let depthDb: Double
+    public let nowDb: Double
+
+    public init(depthDb: Double, nowDb: Double) {
+        self.depthDb = depthDb
+        self.nowDb = nowDb
+    }
 }
 
 /// The master auto-level's line (SPEC v0.4.30 row 1).

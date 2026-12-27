@@ -3810,11 +3810,14 @@ async fn a_place_with_no_room_holds_up_nobody_else() {
     assert!(full, "the slow place's queue is full");
     let before = video_ts(&yt).len();
     let sent = show.run(60).await;
-    let arrived = poll_until(Duration::from_secs(5), || {
-        video_ts(&yt).len() + 3 >= before + sent
+    // An encoder holds a few pictures until more come: how many depends on
+    // how fast the Mac is. These push out every one of the 60.
+    show.run(15).await;
+    let all = poll_until(Duration::from_secs(5), || {
+        video_ts(&yt).len() >= before + sent
     })
     .await;
-    assert!(arrived, "{sent} sent, {} there", video_ts(&yt).len());
+    assert!(all, "{sent} sent, {} there", video_ts(&yt).len() - before);
     assert_timeline_at(&video_ts(&yt), 30);
     let lines = tick_places(&show.state);
     assert!(lines[0].0 == "twitch" && lines[0].1 == "live");

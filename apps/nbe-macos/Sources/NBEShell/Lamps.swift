@@ -403,8 +403,8 @@ public enum TopBar {
     /// - frames: the engine's last two minutes, as this board heard them.
     public static func cells(status s: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?, rows: [InputRow],
                              previewOn: Bool, fallback: Bool, delaySeconds: Int = 0, frames: FrameLog = FrameLog(), rate: Int = 30,
-                             chat: ChatGlance = ChatGlance(), now: Date = Date()) -> [TopBarCell] {
-        [host(s, rows), guests(s, show, rows), cameras(rows), sound(t), self.chat(chat), record(s, t, now),
+                             chat: ChatGlance = ChatGlance(), mutedTalk: Bool = false, now: Date = Date()) -> [TopBarCell] {
+        [host(s, rows, mutedTalk), guests(s, show, rows), cameras(rows), sound(t), self.chat(chat), record(s, t, now),
          stream(s, t, delaySeconds, now), engine(t, frames, rate), destination(s, t), safety(previewOn: previewOn, fallback: fallback)]
             .map { cell in
                 // No mark is dead under a hand: with nothing to send, a press
@@ -415,7 +415,7 @@ public enum TopBar {
             }
     }
 
-    static func host(_ s: StatusSnapshot, _ rows: [InputRow]) -> TopBarCell {
+    static func host(_ s: StatusSnapshot, _ rows: [InputRow], _ mutedTalk: Bool = false) -> TopBarCell {
         guard let mic = rows.first(where: { $0.kind == .microphone }), mic.role != .done else {
             var c = TopBarCell(.host, "Microphone", "none")
             c.present = false
@@ -431,12 +431,18 @@ public enum TopBar {
         } else if mic.role == .muted {
             c.struck = true
             c.dots = [.dark]
+            if mutedTalk {
+                c.words = MutedTalk.words
+                c.alert = .warning
+                c.dots = [.lit(.amber)]
+                c.line = .on(.amber)
+            }
         } else {
             c.dots = [.lit(.green)]
             c.line = .sound(bus: "mic", dbfs: mic.level)
         }
         c.press = [.audioBusMute(bus: "mic", muted: !mic.muted)]
-        c.pressWords = mic.muted ? "Press to open it" : "Press to mute"
+        c.pressWords = mic.muted ? "Press to open it, or hold to say a word" : "Press to mute, or hold to cough"
         return c
     }
 

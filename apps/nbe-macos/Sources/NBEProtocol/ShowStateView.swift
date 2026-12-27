@@ -253,8 +253,11 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             /// for nothing yet.
             public var asked: String?
             public var mirror: Bool
+            /// v0.4.46 row 56: how the microphone sounds. Nil for a camera,
+            /// and from a control plane that does not know of it.
+            public var sound: Sound?
             public init(_ input: String, device: String? = nil, name: String? = nil, state: String = "on", reason: String? = nil,
-                        runs: Bool = true, asked: String? = nil, mirror: Bool = false) {
+                        runs: Bool = true, asked: String? = nil, mirror: Bool = false, sound: Sound? = nil) {
                 self.input = input
                 self.device = device
                 self.name = name
@@ -263,15 +266,44 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
                 self.runs = runs
                 self.asked = asked
                 self.mirror = mirror
+                self.sound = sound
+            }
+        }
+        public struct Sound: Decodable, Equatable, Sendable {
+            public var hissOff: Bool
+            /// natural, clear, warm.
+            public var tone: String
+            /// off, gentle, firm.
+            public var even: String
+            public init(hissOff: Bool = false, tone: String = "natural", even: String = "off") {
+                self.hissOff = hissOff
+                self.tone = tone
+                self.even = even
+            }
+        }
+        /// v0.4.46 row 51: the show as a camera in other programs.
+        public struct Webcam: Decodable, Equatable, Sendable {
+            /// What the operator chose.
+            public let on: Bool
+            /// off, opening, on, missing, failed.
+            public let state: String
+            public let reason: String?
+            public init(on: Bool, state: String, reason: String? = nil) {
+                self.on = on
+                self.state = state
+                self.reason = reason
             }
         }
         public var cameras: [Device]
         public var microphones: [Device]
         public var inputs: [Input]
-        public init(cameras: [Device], microphones: [Device], inputs: [Input]) {
+        /// Nil from a control plane that does not know of it.
+        public var webcam: Webcam?
+        public init(cameras: [Device], microphones: [Device], inputs: [Input], webcam: Webcam? = nil) {
             self.cameras = cameras
             self.microphones = microphones
             self.inputs = inputs
+            self.webcam = webcam
         }
     }
     /// v0.4.46 row 28: every web page the package's scenes and overlays name,
@@ -284,6 +316,8 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.browserId = browserId
             self.url = url
         }
+        /// It is a window or a screen of this Mac, not a page (v0.4.46 row 50).
+        public var isScreen: Bool { url == WebAddress.screen }
     }
     public var ftbActive: Bool?
     /// v0.4.46 row 36: where files put into the running show go, on the Mac

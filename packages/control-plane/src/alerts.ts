@@ -174,10 +174,9 @@ export const QUIET_CLEAR_REPORTS = 5;
  * a pause, or a loaded show with nothing playing. It counts neither way. */
 export const QUIET_SILENCE_LUFS = -70;
 /** The operator's audio commands a restarted engine does not get back. The
- * faders, the mutes and the library's levels it does (v0.4.46 row 38), in its
- * resync and with each guest. */
+ * faders, the mutes and the library's levels it does (v0.4.46 row 38), and how
+ * music goes down (row 55), in its resync and with each guest. */
 export const OPERATOR_AUDIO_COMMANDS: ReadonlySet<string> = new Set([
-  "audio.duck",
   "audio.dynamics.set",
   "audio.compressor.set",
   "audio.analyzer.set",

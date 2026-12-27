@@ -11,6 +11,11 @@ import Foundation
 /// - Any other scheme (`file:`, `javascript:`, an app's own) is refused: a
 ///   page on air shows the web, never this Mac's files.
 public enum WebAddress {
+    /// The address of a window, an app or a screen of this Mac (v0.4.46 row
+    /// 50). It is the same for all of them: which one, the operator says in
+    /// macOS's own list. No typed address is this.
+    public static let screen = "screen:"
+
     public static func resolve(_ typed: String) -> URL? {
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }

@@ -97,6 +97,7 @@
     "browser.control": {},
     "browser.close": {},
     "input.set": {},
+    "webcam.set": {},
     "stream.place.set": {},
     "chat.set": {},
     "system.status": {},

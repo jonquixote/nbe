@@ -178,6 +178,11 @@ pub fn linear_to_db(v: f32) -> f32 {
     }
 }
 
+/// What the microphone hears while it is muted, among the levels
+/// ([`AudioGraph::bus_peaks`], SPEC §10.1): so that somebody who talks into it
+/// can be told that nobody hears them.
+pub const MIC_IN: &str = "micIn";
+
 /// One bus: gain, mute, and metering (§8.2).
 #[derive(Debug)]
 pub struct Bus {
@@ -202,11 +207,21 @@ pub struct Bus {
     /// time. `trace_len` frames are valid.
     trace: Vec<f32>,
     trace_len: usize,
+    /// The peak before the gain and the mute, of the microphone's bus while it
+    /// is muted (v0.4.46 row 53): what nobody hears.
+    unheard: f32,
+    /// Of a voice's bus (v0.4.46 row 55): whether somebody speaks on it.
+    talker: Option<Box<crate::under_voice::Talker>>,
+    /// What the last program render had of it: the sum of the squares.
+    power: f64,
 }
 
 impl Bus {
     fn new(id: BusId) -> Self {
+        let speaks = matches!(id, BusId::Mic | BusId::Guest);
         Self {
+            talker: speaks.then(|| Box::new(crate::under_voice::Talker::default())),
+            power: 0.0,
             id,
             gain: Ramp::new(1.0),
             mute: Ramp::new(1.0),
@@ -217,7 +232,12 @@ impl Bus {
             scene_db: None,
             trace: Vec::new(),
             trace_len: 0,
+            unheard: 0.0,
         }
+    }
+
+    fn is_muted(&self) -> bool {
+        self.mute.target == 0.0
     }
 
     /// The gain to apply at frame `f` of a return render: the program's
@@ -312,6 +332,7 @@ impl Bus {
 
     pub fn reset_meters(&mut self) {
         self.peak = 0.0;
+        self.unheard = 0.0;
         self.rms_accum = 0.0;
         self.rms_count = 0;
     }
@@ -361,6 +382,11 @@ impl Source {
             ) if std::sync::Arc::ptr_eq(a, b) && x == y
         )
     }
+
+    /// Whether this Mac plays it by itself, beside the show.
+    fn is_heard_here(&self) -> bool {
+        matches!(self, Source::Live { input, .. } if input.is_heard_here())
+    }
 }
 
 /// A content swap waiting for its bus to reach silence (§8.7.1).
@@ -395,6 +421,9 @@ struct Voice {
     /// start at a frame (a sting's audio, v0.4.43 row 2); `None` once it has
     /// started, or for a trigger, which starts at once.
     start_sample: Option<i64>,
+    /// Long enough to be spoken over: it goes under a voice as music does
+    /// (v0.4.46 row 55).
+    bed: bool,
 }
 
 /// Why a soundboard voice ended.
@@ -458,11 +487,15 @@ impl Default for Ducker {
 
 /// The anchor's own monitor (SPEC §8.6.4: "program mix - anchor mic"), which
 /// is what this Mac plays (v0.4.46 row 38): a voice played back beside its own
-/// microphone comes round again, and late. The master chain's gains are the
-/// program's, frame for frame, so the rest sounds as it does on the air; the
-/// limiter is its own, since its delay line holds this mix.
+/// microphone comes round again, and late. So does an app of this Mac that the
+/// show has the window of (row 50): it is heard here from the app itself. The
+/// master chain's gains are the program's, frame for frame, so the rest sounds
+/// as it does on the air; the limiter is its own, since its delay line holds
+/// this mix.
 struct Ifb {
     block: Vec<f32>,
+    /// What a bus has in it that this Mac plays by itself.
+    here: Vec<f32>,
     limiter: crate::limiter::MasterLimiter,
 }
 
@@ -481,6 +514,11 @@ pub struct AudioGraph {
     voices: Vec<Voice>,
     next_playback_id: u64,
     pub ducker: Ducker,
+    /// Music goes under a voice by itself (v0.4.46 row 55).
+    under_voice: crate::under_voice::UnderVoice,
+    /// Both of these per frame of the block being rendered: what is music is
+    /// turned down by it.
+    under_trace: Vec<f32>,
     house_frame_rate: u32,
     /// Samples rendered since the graph started, for drift measurement.
     rendered_samples: u64,
@@ -570,6 +608,8 @@ impl AudioGraph {
             voices: Vec::with_capacity(32),
             next_playback_id: 1,
             ducker: Ducker::default(),
+            under_voice: crate::under_voice::UnderVoice::default(),
+            under_trace: Vec::new(),
             house_frame_rate,
             rendered_samples: 0,
             block: 0,
@@ -829,12 +869,19 @@ impl AudioGraph {
         })
     }
 
-    /// Whether to mix the anchor's monitor beside the program. With no
-    /// microphone to leave out they are the same, and it is not needed.
+    /// Whether something in the program is not for this Mac to play: the
+    /// operator's own voice, or an app of this Mac.
+    pub fn leaves_out_here(&self) -> bool {
+        self.has_mic() || self.sources.values().flatten().any(Source::is_heard_here)
+    }
+
+    /// Whether to mix the anchor's monitor beside the program. With nothing
+    /// to leave out they are the same, and it is not needed.
     pub fn set_ifb(&mut self, on: bool) {
         if on != self.ifb.is_some() {
             self.ifb = on.then(|| Ifb {
                 block: vec![0.0; self.scratch.len()],
+                here: vec![0.0; self.scratch.len()],
                 limiter: crate::limiter::MasterLimiter::new(self.limiter.ceiling_dbtp()),
             });
         }
@@ -1003,6 +1050,7 @@ impl AudioGraph {
         // non-zero first sample is a click (§8.7.1).
         gain.to(db_to_linear(gain_db.clamp(-60.0, 12.0)), MIN_RAMP_MS);
         self.voices.push(Voice {
+            bed: samples.len() >= crate::under_voice::BED_SECONDS * SAMPLE_RATE as usize * CHANNELS,
             samples,
             position: 0,
             playback_id: id,
@@ -1115,6 +1163,17 @@ impl AudioGraph {
         self.ducker.gain.to(target, ms);
     }
 
+    /// While somebody speaks, music is this much quieter by itself (v0.4.46
+    /// row 55); 0 is off.
+    pub fn set_under_voice(&mut self, depth_db: f32) {
+        self.under_voice.set(depth_db);
+    }
+
+    /// How far down music goes under a voice, and how far down it is now, dB.
+    pub fn under_voice_db(&self) -> (f32, f32) {
+        (self.under_voice.depth_db(), self.under_voice.now_db())
+    }
+
     /// The sample offset a source is read at for a master frame (SPEC §8.9).
     pub fn sample_for_master_frame(&self, frame: u64, t0: u64) -> i64 {
         let elapsed = frame as i64 - t0 as i64;
@@ -1143,6 +1202,7 @@ impl AudioGraph {
         if let Some(ifb) = &mut self.ifb {
             if ifb.block.len() < samples {
                 ifb.block.resize(samples, 0.0);
+                ifb.here.resize(samples, 0.0);
             }
         }
         // `values_mut` rather than collecting keys: this runs on the callback's
@@ -1156,6 +1216,7 @@ impl AudioGraph {
         let frames = samples / CHANNELS;
         if self.talk_trace.len() < frames {
             self.talk_trace.resize(frames, 0.0);
+            self.under_trace.resize(frames, 0.0);
         }
         for bus in self
             .buses
@@ -1206,6 +1267,8 @@ impl AudioGraph {
             guests,
             voices,
             ducker,
+            under_voice,
+            under_trace,
             scratch,
             voice_scratch,
             voice_block,
@@ -1229,10 +1292,11 @@ impl AudioGraph {
             ..
         } = self;
         let scratch = &mut scratch[..out.len()];
-        let mut ifb = ifb
-            .as_mut()
-            .map(|l| (&mut l.block[..out.len()], &mut l.limiter));
-        if let Some((mix, _)) = &mut ifb {
+        let mut ifb = ifb.as_mut().map(|l| {
+            let here = &mut l.here[..out.len()];
+            (&mut l.block[..out.len()], &mut l.limiter, here)
+        });
+        if let Some((mix, _, _)) = &mut ifb {
             mix.fill(0.0);
         }
         *voice_block = 0;
@@ -1243,6 +1307,10 @@ impl AudioGraph {
             *t = talk.advance();
         }
         *talk_trace_len = frames;
+        for u in under_trace[..frames].iter_mut() {
+            *u = ducker.gain.advance() * under_voice.advance();
+        }
+        let listening = under_voice.is_on();
         // The block leaves the limiter `latency_frames` behind where its
         // sources were read: its first output sample is master frame
         // `base - latency`. The taps place it there.
@@ -1266,12 +1334,26 @@ impl AudioGraph {
                 // No source, but the ramps still advance.
                 if let Some(bus) = buses.get_mut(id) {
                     bus.advance_silent(frames);
+                    bus.power = 0.0;
                 }
                 continue;
             }
             scratch.fill(0.0);
+            let mut plays_here = false;
             if let Some(bus_sources) = bus_sources {
                 render_sources(bus_sources, scratch, base, block, *house_frame_rate);
+                if let Some((_, _, here)) = &mut ifb {
+                    // The same block again: a live input gives the same
+                    // samples to all who read it.
+                    for s in bus_sources.iter().filter(|s| s.is_heard_here()) {
+                        if !plays_here {
+                            here.fill(0.0);
+                            plays_here = true;
+                        }
+                        let one = std::slice::from_ref(s);
+                        render_sources(one, here, base, block, *house_frame_rate);
+                    }
+                }
             }
             if with_voices {
                 // The voices' sum, kept for the guests' returns
@@ -1293,7 +1375,7 @@ impl AudioGraph {
                     };
                     v.start_sample = None;
                     for f in lead..frames {
-                        let g = v.gain.advance();
+                        let g = v.gain.advance() * if v.bed { under_trace[f] } else { 1.0 };
                         for c in 0..CHANNELS {
                             let idx = v.position + (f - lead) * CHANNELS + c;
                             if idx < v.samples.len() {
@@ -1318,10 +1400,17 @@ impl AudioGraph {
             let ducking = *id == BusId::Music;
             let talking = *id == BusId::Mic;
             let bus = buses.get_mut(id).expect("every BusId has a Bus");
+            if talking && bus.is_muted() {
+                bus.unheard = scratch.iter().fold(bus.unheard, |p, v| p.max(v.abs()));
+            }
+            if let (true, Some(talker)) = (listening, &mut bus.talker) {
+                talker.hear(scratch);
+            }
+            bus.power = 0.0;
             let traced = bus.trace.len() >= frames;
             for f in 0..frames {
                 let g = bus.next_gain();
-                let duck = if ducking { ducker.gain.advance() } else { 1.0 };
+                let duck = if ducking { under_trace[f] } else { 1.0 };
                 // Talkback takes the mic off the air (v0.4.46 row 11).
                 let duck = if talking {
                     duck * (1.0 - talk_trace[f])
@@ -1334,9 +1423,15 @@ impl AudioGraph {
                 for c in 0..CHANNELS {
                     let v = scratch[f * CHANNELS + c] * g * duck;
                     bus.observe(v);
+                    bus.power += f64::from(v * v);
                     out[f * CHANNELS + c] += v;
-                    if let (Some((mix, _)), false) = (&mut ifb, talking) {
-                        mix[f * CHANNELS + c] += v;
+                    if let (Some((mix, _, here)), false) = (&mut ifb, talking) {
+                        let i = f * CHANNELS + c;
+                        mix[i] += if plays_here {
+                            v - here[i] * g * duck
+                        } else {
+                            v
+                        };
                     }
                     if with_voices {
                         // The bus's level after its gain, kept in place for
@@ -1395,6 +1490,10 @@ impl AudioGraph {
             let buf = &mut buf[..out.len()];
             buf.fill(0.0);
             render_sources(guest_sources, buf, base, block, *house_frame_rate);
+            if let (true, Some(talker)) = (listening, &mut bus.talker) {
+                talker.hear(buf);
+            }
+            bus.power = 0.0;
             let traced = bus.trace.len() >= frames;
             for f in 0..frames {
                 let g = bus.next_gain();
@@ -1404,13 +1503,32 @@ impl AudioGraph {
                 for c in 0..CHANNELS {
                     let v = buf[f * CHANNELS + c] * g;
                     bus.observe(v);
+                    bus.power += f64::from(v * v);
                     out[f * CHANNELS + c] += v;
-                    if let Some((mix, _)) = &mut ifb {
+                    if let Some((mix, _, _)) = &mut ifb {
                         mix[f * CHANNELS + c] += v;
                     }
                 }
             }
             bus.trace_len = if traced { frames } else { 0 };
+        }
+
+        // Who spoke, for the music in the next block (v0.4.46 row 55).
+        if listening {
+            // Both sides of the show's sound were added up; a talker's own
+            // power is of one.
+            let sides = CHANNELS as f64;
+            let whole = buses.values().map(|b| b.power).sum::<f64>()
+                + guests.values().map(|(b, _)| b.power).sum::<f64>();
+            let talk = talk.value();
+            let mic = buses.get_mut(&BusId::Mic).expect("mic");
+            let all = std::iter::once((mic, 1.0 - talk))
+                .chain(guests.values_mut().map(|(b, _)| (b, 1.0)))
+                .filter_map(|(b, on_air)| {
+                    let gain = b.gain.value() * b.mute.value() * on_air;
+                    Some((b.talker.as_deref_mut()?, b.power / sides, gain))
+                });
+            under_voice.after(all, whole / sides, frames);
         }
 
         // The §8.2 auto-level (U7) and master gain, then the compressor (U6)
@@ -1423,7 +1541,7 @@ impl AudioGraph {
             program_meter.reading().short_term_lufs,
             frames as f64 / SAMPLE_RATE as f64,
         );
-        let beside = ifb.as_mut().map(|(mix, _)| &mut mix[..]);
+        let beside = ifb.as_mut().map(|(mix, _, _)| &mut mix[..]);
         auto_level.apply_beside(&mut out[..frames * CHANNELS], beside, CHANNELS, to);
         let master = buses.get_mut(&BusId::Master).expect("master");
         for f in 0..frames {
@@ -1436,7 +1554,7 @@ impl AudioGraph {
             program_meter.process(l, r);
             out[idx] = l;
             out[idx + 1] = r;
-            if let Some((mix, limiter)) = &mut ifb {
+            if let Some((mix, limiter, _)) = &mut ifb {
                 // In the compressor's own order and precision: what is in both
                 // mixes is the same samples in both.
                 let held = |x: f32| ((x * g) as f64 * compressor.gain()) as f32;
@@ -1713,6 +1831,9 @@ impl AudioGraph {
         let mut out = BTreeMap::new();
         for (id, bus) in &self.buses {
             out.insert(id.as_str().to_string(), bus.peak_dbfs() as f64);
+            if *id == BusId::Mic && bus.is_muted() {
+                out.insert(MIC_IN.to_string(), linear_to_db(bus.unheard) as f64);
+            }
         }
         for (gid, (bus, _)) in &self.guests {
             out.insert(format!("guest:{gid}"), bus.peak_dbfs() as f64);

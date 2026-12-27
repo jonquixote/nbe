@@ -84,10 +84,10 @@ final class BoardHandsTests: XCTestCase {
         }
     }
 
-    private func event(_ characters: String) -> NSEvent {
+    private func event(_ characters: String, _ type: NSEvent.EventType = .keyDown, again: Bool = false) -> NSEvent {
         NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0)!
+            with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: again, keyCode: 0)!
     }
 
     private func key(_ characters: String) {
@@ -121,6 +121,97 @@ final class BoardHandsTests: XCTestCase {
         let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hands-\(name).png"))
+    }
+
+    private let shut = ShellCommand.audioBusMute(bus: "mic", muted: true), open = ShellCommand.audioBusMute(bus: "mic", muted: false)
+
+    func testMIsTheMicrophonesMuteTappedOrHeld() {
+        let m = { (type: NSEvent.EventType, again: Bool) in
+            NSApp.sendEvent(self.event("m", type, again: again))
+            self.turn(0.02)
+        }
+        m(.keyDown, false)
+        m(.keyUp, false)
+        XCTAssertEqual(model.fixtureSent, [shut], "a tap: it stays")
+        m(.keyDown, false)
+        for _ in 0..<5 { m(.keyDown, true) }
+        turn(TalkKey.holdSeconds)
+        XCTAssertEqual(model.fixtureSent, [shut, shut], "held down it is one press")
+        m(.keyUp, false)
+        XCTAssertEqual(model.fixtureSent, [shut, shut, open], "let go")
+        // The window behind another while the key is down: its release is never heard.
+        m(.keyDown, false)
+        turn(TalkKey.holdSeconds)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        turn(0.02)
+        XCTAssertEqual(model.fixtureSent.suffix(2), [shut, open])
+        m(.keyUp, false)
+        XCTAssertEqual(model.fixtureSent.count, 5)
+    }
+
+    func testAMuteKeyIsTappedOrHeldUnderTheMouse() {
+        let one = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
+        one.isReleasedWhenClosed = false
+        one.contentView = Hosting(rootView: MuteKeyView(model: model, id: MuteHold.mic, name: "the microphone", muted: false, command: shut)
+            .frame(width: 120, height: 60))
+        one.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        one.orderBack(nil)
+        defer { one.close() }
+        turn(0.2)
+        let hand = { (type: NSEvent.EventType) in
+            one.sendEvent(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 60, y: 30), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: one.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
+            self.turn(0.04)
+        }
+        hand(.leftMouseDown)
+        XCTAssertEqual(model.fixtureSent, [shut], "as it goes down")
+        hand(.leftMouseUp)
+        XCTAssertEqual(model.fixtureSent, [shut], "a tap: it stays")
+        hand(.leftMouseDown)
+        turn(TalkKey.holdSeconds)
+        hand(.leftMouseUp)
+        XCTAssertEqual(model.fixtureSent, [shut, shut, open], "held, and let go")
+    }
+
+    /// The key under the hand turns into one that sends nothing, or goes away:
+    /// what it held open is shut all the same.
+    func testAKeyThatChangesUnderTheHandIsStillLetGo() {
+        final class Under: ObservableObject { @Published var down: ((Bool) -> Void)?; @Published var there = true }
+        struct One: View {
+            @ObservedObject var under: Under
+            var body: some View {
+                if under.there {
+                    TopBarKey(cell: TopBarCell(.host, "Microphone", "muted"), scale: 1, armedLeft: nil, hovering: false, held: false, enabled: true, down: under.down) {}
+                }
+            }
+        }
+        let under = Under()
+        var told: [Bool] = []
+        let one = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
+        one.isReleasedWhenClosed = false
+        one.contentView = Hosting(rootView: One(under: under).frame(width: 120, height: 60))
+        one.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        one.orderBack(nil)
+        defer { one.close() }
+        let hand = { (type: NSEvent.EventType) in
+            one.sendEvent(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 60, y: 30), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: one.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
+            self.turn(0.04)
+        }
+        for gone in [false, true] {
+            under.down = { told.append($0) }
+            under.there = true
+            turn(0.2)
+            hand(.leftMouseDown)
+            XCTAssertEqual(told, [true])
+            if gone { under.there = false } else { under.down = nil }
+            turn(0.1)
+            hand(.leftMouseUp)
+            XCTAssertEqual(told, [true, false], gone ? "it went away" : "it sends nothing now")
+            told = []
+        }
     }
 
     func testAClickOnATileIsAClickStill() {

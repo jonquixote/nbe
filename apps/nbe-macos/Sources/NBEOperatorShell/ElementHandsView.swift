@@ -77,8 +77,9 @@ struct ElementHandsView: View {
     private var hold: CGSize { CGSize(width: 7 / size.width, height: 7 / size.height) }
 
     var body: some View {
-        let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
-        let stated = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs)
+        let names = InputNames.decode(namesJSON)
+        let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
+        let stated = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs, names: names, package: model.status.package?.path)
         let rows = stated.map { row in hands.put.flatMap { $0.element == row.id ? row.at($0.box) : nil } ?? row }
         ZStack(alignment: .topLeading) {
             Color.clear

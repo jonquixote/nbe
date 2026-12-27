@@ -1,5 +1,5 @@
 //! A picture shared with another process: one IOSurface, made on one side and
-//! opened by its id on the other (SPEC v0.4.46 row 28).
+//! handed over to the other (SPEC v0.4.46 row 28; `handover`, row 50).
 //!
 //! The web page helper (`nbe-page`) writes a page's pictures into four of
 //! these in turn and names the slot it finished; the render node's upload
@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
 use objc2_io_surface::{
     kIOSurfaceBytesPerElement, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
     IOSurfaceLockOptions, IOSurfaceRef,
@@ -39,25 +39,34 @@ unsafe impl Send for SharedPicture {}
 unsafe impl Sync for SharedPicture {}
 
 impl SharedPicture {
-    /// The picture another process named by its id. `None` when no surface has
-    /// that id, or it is not a BGRA picture of a believable size.
+    /// The picture of this id: one this process made, or was handed. `None`
+    /// when it has no such surface, or it is not a BGRA picture of a believable
+    /// size.
     pub fn open(id: u32) -> Option<Self> {
         Self::of(IOSurfaceRef::lookup(id)?)
     }
 
-    /// A picture of this process's own that others may open by its id.
+    /// The picture a right to it is for, which another process sent. The
+    /// right stays the caller's to let go.
+    pub(crate) fn of_right(right: u32) -> Option<Self> {
+        Self::of(IOSurfaceRef::lookup_from_mach_port(right)?)
+    }
+
+    /// A right to the picture, for another process: the caller's to send or to
+    /// let go. As long as there is one, the picture counts as in use.
+    #[cfg(test)]
+    pub(crate) fn right(&self) -> u32 {
+        self.surface.create_mach_port()
+    }
+
+    /// A picture of this process's own.
     pub fn create(width: u32, height: u32) -> Option<Self> {
-        // Deprecated in favour of passing Mach ports; it is what makes a
-        // surface's id mean something in another process.
-        #[allow(deprecated)]
-        let global = unsafe { objc2_io_surface::kIOSurfaceIsGlobal };
-        let keys: [&CFString; 5] = unsafe {
+        let keys: [&CFString; 4] = unsafe {
             [
                 kIOSurfaceWidth,
                 kIOSurfaceHeight,
                 kIOSurfaceBytesPerElement,
                 kIOSurfacePixelFormat,
-                global,
             ]
         };
         let numbers = [
@@ -74,8 +83,7 @@ impl SharedPicture {
             .iter()
             .map(|v| (&**v) as *const CFNumber as *const _)
             .collect();
-        vp.push(CFBoolean::new(true) as *const CFBoolean as *const _);
-        // SAFETY: five keys and five values, each a live CF object for the
+        // SAFETY: four keys and four values, each a live CF object for the
         // length of this call, which copies the pointers it is given; the
         // dictionary has no retain callbacks and does not outlive them.
         let dict = unsafe {

@@ -11,7 +11,7 @@
 //! Everything here is a pure function; `commands/scene.ts` is the way in.
 
 import { z } from "zod";
-import { CpError, ElementBoxSchema, ElementSourceSchema, type AskedElement } from "./protocol.js";
+import { CpError, ElementBoxSchema, ElementSourceSchema, SCREEN, type AskedElement } from "./protocol.js";
 import type { PackageElement } from "./state.js";
 
 /** As the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
@@ -66,7 +66,7 @@ export function asWas(scene: ShowScene, scenes: WrittenScenes): boolean {
 function sourceOf(e: PackageElement, files: (id: string) => boolean): Source | null {
   if (e.kind === "camera" && e.cameraId !== undefined) return { kind: "camera", id: e.cameraId };
   if (e.kind === "guest" && e.guestId !== undefined) return { kind: "guest", id: e.guestId };
-  if (e.kind === "browser" && e.browserId !== undefined) return { kind: "browser", id: e.browserId };
+  if (e.kind === "browser" && e.browserId !== undefined) return { kind: e.url === SCREEN ? "screen" : "browser", id: e.browserId };
   return e.assetId !== undefined && files(e.assetId) ? { kind: "media", id: e.assetId } : null;
 }
 
@@ -81,6 +81,8 @@ function declared(source: Source): Partial<PackageElement> & { kind: string } {
       return { kind: "guest", guestId: source.id };
     case "browser":
       return { kind: "browser", browserId: source.id };
+    case "screen":
+      return { kind: "browser", browserId: source.id, url: SCREEN };
     case "media":
       return { kind: "clip", assetId: source.id };
   }

@@ -1109,6 +1109,76 @@ fn a_limiting_master_allocates_nothing() {
     );
 }
 
+/// The operator's microphone with all there is to its sound, chosen while it is
+/// heard and let go of again (v0.4.46 row 56).
+#[test]
+fn a_microphones_sound_allocates_nothing() {
+    use nbe_protocol::{Even, Tone, VoiceSound};
+    let (mic, mut producer) = nbe_engine::live::LiveAudio::new();
+    let hum: Vec<f32> = (0..48_000)
+        .flat_map(|i| [(i as f32 * 0.05).sin() * 0.2; CHANNELS])
+        .collect();
+    producer.push(&hum);
+    let mut buf = buffer(480);
+    let mut n = 0;
+    let mut hear = |blocks: u64| {
+        for _ in 0..blocks {
+            buf.fill(0.0);
+            mic.mix_into(&mut buf, 1.0, n);
+            n += 1;
+        }
+        buf[0].abs().max(buf[1].abs())
+    };
+    hear(2);
+    mic.sounds(VoiceSound {
+        hiss_off: true,
+        tone: Tone::Warm,
+        even: Even::Firm,
+    });
+    // The network's tables are made at its first step on a thread.
+    hear(2);
+    let allocs = allocations_during(|| {
+        hear(30);
+    });
+    assert_eq!(allocs, 0, "SPEC §8.9; it made {allocs}");
+    assert!((0..3).any(|_| hear(1) > 0.0), "precondition: it is heard");
+}
+
+/// Listening for a voice, the operator's and a guest's, and taking the music
+/// down for it (v0.4.46 row 55).
+#[test]
+fn music_going_under_a_voice_allocates_nothing() {
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    g.set_under_voice(-14.0);
+    let hum = |hz: f32, amplitude: f32| vec![Source::Tone { hz, amplitude }];
+    g.set_source(BusId::Mic, hum(440.0, 0.3));
+    // A guest who says nothing is listened to all the same.
+    g.upsert_guest("G", hum(330.0, 0.001));
+    let mut buf = buffer(BLOCK);
+    for frame in 0..4 {
+        g.render(&mut buf, frame);
+    }
+    let down = allocations_during(|| {
+        for frame in 4..60 {
+            g.render(&mut buf, frame);
+        }
+    });
+    assert!(
+        g.under_voice_db().1 < -13.0,
+        "precondition: a hum in the microphone is taken for a voice: {:?}",
+        g.under_voice_db()
+    );
+    // And with music under it, whose way round the room is being learnt.
+    g.set_source(BusId::Music, hum(220.0, 0.3));
+    g.render(&mut buf, 60);
+    let under = allocations_during(|| {
+        for frame in 61..130 {
+            g.render(&mut buf, frame);
+        }
+    });
+    assert_eq!((down, under), (0, 0), "SPEC §8.9");
+}
+
 // ---------------------------------------------------------------------------
 // SPEC §8.6/§8.7.1 — a change landing mid-buffer must ramp in the IFB path.
 // ---------------------------------------------------------------------------
