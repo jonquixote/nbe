@@ -943,6 +943,48 @@ fn rust_and_typescript_agree_on_the_media_fields() {
     }
 }
 
+/// v0.4.46 row 62: the `slides` frame as it travels, and the TypeScript schema
+/// that reads it.
+#[test]
+fn rust_and_typescript_agree_on_the_slides_fields() {
+    let at = |on: &str, scene: Option<&str>, picture: Option<&str>| nbe_protocol::SlidesReport {
+        on: on.into(),
+        scene_id: scene.map(str::to_string),
+        element_id: "trip".into(),
+        asset_id: picture.map(str::to_string),
+    };
+    let value = serde_json::to_value(EngineFrame::Slides {
+        v: PROTOCOL_VERSION.into(),
+        slides: vec![
+            at("view", Some("S1"), Some("beach")),
+            at("preview", None, None),
+        ],
+    })
+    .unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": PROTOCOL_VERSION, "kind": "slides", "slides": [
+            {"on": "view", "sceneId": "S1", "elementId": "trip", "assetId": "beach"},
+            {"on": "preview", "elementId": "trip"},
+        ]})
+    );
+    let ts = ts_protocol();
+    let start = ts
+        .find("SlidesFrameSchema = z")
+        .expect("TypeScript has a SlidesFrameSchema");
+    let block = &ts[start
+        ..start
+            + ts[start..]
+                .find("\n  .strict()")
+                .expect("schema terminates")];
+    for field in value["slides"][0].as_object().unwrap().keys() {
+        assert!(
+            block.contains(&format!("{field}:")),
+            "TypeScript slides has no `{field}` field"
+        );
+    }
+}
+
 /// v0.4.46 row 39: the `devices` frame as it travels, and the TypeScript
 /// schema that reads it.
 #[test]
@@ -1203,6 +1245,9 @@ fn rust_and_typescript_agree_on_the_take_payload_fields() {
         hand_position: Some(0.25),
         easing: Some("easeIn".into()),
         color: Some("#000000".into()),
+        shape: Some("circle".into()),
+        softness: Some(0.1),
+        matte_asset_id: Some("RAMP".into()),
     };
     let value = serde_json::to_value(&full).unwrap();
     let ours: BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();
@@ -1217,6 +1262,9 @@ fn rust_and_typescript_agree_on_the_take_payload_fields() {
             "easing",
             "handPosition",
             "itemDurationFrames",
+            "matteAssetId",
+            "shape",
+            "softness",
             "stingAssetId",
             "transition",
             "visibleOverlays"

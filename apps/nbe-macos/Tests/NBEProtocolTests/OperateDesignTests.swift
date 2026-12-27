@@ -15,20 +15,27 @@ final class OperateDesignTests: XCTestCase {
 
     // MARK: Transitions
 
-    func testTheSwitchesAreCutThenEachKindThePackageOffers() throws {
+    func testTheSwitchesAreCutThenTheShowsKeysInTheirPlaces() throws {
         var show = ShowStateView()
-        show.transitions = [
-            .init(id: "mix", kind: "mix", durationFrames: 15), .init(id: "slow_mix", kind: "mix", durationFrames: 45),
-            .init(id: "wipe", kind: "wipe", durationFrames: 20), .init(id: "dve1", kind: "dve", durationFrames: 10),
-            .init(id: "move", kind: "move", durationFrames: 24), .init(id: "swipe", kind: "swipe", durationFrames: 18),
-            .init(id: "dip_white", kind: "dip", durationFrames: 30), .init(id: "slide", kind: "slide", durationFrames: 20),
-        ]
-        XCTAssertEqual(TransitionSwitches.of(show).map(\.id), ["cut", "mix-15", "wipe-20", "move-24", "swipe-18", "dip-30", "slide-20"],
-                       "one switch per kind (the first preset of it); a kind drawn as a cut offers none")
-        XCTAssertEqual(TransitionSwitches.of(nil).map(\.id), ["cut", "mix-15", "wipe-20", "move-20", "slide-20", "dip-30"],
-                       "an older control plane: the live show's own")
+        XCTAssertEqual(TransitionSwitches.of(nil).map(\.word), ["CUT", "MIX", "WIPE", "MOVE", "SLIDE", "DIP"], "no show open: the keys there are in every one")
+        XCTAssertEqual(TransitionSwitches.of(show), TransitionSwitches.of(nil))
+        show.switches = [.init(kind: "mix", durationFrames: 15), .init(kind: "wipe", durationFrames: 20, shape: "circle"), .init(kind: "dve", durationFrames: 9),
+                         .init(kind: "dip", durationFrames: 30), .init(kind: "sting")]
+        let keys = TransitionSwitches.of(show)
+        XCTAssertEqual(keys.map(\.id), ["cut", "mix", "wipe", "dip", "sting"], "as the control plane has them; a kind drawn as a cut has no key")
+        XCTAssertEqual(keys[2].way?.shape, "circle")
+        XCTAssertEqual(keys[2].take, .take(transition: .wipe, durationFrames: 20), "the take names the kind; how it goes is the show's")
+        XCTAssertEqual(keys[4].take, .take(transition: .sting, durationFrames: nil))
+        XCTAssertEqual(TBar.command(position: 0.3, inForce: keys[4]), .viewTbar(position: 0.3, transition: .mix, durationFrames: nil), "a hand cannot hold a sting")
+
+        // The one in force: the pick, however it was set since; else the show's first.
+        show.transitions = [.init(id: "c", kind: "cut", durationFrames: nil), .init(id: "d", kind: "dip", durationFrames: 30), .init(id: "m", kind: "mix", durationFrames: 15)]
+        XCTAssertEqual(TransitionSwitches.inForce(show, picked: "").kind, .dip)
+        XCTAssertEqual(TransitionSwitches.inForce(show, picked: "wipe").kind, .wipe)
+        show.switches?[1].durationFrames = 60
+        XCTAssertEqual(TransitionSwitches.inForce(show, picked: "wipe").durationFrames, 60)
         show.transitions = []
-        XCTAssertEqual(TransitionSwitches.of(show).map(\.id), ["cut"], "a package with no presets: a cut only")
+        XCTAssertEqual(TransitionSwitches.inForce(show, picked: "gone").kind, .mix, "a show with none of its own")
         XCTAssertEqual(mix.length(rate: 30), "0.5 s")
         XCTAssertNil(TransitionChoice.cut.length(rate: 30))
         XCTAssertEqual(mix.take, .take(transition: .mix, durationFrames: 15))
@@ -37,9 +44,9 @@ final class OperateDesignTests: XCTestCase {
     func testAPairPresetThenThePickThenTheDefault() {
         let switches = [TransitionChoice.cut, mix, TransitionChoice(kind: .wipe, durationFrames: 20)]
         XCTAssertEqual(TransitionSwitches.resolve(selected: nil, switches: switches), mix, "the default: the first that is not a cut")
-        XCTAssertEqual(TransitionSwitches.resolve(selected: "wipe-20", switches: switches).kind, .wipe, "the operator's pick")
+        XCTAssertEqual(TransitionSwitches.resolve(selected: "wipe", switches: switches).kind, .wipe, "the operator's pick")
         XCTAssertEqual(TransitionSwitches.resolve(selected: "gone", switches: switches), mix, "a pick the show no longer has: the default")
-        XCTAssertEqual(TransitionSwitches.resolve(pair: .cut, selected: "wipe-20", switches: switches), .cut, "a pair's preset wins")
+        XCTAssertEqual(TransitionSwitches.resolve(pair: .cut, selected: "wipe", switches: switches), .cut, "a pair's preset wins")
         XCTAssertEqual(TransitionSwitches.resolve(selected: nil, switches: [.cut]), .cut)
     }
 

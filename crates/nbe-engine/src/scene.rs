@@ -7,6 +7,8 @@
 //! Decoding happens here, at `show.load` time, never in the render loop
 //! (SPEC §7.13).
 
+use crate::key::Key;
+use nbe_core::scene_graph::DEEPEST;
 use std::collections::HashMap;
 
 /// A decoded, ready-to-upload image.
@@ -112,6 +114,21 @@ pub enum LayerSource {
     /// Drawn from the source's upload ring (`live.rs`); a source with nothing
     /// uploaded draws nothing, and its loss on the View engages the slate.
     Live { source_id: String },
+    /// A slideshow (v0.4.46 row 62), addressed by the scene and the element it
+    /// is of: which of its pictures shows is where that showing of it is
+    /// ([`crate::slides::Walks`]), and the render loop asks. `slides` names
+    /// only pictures there are.
+    Slides {
+        scene: Option<String>,
+        element_id: String,
+        slides: crate::slides::Slides,
+    },
+    /// Pictures that are drawn together first and shown as one (v0.4.46 row
+    /// 60): those of another scene (§7.7), or a group of this one's (§7.6).
+    Together {
+        scene: Option<String>,
+        layers: Vec<Layer>,
+    },
 }
 
 /// What a text element draws, before the clock is consulted.
@@ -173,6 +190,11 @@ pub struct Layer {
     pub source: LayerSource,
     /// Normalized destination rect (x, y, w, h) in 0..1 of the target.
     pub rect: [f32; 4],
+    /// The part of its picture that is shown in there (v0.4.46 row 58),
+    /// `[u, v, w, h]` in 0..1 of the picture; text has none.
+    pub crop: [f32; 4],
+    /// The wall that is taken out of it (§7.11, v0.4.46 row 57).
+    pub key: Option<Key>,
     pub opacity: f32,
     pub z: i64,
     /// The frame it is gone again on the View, counted from its clock's `t0`
@@ -190,6 +212,55 @@ impl ResolvedScene {
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
     }
+
+    /// Every picture in it, also those that are drawn together first, each
+    /// with where it is in the frame.
+    pub fn pictures(&self) -> Vec<(&Layer, [f32; 4])> {
+        fn add<'a>(layers: &'a [Layer], place: Place, out: &mut Vec<(&'a Layer, [f32; 4])>) {
+            for l in layers {
+                let rect = place.of(l.rect);
+                match &l.source {
+                    LayerSource::Together { layers, .. } => {
+                        add(layers, Place { rect, crop: l.crop }, out);
+                    }
+                    _ => out.push((l, rect)),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let (rect, crop) = (FULL_RECT, FULL_RECT);
+        add(&self.layers, Place { rect, crop }, &mut out);
+        out
+    }
+}
+
+/// Where a picture is that others are in, and which part of it is shown.
+#[derive(Clone, Copy)]
+struct Place {
+    rect: [f32; 4],
+    crop: [f32; 4],
+}
+
+impl Place {
+    /// Where `r` of the picture is in the frame.
+    fn of(self, r: [f32; 4]) -> [f32; 4] {
+        let ([x, y, w, h], [u, v, cw, ch]) = (self.rect, self.crop);
+        let (sx, sy) = (w / cw, h / ch);
+        [
+            x + (r[0] - u) * sx,
+            y + (r[1] - v) * sy,
+            r[2] * sx,
+            r[3] * sy,
+        ]
+    }
+}
+
+/// An element on screen, the scene it is of (`None`: an overlay's), and what
+/// is drawn in it: a group's, or another scene's.
+struct Seen<'a> {
+    e: &'a ElementSpec,
+    scene: Option<&'a str>,
+    within: Vec<Seen<'a>>,
 }
 
 /// An item the operator added to the show (v0.4.46 row 30): its id, the
@@ -351,6 +422,10 @@ pub struct ElementPatch {
     /// The element's whole box, from a `transform` whose absent keys take
     /// the manifest's defaults, as a declared one's do ([`rect_of`]).
     pub rect: Option<[f32; 4]>,
+    /// The part of its picture that is shown (`crop`).
+    pub crop: Option<[f32; 4]>,
+    /// The whole of its `chromaKey`; `Some(None)` is none.
+    pub key: Option<Option<Key>>,
 }
 
 /// A patch that cannot apply: the code it is refused with, and why.
@@ -362,8 +437,8 @@ pub struct PatchRefusal {
 
 impl ElementPatch {
     /// Read a patch as the control plane sends one: `{ visible?, opacity?,
-    /// transform? }`. `chromaKey`, and a transform's `crop`, are refused as
-    /// unbuilt: there is no keyer, and nothing draws a crop.
+    /// transform?, crop?, chromaKey? }`: the box and the part of the picture
+    /// in it are two, so that a move leaves the part as it is.
     pub fn read(v: &serde_json::Value) -> Result<Self, PatchRefusal> {
         let bad = |reason: String| PatchRefusal {
             code: "E_BAD_PAYLOAD",
@@ -390,13 +465,8 @@ impl ElementPatch {
                     patch.opacity = Some(o as f32);
                 }
                 "transform" => patch.rect = Some(transform_rect(value)?),
-                "chromaKey" => {
-                    return Err(PatchRefusal {
-                        code: "E_UNSUPPORTED_FEATURE",
-                        reason: "chromaKey cannot be changed: there is no keyer in this build"
-                            .into(),
-                    })
-                }
+                "crop" => patch.crop = Some(crop_rect(value)?),
+                "chromaKey" => patch.key = Some(Key::read(value).map_err(bad)?),
                 other => {
                     return Err(bad(format!(
                         "the patch names `{other}`, which no element has"
@@ -412,6 +482,8 @@ impl ElementPatch {
         self.visible = over.visible.or(self.visible);
         self.opacity = over.opacity.or(self.opacity);
         self.rect = over.rect.or(self.rect);
+        self.crop = over.crop.or(self.crop);
+        self.key = over.key.or(self.key);
     }
 
     /// This patch without the fields `other` gives: a change to every
@@ -434,17 +506,28 @@ impl ElementPatch {
             } else {
                 self.rect
             },
+            crop: if other.crop.is_some() {
+                None
+            } else {
+                self.crop
+            },
+            key: if other.key.is_some() { None } else { self.key },
         }
     }
 
     /// Whether the patch changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.visible.is_none() && self.opacity.is_none() && self.rect.is_none()
+        *self == Self::default()
     }
 }
 
-/// A patch's `transform`: the box it names, in the schema's ranges
-/// (`$defs.Transform`), absent keys at the manifest's defaults.
+/// How far a box may lie from the frame and how large it may be, in frames
+/// (`$defs.Transform`): something small in a group is a large part of it, and
+/// the other way round.
+const BOX_MOST: f64 = 100.0;
+
+/// A patch's `transform`: the box it names, in the schema's ranges, absent
+/// keys at the manifest's defaults.
 fn transform_rect(t: &serde_json::Value) -> Result<[f32; 4], PatchRefusal> {
     let bad = |reason: String| PatchRefusal {
         code: "E_BAD_PAYLOAD",
@@ -455,15 +538,8 @@ fn transform_rect(t: &serde_json::Value) -> Result<[f32; 4], PatchRefusal> {
     };
     for (key, value) in fields {
         let range = match key.as_str() {
-            "x" | "y" => -2.0..=3.0,
-            "w" | "h" => 0.0..=3.0,
-            "crop" => {
-                return Err(PatchRefusal {
-                    code: "E_UNSUPPORTED_FEATURE",
-                    reason: "transform.crop cannot be changed: nothing draws a crop in this build"
-                        .into(),
-                })
-            }
+            "x" | "y" => -BOX_MOST..=BOX_MOST,
+            "w" | "h" => 0.0..=BOX_MOST,
             other => return Err(bad(format!("transform names `{other}`"))),
         };
         if !value.as_f64().is_some_and(|v| range.contains(&v)) {
@@ -475,6 +551,41 @@ fn transform_rect(t: &serde_json::Value) -> Result<[f32; 4], PatchRefusal> {
         }
     }
     Ok(rect_of(Some(t)))
+}
+
+/// A patch's `crop`: the part of the picture that is shown. A side of nothing
+/// is refused: it would show one line of the picture, drawn out.
+fn crop_rect(c: &serde_json::Value) -> Result<[f32; 4], PatchRefusal> {
+    let bad = |reason: String| PatchRefusal {
+        code: "E_BAD_PAYLOAD",
+        reason,
+    };
+    let fields = c
+        .as_object()
+        .ok_or_else(|| bad("crop is not an object".into()))?;
+    for (key, value) in fields {
+        let least = match key.as_str() {
+            "u" | "v" => 0.0,
+            "w" | "h" => 0.01,
+            other => return Err(bad(format!("crop names `{other}`"))),
+        };
+        if !value.as_f64().is_some_and(|v| (least..=1.0).contains(&v)) {
+            return Err(bad(format!("crop.{key} is not a number from {least} to 1")));
+        }
+    }
+    Ok(crop_of(Some(c)))
+}
+
+/// The part of the picture a `crop` names, kept inside the picture. Absent
+/// fields mean all of it.
+fn crop_of(crop: Option<&serde_json::Value>) -> [f32; 4] {
+    let get = |k: &str, d: f64| {
+        let v = crop.and_then(|c| c.get(k)).and_then(|v| v.as_f64());
+        v.unwrap_or(d).clamp(0.0, 1.0) as f32
+    };
+    let (u, v) = (get("u", 0.0).min(0.99), get("v", 0.0).min(0.99));
+    let part = |k: &str, from: f32| get(k, 1.0).clamp(0.01, 1.0 - from);
+    [u, v, part("w", u), part("h", v)]
 }
 
 impl PackageIndex {
@@ -535,6 +646,10 @@ pub struct ElementSpec {
     /// `fields.backingPadding` ([`backing_padding_of`]), if declared.
     pub backing_padding_px: Option<f32>,
     pub rect: [f32; 4],
+    /// `transform.crop`: the part of its picture that is shown.
+    pub crop: [f32; 4],
+    /// `chromaKey` (§7.11), when it is enabled.
+    pub key: Option<Key>,
     pub opacity: f32,
     /// `enterAnimation.durationFrames`, if the element declares one. The
     /// overlay level reads these to bound a show/hide animation (§7.10); the
@@ -559,6 +674,12 @@ pub struct ElementSpec {
     pub guest_id: Option<String>,
     /// `browserId`, on a `browser` element (SPEC §7.4; v0.4.46 row 28).
     pub browser_id: Option<String>,
+    /// `sceneRef`, on an element that is another scene (§7.7).
+    pub scene_ref: Option<String>,
+    /// `children`, on a `group`: the ids of what is in it (§7.6).
+    pub children: Vec<String>,
+    /// `slides`, on a `slideshow` (§7.17).
+    pub slides: Option<crate::slides::Slides>,
 }
 
 impl ElementSpec {
@@ -809,6 +930,9 @@ impl PackageIndex {
     /// Each source goes to the bus its `audio.bus` declares, at its
     /// `audio.gainDb`, and sources on one bus sum. In z then manifest order.
     ///
+    /// What another scene in this one shows is heard too (v0.4.46 row 60), and
+    /// once: a source that is there already is not added again.
+    ///
     /// *(§2c: this replaces `item_audio_asset`, which chose ONE clip-bus
     /// picture asset: the first unmuted `clip` declaring `bus: "clip"`. Under it
     /// a loop's audio was decoded, held and never heard, an element declaring
@@ -827,11 +951,26 @@ impl PackageIndex {
             ),
             _ => {}
         }
-        self.drawn_elements(item_ref)
-            .into_iter()
+        let mut plays: Vec<ElementAudio> = Vec::new();
+        let own = self.scene_of(item_ref);
+        for (e, scene) in self.drawn_elements(item_ref) {
+            let Some(a) = self.element_audio(e) else {
+                continue;
+            };
+            let there = |p: &ElementAudio| p.asset_id == a.asset_id;
+            if scene == own || !plays.iter().any(there) {
+                plays.push(a);
+            }
+        }
+        plays
+    }
+
+    /// What one element plays, if it plays anything.
+    fn element_audio(&self, e: &ElementSpec) -> Option<ElementAudio> {
+        Some(e)
             .filter(|e| matches!(e.kind.as_str(), "clip" | "videoLoop" | "camera" | "browser"))
             .filter(|e| !e.audio_muted)
-            .filter_map(|e| {
+            .and_then(|e| {
                 // A camera's mic (PR C): a live input, keyed by the camera's
                 // source id, on the element's bus (`mic` unless it says). And
                 // a web page's sound (v0.4.46 row 45), with the clips'.
@@ -858,7 +997,6 @@ impl PackageIndex {
                     looping: e.kind == "videoLoop",
                 })
             })
-            .collect()
     }
 
     /// The items whose take plays audio of their own (v0.4.39 row 4, for
@@ -882,7 +1020,7 @@ impl PackageIndex {
                     && self
                         .drawn_elements(item)
                         .iter()
-                        .any(|e| e.kind == "guest" && !e.audio_muted))
+                        .any(|(e, _)| e.kind == "guest" && !e.audio_muted))
             })
             .cloned()
             .collect()
@@ -894,9 +1032,10 @@ impl PackageIndex {
     pub fn items_without_mic(&self) -> std::collections::BTreeSet<String> {
         let closes = |item: &String| {
             let drawn = self.drawn_elements(item);
-            let mut cameras = drawn.iter().filter(|e| e.kind == "camera").peekable();
+            let cameras = drawn.iter().filter(|(e, _)| e.kind == "camera");
+            let mut cameras = cameras.peekable();
             self.item_audio_policy.get(item).map(String::as_str) == Some("mute")
-                || (cameras.peek().is_some() && cameras.all(|e| e.audio_muted))
+                || (cameras.peek().is_some() && cameras.all(|(e, _)| e.audio_muted))
         };
         // Every item: a slate has no scene, and may have it off.
         self.item_kind
@@ -966,10 +1105,10 @@ impl PackageIndex {
             .item_scene
             .keys()
             .filter(|item| {
-                self.drawn_elements(item)
+                self.resolve(Some(item))
+                    .pictures()
                     .iter()
-                    .filter_map(|e| self.layer_for(e, self.scene_of(item)))
-                    .any(|layer| match &layer.source {
+                    .any(|(layer, _)| match &layer.source {
                         LayerSource::Image(a) => a == asset_id,
                         LayerSource::Video { asset_id: a, .. } => a == asset_id,
                         // A solid shows no asset, whatever the element names.
@@ -981,6 +1120,11 @@ impl PackageIndex {
                         // is not media.
                         LayerSource::Text(_) => false,
                         LayerSource::Live { .. } => false,
+                        LayerSource::Slides { slides, .. } => {
+                            slides.asset_ids.iter().any(|a| a == asset_id)
+                        }
+                        // What is in it has been asked for itself.
+                        LayerSource::Together { .. } => false,
                     })
             })
             .cloned()
@@ -997,17 +1141,11 @@ impl PackageIndex {
         // Through the same `shown` filter as a scene's elements: an overlay
         // element declared `visible: false`, or toggled off, was drawn here,
         // because this walk never read `visible` (v0.4.44 row 5).
-        let layers = self
-            .overlays
-            .get(overlay_id)
-            .map(|els| {
-                els.iter()
-                    .filter(|e| self.shown(e, None))
-                    .filter_map(|e| self.layer_for(e, None))
-                    .collect()
-            })
-            .unwrap_or_default();
-        ResolvedScene { layers }
+        let elements = self.overlays.get(overlay_id).into_iter();
+        let seen = elements.flat_map(|els| self.seen(els, None, 0));
+        ResolvedScene {
+            layers: seen.filter_map(|s| self.layer_for(&s)).collect(),
+        }
     }
 
     /// Resolve one item reference to drawable layers. An item that resolves to
@@ -1037,16 +1175,17 @@ impl PackageIndex {
                     Layer {
                         source: LayerSource::Solid(SLATE_COLOR),
                         rect: FULL_RECT,
+                        crop: FULL_RECT,
+                        key: None,
                         opacity: 1.0,
                         z: 0,
                         out_after: None,
                     },
                 )]
             } else {
-                let scene = self.scene_of(item);
-                self.drawn_elements(item)
-                    .into_iter()
-                    .filter_map(|e| self.layer_for(e, scene).map(|l| (Some(e.id.clone()), l)))
+                self.seen_of(item)
+                    .iter()
+                    .filter_map(|s| self.layer_for(s).map(|l| (Some(s.e.id.clone()), l)))
                     .collect()
             };
         // v0.4.46 row 34: the item's own graphics, one of its pictures like
@@ -1078,7 +1217,24 @@ impl PackageIndex {
     ///
     /// One walk cannot disagree with itself. That is structural, in the same
     /// sense as §8.6's mix-minus: not "tested against", but unrepresentable.
-    fn drawn_elements(&self, item_ref: &str) -> Vec<&ElementSpec> {
+    ///
+    /// *(v0.4.46 row 60)* What is in a group, and in another scene in this
+    /// one, is drawn, so it is in here too: each element with the scene it is
+    /// of, after the one it is in.
+    fn drawn_elements(&self, item_ref: &str) -> Vec<(&ElementSpec, Option<&str>)> {
+        fn add<'a>(seen: Vec<Seen<'a>>, out: &mut Vec<(&'a ElementSpec, Option<&'a str>)>) {
+            for s in seen {
+                out.push((s.e, s.scene));
+                add(s.within, out);
+            }
+        }
+        let mut out = Vec::new();
+        add(self.seen_of(item_ref), &mut out);
+        out
+    }
+
+    /// The one walk of an item's scene.
+    fn seen_of(&self, item_ref: &str) -> Vec<Seen<'_>> {
         // A slate draws a generated solid and nothing from the scene, so it
         // shows no elements — and therefore carries no item audio.
         if self.item_kind.get(item_ref).map(String::as_str) == Some("slate") {
@@ -1090,10 +1246,68 @@ impl PackageIndex {
         let Some(elements) = self.scenes.get(scene_id) else {
             return Vec::new();
         };
-        elements
-            .iter()
-            .filter(|e| self.shown(e, Some(scene_id)))
+        self.seen(elements, Some(scene_id), 0)
+    }
+
+    /// What is on screen of a list of elements, the lowest first. What a group
+    /// names is in the group and nowhere else (§7.6), in the first that names
+    /// it; scenes are drawn in one another to a depth of [`DEEPEST`] (§7.7).
+    fn seen<'a>(
+        &'a self,
+        elements: &'a [ElementSpec],
+        scene: Option<&'a str>,
+        deep: usize,
+    ) -> Vec<Seen<'a>> {
+        let mut group_of: HashMap<&str, &str> = HashMap::new();
+        for g in elements.iter().filter(|e| e.kind == "group") {
+            for child in &g.children {
+                group_of.entry(child).or_insert(&g.id);
+            }
+        }
+        self.seen_in(None, elements, &group_of, scene, deep)
+    }
+
+    /// Of those, the ones in `group`, or in none.
+    fn seen_in<'a>(
+        &'a self,
+        group: Option<&str>,
+        elements: &'a [ElementSpec],
+        group_of: &HashMap<&str, &str>,
+        scene: Option<&'a str>,
+        deep: usize,
+    ) -> Vec<Seen<'a>> {
+        let here = |e: &&ElementSpec| group_of.get(e.id.as_str()).copied() == group;
+        let shown = elements.iter().filter(here);
+        shown
+            .filter(|e| self.shown(e, scene))
+            .map(|e| {
+                let within = match (e.kind.as_str(), e.scene_ref.as_ref()) {
+                    ("group", _) => self.seen_in(Some(&e.id), elements, group_of, scene, deep),
+                    ("sceneRef", Some(of)) if deep < DEEPEST => {
+                        let other = self.scenes.get_key_value(of);
+                        other.map_or(Vec::new(), |(id, els)| self.seen(els, Some(id), deep + 1))
+                    }
+                    _ => Vec::new(),
+                };
+                Seen { e, scene, within }
+            })
             .collect()
+    }
+
+    /// The scenes that are in `scene_id`, itself first, each once.
+    pub fn scenes_in<'a>(&'a self, scene_id: &'a str) -> Vec<&'a str> {
+        let mut out = vec![scene_id];
+        let mut n = 0;
+        while let Some(id) = out.get(n).copied() {
+            let refs = self.scenes.get(id).into_iter().flatten();
+            for of in refs.filter_map(|e| e.scene_ref.as_deref()) {
+                if !out.contains(&of) {
+                    out.push(of);
+                }
+            }
+            n += 1;
+        }
+        out
     }
 
     /// The scenes that are not as the package has them are now exactly these
@@ -1111,16 +1325,24 @@ impl PackageIndex {
             self.changed_scenes
                 .insert(id, Changed { elements, written });
         }
+        let mut made = Vec::new();
         for (id, was) in before {
-            if let Some(written) = was.written {
-                self.scenes.insert(id, written);
-            } else if self.is_shown_by_an_item(&id) {
+            match was.written {
+                Some(written) => {
+                    self.scenes.insert(id, written);
+                }
+                None => made.push((id, was)),
+            }
+        }
+        self.lay_changed_scenes();
+        // Asked last: a scene that is changed now may have one of them in it.
+        for (id, was) in made {
+            if self.is_shown_by_an_item(&id) {
                 self.changed_scenes.insert(id, was); // with the next change
             } else {
                 self.scenes.remove(&id);
             }
         }
-        self.lay_changed_scenes();
     }
 
     /// Put the changed scenes in force, a file's picture whole in the middle
@@ -1284,9 +1506,10 @@ impl PackageIndex {
         self.missing.contains_key(id)
     }
 
-    /// Whether any item's scene is `scene_id`.
+    /// Whether any item's scene is `scene_id`, or has it in it.
     pub fn is_shown_by_an_item(&self, scene_id: &str) -> bool {
-        self.item_scene.values().any(|s| s == scene_id)
+        let mut scenes = self.item_scene.values();
+        scenes.any(|s| s == scene_id || self.scenes_in(s).contains(&scene_id))
     }
 
     /// Whether the file `id` is in the scene of any item, its own or another.
@@ -1295,30 +1518,34 @@ impl PackageIndex {
         if self.loaded_without(id) {
             return false;
         }
-        self.item_scene
-            .values()
-            .any(|s| s == id || self.assets_in(s).any(|a| a == id))
+        let mut scenes = self.item_scene.values();
+        scenes.any(|s| self.scenes_in(s).contains(&id) || self.assets_in(s).contains(&id))
     }
 
     /// Whether files are all that `scene_id` shows, and none of them is ready.
     pub fn waits_whole(&self, scene_id: &str) -> bool {
-        let waits = |e: &ElementSpec| {
-            let file = e.asset_id.as_ref();
-            let ours = |a: &str| self.added_media.contains(a) || self.loaded_without(a);
-            file.is_some_and(|a| ours(a) && !self.media_shapes.contains_key(a))
+        // Of it and of every scene in it: a scene or a group shows nothing by
+        // itself.
+        let ours = |a: &str| self.added_media.contains(a) || self.loaded_without(a);
+        let waits = |e: &ElementSpec| match e.asset_id.as_deref() {
+            Some(a) => ours(a) && !self.media_shapes.contains_key(a),
+            None => false,
         };
-        self.scenes
-            .get(scene_id)
-            .is_some_and(|els| !els.is_empty() && els.iter().all(waits))
+        let mut shows = self.elements_in(scene_id).peekable();
+        shows.peek().is_some() && shows.all(waits)
     }
 
-    /// The assets the elements of `scene_id` name.
-    pub fn assets_in(&self, scene_id: &str) -> impl Iterator<Item = &str> {
-        self.scenes
-            .get(scene_id)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.asset_id.as_deref())
+    /// The pictures of `scene_id` and of every scene in it.
+    fn elements_in<'a>(&'a self, scene_id: &'a str) -> impl Iterator<Item = &'a ElementSpec> {
+        let scenes = self.scenes_in(scene_id).into_iter();
+        let elements = scenes.filter_map(|s| self.scenes.get(s)).flatten();
+        elements.filter(|e| e.kind != "group" && e.kind != "sceneRef")
+    }
+
+    /// The assets they are of.
+    pub fn assets_in<'a>(&'a self, scene_id: &'a str) -> Vec<&'a str> {
+        let elements = self.elements_in(scene_id);
+        elements.filter_map(|e| e.asset_id.as_deref()).collect()
     }
 
     /// The scene an item shows, if it names one.
@@ -1519,8 +1746,17 @@ impl PackageIndex {
             .collect()
     }
 
-    fn layer_for(&self, e: &ElementSpec, scene: Option<&str>) -> Option<Layer> {
+    fn layer_for(&self, seen: &Seen) -> Option<Layer> {
+        let (e, scene) = (seen.e, seen.scene);
         let source = match e.kind.as_str() {
+            "group" | "sceneRef" => LayerSource::Together {
+                scene: e.scene_ref.clone(),
+                layers: seen
+                    .within
+                    .iter()
+                    .filter_map(|s| self.layer_for(s))
+                    .collect(),
+            },
             // A graphic with text on it is text; a graphic without is the solid
             // fill it always was. Both reach the same `draw_for`.
             "graphic" if e.text.is_some() => {
@@ -1542,6 +1778,17 @@ impl PackageIndex {
             "browser" => LayerSource::Live {
                 source_id: crate::live::browser_source_id(e.browser_id.as_deref()?),
             },
+            // Those of its pictures that are there: one that is still loading,
+            // or that the show is without, is passed over.
+            "slideshow" => {
+                let mut slides = e.slides.clone()?;
+                slides.asset_ids.retain(|a| self.images.contains_key(a));
+                LayerSource::Slides {
+                    scene: scene.map(str::to_string),
+                    element_id: e.id.clone(),
+                    slides,
+                }
+            }
             "clip" | "videoLoop" => {
                 let asset = e.asset_id.as_deref()?;
                 match self.asset_kind.get(asset).map(String::as_str) {
@@ -1566,6 +1813,8 @@ impl PackageIndex {
         Some(Layer {
             source,
             rect: patch.rect.unwrap_or(e.rect),
+            crop: patch.crop.unwrap_or(e.crop),
+            key: patch.key.unwrap_or(e.key),
             opacity: patch.opacity.unwrap_or(e.opacity),
             z: e.z,
             out_after: None,
@@ -1682,6 +1931,9 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
         backing: backing_of(e.get("fields")),
         backing_padding_px: backing_padding_of(e.get("fields")),
         rect: rect_of(e.get("transform")),
+        crop: crop_of(e.get("transform").and_then(|t| t.get("crop"))),
+        // Preflight has refused one that does not read.
+        key: e.get("chromaKey").and_then(|k| Key::read(k).ok()).flatten(),
         opacity,
         enter_frames: e
             .get("enterAnimation")
@@ -1714,6 +1966,18 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
             .get("browserId")
             .and_then(|v| v.as_str())
             .map(str::to_string),
+        scene_ref: e
+            .get("sceneRef")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        slides: e.get("slides").and_then(crate::slides::Slides::read),
+        children: e
+            .get("children")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
     })
 }
 
@@ -1773,7 +2037,7 @@ fn fitted_in(area: [f32; 4], shape: [f32; 4]) -> [f32; 4] {
 }
 
 /// Transform → normalized destination rect. Absent fields mean full frame.
-fn rect_of(transform: Option<&serde_json::Value>) -> [f32; 4] {
+pub(crate) fn rect_of(transform: Option<&serde_json::Value>) -> [f32; 4] {
     let Some(t) = transform else { return FULL_RECT };
     let get = |k: &str, d: f64| t.get(k).and_then(|v| v.as_f64()).unwrap_or(d) as f32;
     [get("x", 0.0), get("y", 0.0), get("w", 1.0), get("h", 1.0)]
@@ -1913,6 +2177,8 @@ fn move_key(source: &LayerSource) -> Option<String> {
         LayerSource::Video { asset_id, .. } => Some(format!("video:{asset_id}")),
         LayerSource::Image(asset_id) => Some(format!("image:{asset_id}")),
         LayerSource::Text(t) => Some(format!("text:{}", t.element_id)),
+        LayerSource::Slides { element_id, .. } => Some(format!("slides:{element_id}")),
+        LayerSource::Together { scene, .. } => scene.as_ref().map(|s| format!("scene:{s}")),
         LayerSource::Solid(_) => None,
     }
 }
@@ -1990,6 +2256,10 @@ pub fn move_between(
     let lerp = |a: f32, b: f32| a + (b - a) * e;
     let same_thing = |a: &LayerSource, b: &LayerSource| match (a, b) {
         (LayerSource::Solid(_), LayerSource::Solid(_)) => true,
+        // Two groups of one name.
+        (LayerSource::Together { scene: None, .. }, LayerSource::Together { scene: None, .. }) => {
+            true
+        }
         _ => move_key(a).is_some() && move_key(a) == move_key(b),
     };
     let mut used = vec![false; from.len()];
@@ -2032,14 +2302,13 @@ pub fn move_between(
                     ]),
                     _ => l.source.clone(),
                 };
+                let from_to = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| lerp(a[i], b[i]));
                 Layer {
                     source,
-                    rect: [
-                        lerp(f.rect[0], l.rect[0]),
-                        lerp(f.rect[1], l.rect[1]),
-                        lerp(f.rect[2], l.rect[2]),
-                        lerp(f.rect[3], l.rect[3]),
-                    ],
+                    rect: from_to(f.rect, l.rect),
+                    crop: from_to(f.crop, l.crop),
+                    // A wall is out, or it is there: as in the scene it goes to.
+                    key: l.key,
                     opacity: lerp(f.opacity, l.opacity),
                     z: l.z,
                     out_after: l.out_after,
@@ -2128,6 +2397,116 @@ impl WipeDirection {
     }
 }
 
+/// The form of the opening a wipe makes (v0.4.46 row 61).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WipeShape {
+    /// A straight edge that crosses the frame.
+    #[default]
+    Edge,
+    /// The same from corner to corner: `Right` from the top left, `Left` from
+    /// the bottom right, `Down` from the top right, `Up` from the bottom left.
+    Diagonal,
+    /// A circle that opens from the middle; `Left` and `Up` close to it.
+    Circle,
+    /// A clock's hand from twelve; `Left` and `Up` go round the other way.
+    Clock,
+    /// Two doors that open from the middle: `Right` to the sides, `Down` up
+    /// and down; `Left` and `Up` are the same two closing.
+    Doors,
+    /// Eight slats that open together, each as an edge does.
+    Blinds,
+}
+
+impl WipeShape {
+    /// The payload's word for it.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "edge" => Some(Self::Edge),
+            "diagonal" => Some(Self::Diagonal),
+            "circle" => Some(Self::Circle),
+            "clock" => Some(Self::Clock),
+            "doors" => Some(Self::Doors),
+            "blinds" => Some(Self::Blinds),
+            _ => None,
+        }
+    }
+}
+
+/// How a wipe opens (v0.4.46 row 61): its shape, or a picture of the show
+/// whose dark parts open first (`Left` and `Up`: its light ones), and how wide
+/// its edge is, 0 to 1 of the whole way.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Opening {
+    pub shape: WipeShape,
+    pub picture: Option<String>,
+    pub softness: f32,
+}
+
+/// An opening on its way: the new scene is there where it has been.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mask {
+    pub opening: Opening,
+    pub direction: WipeDirection,
+    /// 0 to 1.
+    pub progress: f32,
+}
+
+/// The narrowest edge: two pixels of the View, so none is a staircase.
+const NARROWEST: f32 = 0.001;
+
+impl Mask {
+    /// What the shader is told: which shape, how far, how wide the edge and
+    /// how wide the frame is for its height; then the way it runs. Where on
+    /// the frame it comes when, 0 to 1, is `dot(at, run.xy) + run.z` for what
+    /// has an edge, and `when * run.x + run.z` for the rest.
+    ///
+    /// `picture`: whether the one it goes by is there. One that has left the
+    /// show leaves its shape.
+    pub fn told(&self, picture: bool) -> [[f32; 4]; 2] {
+        use WipeDirection::{Down, Left, Right, Up};
+        let line = match self.direction {
+            Right => [1.0, 0.0, 0.0],
+            Left => [-1.0, 0.0, 1.0],
+            Down => [0.0, 1.0, 0.0],
+            Up => [0.0, -1.0, 1.0],
+        };
+        let round = match self.direction {
+            Right | Down => [1.0, 0.0, 0.0],
+            Left | Up => [-1.0, 0.0, 1.0],
+        };
+        let (which, run) = match self.opening.shape {
+            _ if picture => (6.0, round),
+            WipeShape::Edge => (1.0, line),
+            WipeShape::Diagonal => {
+                let run = match self.direction {
+                    Right => [0.5, 0.5, 0.0],
+                    Left => [-0.5, -0.5, 1.0],
+                    Down => [-0.5, 0.5, 0.5],
+                    Up => [0.5, -0.5, 0.5],
+                };
+                (1.0, run)
+            }
+            WipeShape::Circle => (2.0, round),
+            WipeShape::Clock => (3.0, round),
+            WipeShape::Doors => (
+                4.0,
+                match self.direction {
+                    Right | Left => [1.0, 0.0, 0.0],
+                    Down | Up => [0.0, 1.0, 0.0],
+                },
+            ),
+            WipeShape::Blinds => (5.0, line),
+        };
+        let closes = f32::from(matches!(self.direction, Left | Up));
+        let soft = self.opening.softness.clamp(NARROWEST, 1.0);
+        let wide = crate::render::VIEW_W as f32 / crate::render::VIEW_H as f32;
+        [
+            [which, self.progress, soft, wide],
+            [run[0], run[1], run[2], closes],
+        ]
+    }
+}
+
 /// An in-flight transition between two items on the View bus.
 #[derive(Debug, Clone)]
 pub struct Transition {
@@ -2139,6 +2518,8 @@ pub struct Transition {
     pub kind: TransitionKind,
     /// A wipe's edge direction; read only when `kind` is `Wipe`.
     pub direction: WipeDirection,
+    /// How a wipe opens (v0.4.46 row 61); read only when `kind` is `Wipe`.
+    pub opening: Opening,
     pub duration_frames: u64,
     /// The first frame on which the transition is visible. A transition never
     /// begins mid-frame: the control plane's directive lands, and the next
@@ -2224,6 +2605,8 @@ pub fn solid_scene(color: [f32; 4]) -> ResolvedScene {
         layers: vec![Layer {
             source: LayerSource::Solid(color),
             rect: FULL_RECT,
+            crop: FULL_RECT,
+            key: None,
             opacity: 1.0,
             z: 0,
             out_after: None,
@@ -2274,6 +2657,8 @@ pub struct FrozenLayer {
     /// incoming item, v0.4.43 row 1), `[x0, y0, x1, y1]` normalised; `None`
     /// covers the whole frame.
     pub clip: Option<[f32; 4]>,
+    /// The opening it was seen through when frozen (v0.4.46 row 61).
+    pub mask: Option<Mask>,
 }
 
 impl Transition {
@@ -2315,14 +2700,24 @@ impl Transition {
     }
 
     /// How the incoming item draws at `frame` while the transition runs: its
-    /// alpha and the part of the frame it covers. A mix: the progress, the
-    /// whole frame. A wipe: whole (alpha 1), over the revealed part.
-    pub fn incoming_at(&self, frame: u64) -> (f32, Option<[f32; 4]>) {
-        let p = self.progress(frame);
-        match self.kind {
-            TransitionKind::Wipe => (1.0, Some(self.direction.revealed(p))),
-            _ => (p, None),
+    /// alpha, the part of the frame it covers and the opening it is seen
+    /// through. A mix: the progress, the whole frame. A wipe: whole (alpha
+    /// 1), over the revealed part, which a hard straight edge has in whole
+    /// pixels and any other a mask.
+    pub fn incoming_at(&self, frame: u64) -> (f32, Option<[f32; 4]>, Option<Mask>) {
+        let progress = self.progress(frame);
+        if self.kind != TransitionKind::Wipe {
+            return (progress, None, None);
         }
+        if self.opening == Opening::default() {
+            return (1.0, Some(self.direction.revealed(progress)), None);
+        }
+        let mask = Mask {
+            opening: self.opening.clone(),
+            direction: self.direction,
+            progress,
+        };
+        (1.0, None, Some(mask))
     }
 }
 
@@ -2421,6 +2816,8 @@ mod move_tests {
                 source_id: id.into(),
             },
             rect,
+            crop: FULL_RECT,
+            key: None,
             opacity: 1.0,
             z,
             out_after: None,
@@ -2430,6 +2827,8 @@ mod move_tests {
         Layer {
             source: LayerSource::Image(id.into()),
             rect,
+            crop: FULL_RECT,
+            key: None,
             opacity: 1.0,
             z,
             out_after: None,
@@ -2583,6 +2982,8 @@ mod move_tests {
         let fill = |c: f32, rect: [f32; 4]| Layer {
             source: LayerSource::Solid([c, c, c, 1.0]),
             rect,
+            crop: FULL_RECT,
+            key: None,
             opacity: 1.0,
             z: 0,
             out_after: None,
@@ -2596,6 +2997,51 @@ mod move_tests {
         // Two fills under different ids are two things: never paired by source.
         let b = ided(vec![("panel", fill(1.0, LEFT_HALF))]);
         assert_eq!(move_between(&a, &b, 0.5).len(), 2);
+    }
+
+    fn together(of: Option<&str>, rect: [f32; 4], layers: Vec<Layer>) -> Layer {
+        Layer {
+            source: LayerSource::Together {
+                scene: of.map(str::to_string),
+                layers,
+            },
+            ..image("", rect, 0)
+        }
+    }
+
+    #[test]
+    fn a_scene_in_two_scenes_is_one_thing_that_moves() {
+        let inset = |of, rect| ided(vec![("i", together(of, rect, vec![]))]);
+        for (from, to, sides) in [
+            (Some("S"), Some("S"), 1),
+            (Some("S"), Some("T"), 2),
+            (None, None, 1),
+        ] {
+            let mid = move_between(&inset(from, FULL), &inset(to, LEFT_HALF), 0.5);
+            assert_eq!(mid.len(), sides, "{from:?} to {to:?}");
+        }
+    }
+
+    /// Where the pictures in it are, for a camera that is lost there: a part
+    /// of the inner scene's right half, in the frame's right lower quarter.
+    #[test]
+    fn the_pictures_of_a_scene_in_a_scene_are_where_they_are_seen() {
+        let mut inner = together(
+            Some("S"),
+            [0.5, 0.5, 0.5, 0.5],
+            vec![live("a", FULL, 0), live("b", [0.5, 0.0, 0.25, 1.0], 1)],
+        );
+        let rects = |l: &Layer| {
+            let layers = vec![l.clone(), live("c", LEFT_HALF, 2)];
+            let scene = ResolvedScene { layers };
+            let pictures = scene.pictures();
+            pictures.iter().map(|(_, r)| *r).collect::<Vec<_>>()
+        };
+        let there = [0.75, 0.5, 0.125, 0.5];
+        assert_eq!(rects(&inner), [[0.5, 0.5, 0.5, 0.5], there, LEFT_HALF]);
+        inner.crop = [0.5, 0.0, 0.5, 1.0];
+        let half = [0.5, 0.5, 0.25, 0.5];
+        assert_eq!(rects(&inner), [[0.0, 0.5, 1.0, 0.5], half, LEFT_HALF]);
     }
 
     #[test]
@@ -2653,6 +3099,7 @@ mod move_tests {
             to_item: "B".into(),
             kind: TransitionKind::Move,
             direction: WipeDirection::default(),
+            opening: Opening::default(),
             duration_frames: 20,
             start_frame: 400,
             underlay: None,

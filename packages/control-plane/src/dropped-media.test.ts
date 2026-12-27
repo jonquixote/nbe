@@ -19,12 +19,12 @@ import { mediaFolder, openFolder } from "./media.js";
 import { StatePersistence } from "./persistence.js";
 import type { MediaReport } from "./protocol.js";
 import { MockRenderBridge } from "./render-bridge.js";
-import { MEDIA_MAX, RundownPlanSchema } from "./rundown.js";
+import { PICTURES_MAX, RundownPlanSchema, VIDEOS_MAX } from "./rundown.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState, type PackageInfo, type PackageItem } from "./state.js";
 
 const noPersist = { onDirty: () => {}, flushNow: () => {} };
-const code = (c: string) => (e: unknown) => (e as { code?: string }).code === c;
+const code = (c: string, says = /./) => (e: unknown) => (e as { code?: string }).code === c && says.test((e as Error).message);
 
 function show(more: Partial<PackageInfo> = {}): PackageInfo {
   const items: PackageItem[] = [
@@ -226,13 +226,14 @@ test("only a file in the show's own folder can be named", async () => {
 });
 
 test("a show takes so many files and no more", async () => {
-  const { state, run, drop } = board();
-  const media = Array.from({ length: MEDIA_MAX - 1 }, (_, n) => ({ id: `media-${n}`, file: `${n}.png`, name: `${n}`, kind: "image" as const }));
-  state.setRundownPlan({ ...state.rundownPlan()!, media });
+  const { state, run, drop } = board(["storm-1.mp4", "rain-1.mp4", "map-1.png"]);
+  const has = (kind: "video" | "image", length: number) => Array.from({ length }, (_, n) => ({ id: `media-${kind}-${n}`, file: `${n}.${kind === "image" ? "png" : "mp4"}`, name: `${n}`, kind }));
+  state.setRundownPlan({ ...state.rundownPlan()!, media: [...has("video", VIDEOS_MAX - 1), ...has("image", PICTURES_MAX)] });
   await drop("storm-1.mp4", "Storm");
-  await assert.rejects(drop("map-1.png", "Map"), code("E_FORBIDDEN_STATE"));
+  await assert.rejects(drop("rain-1.mp4", "Rain"), code("E_FORBIDDEN_STATE", /40 videos/));
+  await assert.rejects(drop("map-1.png", "Map"), code("E_FORBIDDEN_STATE", /150 pictures/), "a slideshow of them takes no video's place");
   await run("rundown.add", { file: "storm-1.mp4", name: "Storm", beforeItemId: null });
-  assert.equal(state.addedMedia().length, MEDIA_MAX, "one it has is no other");
+  assert.equal(state.addedMedia().length, VIDEOS_MAX + PICTURES_MAX, "one it has is no other");
 });
 
 test("the load itself tells the render node of them", async (t) => {

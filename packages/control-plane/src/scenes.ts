@@ -8,21 +8,32 @@
 //! the lowest first. What it has from a scene of the package it has by
 //! reference, so it follows the package when that is edited between runs.
 //!
+//! A scene can be in another one, and things of a scene can be one group (row
+//! 60). How far scenes go into one another is the render node's own rule
+//! (`nbe-core`'s `scene_graph`), asked here before it is. Pictures of the show
+//! can be a slideshow (row 62): one element, whose list of them is its own.
+//!
 //! Everything here is a pure function; `commands/scene.ts` is the way in.
 
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { CpError, ElementBoxSchema, ElementSourceSchema, SCREEN, type AskedElement } from "./protocol.js";
-import type { PackageElement } from "./state.js";
+import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, type AskedElement, type Slides } from "./protocol.js";
+import type { ElementBox, PackageElement } from "./state.js";
 
 /** As the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(128);
 
 export type Source = z.infer<typeof ElementSourceSchema>;
 
-/** An element as scene `of` has it, or one made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole). */
+/** What is in a group, when that is not what the package has in it. */
+const children = z.array(id).min(1).max(1_000);
+
+/** An element as scene `of` has it, one made here, a slideshow or a group made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole). */
 const SceneElementSchema = z.union([
-  z.object({ id, of: id, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ id, of: id, box: ElementBoxSchema.optional(), children: children.optional(), slides: SlidesSchema.optional() }).strict(),
   z.object({ id, source: ElementSourceSchema, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ id, slides: SlidesSchema, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ id, children }).strict(),
 ]);
 export type SceneElement = z.infer<typeof SceneElementSchema>;
 
@@ -62,11 +73,69 @@ export function asWas(scene: ShowScene, scenes: WrittenScenes): boolean {
   return JSON.stringify(sceneNow([], scenes, scene.id)?.elements) === JSON.stringify(scene.elements);
 }
 
+/** The files an element shows: a slideshow has several. */
+export const filesOf = (e: PackageElement): string[] => [...(e.assetId === undefined ? [] : [e.assetId]), ...(e.slides?.assetIds ?? [])];
+
+/** What a scene of the show has in it, by the scene's id. */
+export type Look = (sceneId: string) => readonly PackageElement[] | undefined;
+
+/** The scenes that are in `sceneId`, itself first, each once (the render node's `scenes_in`). */
+export function scenesIn(look: Look, sceneId: string): string[] {
+  const out = new Set([sceneId]);
+  for (const id of out) for (const e of look(id) ?? []) if (e.sceneRef !== undefined) out.add(e.sceneRef);
+  return [...out];
+}
+
+/** The pictures of `sceneId` and of every scene in it: a scene and a group show nothing by themselves. */
+export function picturesIn(look: Look, sceneId: string | null | undefined): PackageElement[] {
+  if (sceneId == null) return [];
+  return scenesIn(look, sceneId).flatMap((id) => look(id) ?? []).filter((e) => e.kind !== "sceneRef" && e.kind !== "group");
+}
+
+/** How many scenes may be in one another below the one that is shown, and how many scenes and groups in one with those in them (SPEC §7.7). */
+const DEEPEST = 4;
+const MOST = 8;
+
+/** Why the show's scenes cannot be in one another as `look` has them; null when they can. */
+export function nestingFault(sceneIds: Iterable<string>, look: Look): { is: "circle" | "deep" | "many"; sceneId: string } | null {
+  const known = new Map<string, { deep: number; many: number }>();
+  const open = new Set<string>();
+  let circle: string | null = null;
+  const size = (id: string): { deep: number; many: number } => {
+    const has = known.get(id);
+    if (has) return has;
+    if (open.has(id)) {
+      circle ??= id;
+      return { deep: 0, many: 0 };
+    }
+    open.add(id);
+    let [deep, many] = [0, 0];
+    for (const e of look(id) ?? []) {
+      if (e.kind === "group") many += 1;
+      if (e.sceneRef === undefined) continue;
+      const of = size(e.sceneRef);
+      deep = Math.max(deep, of.deep + 1);
+      many += of.many + 1;
+    }
+    open.delete(id);
+    known.set(id, { deep, many });
+    return { deep, many };
+  };
+  for (const sceneId of sceneIds) {
+    const { deep, many } = size(sceneId);
+    if (circle !== null) return { is: "circle", sceneId: circle };
+    if (deep > DEEPEST) return { is: "deep", sceneId };
+    if (many > MOST) return { is: "many", sceneId };
+  }
+  return null;
+}
+
 /** The source an element shows, of those the board can put in a scene. */
 function sourceOf(e: PackageElement, files: (id: string) => boolean): Source | null {
   if (e.kind === "camera" && e.cameraId !== undefined) return { kind: "camera", id: e.cameraId };
   if (e.kind === "guest" && e.guestId !== undefined) return { kind: "guest", id: e.guestId };
   if (e.kind === "browser" && e.browserId !== undefined) return { kind: e.url === SCREEN ? "screen" : "browser", id: e.browserId };
+  if (e.kind === "sceneRef" && e.sceneRef !== undefined) return { kind: "scene", id: e.sceneRef };
   return e.assetId !== undefined && files(e.assetId) ? { kind: "media", id: e.assetId } : null;
 }
 
@@ -85,6 +154,8 @@ function declared(source: Source): Partial<PackageElement> & { kind: string } {
       return { kind: "browser", browserId: source.id, url: SCREEN };
     case "media":
       return { kind: "clip", assetId: source.id };
+    case "scene":
+      return { kind: "sceneRef", sceneRef: source.id };
   }
 }
 
@@ -93,16 +164,71 @@ function declared(source: Source): Partial<PackageElement> & { kind: string } {
  * thing the package no longer has is not in it.
  */
 export function elementsOf(scene: ShowScene, scenes: WrittenScenes): PackageElement[] {
-  return scene.elements.flatMap((e, z): PackageElement[] => {
-    const at = e.box === undefined ? {} : { transform: e.box };
-    if ("source" in e) return [{ id: e.id, z, ...at, ...declared(e.source) }];
-    const was = written(scenes, e.of, e.id);
-    return was ? [{ ...was, z, ...at }] : [];
+  let out = scene.elements.flatMap((e, z): PackageElement[] => {
+    if ("of" in e) {
+      const was = written(scenes, e.of, e.id);
+      return was ? [{ ...was, z, ...(e.box && { transform: e.box }), ...(e.children && { children: e.children }), ...(e.slides && { slides: e.slides }) }] : [];
+    }
+    if ("source" in e) return [{ id: e.id, z, ...(e.box && { transform: e.box }), ...declared(e.source) }];
+    if ("slides" in e) return [{ id: e.id, z, ...(e.box && { transform: e.box }), kind: "slideshow", slides: e.slides }];
+    return [{ id: e.id, z, kind: "group", children: e.children }];
   });
+  // What was taken out of the scene is in no group of it, and a group with
+  // nothing in it is none.
+  for (let before = -1; before !== out.length; ) {
+    before = out.length;
+    const there = new Set(out.map((e) => e.id));
+    out = out
+      .map((e) => (e.children?.every((id) => there.has(id)) === false ? { ...e, children: e.children.filter((id) => there.has(id)) } : e))
+      .filter((e) => e.kind !== "group" || (e.children ?? []).length > 0);
+  }
+  return out;
 }
 
-/** What a command asks for, a file of the media folder being in the show by now. */
-export type Wanted = Exclude<AskedElement, { file: string }>;
+/** Which group each element is in, by its id. */
+export function groupsOf(elements: readonly PackageElement[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const g of elements) for (const child of g.kind === "group" ? (g.children ?? []) : []) if (!out.has(child)) out.set(child, g.id);
+  return out;
+}
+
+const WHOLE: ElementBox = { x: 0, y: 0, w: 1, h: 1 };
+/** `box`, a part of `of`, as a part of what `of` is a part of; and the way back. */
+const partOf = (of: ElementBox, box: ElementBox): ElementBox => ({ x: of.x + box.x * of.w, y: of.y + box.y * of.h, w: box.w * of.w, h: box.h * of.h });
+const outOf = (of: ElementBox, seen: ElementBox): ElementBox => ({ x: (seen.x - of.x) / of.w, y: (seen.y - of.y) / of.h, w: seen.w / of.w, h: seen.h / of.h });
+
+/**
+ * The new boxes of what goes into a group or out of one, so that it stays
+ * where it is seen: `now` is the scene as it airs, `next` as it will be. One
+ * whose box cannot move goes with its group.
+ */
+export function stayingPut(now: ReadonlyArray<{ id: string; group: string | null; box: ElementBox; boxFixed: boolean }>, next: readonly PackageElement[]): Map<string, ElementBox> {
+  const boxes = new Map(now.map((e) => [e.id, e.box]));
+  const [was, will] = [new Map(now.flatMap((e) => (e.group === null ? [] : [[e.id, e.group]]))), groupsOf(next)];
+  const frame = (id: string, groups: ReadonlyMap<string, string>): ElementBox => {
+    const g = groups.get(id);
+    return g === undefined ? WHOLE : partOf(frame(g, groups), boxes.get(g) ?? WHOLE);
+  };
+  const out = new Map<string, ElementBox>();
+  for (const e of now) {
+    if (e.boxFixed || !next.some((n) => n.id === e.id)) continue;
+    const [from, to] = [frame(e.id, was), frame(e.id, will)];
+    // A group as small as nothing shows nothing to keep in its place.
+    if (isDeepStrictEqual(from, to) || to.w <= 0 || to.h <= 0) continue;
+    const at = outOf(to, partOf(from, e.box));
+    const near = (v: number, least: number) => Math.min(BOX_MOST, Math.max(least, Math.round(v * 100_000) / 100_000));
+    out.set(e.id, { x: near(at.x, -BOX_MOST), y: near(at.y, -BOX_MOST), w: near(at.w, 0), h: near(at.h, 0) });
+  }
+  return out;
+}
+
+/** What a command says of a slideshow, the files among its pictures being in the show by now. */
+export type SlidesChange = Partial<Slides>;
+/** What a command asks for, its files being in the show by now. */
+export type Wanted =
+  | Exclude<AskedElement, { file: string } | { slides?: unknown }>
+  | { id: string; children?: string[] | undefined; slides?: SlidesChange | undefined }
+  | { slides: SlidesChange & Pick<Slides, "assetIds">; box?: ElementBox | undefined };
 
 /**
  * The elements a command asks for, in its order. A new one takes the id the
@@ -118,15 +244,32 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
 
   const out: SceneElement[] = [];
   const taken = new Set(want.flatMap((w) => ("id" in w ? [w.id] : [])));
+  const free = (stem: string): string => {
+    let id = stem;
+    for (let n = 2; taken.has(id) || known.has(id); n++) id = `${stem}-${n}`;
+    return id;
+  };
   for (const w of want) {
     if ("source" in w) {
       if (w.source.kind === "media" && !files(w.source.id)) throw new CpError("E_NOT_FOUND", `no file ${w.source.id} was put into the show`);
+      if (w.source.kind === "scene" && !sceneNow(changed, scenes, w.source.id)) throw new CpError("E_NOT_FOUND", `the show has no scene ${w.source.id}`);
       const byIt = [...known].find(([id, shows]) => !taken.has(id) && shows.some((s) => same(s, w.source)));
       const stem = w.source.kind === "media" ? w.source.id.slice(0, 120) : `${w.source.kind}-${w.source.id}`.slice(0, 120);
-      let elementId = byIt?.[0] ?? stem;
-      for (let n = 2; taken.has(elementId) || (byIt === undefined && known.has(elementId)); n++) elementId = `${stem}-${n}`;
+      const elementId = byIt?.[0] ?? free(stem);
       taken.add(elementId);
       out.push({ id: elementId, source: w.source, ...(w.box === undefined ? {} : { box: w.box }) });
+      continue;
+    }
+    if ("group" in w) {
+      const elementId = free("group");
+      taken.add(elementId);
+      out.push({ id: elementId, children: w.group });
+      continue;
+    }
+    if (!("id" in w)) {
+      const elementId = free("slideshow");
+      taken.add(elementId);
+      out.push({ id: elementId, slides: { ...PLAIN_SLIDES, ...w.slides }, ...(w.box === undefined ? {} : { box: w.box }) });
       continue;
     }
     const from = "of" in w ? sceneNow(changed, scenes, w.of) : now;
@@ -134,22 +277,84 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
     const e = from.elements.find((e) => e.id === w.id);
     if (!e) throw new CpError("E_NOT_FOUND", `scene ${from.id} has no element ${w.id}`);
     if (out.some((o) => o.id === e.id)) throw new CpError("E_BAD_PAYLOAD", `element ${e.id} is named twice`);
-    out.push(e);
+    const as = "children" in w && w.children !== undefined ? regrouped(e, w.children, scenes) : e;
+    out.push("slides" in w && w.slides !== undefined ? going(as, w.slides, scenes) : as);
+  }
+  return grouped(out, want, scenes);
+}
+
+/** The group `e` with `children` in it. */
+function regrouped(e: SceneElement, children: string[], scenes: WrittenScenes): SceneElement {
+  const was = "of" in e ? written(scenes, e.of, e.id) : undefined;
+  if ("of" in e ? was?.kind !== "group" : !("children" in e)) throw new CpError("E_BAD_PAYLOAD", `element ${e.id} is not a group`);
+  if (!("of" in e)) return { id: e.id, children };
+  const { children: _, ...rest } = e;
+  return isDeepStrictEqual(was?.children, children) ? rest : { ...rest, children };
+}
+
+/** How the slideshow `e` goes now, all of it; undefined for what is none. */
+export function slidesIn(e: SceneElement, scenes: WrittenScenes): Slides | undefined {
+  const slides = "slides" in e && e.slides ? e.slides : "of" in e ? written(scenes, e.of, e.id)?.slides : undefined;
+  return slides && { ...PLAIN_SLIDES, ...slides };
+}
+
+/** The slideshow `e` with `change` made to it: as it was written, when that is what it now is. */
+function going(e: SceneElement, change: SlidesChange, scenes: WrittenScenes): SceneElement {
+  const now = slidesIn(e, scenes);
+  if (!now) throw new CpError("E_BAD_PAYLOAD", `element ${e.id} is not a slideshow`);
+  const slides: Slides = { ...now, ...change };
+  if (!("of" in e)) return { ...("box" in e && e.box ? { box: e.box } : {}), id: e.id, slides };
+  const { slides: _, ...rest } = e;
+  return isDeepStrictEqual(slidesIn(rest, scenes), slides) ? rest : { ...rest, slides };
+}
+
+/** What is in the group `e`, of what the scene has in it; nothing for what is no group. */
+function inGroup(e: SceneElement, scenes: WrittenScenes, there: ReadonlySet<string>): string[] {
+  const all = "children" in e && e.children ? e.children : "of" in e ? (written(scenes, e.of, e.id)?.children ?? []) : [];
+  return all.filter((id) => there.has(id));
+}
+
+/** `elements`, a group that was made or changed here with nothing left in it not among them; refuses one that names what is not in the scene, one thing in two groups, and a group in itself. */
+function grouped(elements: SceneElement[], want: readonly Wanted[], scenes: WrittenScenes): SceneElement[] {
+  const there = new Set(elements.map((e) => e.id));
+  const named = want.flatMap((w) => ("group" in w ? w.group : "children" in w ? (w.children ?? []) : []));
+  const gone = named.find((id) => !there.has(id));
+  if (gone !== undefined) throw new CpError("E_NOT_FOUND", `the scene has no element ${gone}`);
+  const group = new Map<string, string>();
+  const out = elements.flatMap((e): SceneElement[] => {
+    const children = inGroup(e, scenes, there);
+    for (const child of children) {
+      if (group.has(child)) throw new CpError("E_BAD_PAYLOAD", `element ${child} cannot be in ${group.get(child)} and in ${e.id}`);
+      group.set(child, e.id);
+    }
+    if (!("children" in e) || e.children === undefined) return [e];
+    return children.length === 0 ? [] : [{ ...e, children }];
+  });
+  for (const id of group.keys()) {
+    let at = group.get(id);
+    for (let n = 0; at !== undefined && n <= group.size; n++) {
+      if (at === id) throw new CpError("E_BAD_PAYLOAD", `group ${id} cannot be in itself`);
+      at = group.get(at);
+    }
   }
   return out;
 }
 
 /** What a change of a scene was, in a word, and the element it was about when it was about one. */
-export function whatChanged(before: ShowScene, after: ShowScene): { did: "putIn" | "takeOut" | "layers" | "rename" | "scene"; elementId?: string } {
-  const ids = (s: ShowScene) => s.elements.map((e) => e.id);
-  const came = ids(after).filter((id) => !ids(before).includes(id));
-  const went = ids(before).filter((id) => !ids(after).includes(id));
+export function whatChanged(before: ShowScene, after: ShowScene, scenes: WrittenScenes): { did: "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides"; elementId?: string } {
+  const pictures = (s: ShowScene) => elementsOf(s, scenes).filter((e) => e.kind !== "group").map((e) => e.id);
+  const groups = (s: ShowScene) => JSON.stringify([...groupsOf(elementsOf(s, scenes))].sort());
+  const came = pictures(after).filter((id) => !pictures(before).includes(id));
+  const went = pictures(before).filter((id) => !pictures(after).includes(id));
   const renamed = before.name !== after.name;
   if (renamed && JSON.stringify(before.elements) === JSON.stringify(after.elements)) return { did: "rename" };
   if (renamed || (came.length > 0 && went.length > 0)) return { did: "scene" };
   if (came.length > 0) return { did: "putIn", ...(came.length === 1 ? { elementId: came[0]! } : {}) };
   if (went.length > 0) return { did: "takeOut", ...(went.length === 1 ? { elementId: went[0]! } : {}) };
-  return { did: "layers" };
+  if (groups(before) !== groups(after)) return { did: "group" };
+  const shows = (s: ShowScene, id: string) => elementsOf(s, scenes).find((e) => e.id === id)?.slides;
+  const other = pictures(after).filter((id) => !isDeepStrictEqual(shows(before, id), shows(after, id)));
+  return other.length > 0 ? { did: "slides", ...(other.length === 1 ? { elementId: other[0]! } : {}) } : { did: "layers" };
 }
 
 /** An id for a scene the operator makes, by its name. */
@@ -161,20 +366,53 @@ export function sceneIdFor(name: string, taken: (id: string) => boolean): string
   return out;
 }
 
-/**
- * The changed scenes, fitted to the package as it is now: one whose id it has
- * taken since goes, and so does one of its own that it no longer has.
- */
-export function fitted(changed: readonly ShowScene[], scenes: WrittenScenes): ShowScene[] {
-  return changed.flatMap((s) => {
-    if (s.made === scenes.has(s.id)) return [];
-    const elements = s.elements.filter((e) => "source" in e || written(scenes, e.of, e.id) !== undefined);
-    const kept = elements.length === s.elements.length ? s : { ...s, elements };
-    return asWas(kept, scenes) ? [] : [kept];
-  });
+/** The scene an element of a changed scene is, when it is one. */
+function sceneOf(e: SceneElement, scenes: WrittenScenes): string | undefined {
+  if ("of" in e) return written(scenes, e.of, e.id)?.sceneRef;
+  return "source" in e && e.source.kind === "scene" ? e.source.id : undefined;
 }
 
-/** Whether a changed scene shows the file `mediaId`. */
-export function showsFile(s: ShowScene, mediaId: string): boolean {
-  return s.elements.some((e) => ("source" in e ? e.source.kind === "media" && e.source.id === mediaId : e.of === mediaId));
+/**
+ * The changed scenes, fitted to the package as it is now: one whose id it has
+ * taken since goes, and so does one of its own that it no longer has. A scene
+ * that is gone is in no other, and neither is one that the package's own
+ * changes would have in itself, or too deep. A slideshow is without the
+ * pictures the show has no more (`has`), and with none of them left it is none.
+ */
+export function fitted(changed: readonly ShowScene[], scenes: WrittenScenes, has: (assetId: string) => boolean): ShowScene[] {
+  const stays = changed.filter((s) => s.made !== scenes.has(s.id));
+  const there = (id: string | undefined) => id === undefined || scenes.has(id) || stays.some((s) => s.id === id);
+  const out: ShowScene[] = [];
+  const now: Look = (id) => {
+    const s = out.find((s) => s.id === id);
+    return s ? elementsOf(s, scenes) : scenes.get(id)?.elements;
+  };
+  const pictured = (e: SceneElement): SceneElement[] => {
+    if (!("slides" in e) || !e.slides || e.slides.assetIds.every(has)) return [e];
+    const { slides, ...rest } = e;
+    const assetIds = slides.assetIds.filter(has);
+    if (assetIds.length > 0) return [{ ...e, slides: { ...slides, assetIds } }];
+    return "of" in rest ? [rest] : [];
+  };
+  for (const as of stays) {
+    const s = as.elements.every((e) => pictured(e)[0] === e) ? as : { ...as, elements: as.elements.flatMap(pictured) };
+    const having = (keep: (e: SceneElement) => boolean): ShowScene => {
+      const elements = s.elements.filter(keep);
+      return elements.length === s.elements.length ? s : { ...s, elements };
+    };
+    out.push(having((e) => (!("of" in e) || written(scenes, e.of, e.id) !== undefined) && there(sceneOf(e, scenes))));
+    if (nestingFault([...scenes.keys(), ...out.map((o) => o.id)], now)) {
+      out[out.length - 1] = having((e) => (!("of" in e) || written(scenes, e.of, e.id) !== undefined) && sceneOf(e, scenes) === undefined);
+    }
+  }
+  return out.filter((s) => !asWas(s, scenes));
+}
+
+/** The scenes and the files a changed scene has in it, by their ids. */
+export function needs(s: ShowScene, scenes: WrittenScenes): string[] {
+  return s.elements.flatMap((e) => {
+    if ("slides" in e && e.slides) return ["of" in e ? e.of : [], e.slides.assetIds].flat();
+    if ("of" in e) return [e.of, sceneOf(e, scenes) ?? []].flat();
+    return "source" in e && (e.source.kind === "media" || e.source.kind === "scene") ? [e.source.id] : [];
+  });
 }

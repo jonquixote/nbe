@@ -165,6 +165,15 @@ public enum MediaFiles {
         guard CGImageDestinationFinalize(out) else { throw MediaRefusal(words: "The copy could not be written") }
     }
 
+    /// A picture small, for a key of the board; nil for what cannot be read.
+    public static func small(_ file: URL, pixels: Int) -> CGImage? {
+        CGImageSourceCreateWithURL(file as CFURL, nil).flatMap {
+            CGImageSourceCreateThumbnailAtIndex($0, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
+            ] as CFDictionary)
+        }
+    }
+
     // MARK: Videos
 
     enum Plan: Equatable { case asIs, rewrap, lighter }
@@ -244,5 +253,21 @@ public enum MediaFiles {
                 if started { session.cancelExport() }
             }
         }
+    }
+}
+
+/// The show's pictures small, each read once for as long as its file is the same.
+public actor SmallPictures {
+    private static let shared = SmallPictures()
+    private var read: [String: (changed: Date?, image: CGImage?)] = [:]
+
+    public static func of(_ path: String) async -> CGImage? { await shared.of(path) }
+
+    private func of(_ path: String) -> CGImage? {
+        let changed = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        if let had = read[path], had.changed == changed { return had.image }
+        let image = changed == nil ? nil : MediaFiles.small(URL(fileURLWithPath: path), pixels: 128)
+        read[path] = (changed, image)
+        return image
     }
 }

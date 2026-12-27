@@ -230,11 +230,13 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "rundown.remove",
     "rundown.graphic",
     "scene.set",
+    "transition.set",
     "rundown.restore",
     "edit.undo",
     "edit.redo",
     "element.toggle",
     "element.set",
+    "slides.step",
     "graphic.show",
     "graphic.hide",
     "graphic.update",
@@ -311,7 +313,8 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "asset.set" => &["files"],
         "rundown.remove" => &["itemId"],
         "rundown.graphic" => &["itemId", "templateId", "fields"],
-        "element.toggle" | "element.set" => &["elementId"],
+        "transition.set" => &["kind"],
+        "element.toggle" | "element.set" | "slides.step" => &["elementId"],
         "graphic.show" => &["templateId"],
         "graphic.update" => &["elementId"],
         "breaking.show" => &["headline"],
@@ -1102,6 +1105,9 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
     if sting_presets(&manifest_json, &mut report, house_frame_rate) {
         had_errors = true;
     }
+    if wipe_pictures(&manifest_json, &mut report) {
+        had_errors = true;
+    }
     if scene_transitions(&manifest_json, &mut report) {
         had_errors = true;
     }
@@ -1322,6 +1328,43 @@ fn sting_presets(
                 ));
             }
         }
+    }
+    had_errors
+}
+
+/// The picture a wipe goes by (SPEC v0.4.46 row 61) is an image the package
+/// declares: anything else would air as the shape under it. Returns true when
+/// it reported an error.
+fn wipe_pictures(manifest: &serde_json::Value, report: &mut PreflightReport) -> bool {
+    let list = |key: &str| {
+        manifest
+            .get(key)
+            .and_then(|l| l.as_array())
+            .into_iter()
+            .flatten()
+    };
+    let text = |v: &serde_json::Value, key: &str| {
+        v.get(key)
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut had_errors = false;
+    for preset in list("transitions").filter(|t| text(t, "kind") == "wipe") {
+        let picture = text(preset, "matteAssetId");
+        if picture.is_empty() {
+            continue;
+        }
+        let what = match list("assets").find(|a| text(a, "id") == picture) {
+            Some(asset) if text(asset, "kind") == "image" => continue,
+            Some(_) => "which is not a picture (an image asset)",
+            None => "which the package does not declare",
+        };
+        had_errors = true;
+        report.push_error(format!(
+            "badWipe: transition preset \"{}\" goes by the picture \"{picture}\", {what}",
+            text(preset, "id")
+        ));
     }
     had_errors
 }

@@ -72,6 +72,8 @@ public enum RunningOrder {
         case "graphic": "Graphic on"
         case "graphicOff": "Graphic off"
         case "place": "Move"
+        case "crop": "Crop"
+        case "wall": "Background of"
         case "opacity": "Fade"
         case "show": "Show"
         case "hide": "Hide"
@@ -79,9 +81,12 @@ public enum RunningOrder {
         case "putIn": "Add"
         case "takeOut": "Take Out"
         case "layers": "Rearrange"
+        case "slides": "Change of"
         case "rename": "Rename"
         case "scene": "Change"
+        case "group": "Group in"
         case "find": "Find Missing Files"
+        case "transition": "Change of Transition"
         default: "Put the Show Back"
         }
         let element = edit.elementId.map { id in

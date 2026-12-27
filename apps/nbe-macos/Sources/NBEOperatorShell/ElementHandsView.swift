@@ -4,7 +4,7 @@ import NBEShell
 import SwiftUI
 
 // A picture under the hand, on the monitor it is on (v0.4.46 row 33). Drag it
-// to move it, drag a corner to size it, click it for its row in the Scene
+// to move it, drag a corner to size it, an edge to crop it, click it for its row in the Scene
 // list, double-click it for the way the show has it, Escape puts back the one
 // in the hand. `NBEShell/ElementHands.swift` decides, this draws.
 
@@ -18,15 +18,17 @@ final class ElementHands: ObservableObject {
     /// row 37).
     let lifting = RowDragFeed()
     let filing = FileDragFeed()
+    /// A picture of a slideshow in the hand, along the others (row 62).
+    let sliding = SlideDragFeed()
     /// The element whose row in the Scene list the pointer is on.
     @Published var pointed: PickedElement?
     @Published fileprivate(set) var drag: ElementDrag?
     /// Where the hand put the picture, until the control plane says so too.
-    @Published fileprivate(set) var put: (element: String, box: ShowStateView.Box, guides: [ElementDrag.Guide])?
+    @Published fileprivate(set) var put: (element: String, box: ShowStateView.Box, crop: ShowStateView.Crop, guides: [ElementDrag.Guide])?
     /// Escape was pressed, or the press was on no picture: the rest of this
     /// press means nothing.
     fileprivate var over = false
-    fileprivate var send: ((ShowStateView.Box) -> Void)?
+    fileprivate var send: ((ShowStateView.Box, ShowStateView.Crop) -> Void)?
     fileprivate var clicked: (element: String, at: Date)?
 
     init() {
@@ -40,13 +42,13 @@ final class ElementHands: ObservableObject {
     /// Escape: the picture in the hand goes back to where it was. True when
     /// there was one.
     func cancel() -> Bool {
-        if lifting.cancel() { return true }
+        if lifting.cancel() || sliding.cancel() { return true }
         guard let drag else { return false }
         self.drag = nil
         over = true
         if put != nil {
-            send?(drag.from)
-            put = (drag.grip.element, drag.from, [])
+            send?(drag.from, drag.shown)
+            put = (drag.grip.element, drag.from, drag.shown, [])
             letGo()
         }
         return true
@@ -54,10 +56,10 @@ final class ElementHands: ObservableObject {
 
     /// Show the place let go of for a moment, then the control plane's.
     fileprivate func letGo() {
-        let box = put?.box
+        let (box, crop) = (put?.box, put?.crop)
         Task {
             try? await Task.sleep(for: .seconds(1.5))
-            if drag == nil, put?.box == box { put = nil }
+            if drag == nil, put?.box == box, put?.crop == crop { put = nil }
         }
     }
 }
@@ -80,7 +82,7 @@ struct ElementHandsView: View {
         let names = InputNames.decode(namesJSON)
         let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
         let stated = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs, names: names, package: model.status.package?.path)
-        let rows = stated.map { row in hands.put.flatMap { $0.element == row.id ? row.at($0.box) : nil } ?? row }
+        let rows = stated.map { row in hands.put.flatMap { $0.element == row.id ? row.at($0.box, $0.crop) : nil } ?? row }
         ZStack(alignment: .topLeading) {
             Color.clear
             if let id = shown, let row = rows.first(where: { $0.id == id }), row.movable { outline(row) }
@@ -100,10 +102,10 @@ struct ElementHandsView: View {
         }
         .onChange(of: stated) { _, now in
             // The control plane says so too: its word again from here.
-            if hands.drag == nil, let put = hands.put, now.first(where: { $0.id == put.element })?.box == put.box { hands.put = nil }
+            if hands.drag == nil, let put = hands.put, let row = now.first(where: { $0.id == put.element }), row.box.isAbout(put.box), row.crop == put.crop { hands.put = nil }
         }
         .onDisappear { hands.drag = nil }
-        .help(hover == nil ? "" : "Drag to move it, a corner to size it. Double-click puts it back the way the show has it")
+        .help(hover == nil ? "" : "Drag to move it, a corner to size it, an edge to crop it. Double-click puts it back the way the show has it")
     }
 
     // MARK: The hand
@@ -125,15 +127,16 @@ struct ElementHandsView: View {
             hands.drag = drag
             hands.put = nil
             // On a monitor it is this scene's picture that moves, and no other's.
-            hands.send = { model.setElement(ElementInspector.put($0, row, in: scene, everyScene: false)) }
+            let crops = ElementGrip.Part.edges.contains(grip.part)
+            hands.send = { model.setElement(ElementInspector.put($0, crop: crops ? $1 : nil, row, in: scene, everyScene: false)) }
         }
         // A press that has not gone anywhere is a click.
         guard let drag = hands.drag, hands.put != nil || hypot(v.translation.width, v.translation.height) >= 3 else { return }
         if drag.grip.part == .body { NSCursor.closedHand.set() }
-        let (box, guides) = drag.box(at: part(v.location), reach: hold, free: NSEvent.modifierFlags.contains(.command))
-        let same = hands.put?.box == box
-        hands.put = (drag.grip.element, box, guides)
-        if !same { hands.send?(box) }
+        let (box, crop, guides) = drag.box(at: part(v.location), reach: hold, free: NSEvent.modifierFlags.contains(.command))
+        let same = hands.put?.box == box && hands.put?.crop == crop
+        hands.put = (drag.grip.element, box, crop, guides)
+        if !same { hands.send?(box, crop) }
     }
 
     private func ended(_ v: DragGesture.Value, _ rows: [ElementRow]) {
@@ -159,11 +162,21 @@ struct ElementHandsView: View {
     private func cursor(_ grip: ElementGrip?) -> NSCursor {
         guard let grip else { return .arrow }
         if grip.part == .body { return .openHand }
-        guard #available(macOS 15, *) else { return .crosshair }
+        guard #available(macOS 15, *) else {
+            return switch grip.part {
+            case .left, .right: .resizeLeftRight
+            case .top, .bottom: .resizeUpDown
+            default: .crosshair
+            }
+        }
         return switch grip.part {
         case .topLeft: .frameResize(position: .topLeft, directions: .all)
         case .topRight: .frameResize(position: .topRight, directions: .all)
         case .bottomLeft: .frameResize(position: .bottomLeft, directions: .all)
+        case .left: .frameResize(position: .left, directions: .all)
+        case .right: .frameResize(position: .right, directions: .all)
+        case .top: .frameResize(position: .top, directions: .all)
+        case .bottom: .frameResize(position: .bottom, directions: .all)
         default: .frameResize(position: .bottomRight, directions: .all)
         }
     }
@@ -179,12 +192,17 @@ struct ElementHandsView: View {
     private func outline(_ row: ElementRow) -> some View {
         let light = Color.core(scene.live ? Lamp.red : Lamp.green)
         let w = row.box.w * size.width, h = row.box.h * size.height
-        let words = hands.put != nil && hands.drag.map { $0.grip.part != .body } == true ? "\(row.name) \(Int((row.box.w * 100).rounded()))%" : row.name
+        let sized = hands.put != nil && hands.drag.map { ElementGrip.Part.corners.contains($0.grip.part) } == true
+        let words = sized ? "\(row.name) \(Int((row.box.w * 100).rounded()))%" : row.crop == .all ? row.name : "\(row.name), cropped"
         return ZStack(alignment: .topLeading) {
             Rectangle().strokeBorder(.black.opacity(0.55), lineWidth: 3)
             Rectangle().strokeBorder(light, lineWidth: 1.5)
-            ForEach(ElementGrip.Part.allCases.filter { $0 != .body }, id: \.self) { part in
+            ForEach(ElementGrip.Part.corners, id: \.self) { part in
                 Rectangle().fill(light).frame(width: 7, height: 7).frame(width: w, height: h, alignment: Self.alignment(part))
+            }
+            ForEach(row.isGroup ? [] : ElementGrip.Part.edges, id: \.self) { part in
+                let lies = part == .top || part == .bottom
+                Rectangle().fill(light).frame(width: lies ? 16 : 4, height: lies ? 4 : 16).frame(width: w, height: h, alignment: Self.alignment(part))
             }
             Text(words).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(.white).lineLimit(1).fixedSize()
                 .padding(.horizontal, 6).padding(.vertical, 3).background(.black.opacity(0.7)).padding(9)
@@ -212,6 +230,10 @@ struct ElementHandsView: View {
         case .topRight: .topTrailing
         case .bottomLeft: .bottomLeading
         case .bottomRight: .bottomTrailing
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
         }
     }
 }

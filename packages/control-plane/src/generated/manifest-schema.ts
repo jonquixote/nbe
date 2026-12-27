@@ -92,6 +92,7 @@ export type Element = {
     | "clock"
     | "sceneRef"
     | "group"
+    | "slideshow"
     | "plugin";
   z: number;
   visible?: boolean;
@@ -114,6 +115,7 @@ export type Element = {
   sceneRef?: Id;
   pluginId?: Id;
   children?: Id[];
+  slides?: Slides;
   enterAnimation?: Animation;
   exitAnimation?: Animation;
 };
@@ -361,6 +363,20 @@ export interface ClockConfig {
   locale?: string;
   blinkColon?: boolean;
 }
+export interface Slides {
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  assetIds: [Id, ...Id[]];
+  seconds?: number;
+  change?: "cut" | "mix" | "slide";
+  changeSeconds?: number;
+  loop?: boolean;
+  hideWhenDone?: boolean;
+  byHand?: boolean;
+  fill?: boolean;
+}
 export interface Animation {
   durationFrames?: number;
   delayFrames?: number;
@@ -399,6 +415,18 @@ export interface TransitionPreset {
    * A dip's colour (SPEC v0.4.46 row 20): the colour the outgoing scene fades to and the incoming scene comes up from, #rrggbb. Read only for kind dip; absent means black.
    */
   color?: string;
+  /**
+   * The form of the opening a wipe makes (SPEC v0.4.46 row 61). Read only for kind wipe; absent means edge, a straight edge across the frame.
+   */
+  shape?: "edge" | "diagonal" | "circle" | "clock" | "doors" | "blinds";
+  /**
+   * How wide a wipe's edge is, 0 to 1 of the whole way (SPEC v0.4.46 row 61). Read only for kind wipe; absent means 0, a hard edge.
+   */
+  softness?: number;
+  /**
+   * A picture a wipe goes by in place of its shape (SPEC v0.4.46 row 61): an image asset, whose dark parts show the incoming scene first. Read only for kind wipe.
+   */
+  matteAssetId?: string;
   elementOverrides?: {
     [k: string]: unknown;
   };

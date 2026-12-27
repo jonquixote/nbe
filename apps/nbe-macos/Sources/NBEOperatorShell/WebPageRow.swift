@@ -60,14 +60,24 @@ struct WebPageSound: View {
     var body: some View {
         let s = WebPages.sound(line, status: model.status)
         HStack(spacing: 9) {
-            if let press = s.press {
-                RowButton(model: model, title: !s.open ? "Let viewers hear it" : s.heard ? "Mute the page" : "Unmute the page",
-                          symbol: s.heard ? "speaker.wave.2" : "speaker.slash", command: press, role: s.heard ? .ready : .warning,
-                          lit: s.playing || (s.open && !s.heard), tip: s.says)
-            } else {
-                Mark("speaker.slash", size: 11, strength: 0.6).frame(width: 20).help(s.says).accessibilityLabel(s.says)
-            }
+            WebPageSoundKey(model: model, line: line)
             FaderView(model: model, bus: row.id, title: row.name).disabled(!s.open).opacity(s.open ? 1 : 0.4)
+        }
+    }
+}
+
+struct WebPageSoundKey: View {
+    @ObservedObject var model: ShellModel
+    let line: BrowserLine
+
+    var body: some View {
+        let s = WebPages.sound(line, status: model.status)
+        if let press = s.press {
+            RowButton(model: model, title: !s.open ? "Let viewers hear it" : s.heard ? "Mute the page" : "Unmute the page",
+                      symbol: s.heard ? "speaker.wave.2" : "speaker.slash", command: press, role: s.heard ? .ready : .warning,
+                      lit: s.playing || (s.open && !s.heard), tip: s.says)
+        } else {
+            Mark("speaker.slash", size: 11, strength: 0.6).frame(width: 20).help(s.says).accessibilityLabel(s.says)
         }
     }
 }

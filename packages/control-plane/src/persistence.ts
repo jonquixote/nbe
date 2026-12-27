@@ -70,7 +70,7 @@ export interface PersistenceHooks {
 }
 
 /** Commands whose effect is on air: written before their response. */
-const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input.", "webcam.", "asset."];
+const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input.", "webcam.", "asset.", "transition.", "slides."];
 
 export function changesOnAirIntent(command: string): boolean {
   return ON_AIR_PREFIXES.some((p) => command.startsWith(p));

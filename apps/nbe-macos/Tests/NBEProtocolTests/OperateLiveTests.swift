@@ -150,6 +150,18 @@ final class OperateLiveTests: XCTestCase {
         // in force.
         try await click(c, "A2", previewOn: false, transition: TransitionChoice(kind: .mix, durationFrames: 15))
         try await wait("A2 on air from one click", ticks) { $0.viewItem == "A2" }
+        // v0.4.46 row 61: how a key goes, set by its menu; undone, it goes as
+        // the show was written.
+        let keys = TransitionSwitches.of(try await state(c))
+        let wipe = try XCTUnwrap(keys.first { $0.kind == .wipe })
+        let circle = try XCTUnwrap(TransitionMenu.of(wipe, pictures: [], rate: 30).flatMap(\.choices).first { $0.title == "Circle" })
+        try await ok(c, circle.command, "WIPE, Circle")
+        let set = try await state(c)
+        XCTAssertEqual(TransitionSwitches.of(set).first { $0.kind == .wipe }?.way?.shape, "circle")
+        XCTAssertEqual(RunningOrder.title("Undo", set.rundown?.undo, show: set), "Undo Change of Transition")
+        try await ok(c, .editUndo, "undo")
+        let after = TransitionSwitches.of(try await state(c))
+        XCTAssertEqual(after, keys)
         // A clip that has played (DONE) is made ready again by the same
         // click; with the Preview on, it is staged there and nothing else.
         try await ok(c, .cut(itemRef: "A1"), "the open")
@@ -213,7 +225,7 @@ final class OperateLiveTests: XCTestCase {
         (held, rows, view) = try await inspected()
         XCTAssertEqual([rows[0].visible, rows[0].changed, rows[1].changed], [false, true, false])
         XCTAssertEqual(rows[0].opacity, 0.5)
-        XCTAssertEqual(BoxPreset.of(rows[0].box), .bottomRight)
+        XCTAssertEqual(BoxPreset.of(rows[0]), .bottomRight)
         XCTAssertEqual(ElementInspector.rows(show: view, scene: "SCN_GUEST", inputs: []).first?.changed, false, "the guest's own scene is as it was")
         try await ok(c, try XCTUnwrap(ElementInspector.asPlanned(rows[0], in: held)), "AS PLANNED")
         (held, rows, view) = try await inspected()

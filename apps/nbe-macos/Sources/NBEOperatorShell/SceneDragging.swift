@@ -257,8 +257,11 @@ struct GraphicDragView: View {
 /// The same by the scenes' row and in the Scene list.
 struct AddSourceLines: View {
     @ObservedObject var model: ShellModel
+    /// The scenes that can be put where this adds.
+    var scenes: [AddSource] = []
     let add: (AddSource) -> Void
     let file: () -> Void
+    let slideshow: () -> Void
 
     var body: some View {
         let names = InputNames.decode(UserDefaults.standard.string(forKey: InputNames.storageKey) ?? "{}")
@@ -272,6 +275,12 @@ struct AddSourceLines: View {
         }
         Section {
             Button(action: file) { Label("Video or Picture…", systemImage: "photo.on.rectangle") }
+            Button(action: slideshow) { Label("Slideshow…", systemImage: "photo.stack") }
+            if !scenes.isEmpty {
+                Menu {
+                    ForEach(scenes) { s in Button(s.title) { add(s) } }
+                } label: { Label("Another Scene", systemImage: scenes[0].symbol) }
+            }
         }
     }
 }
@@ -280,13 +289,15 @@ struct AddSourceLines: View {
 /// has once more, and the show back as it was written.
 struct AddSceneKey: View {
     @ObservedObject var model: ShellModel
-    /// Files picked in the Mac's own window, for the end of the show.
-    let bring: ([URL]) -> Void
+    /// Files picked in the Mac's own window, for the end of the show: each a
+    /// scene, or all of them one slideshow.
+    let bring: ([URL], _ slideshow: Bool) -> Void
 
     var body: some View {
         let scenes = model.show?.scenes ?? []
         Menu {
-            AddSourceLines(model: model, add: { s in Task { await model.runSequence(AddMenu.adding(s, AddMenu.scene(of: s))) } }, file: { FileDropping.pick("to add to the end of the show", bring) })
+            AddSourceLines(model: model, add: { s in Task { await model.runSequence(AddMenu.adding(s, AddMenu.scene(of: s))) } }, file: { FileDropping.pick("to add to the end of the show") { bring($0, false) } },
+                           slideshow: { FileDropping.pictures("for a slideshow at the end of the show") { bring($0, true) } })
             Button { model.run(AddMenu.scene(of: nil)) } label: { Label("Empty Scene", systemImage: "rectangle.dashed") }
             Divider()
             Menu("Show a Scene Again") {
@@ -304,7 +315,7 @@ struct AddSceneKey: View {
         .menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, foot: .panel, inset: 0))
         .disabled(model.show?.rundown == nil || !model.may(.rundownAdd(.scene(""), before: nil)))
-        .help("Add a scene: a camera, a guest, a web page, your screen, a video or a picture. Files can be dropped on the board too")
+        .help("Add a scene: a camera, a guest, a web page, your screen, a video, a picture or a slideshow. Files can be dropped on the board too")
     }
 }
 

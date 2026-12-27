@@ -52,6 +52,9 @@ function loaded(): ControlPlaneState {
   return state;
 }
 
+/** All of a picture, with what is behind it (v0.4.46 rows 57 and 58). */
+const AS_SHOT = { crop: { u: 0, v: 0, w: 1, h: 1 }, wall: null };
+
 test("a scene's elements, top first: higher z, and at the same z the later declared", () => {
   const v = loaded().sceneElementsView("S");
   // `plain` has no z (0, as the render node reads it) and is declared after
@@ -67,8 +70,8 @@ test("each says where it comes from, and its declaration with the manifest's def
   assert.deepEqual(byId.get("logo")!.source, { kind: "asset", id: "logo_png" });
   assert.deepEqual(byId.get("bg")!.source, { kind: "template", id: "TPL" });
   assert.equal(byId.get("plain")!.source, null);
-  assert.deepEqual(byId.get("cam")!.declared, { visible: true, opacity: 1, box: { x: 0.5, y: 0, w: 0.5, h: 1 } });
-  assert.deepEqual(byId.get("logo")!.declared, { visible: false, opacity: 0.8, box: { x: 0, y: 0, w: 1, h: 1 } });
+  assert.deepEqual(byId.get("cam")!.declared, { ...AS_SHOT, visible: true, opacity: 1, box: { x: 0.5, y: 0, w: 0.5, h: 1 } });
+  assert.deepEqual(byId.get("logo")!.declared, { ...AS_SHOT, visible: false, opacity: 0.8, box: { x: 0, y: 0, w: 1, h: 1 } });
   assert.equal(byId.get("bg")!.boxFixed, true, "a graphic's box is fixed");
   assert.equal(byId.get("cam")!.boxFixed, false);
   const cam = byId.get("cam")!;
@@ -85,7 +88,7 @@ test("the changes lay on field by field: the scene's own over every element's ov
   assert.equal(cam.visible, false, "the scene's own");
   assert.equal(cam.opacity, 0.5, "every element's");
   assert.deepEqual(cam.box, { x: 0, y: 0, w: 0.3, h: 0.3 }, "the scene's own box, whole, its absent keys at the defaults");
-  assert.deepEqual(cam.declared, { visible: true, opacity: 1, box: { x: 0.5, y: 0, w: 0.5, h: 1 } },
+  assert.deepEqual(cam.declared, { ...AS_SHOT, visible: true, opacity: 1, box: { x: 0.5, y: 0, w: 0.5, h: 1 } },
     "the declaration is the show's own, whatever is laid on it: AS PLANNED goes back to it");
   assert.deepEqual(cam.changedHere.sort(), ["transform", "visible"]);
   assert.deepEqual(cam.changedEverywhere.sort(), ["opacity", "transform"]);

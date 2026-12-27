@@ -152,6 +152,21 @@ test("before the stream begins it waits, and looks at once when the show's strea
   assert.equal(g.count("channels"), 1, "whose it is was known");
 });
 
+test("a stream that begins while one is being looked for is looked for once more, at once", async (t) => {
+  let begins = () => {};
+  const g = await google(t, {
+    ...FOUND, videos: [{ items: [{}] }, { items: [live("CHAT")] }], stream: [{ items: [said("1", "hello")] }],
+    search: [(r) => {
+      begins();
+      r.end("{}");
+    }],
+  });
+  const { told, chat } = reader(t, g.api, "@somebody", { ...FAST, lookMs: 60_000, lookMostMs: 60_000 });
+  begins = () => chat.look();
+  await until("read", () => told.includes("Ana: hello"));
+  assert.deepEqual([g.count("videos"), g.count("search")], [2, 1]);
+});
+
 test("a stream the newest videos do not have is searched for, and a search refused is no harm", async (t) => {
   const g = await google(t, {
     ...FOUND, videos: [{ items: [{}] }, { items: [live("CHAT")] }], search: [{ items: [{ id: { videoId: "ccccccccccc" } }] }],

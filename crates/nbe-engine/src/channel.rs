@@ -54,6 +54,16 @@ pub fn levels_frame(state: &EngineState) -> Option<nbe_protocol::EngineFrame> {
     })
 }
 
+/// Where every slideshow is, when that changed since the last one and after a
+/// resync (v0.4.46 row 62).
+pub fn slides_frame(state: &EngineState) -> Option<nbe_protocol::EngineFrame> {
+    let now = state.slides.locked().news()?;
+    Some(nbe_protocol::EngineFrame::Slides {
+        v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+        slides: now.into_iter().map(|at| at.report()).collect(),
+    })
+}
+
 /// Aborts the given tasks when this guard drops. Any exit from `run()` —
 /// clean close, error return, or early return — kills them (Step 1,
 /// Prompt 03c).
@@ -290,6 +300,11 @@ impl RenderChannel {
                 if now >= next_levels {
                     if let Some(s) =
                         levels_frame(&pump_state).and_then(|f| serde_json::to_string(&f).ok())
+                    {
+                        let _ = out_tx.send(s).await;
+                    }
+                    if let Some(s) =
+                        slides_frame(&pump_state).and_then(|f| serde_json::to_string(&f).ok())
                     {
                         let _ = out_tx.send(s).await;
                     }

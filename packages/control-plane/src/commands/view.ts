@@ -246,6 +246,10 @@ export function resolveTransition(
     const preset = state.requirePackage().transitionPresets.get(payload.preset);
     if (!preset) throw new CpError("E_NOT_FOUND", `no such transition preset: ${payload.preset}`);
     base = preset;
+  } else if (typeof payload.transition === "string") {
+    // v0.4.46 row 61: a kind and nothing more goes the way the board's key
+    // of it does.
+    base = state.switchOf(payload.transition);
   }
   let transition = payload.transition ?? base.kind ?? "cut";
   let durationFrames = payload.durationFrames ?? base.durationFrames;
@@ -296,6 +300,17 @@ export function resolveTransition(
   // v0.4.46 row 20: a dip carries its colour, the payload's over the
   // preset's, black when neither names one.
   if (transition === "dip") resolved.color = payload.color ?? base.color ?? "#000000";
+  // v0.4.46 row 61: a wipe carries its opening when that is not a straight,
+  // hard edge. A shape the take names is that and no picture.
+  if (transition === "wipe") {
+    const shape = payload.shape ?? base.shape ?? "edge";
+    const softness = payload.softness ?? base.softness ?? 0;
+    const matte = payload.matteAssetId ?? (payload.shape === undefined ? base.matteAssetId : undefined);
+    if (payload.matteAssetId !== undefined) state.requirePicture(String(payload.matteAssetId));
+    if (shape !== "edge") resolved.shape = shape;
+    if (softness !== 0) resolved.softness = softness;
+    if (typeof matte === "string" && state.pictures().some((p) => p.id === matte)) resolved.matteAssetId = matte;
+  }
   // v0.4.43 row 2: a sting plays a clip of the package and cuts at its cut
   // point (§7.9: "a defined cut point"), each the payload's over the
   // preset's, and both required. Its length is its clip's, so it carries no

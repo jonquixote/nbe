@@ -27,9 +27,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { pictureKind } from "./media.js";
-import { CpError, ElementPatchSchema, MEDIA_FILE, SOUND_FILE } from "./protocol.js";
-import { fitted, SCENES_MAX, ShowSceneSchema, showsFile, type ShowScene, type WrittenScenes } from "./scenes.js";
+import { CpError, ElementPatchSchema, MEDIA_FILE, SLIDES_MAX, SOUND_FILE } from "./protocol.js";
+import { fitted, needs, SCENES_MAX, ShowSceneSchema, type ShowScene, type WrittenScenes } from "./scenes.js";
 import type { PackageItem } from "./state.js";
+import { SWITCHES, SwitchSchema, type Switch, type SwitchKind } from "./transitions.js";
 
 const itemId = z.string().min(1).max(128);
 
@@ -62,6 +63,7 @@ export const RundownPlanSchema = z
     found: z.array(FoundFileSchema).max(1_000).default([]),
     scenes: z.array(ShowSceneSchema).max(1_000).default([]),
     patches: z.record(ElementPatchSchema).default({}),
+    switches: z.record(z.enum(SWITCHES), SwitchSchema).default({}),
   })
   .strict();
 /** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, the files put into the show, the ones found for files the package is without, the scenes made or changed, and what was changed by hand of an element (its key as `elementPatches` has it). */
@@ -69,8 +71,10 @@ export type RundownPlan = z.infer<typeof RundownPlanSchema>;
 
 /** The most items one show may have added to it by hand. */
 export const ADDED_MAX = 200;
-/** The most files one show may have been given: each one's first second stays on the graphics card. */
-export const MEDIA_MAX = 40;
+/** The most videos one show may have been given: each one's first second stays on the graphics card. */
+export const VIDEOS_MAX = 40;
+/** And pictures, each of which stays there whole: enough for a slideshow of as many as it may have, and the show's others (row 62). */
+export const PICTURES_MAX = SLIDES_MAX + 50;
 /** The most graphics one show's items may have been given: the render node keeps each one's picture ready. */
 export const GRAPHICS_MAX = 200;
 
@@ -86,7 +90,7 @@ const declares = (pkg: Declared, id: string) => pkg.scenes.has(id) || pkg.elemen
 
 /** The show as the package has it, with the files `found` for the ones it is without. */
 export function asWritten(items: Items, found: readonly FoundFile[] = []): RundownPlan {
-  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [], found: [...found], scenes: [], patches: {} };
+  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [], found: [...found], scenes: [], patches: {}, switches: {} };
 }
 
 export function samePlan(a: RundownPlan, b: RundownPlan): boolean {
@@ -106,7 +110,7 @@ export function sameOrder(a: RundownPlan, b: RundownPlan): boolean {
 export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templates: Ids; missing?: Ids }): RundownPlan {
   const files = plan.media.filter((m) => !declares(pkg, m.id));
   const all = withFiles(pkg.scenes, files);
-  const scenes = fitted(plan.scenes, all);
+  const scenes = fitted(plan.scenes, all, (id) => pkg.assets.has(id) || files.some((m) => m.id === id));
   const added = plan.added.flatMap((a): AddedItem[] => {
     if (items.has(a.id)) return []; // the package has taken the id since
     const of = a.of === null ? undefined : items.get(a.of);
@@ -128,9 +132,10 @@ export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templ
     skipped: order.filter((id) => plan.skipped.includes(id)),
     added,
     graphics: plan.graphics.filter((g) => has.has(g.itemId) && pkg.templates.has(g.templateId)),
-    ...played(files, scenes, added),
+    ...played({ ...plan, media: files, scenes, added }, all),
     found: plan.found.filter((f) => pkg.missing?.has(f.id)),
     patches: plan.patches,
+    switches: plan.switches,
   };
 }
 
@@ -142,13 +147,15 @@ export function withFiles(scenes: WrittenScenes, media: readonly ShowMedia[]): W
 
 /**
  * What is still in the show of the files and the scenes the operator put into
- * it: a scene of theirs, and a file's own, while an item plays it; a file, while
- * one plays it or it is in a scene.
+ * it: a scene of theirs, and a file's own, while an item plays it or it is in
+ * a scene that stays; and so a file, or while a wipe goes by it (row 61).
  */
-function played(files: readonly ShowMedia[], changed: readonly ShowScene[], added: readonly AddedItem[]): { media: ShowMedia[]; scenes: ShowScene[] } {
-  const plays = (sceneId: string) => added.some((a) => a.sceneRef === sceneId);
-  const scenes = changed.filter((s) => (!s.made && !files.some((m) => m.id === s.id)) || plays(s.id));
-  return { media: files.filter((m) => plays(m.id) || scenes.some((s) => showsFile(s, m.id))), scenes };
+function played({ media: files, scenes: changed, added, switches }: Pick<RundownPlan, "media" | "scenes" | "added" | "switches">, scenes: WrittenScenes): { media: ShowMedia[]; scenes: ShowScene[] } {
+  const ours = (s: ShowScene) => s.made || files.some((m) => m.id === s.id);
+  const stays = new Set([...added.flatMap((a) => a.sceneRef ?? []), ...changed.filter((s) => !ours(s)).map((s) => s.id)]);
+  for (const id of stays) for (const of of changed.filter((s) => s.id === id)) needs(of, scenes).forEach((n) => stays.add(n));
+  for (const s of Object.values(switches)) if (s.matteAssetId !== undefined) stays.add(s.matteAssetId);
+  return { media: files.filter((m) => stays.has(m.id)), scenes: changed.filter((s) => stays.has(s.id)) };
 }
 
 /** The items a plan plays, in its order, added ones made from what they are of. A clip put into the show is as long as `lengths` has it, by its id. */
@@ -248,14 +255,16 @@ export function adding(
 export function withMedia(plan: RundownPlan, pkg: Declared, file: string, name: string): { plan: RundownPlan; sceneId: string } {
   const has = plan.media.find((m) => m.file === file);
   if (has) return { plan, sceneId: has.id };
-  if (plan.media.length >= MEDIA_MAX) {
-    throw new CpError("E_FORBIDDEN_STATE", `the show already has ${MEDIA_MAX} files put into it: remove some first`);
+  const kind = pictureKind(file);
+  const [most, what] = kind === "image" ? [PICTURES_MAX, "pictures"] : [VIDEOS_MAX, "videos"];
+  if (plan.media.filter((m) => m.kind === kind).length >= most) {
+    throw new CpError("E_FORBIDDEN_STATE", `the show already has ${most} ${what} put into it: remove some first`);
   }
   const words = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  const stem = `media-${words.slice(0, 80).replace(/-+$/, "") || pictureKind(file)}`;
+  const stem = `media-${words.slice(0, 80).replace(/-+$/, "") || kind}`;
   let id = stem;
   for (let n = 2; declares(pkg, id) || plan.media.some((m) => m.id === id); n++) id = `${stem}-${n}`;
-  return { sceneId: id, plan: { ...plan, media: [...plan.media, { id, file, name, kind: pictureKind(file) }] } };
+  return { sceneId: id, plan: { ...plan, media: [...plan.media, { id, file, name, kind }] } };
 }
 
 /** With these in the place of files the package is without, each instead of the one found for it before. */
@@ -287,7 +296,7 @@ export function withoutGraphic(plan: RundownPlan, id: string, templateId: string
 }
 
 /** Without an added item. What the show was written with is skipped, never removed. */
-export function removing(plan: RundownPlan, id: string): RundownPlan {
+export function removing(plan: RundownPlan, id: string, scenes: WrittenScenes): RundownPlan {
   mustHave(plan, id);
   if (!plan.added.some((a) => a.id === id)) {
     throw new CpError("E_FORBIDDEN_STATE", `${id} is part of the show as written: skip it instead`);
@@ -298,9 +307,10 @@ export function removing(plan: RundownPlan, id: string): RundownPlan {
     skipped: plan.skipped.filter((o) => o !== id),
     added,
     graphics: plan.graphics.filter((g) => g.itemId !== id),
-    ...played(plan.media, plan.scenes, added),
+    ...played({ ...plan, added }, scenes),
     found: plan.found,
     patches: plan.patches,
+    switches: plan.switches,
   };
 }
 
@@ -317,10 +327,17 @@ export function withNewScene(plan: RundownPlan, scene: ShowScene): RundownPlan {
 }
 
 /** With `scene` as it is given, in place of what it was; or as the package has it, when that is what it now is (`same`). */
-export function withScene(plan: RundownPlan, scene: ShowScene, same: boolean): RundownPlan {
+export function withScene(plan: RundownPlan, scene: ShowScene, same: boolean, scenes: WrittenScenes): RundownPlan {
   const at = plan.scenes.findIndex((s) => s.id === scene.id);
   if (at < 0 && !same) roomForScene(plan);
   const rest = plan.scenes.filter((s) => s.id !== scene.id);
   if (!same) rest.splice(at < 0 ? rest.length : at, 0, scene);
-  return { ...plan, ...played(plan.media, rest, plan.added) };
+  return { ...plan, ...played({ ...plan, scenes: rest }, scenes) };
+}
+
+/** With the key of a kind going this way; as the show was written, with none. */
+export function withSwitch(plan: RundownPlan, kind: SwitchKind, way: Switch | null, scenes: WrittenScenes): RundownPlan {
+  const { [kind]: _was, ...rest } = plan.switches;
+  const next = { ...plan, switches: way === null ? rest : { ...rest, [kind]: way } };
+  return { ...next, ...played(next, scenes) };
 }

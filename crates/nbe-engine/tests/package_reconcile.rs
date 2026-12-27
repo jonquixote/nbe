@@ -709,15 +709,14 @@ async fn c4a_a_show_load_of_a_package_preflight_refuses_is_refused_by_its_names_
     // Two refusals, so the words between them are checked too.
     let bad = tempfile::tempdir().unwrap();
     write_package_with(bad.path(), "#00ff00", |m| {
-        m["scenes"][0]["elements"][0]["chromaKey"] =
-            serde_json::json!({ "enabled": true, "color": "green" });
+        m["scenes"][0]["base"] = serde_json::json!("SCN_B");
         ndi_on(m);
     });
     let refused = e
         .handler
         .apply(&show_load(3, bad.path()))
         .await
-        .expect_err("a chroma key and NDI on air nothing: refused");
+        .expect_err("a scene that extends another and NDI on air nothing: refused");
     assert_eq!(refused.code(), "E_PREFLIGHT_FAILED");
     assert_eq!(
         refused.reason(),
@@ -731,7 +730,7 @@ async fn c4a_a_show_load_of_a_package_preflight_refuses_is_refused_by_its_names_
         "the refusal is preflight's words, word for word"
     );
     assert!(
-        refused.reason().starts_with("unbuiltChromaKey: ")
+        refused.reason().starts_with("unbuiltSceneBase: ")
             && refused.reason().contains("; unbuiltNdi: "),
         "{}",
         refused.reason()

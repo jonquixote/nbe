@@ -270,12 +270,14 @@ pub mod command {
         "rundown.remove",
         "rundown.graphic",
         "scene.set",
+        "transition.set",
         "rundown.restore",
         "edit.undo",
         "edit.redo",
         // 16.5 element/graphic
         "element.toggle",
         "element.set",
+        "slides.step",
         "graphic.show",
         "graphic.hide",
         "graphic.update",
@@ -541,6 +543,17 @@ pub struct TakePayload {
     /// row 1). Absent means `right`; carried only with `transition: "wipe"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
+    /// How a wipe opens (v0.4.46 row 61): `edge` (the default), `diagonal`,
+    /// `circle`, `clock`, `doors` or `blinds`. Carried only with
+    /// `transition: "wipe"`, as the next two are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// How wide a wipe's edge is, 0 (hard) to 1 of the whole way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub softness: Option<f64>,
+    /// A picture of the package in place of the shape: its dark parts first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte_asset_id: Option<String>,
     /// A sting's clip: a plain (not looping) video asset of the package
     /// (v0.4.43 row 2). Carried only with `transition: "sting"`, which needs
     /// one.
@@ -1629,6 +1642,28 @@ pub enum EngineFrame {
         inputs: Vec<InputReport>,
         webcam: WebcamReport,
     },
+    /// Where each slideshow is that is on the View or in the Preview (SPEC
+    /// v0.4.46 row 62): sent whole at every change, and after every resync.
+    #[serde(rename = "slides")]
+    Slides {
+        v: String,
+        slides: Vec<SlidesReport>,
+    },
+}
+
+/// Which picture of a slideshow is there (§7.17), in [`EngineFrame::Slides`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlidesReport {
+    /// `view` or `preview`.
+    pub on: String,
+    /// The scene it is of; none for an overlay's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+    pub element_id: String,
+    /// None when it is over, or has no picture there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
 }
 
 /// A camera or a microphone, by the name macOS gives it.

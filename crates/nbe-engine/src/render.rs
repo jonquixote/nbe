@@ -50,12 +50,58 @@ struct LayerUniform {
     /// The size of the picture in a 4:2:0 frame's texture, whose texels are
     /// not its colours ([`crate::gpu::luma_size`]); zero for every other.
     /// Read off the texture where the uniforms are written, so no layer has
-    /// to say it.
+    /// to say it. The third is 1 for a picture made of others, whose colours
+    /// have its transparency in them already ([`COMPOSED`]).
     luma: [f32; 4],
+    /// The wall that is taken out of the picture, how, and the part of the
+    /// picture that is kept at all ([`crate::key::Key::told`]). All zero takes
+    /// nothing out, and such a layer is drawn as before there was any.
+    key: [[f32; 4]; 3],
+    /// The opening a wipe's scene is seen through, and the way it runs
+    /// ([`crate::scene::Mask::told`]). All zero hides nothing.
+    mask: [[f32; 4]; 2],
+}
+
+impl LayerUniform {
+    /// All of a picture, in `rect`.
+    fn plain(color: [f32; 4], rect: [f32; 4]) -> Self {
+        Self {
+            color,
+            rect,
+            uv: UV_FULL,
+            clip: NO_CLIP,
+            luma: NO_LUMA,
+            key: NO_KEY,
+            mask: NO_MASK,
+        }
+    }
 }
 
 /// No 4:2:0 frame.
 const NO_LUMA: [f32; 4] = [0.0; 4];
+
+/// A picture drawn here first, on nothing (v0.4.46 row 60).
+const COMPOSED: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
+
+/// No wall.
+const NO_KEY: [[f32; 4]; 3] = [[0.0; 4]; 3];
+
+/// The kind of opening (`mask`) of a picture that another one comes in the
+/// place of: as much of it is left as that one does not take yet.
+const LEAVES: f32 = 7.0;
+
+/// The part of the target both let a layer cover.
+fn both(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ]
+}
+
+/// No opening: all of it is seen.
+const NO_MASK: [[f32; 4]; 2] = [[0.0; 4]; 2];
 
 /// The whole-texture window. Anything that is not scrolling uses this.
 const UV_FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -67,8 +113,67 @@ const NO_CLIP: [f32; 4] = [-1.0e6, -1.0e6, 1.0e6, 1.0e6];
 const UNIFORM_STRIDE: u64 = 256;
 /// Maximum layers composited in one frame.
 const MAX_LAYERS: u64 = 64;
+/// The most that is drawn first in one frame, 10 MiB each: two scenes and the
+/// overlays with as many scenes and groups in them as one may have
+/// ([`nbe_core::scene_graph::MOST`]).
+const CANVASES_MAX: usize = 4 * nbe_core::scene_graph::MOST;
 /// The frame's layer uniforms laid out at `UNIFORM_STRIDE` (`render_bus`).
 const UNIFORM_SCRATCH_BYTES: usize = (UNIFORM_STRIDE * MAX_LAYERS) as usize;
+
+/// A picture, and how it is drawn.
+#[derive(Clone)]
+struct Draw {
+    tex: wgpu::Texture,
+    how: LayerUniform,
+    /// The show's own picture that an opening is read from (`how.mask`).
+    pattern: Option<wgpu::Texture>,
+}
+
+impl Draw {
+    fn new(tex: wgpu::Texture, how: LayerUniform) -> Self {
+        Self {
+            tex,
+            how,
+            pattern: None,
+        }
+    }
+
+    /// Whether nothing under it is seen: it fills the frame, and what it is
+    /// drawn from has no transparency to have.
+    fn fills(&self, white: &wgpu::Texture) -> bool {
+        let LayerUniform {
+            color, rect, key, ..
+        } = self.how;
+        let no_alpha = crate::gpu::luma_size(&self.tex).is_some() || self.tex == *white;
+        no_alpha && color[3] >= 1.0 && key == NO_KEY && rect == crate::scene::FULL_RECT
+    }
+}
+
+/// What one bus draws in a frame.
+#[derive(Default)]
+struct Draws {
+    /// The pictures drawn together first, each on a canvas of its own
+    /// (v0.4.46 row 60). One that is in another is before it.
+    first: Vec<Vec<Draw>>,
+    list: Vec<Draw>,
+}
+
+/// Where a picture that is made of others is drawn: one for each bus, and its
+/// layers' uniform slots.
+struct Canvas {
+    view: wgpu::Texture,
+    preview: wgpu::Texture,
+    uniforms: wgpu::Buffer,
+}
+
+/// The master frame, and the ones what is drawn reads from: a plain clip's is
+/// its cue's ([`BusScene::clip_t0`]).
+#[derive(Clone, Copy)]
+struct Clock {
+    frame: u64,
+    t0: u64,
+    clip_t0: u64,
+}
 
 /// One bus's contribution to a frame: what to draw, how opaque, and the
 /// master frame its item went on air (SPEC §12.1's `t0`).
@@ -84,11 +189,59 @@ pub struct BusScene {
     /// interrupted wipe's frozen layer), `[x0, y0, x1, y1]` normalised;
     /// `None` covers the whole frame (v0.4.43 row 1).
     pub clip: Option<[f32; 4]>,
+    /// The opening it is seen through (v0.4.46 row 61).
+    pub mask: Option<crate::scene::Mask>,
 }
 
 impl BusScene {
     /// The `t0` a video layer reads.
     fn layer_t0(&self, looping: bool) -> u64 {
+        self.clock(0).of(looping)
+    }
+
+    fn clock(&self, frame: u64) -> Clock {
+        Clock {
+            frame,
+            t0: self.t0,
+            clip_t0: self.clip_t0,
+        }
+    }
+}
+
+impl Canvas {
+    fn new(gpu: &Gpu) -> Self {
+        Self {
+            view: gpu.make_texture(VIEW_W, VIEW_H, "canvas"),
+            preview: gpu.make_texture(PREVIEW_W, PREVIEW_H, "canvas-preview"),
+            uniforms: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("layer-uniforms-canvas"),
+                size: UNIFORM_STRIDE * MAX_LAYERS,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        }
+    }
+
+    fn of(&self, bus: Bus) -> &wgpu::Texture {
+        match bus {
+            Bus::View => &self.view,
+            Bus::Preview => &self.preview,
+        }
+    }
+}
+
+impl Clock {
+    /// All of it from `t0` on.
+    fn from(frame: u64, t0: u64) -> Self {
+        Self {
+            frame,
+            t0,
+            clip_t0: t0,
+        }
+    }
+
+    /// The `t0` a video reads.
+    fn of(self, looping: bool) -> u64 {
         if looping {
             self.t0
         } else {
@@ -676,6 +829,7 @@ pub struct RenderLoop {
     fallback_tex: wgpu::Texture,
     /// 1x1 white texture; solid layers are this modulated by a colour.
     white: wgpu::Texture,
+    white_view: wgpu::TextureView,
     /// The packaged faces, rebuilt at the load boundary. Behind a mutex because
     /// shaping needs `&mut` and `draw_for` runs behind `&self`.
     fonts: std::sync::Mutex<crate::text::FontBook>,
@@ -714,6 +868,10 @@ pub struct RenderLoop {
     uniforms_clean: wgpu::Buffer,
     /// And of the picture for the camera (v0.4.46 row 51).
     uniforms_webcam: wgpu::Buffer,
+    /// The canvases there have been, for as many scenes and groups as were in
+    /// one frame (v0.4.46 row 60). One bus's submission is done with them
+    /// before the other's begins, so both have the same.
+    canvases: std::cell::RefCell<Vec<Canvas>>,
     /// Where the View is drawn once more this frame, for that camera.
     webcam_surface: Option<Arc<nbe_decode::zerocopy::SharedSurface>>,
     sampler: wgpu::Sampler,
@@ -895,6 +1053,7 @@ impl RenderLoop {
             video_rings: HashMap::new(),
             loop_cache_events: Vec::new(),
             fallback_tex,
+            white_view: white.create_view(&wgpu::TextureViewDescriptor::default()),
             white,
             fonts: std::sync::Mutex::new(crate::text::FontBook::from_packaged(Vec::new())),
             text_cache: std::sync::Mutex::new(HashMap::new()),
@@ -911,6 +1070,7 @@ impl RenderLoop {
             uniforms,
             uniforms_clean,
             uniforms_webcam,
+            canvases: Default::default(),
             webcam_surface: None,
             sampler,
             injected_view_delay: None,
@@ -1239,7 +1399,7 @@ impl RenderLoop {
         let mut shown: Vec<(Bus, String, bool, u64)> = Vec::new();
         for bus in [Bus::View, Bus::Preview] {
             for bus_scene in self.scene_for(bus, frame) {
-                for layer in &bus_scene.scene.layers {
+                for (layer, _) in bus_scene.scene.pictures() {
                     if let LayerSource::Video { asset_id, looping } = &layer.source {
                         let t0 = bus_scene.layer_t0(*looping);
                         shown.push((bus, asset_id.clone(), *looping, t0));
@@ -1673,7 +1833,7 @@ impl RenderLoop {
     fn video_assets_for(&self, bus: Bus, frame: u64) -> std::collections::BTreeSet<String> {
         let mut out = std::collections::BTreeSet::new();
         for bus_scene in self.scene_for(bus, frame) {
-            for layer in &bus_scene.scene.layers {
+            for (layer, _) in bus_scene.scene.pictures() {
                 if let crate::scene::LayerSource::Video { asset_id, .. } = &layer.source {
                     out.insert(asset_id.clone());
                 }
@@ -2008,7 +2168,9 @@ impl RenderLoop {
                         asset_id: sting.asset_id,
                         looping: false,
                     },
-                    rect: [0.0, 0.0, 1.0, 1.0],
+                    rect: crate::scene::FULL_RECT,
+                    crop: crate::scene::FULL_RECT,
+                    key: None,
                     opacity: 1.0,
                     z: 0,
                     out_after: None,
@@ -2018,6 +2180,7 @@ impl RenderLoop {
             t0: sting.start_frame,
             clip_t0: sting.start_frame,
             clip: None,
+            mask: None,
         })
     }
 
@@ -2041,6 +2204,7 @@ impl RenderLoop {
                     .preview_cue
                     .clip_t0(snapshot.preview_item_start_frame, frame),
                 clip: None,
+                mask: None,
             }];
         }
         match snapshot.transition {
@@ -2053,6 +2217,7 @@ impl RenderLoop {
                     t0: t.from_start_frame,
                     clip_t0: t.from_start_frame,
                     clip: None,
+                    mask: None,
                 }]
             }
             // A move (v0.4.46 row 18): each element where it is on its way,
@@ -2074,6 +2239,7 @@ impl RenderLoop {
                             t0,
                             clip_t0: t0,
                             clip: None,
+                            mask: None,
                         }
                     })
                     .collect()
@@ -2089,6 +2255,9 @@ impl RenderLoop {
             {
                 let (outgoing, incoming) =
                     crate::scene::slide_offsets(t.kind, t.direction, t.easing, t.progress(frame));
+                // A scene that travels is a frame that travels: black where
+                // nothing of it is, and none of it reaches past its edge.
+                let its = |[x, y]: [f32; 2]| Some([x, y, x + 1.0, y + 1.0]);
                 let mut out = Vec::new();
                 if let Some(from) = t.from_item.as_deref() {
                     out.push(BusScene {
@@ -2099,7 +2268,8 @@ impl RenderLoop {
                         alpha: 1.0,
                         t0: t.from_start_frame,
                         clip_t0: t.from_start_frame,
-                        clip: None,
+                        clip: outgoing.and_then(its),
+                        mask: None,
                     });
                 }
                 out.push(BusScene {
@@ -2107,7 +2277,8 @@ impl RenderLoop {
                     alpha: 1.0,
                     t0: t.start_frame,
                     clip_t0: t.start_frame,
-                    clip: None,
+                    clip: its(incoming),
+                    mask: None,
                 });
                 out
             }
@@ -2126,6 +2297,7 @@ impl RenderLoop {
                             t0: t.from_start_frame,
                             clip_t0: t.from_start_frame,
                             clip: None,
+                            mask: None,
                         });
                     }
                 }
@@ -2136,6 +2308,7 @@ impl RenderLoop {
                         t0: t.start_frame,
                         clip_t0: t.start_frame,
                         clip: None,
+                        mask: None,
                     });
                 }
                 if incoming > 0.0 {
@@ -2145,6 +2318,7 @@ impl RenderLoop {
                         t0: t.start_frame,
                         clip_t0: t.start_frame,
                         clip: None,
+                        mask: None,
                     });
                 }
                 out
@@ -2154,7 +2328,7 @@ impl RenderLoop {
             // mix's alpha over the whole frame, a wipe's whole item over the
             // part its edge has revealed).
             Some(t) if t.kind.is_timed() && !t.is_complete(frame) => {
-                let (alpha, clip) = t.incoming_at(frame);
+                let (alpha, clip, mask) = t.incoming_at(frame);
                 let mut out = Vec::new();
                 if let Some(u) = t.underlay.as_ref() {
                     // Mid-mix interrupt: the frozen layers composite beneath
@@ -2170,6 +2344,7 @@ impl RenderLoop {
                             t0: f.t0,
                             clip_t0: f.t0,
                             clip: f.clip,
+                            mask: f.mask.clone(),
                         });
                     }
                 } else if let Some(from) = t.from_item.as_deref() {
@@ -2180,6 +2355,7 @@ impl RenderLoop {
                         t0: t.from_start_frame,
                         clip_t0: t.from_start_frame,
                         clip: None,
+                        mask: None,
                     });
                 }
                 out.push(BusScene {
@@ -2188,6 +2364,7 @@ impl RenderLoop {
                     t0: t.start_frame,
                     clip_t0: t.start_frame,
                     clip,
+                    mask,
                 });
                 out
             }
@@ -2208,6 +2385,7 @@ impl RenderLoop {
                     t0,
                     clip_t0: t0,
                     clip: None,
+                    mask: None,
                 }]
             }
         }
@@ -2417,36 +2595,17 @@ impl RenderLoop {
         // drops — does not run while the slate is up.
         let show_fallback = bus == Bus::View && self.state.fallback_active();
 
-        let mut draws: Vec<(wgpu::Texture, LayerUniform)> = Vec::new();
+        self.state.slides.locked().frame(bus, frame);
+        let mut draws = Draws::default();
         let mut clean_len = 0usize;
         if show_fallback {
-            draws.push((
+            draws.list.push(Draw::new(
                 self.fallback_tex.clone(),
-                LayerUniform {
-                    color: [1.0, 1.0, 1.0, 1.0],
-                    rect: crate::scene::FULL_RECT,
-                    uv: UV_FULL,
-                    clip: NO_CLIP,
-                    luma: NO_LUMA,
-                },
+                LayerUniform::plain([1.0, 1.0, 1.0, 1.0], crate::scene::FULL_RECT),
             ));
         } else {
             for bus_scene in self.scene_for(bus, frame) {
-                for layer in &bus_scene.scene.layers {
-                    let first = draws.len();
-                    // A plain clip reads its cue's clock (`clip_t0`); live
-                    // inputs and loops always run.
-                    let t0 = match layer.source {
-                        LayerSource::Video { looping, .. } => bus_scene.layer_t0(looping),
-                        _ => bus_scene.t0,
-                    };
-                    self.push_layer(bus, layer, bus_scene.alpha, frame, t0, &mut draws);
-                    if let Some(clip) = bus_scene.clip {
-                        for (_, u) in &mut draws[first..] {
-                            u.clip = clip;
-                        }
-                    }
-                }
+                self.push_scene(bus, &bus_scene, frame, &mut draws);
             }
             // §7.10: `View = overlay(transition(A, B))`. Overlay elements
             // composite after the transition output, every frame, and only on
@@ -2455,14 +2614,14 @@ impl RenderLoop {
             if bus == Bus::View {
                 // SPEC §9.6 (v0.4.22 row 1): the clean feed is everything
                 // drawn before this point.
-                clean_len = draws.len();
+                clean_len = draws.list.len();
                 self.overlay_draws(frame, &mut draws);
                 self.graphic_draws(frame, &mut draws);
             }
         }
         // The slate's frame has no overlay stage: the clean feed is all of it.
         if show_fallback {
-            clean_len = draws.len();
+            clean_len = draws.list.len();
         }
         // SPEC §7.16 (v0.4.20 row 1): the View's last stage, above the scene,
         // the overlays, the graphics and the fallback slate. A black quad at
@@ -2471,18 +2630,12 @@ impl RenderLoop {
         if bus == Bus::View {
             let level = self.state.ftb_level(frame);
             if level > 0.0 {
-                let quad = (
+                let quad = Draw::new(
                     self.white.clone(),
-                    LayerUniform {
-                        color: [0.0, 0.0, 0.0, level],
-                        rect: crate::scene::FULL_RECT,
-                        uv: UV_FULL,
-                        clip: NO_CLIP,
-                        luma: NO_LUMA,
-                    },
+                    LayerUniform::plain([0.0, 0.0, 0.0, level], crate::scene::FULL_RECT),
                 );
                 ftb_draw = Some(quad.clone());
-                draws.push(quad);
+                draws.list.push(quad);
             }
         }
 
@@ -2490,12 +2643,11 @@ impl RenderLoop {
         // slate) and the fade, without the overlays and graphics between
         // them. The fade is the program's, not a graphic: a faded View
         // records black on the clean feed too.
-        let clean_draws: Option<Vec<(wgpu::Texture, LayerUniform)>> =
-            (bus == Bus::View && self.clean_feed).then(|| {
-                let mut c: Vec<_> = draws[..clean_len].to_vec();
-                c.extend(ftb_draw);
-                c
-            });
+        let clean_draws: Option<Vec<Draw>> = (bus == Bus::View && self.clean_feed).then(|| {
+            let mut c: Vec<_> = draws.list[..clean_len].to_vec();
+            c.extend(ftb_draw);
+            c
+        });
         phases.build = build_started.elapsed();
         let encode_started = Instant::now();
         let encode_cpu = thread_cpu_time();
@@ -2515,10 +2667,23 @@ impl RenderLoop {
             (Bus::Preview, Some(c)) => c,
             _ => wgpu::Color::BLACK,
         };
+        // What is drawn together first, for all that is drawn after it here.
+        let canvases = self.canvases.borrow();
+        for (canvas, pictures) in canvases.iter().zip(&draws.first) {
+            self.encode_composite(
+                &mut enc,
+                canvas.of(bus),
+                pictures,
+                &canvas.uniforms,
+                wgpu::Color::TRANSPARENT,
+                split,
+                &mut phases.cpu,
+            );
+        }
         self.encode_composite(
             &mut enc,
             target,
-            &draws,
+            &draws.list,
             &self.uniforms,
             clear,
             split,
@@ -2540,17 +2705,11 @@ impl RenderLoop {
         // The camera's picture is the finished View, whichever of the two
         // formats it was drawn in, and in the same submission too.
         if let (Bus::View, Some(s)) = (bus, &self.webcam_surface) {
-            let whole = LayerUniform {
-                color: [1.0, 1.0, 1.0, 1.0],
-                rect: crate::scene::FULL_RECT,
-                uv: UV_FULL,
-                clip: NO_CLIP,
-                luma: NO_LUMA,
-            };
+            let whole = LayerUniform::plain([1.0, 1.0, 1.0, 1.0], crate::scene::FULL_RECT);
             self.encode_composite(
                 &mut enc,
                 s.texture(),
-                &[(target.clone(), whole)],
+                &[Draw::new(target.clone(), whole)],
                 &self.uniforms_webcam,
                 wgpu::Color::BLACK,
                 split,
@@ -2579,7 +2738,7 @@ impl RenderLoop {
         &self,
         enc: &mut wgpu::CommandEncoder,
         target: &wgpu::Texture,
-        draws: &[(wgpu::Texture, LayerUniform)],
+        draws: &[Draw],
         uniforms: &wgpu::Buffer,
         clear: wgpu::Color,
         split: &mut EncodeSplit,
@@ -2602,9 +2761,9 @@ impl RenderLoop {
             // On the stack: 16 KiB at MAX_LAYERS, no heap allocation per frame.
             let mut scratch = [0u8; UNIFORM_SCRATCH_BYTES];
             let stride = UNIFORM_STRIDE as usize;
-            for (i, (tex, uniform)) in draws.iter().take(layers).enumerate() {
-                let mut uniform = *uniform;
-                if let Some((w, h)) = crate::gpu::luma_size(tex) {
+            for (i, draw) in draws.iter().take(layers).enumerate() {
+                let mut uniform = draw.how;
+                if let Some((w, h)) = crate::gpu::luma_size(&draw.tex) {
                     uniform.luma = [w as f32, h as f32, 0.0, 0.0];
                 }
                 let bytes = bytemuck::bytes_of(&uniform);
@@ -2637,10 +2796,12 @@ impl RenderLoop {
                 _ => &self.pipeline,
             });
             split.pass = t.elapsed();
-            for (i, (tex, _)) in draws.iter().take(MAX_LAYERS as usize).enumerate() {
+            for (i, draw) in draws.iter().take(MAX_LAYERS as usize).enumerate() {
                 let offset = UNIFORM_STRIDE * i as u64;
                 let t = Instant::now();
-                let tex_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                let whole = wgpu::TextureViewDescriptor::default();
+                let tex_view = draw.tex.create_view(&whole);
+                let pattern = draw.pattern.as_ref().map(|p| p.create_view(&whole));
                 split.views += t.elapsed();
                 let t = Instant::now();
                 let bind = self
@@ -2668,6 +2829,12 @@ impl RenderLoop {
                                 binding: 2,
                                 resource: wgpu::BindingResource::Sampler(&self.sampler),
                             },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::TextureView(
+                                    pattern.as_ref().unwrap_or(&self.white_view),
+                                ),
+                            },
                         ],
                     });
                 split.binds += t.elapsed();
@@ -2684,25 +2851,79 @@ impl RenderLoop {
         }
     }
 
+    /// One scene of the frame. One that shares the frame with another is one
+    /// whole picture there, black where nothing of it is, as it is on the air
+    /// alone (v0.4.46 row 61): what is behind a picture in it is not seen
+    /// through it, and nothing jumps when the other scene is gone.
+    fn push_scene(&self, bus: Bus, scene: &BusScene, frame: u64, draws: &mut Draws) {
+        // A plain clip reads its cue's clock (`clip_t0`); live inputs and
+        // loops always run.
+        let clock = scene.clock(frame);
+        let before = std::mem::take(&mut draws.list);
+        for layer in &scene.scene.layers {
+            self.push_layer(bus, layer, 1.0, clock, draws);
+        }
+        let mut pictures = std::mem::replace(&mut draws.list, before);
+        let shares = scene.alpha < 1.0 || scene.clip.is_some() || scene.mask.is_some();
+        if shares && !(pictures.len() == 1 && pictures[0].fills(&self.white)) {
+            let ground = LayerUniform::plain([0.0, 0.0, 0.0, 1.0], crate::scene::FULL_RECT);
+            pictures.insert(0, Draw::new(self.white.clone(), ground));
+            // Behind a hard straight edge each is there or is not: what is in
+            // front hides what is behind it. Anywhere else they are put
+            // together first.
+            if scene.alpha < 1.0 || scene.mask.is_some() {
+                if let Some(canvas) = self.on_canvas(bus, &mut pictures, draws) {
+                    let whole = LayerUniform::plain([1.0; 4], crate::scene::FULL_RECT);
+                    pictures = vec![Draw::new(canvas, whole)];
+                }
+            }
+        }
+        let mask = scene.mask.as_ref();
+        let pattern = mask.and_then(|m| self.textures.get(m.opening.picture.as_ref()?));
+        for mut d in pictures {
+            d.how.color[3] *= scene.alpha;
+            if let Some(part) = scene.clip {
+                d.how.clip = both(d.how.clip, part);
+            }
+            if let Some(m) = mask {
+                d.how.mask = m.told(pattern.is_some());
+                d.pattern = pattern.cloned();
+            }
+            draws.list.push(d);
+        }
+    }
+
+    /// Has `pictures` drawn together first, and is where: `None`, and they are
+    /// left, when there is no canvas left for them.
+    fn on_canvas(
+        &self,
+        bus: Bus,
+        pictures: &mut Vec<Draw>,
+        draws: &mut Draws,
+    ) -> Option<wgpu::Texture> {
+        let next = draws.first.len();
+        if next == CANVASES_MAX {
+            return None;
+        }
+        let mut canvases = self.canvases.borrow_mut();
+        if canvases.len() == next {
+            canvases.push(Canvas::new(&self.gpu));
+        }
+        draws.first.push(std::mem::take(pictures));
+        Some(canvases[next].of(bus).clone())
+    }
+
     /// A layer's draws, appended in order. A text layer with a backing draws
     /// the backing first: a solid fill of the layer's whole box, at the
     /// backing's opacity times the layer's (an overlay's fade fades both),
     /// directly under its text. A text layer that draws nothing this frame
     /// draws no backing either.
-    fn push_layer(
-        &self,
-        bus: Bus,
-        layer: &Layer,
-        alpha: f32,
-        frame: u64,
-        t0: u64,
-        draws: &mut Vec<(wgpu::Texture, LayerUniform)>,
-    ) {
+    fn push_layer(&self, bus: Bus, layer: &Layer, alpha: f32, clock: Clock, draws: &mut Draws) {
         // v0.4.46 row 34: a graphic with a time goes by itself, on the View. On
         // the Preview nothing has begun, so it is there to be seen.
         let alpha = match layer.out_after {
             Some(_) if bus == Bus::View => {
-                let up = crate::graphics::still_up(frame, t0, layer.out_after);
+                let up = crate::graphics::still_up(clock.frame, clock.t0, layer.out_after);
                 if up <= 0.0 {
                     return;
                 }
@@ -2710,7 +2931,24 @@ impl RenderLoop {
             }
             _ => alpha,
         };
-        let Some(d) = self.draw_for(bus, layer, alpha, frame, t0) else {
+        let Some(d) = (match &layer.source {
+            LayerSource::Slides {
+                scene,
+                element_id,
+                slides,
+            } => {
+                let of = (bus, scene.as_deref(), element_id.as_str());
+                let at = (clock.frame, clock.t0);
+                let rate = self.house_rate;
+                let shown = self.state.slides.locked().shown(of, at, slides, rate);
+                self.slides(layer, alpha, slides, &shown, &mut draws.list);
+                return;
+            }
+            LayerSource::Together { layers, .. } => {
+                self.together(bus, layer, layers, alpha, clock, draws)
+            }
+            _ => self.draw_for(bus, layer, alpha, clock),
+        }) else {
             return;
         };
         if let LayerSource::Text(TextLayer {
@@ -2718,28 +2956,105 @@ impl RenderLoop {
             ..
         }) = &layer.source
         {
-            draws.push((
+            draws.list.push(Draw::new(
                 self.white.clone(),
-                LayerUniform {
-                    color: [*r, *g, *b, *a * layer.opacity * alpha],
-                    rect: layer.rect,
-                    uv: UV_FULL,
-                    clip: NO_CLIP,
-                    luma: NO_LUMA,
-                },
+                LayerUniform::plain([*r, *g, *b, *a * layer.opacity * alpha], layer.rect),
             ));
         }
-        draws.push(d);
+        draws.list.push(d);
     }
 
-    fn draw_for(
+    /// A slideshow's picture, or the two of them while one comes in the place
+    /// of the other (v0.4.46 row 62). What is behind the box is seen through a
+    /// mix as through the two of them put together: never between two that
+    /// have no transparency.
+    fn slides(
+        &self,
+        layer: &Layer,
+        alpha: f32,
+        slides: &crate::slides::Slides,
+        shown: &crate::slides::Shown,
+        list: &mut Vec<Draw>,
+    ) {
+        use crate::slides::{placed, Change};
+        let area = layer.rect;
+        let opacity = layer.opacity * alpha;
+        let picture = |id: &Option<String>| {
+            let tex = self.textures.get(id.as_ref()?)?;
+            let size = (tex.width(), tex.height());
+            let (rect, uv) = placed(area, size, (VIEW_W, VIEW_H), slides.fill);
+            let how = LayerUniform {
+                uv,
+                ..LayerUniform::plain([1.0, 1.0, 1.0, opacity], rect)
+            };
+            Some(Draw::new(tex.clone(), how))
+        };
+        let (mut from, mut now) = (picture(&shown.from), picture(&shown.now));
+        let part = shown.part;
+        match slides.change {
+            Change::Slide if part < 1.0 => {
+                let gone = part * part * (3.0 - 2.0 * part);
+                let way = if shown.back { -area[2] } else { area[2] };
+                let inside = [area[0], area[1], area[0] + area[2], area[1] + area[3]];
+                for (d, by) in [(&mut from, -way * gone), (&mut now, way * (1.0 - gone))] {
+                    if let Some(d) = d {
+                        d.how.rect[0] += by;
+                        d.how.clip = inside;
+                    }
+                }
+            }
+            _ => {
+                if let Some(d) = &mut now {
+                    d.how.color[3] = opacity * part;
+                }
+                if let Some(d) = &mut from {
+                    // Where the other one is on the frame, as a part of it.
+                    let [x, y, w, h] = now.as_ref().map_or([2.0, 2.0, 1.0, 1.0], |n| n.how.rect);
+                    let [u, v, wide, high] = now.as_ref().map_or(UV_FULL, |n| n.how.uv);
+                    let (sx, sy) = (wide / w.max(1e-6), high / h.max(1e-6));
+                    d.how.mask = [[LEAVES, part, 0.0, 0.0], [sx, sy, u - x * sx, v - y * sy]];
+                    d.pattern = now.as_ref().map(|n| n.tex.clone());
+                }
+            }
+        }
+        list.extend(from);
+        list.extend(now);
+    }
+
+    /// `layers` drawn together first, on nothing: `layer` shows that as one
+    /// picture (v0.4.46 row 60). None of what is in it, and it shows none.
+    fn together(
         &self,
         bus: Bus,
         layer: &Layer,
+        layers: &[Layer],
         alpha: f32,
-        frame: u64,
-        t0: u64,
-    ) -> Option<(wgpu::Texture, LayerUniform)> {
+        clock: Clock,
+        draws: &mut Draws,
+    ) -> Option<Draw> {
+        let before = std::mem::take(&mut draws.list);
+        for l in layers {
+            self.push_layer(bus, l, 1.0, clock, draws);
+        }
+        let mut pictures = std::mem::replace(&mut draws.list, before);
+        if pictures.is_empty() {
+            return None;
+        }
+        let texture = self.on_canvas(bus, &mut pictures, draws)?;
+        let color = [1.0, 1.0, 1.0, layer.opacity * alpha];
+        Some(Draw::new(
+            texture,
+            LayerUniform {
+                uv: layer.crop,
+                luma: COMPOSED,
+                key: layer.key.map_or(NO_KEY, |k| k.told()),
+                ..LayerUniform::plain(color, layer.rect)
+            },
+        ))
+    }
+
+    fn draw_for(&self, bus: Bus, layer: &Layer, alpha: f32, clock: Clock) -> Option<Draw> {
+        let frame = clock.frame;
         // A text layer's text sits inside its box by its backing's padding
         // (`TextLayer::text_inset_px`, in View pixels); every other layer, and
         // text with no padding, is drawn in its box exactly as declared.
@@ -2753,6 +3068,8 @@ impl RenderLoop {
             _ => layer.rect,
         };
         let (tex, mut color) = match &layer.source {
+            // Drawn by `together`, and by `slides`.
+            LayerSource::Together { .. } | LayerSource::Slides { .. } => return None,
             LayerSource::Solid(c) => (self.white.clone(), *c),
             // Text is drawn from a raster produced off the frame path. The
             // colour is already baked into the raster's own pixels, so the
@@ -2785,7 +3102,7 @@ impl RenderLoop {
                 let ring = self.video_rings.get(asset_id)?;
                 let clip = ring.clip.as_ref()?;
                 let rates = (ring.source_frame_rate, self.house_rate);
-                let i = clip.index_on(bus, *looping, (frame, t0), rates)?;
+                let i = clip.index_on(bus, *looping, (frame, clock.of(*looping)), rates)?;
                 let shown = if clip.resident(i) {
                     i
                 } else {
@@ -2806,6 +3123,7 @@ impl RenderLoop {
             }
             LayerSource::Video { asset_id, looping } => {
                 let ring = self.video_rings.get(asset_id)?;
+                let t0 = clock.of(*looping);
                 // SPEC §12.1: source frame is a function of the master clock
                 // AND the frame this item went on air. Passing 0 here reads a
                 // clip taken at master frame N from source frame N.
@@ -2842,16 +3160,20 @@ impl RenderLoop {
         // whole texture, which is what the shader did before uv existed.
         let uv = match &layer.source {
             LayerSource::Text(t) if t.scroll => self.ticker_window(t, frame, rect),
-            _ => UV_FULL,
+            LayerSource::Text(_) | LayerSource::Solid(_) => UV_FULL,
+            // v0.4.46 row 58: the part of the picture that is shown.
+            _ => layer.crop,
         };
-        Some((
+        let key = match (&layer.source, &layer.key) {
+            (LayerSource::Text(_) | LayerSource::Solid(_), _) | (_, None) => NO_KEY,
+            (_, Some(k)) => k.told(),
+        };
+        Some(Draw::new(
             tex,
             LayerUniform {
-                color,
-                rect,
                 uv,
-                clip: NO_CLIP,
-                luma: NO_LUMA,
+                key,
+                ..LayerUniform::plain(color, rect)
             },
         ))
     }
@@ -2907,9 +3229,9 @@ impl RenderLoop {
         };
         let mut videos = Vec::new();
         for (id, t0) in on_air {
-            for layer in index.resolve_overlay(&id).layers {
-                if let LayerSource::Video { asset_id, looping } = layer.source {
-                    videos.push((asset_id, looping, t0));
+            for (layer, _) in index.resolve_overlay(&id).pictures() {
+                if let LayerSource::Video { asset_id, looping } = &layer.source {
+                    videos.push((asset_id.clone(), *looping, t0));
                 }
             }
         }
@@ -2919,7 +3241,7 @@ impl RenderLoop {
     /// The on-air overlay draws for this frame, appended after the transition
     /// output. Each overlay's alpha is its master-clock animation value, and a
     /// completed exit drops the overlay from the on-air set (§7.10).
-    fn overlay_draws(&self, frame: u64, draws: &mut Vec<(wgpu::Texture, LayerUniform)>) {
+    fn overlay_draws(&self, frame: u64, draws: &mut Draws) {
         let mut to_drop = Vec::new();
         let on_air: Vec<(String, f32, u64)> = {
             let mut overlays = self.state.overlays.locked();
@@ -2949,7 +3271,8 @@ impl RenderLoop {
                 // Overlay timelines key off the master clock. A video overlay
                 // reads from its own went-on-air frame (`anim_start`, the first
                 // frame it was visible), independent of any take — §12.1's t0.
-                self.push_layer(Bus::View, &layer, alpha, frame, t0, draws);
+                let clock = Clock::from(frame, t0);
+                self.push_layer(Bus::View, &layer, alpha, clock, draws);
             }
         }
     }
@@ -3018,10 +3341,10 @@ impl RenderLoop {
         // does not take the slate when it has no frames (v0.4.45 row 1).
         let live_layers: Vec<(String, [f32; 4])> = self
             .scene_for(Bus::View, frame)
-            .into_iter()
-            .flat_map(|s| s.scene.layers)
-            .filter_map(|l| match l.source {
-                LayerSource::Live { source_id } => Some((source_id, l.rect)),
+            .iter()
+            .flat_map(|s| s.scene.pictures())
+            .filter_map(|(l, rect)| match &l.source {
+                LayerSource::Live { source_id } => Some((source_id.clone(), rect)),
                 _ => None,
             })
             .collect();
@@ -3137,10 +3460,10 @@ impl RenderLoop {
     /// The runtime graphics' draws (`graphic.show`, `breaking.show`;
     /// [`crate::graphics`]), after the declared overlays: the overlay level,
     /// View only, covered by a fallback slate like every overlay.
-    fn graphic_draws(&self, frame: u64, draws: &mut Vec<(wgpu::Texture, LayerUniform)>) {
+    fn graphic_draws(&self, frame: u64, draws: &mut Draws) {
         let layers = self.state.graphics.locked().layers();
         for layer in layers {
-            self.push_layer(Bus::View, &layer, 1.0, frame, 0, draws);
+            self.push_layer(Bus::View, &layer, 1.0, Clock::from(frame, 0), draws);
         }
     }
 
@@ -3496,6 +3819,16 @@ fn build_pipeline(
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
     let layout = gpu
@@ -3541,11 +3874,23 @@ struct Params {
   rect: vec4<f32>,
   uv: vec4<f32>,
   clip: vec4<f32>,
+  // A 4:2:0 frame's size; and 1 for a picture made of others.
   luma: vec4<f32>,
+  // The wall's hue, how bright it is, and 1 to take it out by the one, 2 by
+  // the other; then where it is gone, where all is kept, how much of its light
+  // is taken back and how wide the edge is; then the part that is kept.
+  wall: vec4<f32>,
+  how: vec4<f32>,
+  matte: vec4<f32>,
+  // The opening a wipe's scene is seen through: which shape, how far it is, how
+  // wide its edge and the frame for its height; then the way it runs.
+  shape: vec4<f32>,
+  run: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var pattern: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -3603,14 +3948,124 @@ fn nv12(uv: vec2<f32>) -> vec4<f32> {
   return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
+// How bright, and the hue: `key.rs` has the same sum.
+fn split(c: vec3<f32>) -> vec3<f32> {
+  let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+  return vec3<f32>(y, (c.b - y) / 1.8556, (c.r - y) / 1.5748);
+}
+
+// How much of a colour is kept: 0 is the wall.
+fn keeps(c: vec3<f32>) -> f32 {
+  let s = split(c);
+  var near = 1.0 - max(abs(s.x - p.wall.z), 2.0 * length(s.yz)) / 0.25;
+  if (p.wall.w < 1.5) {
+    let size = length(p.wall.xy);
+    let dir = p.wall.xy / size;
+    let along = dot(s.yz, dir);
+    // In the shade it has less colour, by as much as it has less light.
+    let lit = clamp(s.x / p.wall.z, 0.35, 1.0);
+    near = (along - length(s.yz - dir * along)) / (size * lit);
+  }
+  return 1.0 - smoothstep(p.how.y, p.how.x, near);
+}
+
+fn picture(uv: vec2<f32>) -> vec4<f32> {
+  if (p.luma.x > 0.0) {
+    return nv12(uv);
+  }
+  return plain(textureSampleLevel(tex, samp, uv, 0.0));
+}
+
+// A picture made of others has its transparency in its colours.
+fn plain(c: vec4<f32>) -> vec4<f32> {
+  if (p.luma.z > 0.0 && c.a > 0.0) {
+    return vec4<f32>(min(c.rgb / c.a, vec3<f32>(1.0)), c.a);
+  }
+  return c;
+}
+
+// The picture without the wall behind it (SPEC 7.11).
+fn keyed(c: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+  if (uv.x < p.matte.x || uv.y < p.matte.y || uv.x > p.matte.z || uv.y > p.matte.w) {
+    return vec4<f32>(0.0);
+  }
+  var kept = keeps(c.rgb);
+  if (p.how.w > 0.0) {
+    var size = p.luma.xy;
+    if (size.x == 0.0) {
+      size = vec2<f32>(textureDimensions(tex));
+    }
+    let d = p.how.w / size;
+    let round = keeps(picture(uv + vec2<f32>(d.x, 0.0)).rgb)
+      + keeps(picture(uv - vec2<f32>(d.x, 0.0)).rgb)
+      + keeps(picture(uv + vec2<f32>(0.0, d.y)).rgb)
+      + keeps(picture(uv - vec2<f32>(0.0, d.y)).rgb);
+    kept = (2.0 * kept + round) / 6.0;
+  }
+  var rgb = c.rgb;
+  if (p.wall.w < 1.5) {
+    // The wall's own light on who is before it, as bright as it was.
+    let s = split(rgb);
+    let dir = normalize(p.wall.xy);
+    let hue = s.yz - dir * max(dot(s.yz, dir), 0.0) * p.how.z;
+    let r = s.x + 1.5748 * hue.y;
+    let b = s.x + 1.8556 * hue.x;
+    let g = (s.x - 0.2126 * r - 0.0722 * b) / 0.7152;
+    rgb = clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  return vec4<f32>(rgb, c.a * kept);
+}
+
+// When the opening comes to a place on the frame: 0 at its start, 1 at its end.
+fn comes(at: vec2<f32>) -> f32 {
+  let along = dot(at, p.run.xy) + p.run.z;
+  let out = (at - 0.5) * vec2<f32>(p.shape.w, 1.0);
+  var when = 0.0;
+  switch i32(p.shape.x) {
+    case 1: { return along; }
+    case 4: { return abs(abs(along - 0.5) * 2.0 - p.run.w); }
+    case 5: { return fract(along * 8.0); }
+    case 2: { when = length(out) / length(vec2<f32>(p.shape.w, 1.0) * 0.5); }
+    case 3: { when = fract(atan2(out.x, -out.y) / 6.28318530718 + 1.0); }
+    default: { when = split(textureSampleLevel(pattern, samp, at, 0.0).rgb).x; }
+  }
+  return when * p.run.x + p.run.z;
+}
+
+// How much of it is there: all behind the edge, nothing before it.
+fn there(at: vec2<f32>) -> f32 {
+  let soft = p.shape.z;
+  return clamp((p.shape.y * (1.0 + soft) - comes(at)) / soft, 0.0, 1.0);
+}
+
+// How much is left of a picture of a slideshow that another comes in the place
+// of (SPEC 7.17), under it: with both as much of what is behind them is seen as
+// through a mix of the two.
+fn left(at: vec2<f32>) -> f32 {
+  let uv = at * p.run.xy + p.run.zw;
+  var over = 0.0;
+  if (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
+    over = textureSampleLevel(pattern, samp, uv, 0.0).a * p.shape.y * p.color.a;
+  }
+  return (1.0 - p.shape.y) / (1.0 - over);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   // Sampled first: a texture sample needs uniform control flow.
-  var c = textureSample(tex, samp, in.uv);
+  var c = plain(textureSample(tex, samp, in.uv));
   if (p.luma.x > 0.0) {
     c = nv12(in.uv);
   }
+  if (p.wall.w > 0.0) {
+    c = keyed(c, in.uv);
+  }
   c = c * p.color;
+  if (p.shape.x == 7.0) {
+    c.a = c.a * left(in.at);
+  } else if (p.shape.x > 0.0) {
+    c.a = c.a * there(in.at);
+  }
   if (in.at.x < p.clip.x || in.at.x >= p.clip.z || in.at.y < p.clip.y || in.at.y >= p.clip.w) {
     discard;
   }

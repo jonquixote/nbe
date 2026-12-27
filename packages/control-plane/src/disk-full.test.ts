@@ -53,6 +53,7 @@ function pkg(): PackageInfo {
     automationRules: [],
     automation: [],
     bindings: new Map(),
+    transitionPresets: new Map(),
   } as unknown as PackageInfo;
 }
 

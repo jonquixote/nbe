@@ -6,16 +6,33 @@
 //! an item, the files put into the show or a scene that is not as written
 //! change, and then of the whole set.
 
-import { CpError, ELEMENT_PATCHES_DIRECTIVE, RUNDOWN_ITEMS_DIRECTIVE, type AskedElement } from "../protocol.js";
+import { CpError, ELEMENT_PATCHES_DIRECTIVE, RUNDOWN_ITEMS_DIRECTIVE, type AskedElement, type AskedSlides } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
-import type { ControlPlaneState, Edit } from "../state.js";
-import { asked, asWas, sceneIdFor, sceneNow, whatChanged, type ShowScene, type Wanted } from "../scenes.js";
+import { scenePatchKey, type ControlPlaneState, type Edit } from "../state.js";
+import { asked, asWas, elementsOf, nestingFault, sceneIdFor, sceneNow, slidesIn, stayingPut, whatChanged, type Look, type ShowScene, type SlidesChange, type Wanted } from "../scenes.js";
 import { mediaKind, mustBeInFolder } from "../media.js";
-import { adding, asWritten, moved, removing, skipping, withFound, withGraphic, withMedia, withNewScene, withoutGraphic, withScene, type RundownPlan, type SceneGraphic } from "../rundown.js";
+import { has, sameWay, type Switch, type SwitchKind } from "../transitions.js";
+import { adding, asWritten, moved, removing, skipping, withFound, withGraphic, withMedia, withNewScene, withoutGraphic, withScene, withSwitch, type RundownPlan, type SceneGraphic } from "../rundown.js";
 
 export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   /** What the render node is sent: the added items, the items' graphics, the files put into the show and the scenes that are not as written, each the whole set. */
   const forEngine = (state: ControlPlaneState) => ({ added: state.addedItems(), graphics: state.sceneGraphics(), media: state.addedMedia(), scenes: state.changedScenes() });
+
+  /** What each scene has in it, as `plan` has them. */
+  const lookingAt = (state: ControlPlaneState, plan: RundownPlan): Look => (id) => {
+    const scene = sceneNow(plan.scenes, state.writtenScenes(), id);
+    return scene && elementsOf(scene, state.writtenScenes());
+  };
+  /** Refuses a plan whose scenes cannot be in one another as they are (v0.4.46 row 60; SPEC §7.7). */
+  const mustNest = (state: ControlPlaneState, plan: RundownPlan): RundownPlan => {
+    const written = state.writtenScenes();
+    const fault = nestingFault([...written.keys(), ...plan.scenes.map((s) => s.id)], lookingAt(state, plan));
+    if (!fault) return plan;
+    const name = plan.scenes.find((s) => s.id === fault.sceneId)?.name ?? written.get(fault.sceneId)?.name ?? fault.sceneId;
+    throw fault.is === "circle"
+      ? new CpError("E_BAD_PAYLOAD", `${name} would be in itself`)
+      : new CpError("E_FORBIDDEN_STATE", fault.is === "deep" ? `${name} would have scenes in one another more than four deep` : `${name} would have more than eight scenes and groups in it`);
+  };
 
   /**
    * Run `change`, which puts `next` in force, and tell the render node if what
@@ -28,9 +45,8 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
   const changing = (ctx: HandlerCtx, next: RundownPlan, change: () => Record<string, unknown> | void): HandlerOutput => {
     const { state } = ctx;
     const onAir = state.itemsOnAir();
-    const scenes = onAir.map((id) => state.pkg!.items.get(id)?.sceneRef);
     const graphics = (plan: RundownPlan) => JSON.stringify(plan.graphics.filter((g) => onAir.includes(g.itemId)));
-    const elements = (plan: RundownPlan) => JSON.stringify(scenes.map((id) => id && sceneNow(plan.scenes, state.writtenScenes(), id)?.elements));
+    const elements = (plan: RundownPlan) => JSON.stringify(state.scenesOnAir(lookingAt(state, plan)).map((id) => [id, sceneNow(plan.scenes, state.writtenScenes(), id)?.elements]));
     const was = state.rundownPlan()!;
     // One that is found comes into a picture that is on the air. One that goes
     // may be heard, or be the clip of a transition, with nothing showing it.
@@ -39,7 +55,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     const onTheAir = not(next, was).some((f) => seen.includes(f.id)) || (state.showState === "RUNNING" && not(was, next).length > 0);
     if (onTheAir && ctx.may?.("element.set") !== true) throw new CpError("E_AUTH", "it may be on the air: this role may not change what is");
     if ((graphics(next) !== graphics(was) && ctx.may?.("graphic.show") !== true) || (elements(next) !== elements(was) && ctx.may?.("element.set") !== true)) {
-      throw new CpError("E_AUTH", `${onAir.join(" and ")} on the View: this role may not change what is on the air`);
+      throw new CpError("E_AUTH", `${onAir.join(" and ")} on the View: this role may not change what is on the air`.trim());
     }
     const patches = () => Object.fromEntries(state.elementPatches);
     const before = JSON.stringify(forEngine(state));
@@ -81,8 +97,32 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
   /** What a command asks to be in a scene, `now` being what is in it; and the plan with the files among it. */
   const elementsAsked = (state: ControlPlaneState, given: unknown, now?: ShowScene) => {
     let plan = state.rundownPlan()!;
+    // A slideshow's pictures by their ids, each once; one it has already may be on its way, or gone.
+    const slides = ({ pictures, ...given }: AskedSlides, has: readonly string[] = []): SlidesChange => {
+      const way = given as SlidesChange; // as JSON has it: a key that is there says something
+      if (!pictures) return way;
+      const ids = pictures.map((p) => {
+        if ("assetId" in p) {
+          if (!has.includes(p.assetId)) state.requirePicture(p.assetId);
+          return p.assetId;
+        }
+        if (mediaKind(p.file) !== "image") throw new CpError("E_BAD_PAYLOAD", "a slideshow shows pictures, not videos");
+        const put = withFile(state, plan, p.file, p.name);
+        plan = put.plan;
+        return put.sceneId;
+      });
+      return { ...way, assetIds: [...new Set(ids)] };
+    };
     const want = (given as AskedElement[]).map((w): Wanted => {
-      if (!("file" in w)) return w;
+      if ("slides" in w && w.slides !== undefined) {
+        if (!("id" in w)) {
+          const made = slides(w.slides);
+          return { ...w, slides: { ...made, assetIds: made.assetIds! } };
+        }
+        const e = now?.elements.find((e) => e.id === w.id);
+        return { ...w, slides: slides(w.slides, e && slidesIn(e, state.writtenScenes())?.assetIds) };
+      }
+      if (!("file" in w)) return w as Wanted;
       const put = withFile(state, plan, w.file, w.name);
       plan = put.plan;
       return { source: { kind: "media", id: put.sceneId }, ...(w.box === undefined ? {} : { box: w.box }) };
@@ -135,7 +175,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       }
       const graphic = payload.graphic === undefined ? undefined : graphicOf(state, payload.graphic as Record<string, unknown>);
       const next = adding(plan, state.itemsAsWritten(), { has: (id) => state.pkg!.scenes.has(id) || plan.media.some((m) => m.id === id) || plan.scenes.some((s) => s.id === id) }, what, payload.beforeItemId as string | null, (id) => state.itemIdTaken(id), graphic);
-      return put(ctx, "add", next.id, next.plan, { itemId: next.id });
+      return put(ctx, "add", next.id, mustNest(state, next.plan), { itemId: next.id });
     },
   });
 
@@ -156,10 +196,17 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
         ...(payload.name === undefined ? {} : { name: String(payload.name) }),
         elements,
       };
-      const next = withScene(plan, scene, asWas(scene, scenes));
-      const { did, elementId } = whatChanged(was, scene);
+      const next = mustNest(state, withScene(plan, scene, asWas(scene, scenes), state.writtenScenes()));
+      const { did, elementId } = whatChanged(was, scene, scenes);
+      // What goes into a group or out of one stays where it is seen, and
+      // nothing is left of a group that is no more.
+      const airs = state.sceneElementsView(sceneId);
+      const after = elementsOf(scene, scenes);
+      const own = (id: string) => state.elementPatches.get(scenePatchKey(sceneId, id));
+      const moved = [...stayingPut(airs, after)].map(([id, transform]) => [scenePatchKey(sceneId, id), { ...own(id), transform }] as const);
+      const gone = airs.filter((e) => e.kind === "group" && own(e.id) && !after.some((a) => a.id === e.id)).map((e) => [scenePatchKey(sceneId, e.id), null] as const);
       return changing(ctx, next, () => {
-        state.changeRundown(did, { sceneId, ...(elementId === undefined ? {} : { elementId }) }, next);
+        state.changeRundown(did, { sceneId, ...(elementId === undefined ? {} : { elementId }) }, next, [...moved, ...gone]);
         return { sceneId, elements: scene.elements.map((e) => e.id) };
       });
     },
@@ -191,7 +238,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     sends: true,
     handler: (ctx, payload) => {
       const id = String(payload.itemId);
-      return put(ctx, "remove", id, removing(planOf(ctx.state), id));
+      return put(ctx, "remove", id, removing(planOf(ctx.state), id, ctx.state.writtenScenes()));
     },
   });
 
@@ -205,6 +252,35 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       return payload.fields === null
         ? put(ctx, "graphicOff", id, withoutGraphic(plan, id, String(payload.templateId)))
         : put(ctx, "graphic", id, withGraphic(plan, { ...graphicOf(ctx.state, payload), itemId: id }));
+    },
+  });
+
+  // v0.4.46 row 61: how the board's key of a transition goes.
+  reg.set("transition.set", {
+    forward: false,
+    sends: true,
+    handler: (ctx, payload) => {
+      const { state } = ctx;
+      const { kind, picture, ...given } = payload as Switch & { kind: SwitchKind; picture?: { assetId: string } | { file: string; name: string } };
+      let plan = planOf(state);
+      if (picture === undefined && Object.keys(given).length === 0) return put(ctx, "transition", null, withSwitch(plan, kind, null, state.writtenScenes()));
+      const not = [...Object.keys(given), ...(picture ? ["matteAssetId"] : [])].find((field) => !has(kind, field));
+      if (not) throw new CpError("E_BAD_PAYLOAD", `a ${kind} has no ${not === "matteAssetId" ? "picture" : not}`);
+      if (picture && given.shape !== undefined) throw new CpError("E_BAD_PAYLOAD", "a wipe goes by a shape or by a picture, not both");
+      const { matteAssetId: was, ...now } = plan.switches[kind] ?? state.writtenSwitch(kind);
+      let matteAssetId = given.shape === undefined ? was : undefined;
+      if (picture && "file" in picture) {
+        if (mediaKind(picture.file) !== "image") throw new CpError("E_BAD_PAYLOAD", "a wipe goes by a picture, not by a video");
+        const added = withFile(state, plan, picture.file, picture.name);
+        plan = added.plan;
+        matteAssetId = added.sceneId;
+      } else if (picture) {
+        state.requirePicture(picture.assetId);
+        matteAssetId = picture.assetId;
+      }
+      const way: Switch = { ...now, ...given, ...(matteAssetId === undefined ? {} : { matteAssetId }) };
+      const written = sameWay(kind, state.requirePackage().houseRate, way, state.writtenSwitch(kind));
+      return put(ctx, "transition", null, withSwitch(plan, kind, written ? null : way, state.writtenScenes()));
     },
   });
 

@@ -8,9 +8,10 @@
 //! starts from the manifest. A `scope` (v0.4.46 row 22) is a scene: the
 //! change is that scene's own, keyed `<scene>/<element>`, and a change to
 //! every element with the id is the last word on what it changes. What is
-//! still unbuilt is refused, changing nothing: `chromaKey`, `transform.crop`,
-//! and the box of a graphic, ticker or clock. The engine's half, in pixels,
-//! is `crates/nbe-engine/tests/element_route.rs`.
+//! still unbuilt is refused, changing nothing: the box of a graphic, ticker
+//! or clock, which has no picture for `chromaKey` (row 57) or
+//! `transform.crop` (row 58) either. The engine's half, in pixels, is
+//! `crates/nbe-engine/tests/element_route.rs`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -126,6 +127,67 @@ test("element.set lays each patch over the last and sends the patch it kept", as
   assert.deepEqual(state.elementPatches.get("CARD"), { opacity: 0.25, visible: false });
 });
 
+/** Its background and the part of it, as the board is told of `PIC` in scene S. */
+const seen = (state: ControlPlaneState) => {
+  const e = state.sceneElementsView("S").find((x) => x.id === "PIC")!;
+  return { box: e.box, crop: e.crop, wall: e.wall };
+};
+const WHOLE = { u: 0, v: 0, w: 1, h: 1 };
+
+test("v0.4.46 row 57: a wall is taken out of a picture's background, each part of how by itself", async () => {
+  const { deps, bridge, state } = makeDeps();
+  const set = (chromaKey: Record<string, unknown>, scope?: string) =>
+    run(deps, "element.set", { elementId: "PIC", ...(scope && { scope }), patch: { chromaKey } });
+  assert.equal(seen(state).wall, null);
+  await set({ color: "green" });
+  assert.deepEqual(sent(bridge), [{ command: "element.set", payload: { elementId: "PIC", patch: { chromaKey: { color: "green", enabled: true } } } }]);
+  assert.deepEqual(seen(state).wall, { color: "green", tolerance: 0.3 });
+  // The whole of it is sent and kept, whatever was named.
+  await set({ tolerance: 0.45 }, "S");
+  const own = { color: "green", enabled: true, tolerance: 0.45 };
+  assert.deepEqual(sent(bridge), [{ command: "element.set", payload: { elementId: "PIC", scope: "S", patch: { chromaKey: own } } }]);
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { PIC: { chromaKey: { color: "green", enabled: true } }, "S/PIC": { chromaKey: own } });
+  await set({ enabled: false }, "S");
+  assert.equal(seen(state).wall, null);
+  await set({ tolerance: 0.5 }, "S");
+  assert.equal(seen(state).wall, null, "how much of it is not whether");
+  await set({ enabled: true, customColorHex: "#000000" }, "S");
+  assert.deepEqual(seen(state).wall, { color: "#000000", tolerance: 0.5 });
+  await set({ color: "blue" }, "S");
+  assert.deepEqual(seen(state).wall, { color: "blue", tolerance: 0.5 });
+});
+
+test("v0.4.46 row 58: a part of a picture is shown; a move leaves the part, and the part the place", async () => {
+  const { deps, bridge, state } = makeDeps();
+  const set = (transform: Record<string, unknown>) => run(deps, "element.set", { elementId: "PIC", scope: "S", patch: { transform } });
+  assert.deepEqual(seen(state).crop, WHOLE);
+  await set({ x: 0.5, w: 0.5 });
+  bridge.drain();
+  await set({ crop: { u: 0.25 } });
+  const crop = { u: 0.25, v: 0, w: 0.75, h: 1 };
+  assert.deepEqual(sent(bridge), [{ command: "element.set", payload: { elementId: "PIC", scope: "S", patch: { crop } } }], "all of what is left of it");
+  assert.deepEqual(seen(state), { box: { x: 0.5, y: 0, w: 0.5, h: 1 }, crop, wall: null });
+  await set({ x: 0.1 });
+  assert.deepEqual(seen(state).crop, crop);
+  await set({ x: 0, y: 0, w: 0.4, h: 0.4, crop: { u: 0.5, v: 0.5, w: 0.9, h: 0.25 } });
+  assert.deepEqual(seen(state), { box: { x: 0, y: 0, w: 0.4, h: 0.4 }, crop: { u: 0.5, v: 0.5, w: 0.5, h: 0.25 }, wall: null }, "no part is outside of it");
+});
+
+test("a wall and a part made by hand are kept with the show, undone by their name, and gone when they are as written", async () => {
+  const { deps, state } = makeDeps();
+  const set = (patch: Record<string, unknown>) => run(deps, "element.set", { elementId: "PIC", scope: "S", patch });
+  const kept = () => (state as unknown as { rundownPlan(): { patches: object } }).rundownPlan().patches;
+  const undo = () => (state.showStateView().rundown as { undo: { did: string } | null }).undo?.did;
+  await set({ chromaKey: { color: "green" } });
+  assert.equal(undo(), "wall");
+  assert.deepEqual(kept(), { "S/PIC": { chromaKey: { color: "green", enabled: true } } });
+  await set({ transform: { x: 0, w: 0.5, crop: { w: 0.5 } } });
+  assert.equal(undo(), "crop");
+  await run(deps, "edit.undo", {});
+  await set({ chromaKey: { enabled: false } });
+  assert.deepEqual(kept(), {});
+});
+
 const REFUSED: Array<[string, Record<string, unknown>, string, RegExp]> = [
   // v0.4.46 row 22: a scope names a scene of the show that declares the
   // element; an item's id is no scene.
@@ -134,11 +196,14 @@ const REFUSED: Array<[string, Record<string, unknown>, string, RegExp]> = [
   ["element.set", { elementId: "HIDDEN", scope: "S2", patch: { opacity: 0.5 } }, "E_NOT_FOUND", /scene S2 declares no element HIDDEN/],
   ["element.set", { elementId: "CARD", scope: "S2", patch: { transform: { x: 0.5 } } }, "E_UNSUPPORTED_FEATURE", /is a graphic, whose box cannot move/],
   ["element.toggle", { elementId: "NOPE", scope: "S" }, "E_NOT_FOUND", /no such element/],
-  ["element.set", { elementId: "PIC", patch: { visible: false, chromaKey: { enabled: true } } }, "E_UNSUPPORTED_FEATURE", /no keyer/],
-  ["element.set", { elementId: "PIC", patch: { visible: false, transform: { crop: { u: 0.1 } } } }, "E_UNSUPPORTED_FEATURE", /nothing draws a crop/],
+  // v0.4.46 rows 57 and 58: a picture's, and no graphic's.
+  ["element.set", { elementId: "CARD", patch: { visible: false, chromaKey: { enabled: true } } }, "E_UNSUPPORTED_FEATURE", /is a graphic: it is no picture/],
+  ["element.set", { elementId: "CARD", patch: { visible: false, transform: { crop: { u: 0.1 } } } }, "E_UNSUPPORTED_FEATURE", /is a graphic: it is no picture/],
+  ["element.set", { elementId: "PIC", patch: { visible: false, chromaKey: { color: "custom" } } }, "E_BAD_PAYLOAD", /needs customColorHex/],
+  ["element.set", { elementId: "PIC", patch: { visible: false, transform: { crop: { w: 0 } } } }, "E_BAD_PAYLOAD", /crop\.w/],
   ["element.set", { elementId: "CARD", patch: { visible: false, transform: { x: 0.5 } } }, "E_UNSUPPORTED_FEATURE", /is a graphic, whose box cannot move/],
   ["element.set", { elementId: "PIC", patch: { opacity: 2 } }, "E_BAD_PAYLOAD", /./],
-  ["element.set", { elementId: "PIC", patch: { visible: false, transform: { x: 9 } } }, "E_BAD_PAYLOAD", /transform\.x/],
+  ["element.set", { elementId: "PIC", patch: { visible: false, transform: { x: 101 } } }, "E_BAD_PAYLOAD", /transform\.x/],
   ["element.set", { elementId: "PIC", patch: { visible: false, transform: { w: -1 } } }, "E_BAD_PAYLOAD", /transform\.w/],
   ["element.toggle", { elementId: "NOPE" }, "E_NOT_FOUND", /no such element/],
   ["element.set", { elementId: "NOPE", patch: { chromaKey: { enabled: true } } }, "E_NOT_FOUND", /no such element/],

@@ -689,26 +689,26 @@
       "properties": {
         "x": {
           "type": "number",
-          "minimum": -2,
-          "maximum": 3,
+          "minimum": -100,
+          "maximum": 100,
           "default": 0
         },
         "y": {
           "type": "number",
-          "minimum": -2,
-          "maximum": 3,
+          "minimum": -100,
+          "maximum": 100,
           "default": 0
         },
         "w": {
           "type": "number",
           "minimum": 0,
-          "maximum": 3,
+          "maximum": 100,
           "default": 1
         },
         "h": {
           "type": "number",
           "minimum": 0,
-          "maximum": 3,
+          "maximum": 100,
           "default": 1
         },
         "crop": {
@@ -954,6 +954,7 @@
             "clock",
             "sceneRef",
             "group",
+            "slideshow",
             "plugin"
           ]
         },
@@ -1025,6 +1026,9 @@
           "items": {
             "$ref": "#/$defs/Id"
           }
+        },
+        "slides": {
+          "$ref": "#/$defs/Slides"
         },
         "enterAnimation": {
           "$ref": "#/$defs/Animation"
@@ -1150,6 +1154,27 @@
           "if": {
             "properties": {
               "kind": {
+                "const": "slideshow"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "slides"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "slides"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
                 "const": "plugin"
               }
             }
@@ -1175,6 +1200,60 @@
           }
         }
       ]
+    },
+    "Slides": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assetIds"
+      ],
+      "properties": {
+        "assetIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 3600,
+          "default": 5
+        },
+        "change": {
+          "enum": [
+            "cut",
+            "mix",
+            "slide"
+          ],
+          "default": "mix"
+        },
+        "changeSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 0.5
+        },
+        "loop": {
+          "type": "boolean",
+          "default": true
+        },
+        "hideWhenDone": {
+          "type": "boolean",
+          "default": false
+        },
+        "byHand": {
+          "type": "boolean",
+          "default": false
+        },
+        "fill": {
+          "type": "boolean",
+          "default": false
+        }
+      }
     },
     "Animation": {
       "type": "object",
@@ -1328,6 +1407,27 @@
           "description": "A dip's colour (SPEC v0.4.46 row 20): the colour the outgoing scene fades to and the incoming scene comes up from, #rrggbb. Read only for kind dip; absent means black.",
           "type": "string",
           "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "shape": {
+          "description": "The form of the opening a wipe makes (SPEC v0.4.46 row 61). Read only for kind wipe; absent means edge, a straight edge across the frame.",
+          "enum": [
+            "edge",
+            "diagonal",
+            "circle",
+            "clock",
+            "doors",
+            "blinds"
+          ]
+        },
+        "softness": {
+          "description": "How wide a wipe's edge is, 0 to 1 of the whole way (SPEC v0.4.46 row 61). Read only for kind wipe; absent means 0, a hard edge.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "matteAssetId": {
+          "description": "A picture a wipe goes by in place of its shape (SPEC v0.4.46 row 61): an image asset, whose dark parts show the incoming scene first. Read only for kind wipe.",
+          "$ref": "#/$defs/Id"
         },
         "elementOverrides": {
           "type": "object",

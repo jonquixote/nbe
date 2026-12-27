@@ -270,6 +270,7 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
     found: [],
     scenes: [],
     patches: {},
+    switches: { wipe: { shape: "circle", durationFrames: 30 } },
   };
   // B is gone and its scene is not; N is new after C; Z is new and first.
   // Of the graphics, B's went with it and D's template is gone.
@@ -286,6 +287,7 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
     found: [],
     scenes: [],
     patches: {},
+    switches: { wipe: { shape: "circle", durationFrames: 30 } },
   });
   // The package has taken an added id for its own: the package's stands.
   const taken = show([...ITEMS, { id: "B-2", kind: "slate" }]);
@@ -293,7 +295,7 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
 });
 
 test("a producer puts the show in order too; a monitor does not", () => {
-  for (const command of ["rundown.move", "rundown.skip", "rundown.add", "rundown.remove", "rundown.graphic", "rundown.restore", "scene.set", "edit.undo", "edit.redo"] as const) {
+  for (const command of ["rundown.move", "rundown.skip", "rundown.add", "rundown.remove", "rundown.graphic", "rundown.restore", "transition.set", "scene.set", "edit.undo", "edit.redo"] as const) {
     for (const [role, may] of [["admin", true], ["operator", true], ["producer", true], ["monitor", false]] as const) {
       assert.equal(roleAllowed(role, command), may, `${role} ${command}`);
     }

@@ -156,6 +156,8 @@ export class YouTubeChat implements ChatSource {
   private readonly ended = new AbortController();
   private wake: (() => void) | null = null;
   private looks = 0;
+  /** Told to look since the last look began: the next one waits for nothing. */
+  private told = false;
   private searched = -Infinity;
   private uploads: string | null = null;
 
@@ -178,6 +180,7 @@ export class YouTubeChat implements ChatSource {
   look(): void {
     this.looks = 0;
     this.searched = -Infinity;
+    this.told = true;
     this.wake?.();
   }
 
@@ -189,22 +192,23 @@ export class YouTubeChat implements ChatSource {
     let tries = 0;
     while (!this.closed) {
       try {
+        this.told = false;
         const chat = await this.find();
         if (chat === null) {
           this.tell("joining", "Waits for your stream to begin on YouTube");
-          await this.pause(Math.min(this.times.lookMostMs, this.times.lookMs * 1.3 ** this.looks++));
+          await this.rest(Math.min(this.times.lookMostMs, this.times.lookMs * 1.3 ** this.looks++));
         } else await this.read(chat, () => (tries = 0));
       } catch (e) {
         if (this.closed) return;
         if (e instanceof Over) {
           this.looks = 0;
-          await this.pause(this.times.lookMs);
+          await this.rest(this.times.lookMs);
           continue;
         }
         const { why, wait } = e instanceof Away ? e : new Away(UNREACHED);
         this.tell("away", why);
         const soon = Math.min(this.times.laterMs, this.times.againMs * 2 ** tries++);
-        await this.pause({ soon, later: this.times.laterMs, muchLater: this.times.muchLaterMs }[wait]);
+        await this.rest({ soon, later: this.times.laterMs, muchLater: this.times.muchLaterMs }[wait]);
       }
     }
   }
@@ -340,6 +344,11 @@ export class YouTubeChat implements ChatSource {
       // One that was not read to its end is let go of.
       quiet.abort();
     }
+  }
+
+  /** Between two looks. */
+  private async rest(ms: number): Promise<void> {
+    if (!this.told) await this.pause(ms);
   }
 
   private pause(ms: number): Promise<void> {

@@ -223,6 +223,8 @@ const OPERATOR_COMMANDS = new Set([
   "item.reset",
   "element.toggle",
   "element.set",
+  // v0.4.46 row 62: a slideshow by hand. It may be on the air.
+  "slides.step",
   "graphic.show",
   "graphic.hide",
   "graphic.update",
@@ -268,6 +270,8 @@ const OPERATOR_COMMANDS = new Set([
   "scene.set",
   // v0.4.46 row 44: a file for one the package is without.
   "asset.set",
+  // v0.4.46 row 61: how the board's transition keys go.
+  "transition.set",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
@@ -306,6 +310,8 @@ const PRODUCER_COMMANDS = new Set([
   "scene.set",
   // v0.4.46 row 44: a file for one the package is without.
   "asset.set",
+  // v0.4.46 row 61: how the board's transition keys go.
+  "transition.set",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
@@ -450,6 +456,8 @@ export const NODE_OPTIONAL: ReadonlySet<string> = new Set([
   "scene.set",
   // v0.4.46 row 44: a file for one the package is without.
   "asset.set",
+  // v0.4.46 row 61: how the board's transition keys go.
+  "transition.set",
   "rundown.restore",
   "edit.undo",
   "edit.redo",
