@@ -123,6 +123,8 @@ View's clock counts a scene down to its planned length, then up past it
   name they gave. Double-click a name to call it what you like; press
   Return to keep it. Clear it and it goes back to the plain name. Names stay
   on this Mac from show to show.
+- **With many inputs each is one line**, its **MUTE** still on it. Click the
+  arrow at the end of a line to open it; the one that was open closes.
 - **Your microphone is open in every scene**, over a guest, a page or a clip,
   from the moment the show is loaded. **MUTE** is the switch, and it holds
   until you press it again: through every transition, under **SLATE**, and if
@@ -298,12 +300,21 @@ View's clock counts a scene down to its planned length, then up past it
   brings yours back. The show's files are never changed.
 
   **Move a picture where it is.** In the Preview, drag a camera, a guest or
-  a clip to move it, and drag a corner to make it bigger or smaller. It
-  settles on the frame's edges and middle and on the other pictures' lines;
+  a clip to move it, and drag a corner to make it bigger or smaller. Drag an
+  edge over it to cut that side off; drag the edge back and it is there
+  again. It settles on the frame's edges and middle and on the other pictures' lines;
   hold **⌘** to place it freely. Click a picture for the rest of its
   controls; double-click it to put it back the way the show has it. **Esc**
   while you hold it puts it back too. With the Preview off you do the same
   on the View, and the viewers see it as you do it.
+
+  **Take a green screen out.** Click the camera or the guest in the Scene
+  list, and press the green dot after **Remove**: the wall behind them is
+  gone, and what is under them in the list shows through. The blue dot does
+  it for a blue wall, the black one for a logo on black. The fader beside it
+  says how much goes: a little more if some of the wall is still there, a
+  little less if they begin to go with it. Press the dot again to leave the
+  wall in.
 
   A scene can come on air its own way, if the show says so: a wipe, a
   sting, or a particular way from one scene to another. Its tile says it

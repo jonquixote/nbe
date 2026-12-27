@@ -13,12 +13,18 @@ public struct FileDrag: Equatable, Sendable {
     public let names: [String]
     /// Nothing among them can go in: why.
     public let cannot: String?
+    /// How many of them are pictures: several, let go where one thing is
+    /// wanted, are a slideshow (v0.4.46 row 62).
+    public let pictures: Int
+    /// A picture is among them, as far as is known.
+    public var hasPictures: Bool { pictures > 0 || (names.isEmpty && cannot == nil) }
     /// The pointer, in the board's own coordinates.
     public var at: CGPoint
 
     public init(files: [URL], at: CGPoint) {
         let good = files.filter { MediaFiles.kind($0) != nil }
         names = good.map(MediaFiles.name)
+        pictures = good.filter { MediaFiles.kind($0) == .picture }.count
         cannot = files.isEmpty || !good.isEmpty ? nil : files.count == 1 ? MediaFiles.cannot(files[0]).words : "None of these is a video or a picture"
         self.at = at
     }
@@ -46,10 +52,10 @@ public struct FileDrag: Equatable, Sendable {
     }
 
     /// What a lit monitor says, before the hand lets go.
-    public static func words(_ target: SceneDrag.Target) -> String? {
+    public func words(_ target: SceneDrag.Target) -> String? {
         switch target {
-        case .view: "Let go: ON AIR as soon as it is ready"
-        case .preview: "Let go: into the Preview"
+        case .view: pictures > 1 ? "Let go: a slideshow ON AIR as soon as it is ready" : "Let go: ON AIR as soon as it is ready"
+        case .preview: pictures > 1 ? "Let go: a slideshow into the Preview" : "Let go: into the Preview"
         case .missing: "Let go: this is the missing file"
         case .gap, .nowhere: nil
         }
@@ -100,6 +106,27 @@ public final class MediaDesk: ObservableObject {
         // It may have taken a while: the place may be gone.
         let still = model.show?.rundown?.items.contains { $0.id == before } == true
         return (await model.addScene(.rundownAdd(.file(there, name: MediaFiles.name(file)), before: still ? before : nil)).item, nil)
+    }
+
+    /// The same of pictures, as one slideshow (v0.4.46 row 62). `why` can be
+    /// said of one of them while the others are in.
+    public func bring(slideshow files: [URL], before: String?, model: ShellModel) async -> (item: ShowStateView.Item?, why: String?) {
+        let (pictures, why) = await self.pictures(files, model: model)
+        guard !pictures.isEmpty else { return (nil, why) }
+        let still = model.show?.rundown?.items.contains { $0.id == before } == true
+        return (await model.addScene(AddMenu.scene(slideshow: pictures, show: model.show, before: still ? before : nil)).item, why)
+    }
+
+    /// The pictures among `files`, in the show's media folder.
+    public func pictures(_ files: [URL], model: ShellModel) async -> (pictures: [ShellCommand.Picture], why: String?) {
+        var out: [ShellCommand.Picture] = []
+        var why = files.contains { MediaFiles.kind($0) == .video } ? "A slideshow shows pictures, not videos" : nil
+        for file in files where MediaFiles.kind(file) == .picture {
+            let (there, not) = await fetch(file, model: model)
+            if let there { out.append(.file(there, name: MediaFiles.name(file))) }
+            why = why ?? not
+        }
+        return (out, why)
     }
 
     /// `file` in the show's media folder: its name there, or why it is not.

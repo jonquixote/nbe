@@ -214,6 +214,9 @@ pub struct EngineState {
     /// a later take leaves it playing; another sting replaces it; a load, a
     /// stop or a resync clears it.
     pub sting: Mutex<Option<crate::scene::StingPlay>>,
+    /// Where each slideshow is (v0.4.46 row 62). The render loop asks once a
+    /// frame for each one it draws; a `slides.step` takes one on.
+    pub slides: Mutex<crate::slides::Walks>,
     /// Decoded video assets for the loaded package (Prompt 05).
     pub video: Mutex<crate::video::VideoLibrary>,
     /// The decode-session pool; its counts are what telemetry reports.
@@ -587,6 +590,7 @@ impl EngineState {
             package_load_attempts: AtomicU64::new(0),
             transition: Mutex::new(None),
             sting: Mutex::new(None),
+            slides: Mutex::default(),
             video: Mutex::new(crate::video::VideoLibrary::default()),
             sessions: crate::video::SessionPool::new(),
             dropped_frames_total: AtomicU64::new(0),

@@ -67,6 +67,8 @@ let recordAt = 0;
 const refused: string[] = [];
 /** Each take: the item, and whether the control plane reported it on air. */
 const takes: { item: string; onAir: boolean }[] = [];
+/** What the render node said of the slideshow, at each of its pictures. */
+const slidesSeen: string[] = [];
 /** Moments of the run, ms after the take began recording. */
 const marks = new Map<string, number>();
 const awake = { during: false, after: true };
@@ -123,6 +125,8 @@ let droppedItem = "";
 let droppedReady: unknown = null;
 /** The one it made for a scene made on the board. */
 let madeItem = "";
+/** The item of the scene that is a slideshow (row 62). */
+let slideshowItem = "";
 /** Without two of its files: what START says, what a press of each gets, and what the show has once they are found. */
 const without: Record<string, unknown> = {};
 /** The inputs' devices during the show, and what a choice of none there is got. */
@@ -133,7 +137,7 @@ const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
 };
 
-async function take(item: string, transition: "cut" | "mix" = "cut"): Promise<void> {
+async function take(item: string, transition: "cut" | "mix" | "wipe" = "cut"): Promise<void> {
   await run("preview.set", { itemRef: item });
   await run("view.take", { transition, ...(transition === "mix" ? { durationFrames: 15 } : {}) });
   const end = Date.now() + 5000;
@@ -362,8 +366,15 @@ before(async () => {
   });
   assert.equal(made["status"], "ok", `rundown.add of a scene: ${JSON.stringify(made)}`);
   madeItem = String((made["data"] as { itemId: string }).itemId);
-  await take(madeItem);
-  await sleep(700);
+  // v0.4.46 row 61: it comes in by a circle that opens, as the WIPE key was
+  // set to go: the take names no more than the kind.
+  // (The render node hears of it with the take.)
+  const key = await send("transition.set", { kind: "wipe", shape: "circle", softness: 0.1, durationFrames: 75 });
+  assert.equal(key["status"], "ok", `transition.set: ${JSON.stringify(key)}`);
+  await take(madeItem, "wipe");
+  await sleep(1200);
+  mark("wiping");
+  await sleep(1700);
   mark("made");
   await sleep(500);
   await run("scene.set", { sceneId: "scene-me-and-the-harbour", elements: [{ id: "media-harbour" }, { id: "cam" }] });
@@ -380,6 +391,36 @@ before(async () => {
   mark("mirrored");
   await sleep(600);
   await run("input.set", { input: "camera:main", mirror: false });
+
+  // v0.4.46 row 62: three pictures dropped together, on the air by hand and
+  // then by themselves, to the last one.
+  const pictures = (["red", "lime", "blue"] as const).map((colour) => {
+    const drawn = spawnSync(FFMPEG, ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=${colour}:s=320x180,format=rgb24`, "-frames:v", "1", join(state.mediaFolder()!, `${colour}-1.png`)]);
+    assert.equal(drawn.status, 0, drawn.stderr?.toString());
+    return { file: `${colour}-1.png`, name: colour };
+  });
+  const trip = await send("rundown.add", { scene: { name: "Trip", elements: [{ slides: { pictures, byHand: true, change: "cut" } }] }, beforeItemId: "C1" });
+  assert.equal(trip["status"], "ok", `rundown.add of a slideshow: ${JSON.stringify(trip)}`);
+  const slides = () => (state.showStateView() as { slides: Array<{ on: string; sceneId: string; elementId: string; assetId: string }> }).slides;
+  const slideIs = async (assetId: string) => {
+    const from = Date.now();
+    while (slides()[0]?.assetId !== assetId && Date.now() < from + 5_000) await sleep(20);
+    slidesSeen.push(...slides().map((s) => `${s.on} ${s.sceneId} ${s.elementId} ${s.assetId}`));
+    await sleep(400);
+  };
+  const putIn = Date.now();
+  while ((state.showStateView() as { files: Array<{ state: string }> }).files.some((f) => f.state !== "ready") && Date.now() < putIn + 10_000) await sleep(20);
+  slideshowItem = String((trip["data"] as { itemId: string }).itemId);
+  await take(slideshowItem);
+  await slideIs("media-red");
+  mark("slideOne");
+  await run("slides.step", { elementId: "slideshow", by: 1 });
+  await slideIs("media-lime");
+  mark("slideTwo");
+  await run("scene.set", { sceneId: "scene-trip", elements: [{ id: "slideshow", slides: { byHand: false, seconds: 0.5, loop: false } }] });
+  await slideIs("media-blue");
+  await sleep(700);
+  mark("slideThree");
 
   // v0.4.46 row 44: found in the middle of the show, both by one press, under
   // names of their own.
@@ -461,12 +502,12 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // transition switch its preset's length.
   // v0.4.46 row 23: and the elements the inspector lists, as they air: nothing
   // has been changed yet, so each is as the show declares it.
-  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
+  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
   const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null; elements: SceneElement[] }> }).scenes;
   const scene = (id: string) => {
     const s = scenes.find((s) => s.id === id);
-    for (const { visible, opacity, box, declared, ...e } of s?.elements ?? []) {
-      assert.deepEqual({ visible, opacity, box }, declared, `${id}'s ${e.id}`);
+    for (const { visible, opacity, box, crop, wall, declared, ...e } of s?.elements ?? []) {
+      assert.deepEqual({ visible, opacity, box, crop, wall }, declared, `${id}'s ${e.id}`);
       assert.deepEqual([e.changedHere, e.changedEverywhere], [[], []], `${id}'s ${e.id}`);
     }
     return s && { name: s.name, elements: s.elements.map((e) => `${e.kind} ${e.id}`) };
@@ -498,7 +539,7 @@ test("a clip staged on the Preview waits until played, and the engine applies th
 
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.equal(takes.length, 11, `eleven takes: ${JSON.stringify(takes)}`);
+  assert.equal(takes.length, 12, `twelve takes: ${JSON.stringify(takes)}`);
   assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
 });
 
@@ -545,7 +586,7 @@ for (const name of ["name", "headline", "breaking"]) {
 
 test("a scene added with a breaking banner airs next with the banner on it, and the banner goes by itself (v0.4.46 rows 34, 35)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.deepEqual(state.rundownPlan()?.order.slice(-5), [breakingItem, droppedItem, madeItem, "C1", "C2"], "straight after the scene it broke into");
+  assert.deepEqual(state.rundownPlan()?.order.slice(-6), [breakingItem, droppedItem, madeItem, slideshowItem, "C1", "C2"], "straight after the scene it broke into");
   // The same loop from its own start, so compared within the one airing.
   const alone = at("sceneAlone");
   const n = changed(frame(at("withScene", alone)), frame(alone));
@@ -583,6 +624,16 @@ test("a scene made on the board airs as it was made, and changes on the air (v0.
   assert.deepEqual(clip.map((p) => light(inFront, p) < 90), [true, true, true, true], "the camera is in front of it now");
 });
 
+test("a scene comes in by the shape its key was set to (v0.4.46 row 61)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const light = (name: string, [x, y]: readonly [number, number]) => Math.max(...px(frame(at(name)), x, y));
+  // Near the middle the clip gives way to the camera; at the side it is still
+  // black where the clip of the new scene will be.
+  const [middle, side] = [[500, 100], [854, 120]] as const;
+  const seen = ["dropped", "wiping", "made"].map((name) => [light(name, middle) > 180, light(name, side) > 180]);
+  assert.deepEqual(seen, [[true, false], [false, false], [false, true]], "the old scene, a circle of the new one in it, the new one");
+});
+
 test("the board is told which device each input has, and a camera is mirrored on the air (v0.4.46 row 39)", (t) => {
   if (skipReason) return t.skip(skipReason);
   const as = { name: null, reason: null, asked: null, mirror: false };
@@ -599,6 +650,16 @@ test("the board is told which device each input has, and a camera is mirrored on
   const [a, b] = [at("inFront"), at("mirrored")];
   const [there, turned] = [number(frame(a), false), number(frame(b), true)];
   assert.ok(Math.abs(turned - there - (b - a)) < 12, `frame ${there} of the camera, then ${turned}, ${b - a} frames later`);
+});
+
+test("a slideshow goes on by hand on the air, then by itself, and stays on its last picture (v0.4.46 row 62)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(slidesSeen, ["red", "lime", "blue"].map((c) => `view scene-trip slideshow media-${c}`), "what the board is told");
+  const strongest = ["slideOne", "slideTwo", "slideThree"].map((name) => {
+    const seen = px(frame(at(name)), 700, 200);
+    return ["red", "green", "blue"][seen.indexOf(Math.max(...seen))];
+  });
+  assert.deepEqual(strongest, ["red", "green", "blue"]);
 });
 
 test("a show without two of its files is started all the same, and airs them once they are found (v0.4.46 row 44)", (t) => {

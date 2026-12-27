@@ -365,10 +365,26 @@ async fn e3_what_cannot_apply_is_refused_and_changes_nothing() {
         (
             set(
                 3,
-                "top",
+                "base",
                 serde_json::json!({ "visible": false, "chromaKey": { "enabled": true } }),
             ),
             "E_UNSUPPORTED_FEATURE",
+        ),
+        (
+            set(3, "base", serde_json::json!({ "crop": { "u": 0.1 } })),
+            "E_UNSUPPORTED_FEATURE",
+        ),
+        (
+            set(
+                3,
+                "top",
+                serde_json::json!({ "visible": false, "chromaKey": { "color": "custom" } }),
+            ),
+            "E_BAD_PAYLOAD",
+        ),
+        (
+            set(3, "top", serde_json::json!({ "crop": { "w": 0.0 } })),
+            "E_BAD_PAYLOAD",
         ),
         (
             set(
@@ -376,7 +392,7 @@ async fn e3_what_cannot_apply_is_refused_and_changes_nothing() {
                 "top",
                 serde_json::json!({ "visible": false, "transform": { "crop": { "u": 0.1 } } }),
             ),
-            "E_UNSUPPORTED_FEATURE",
+            "E_BAD_PAYLOAD",
         ),
         (
             set(3, "base", serde_json::json!({ "transform": { "x": 0.5 } })),
@@ -869,4 +885,161 @@ async fn e9_an_undo_leaves_the_patches_it_names_and_no_other() {
         .await
         .unwrap();
     assert!(patches(&e).is_empty(), "the show as written");
+}
+
+/// The picture of `top` as five upright bands of these colours, and a GREEN
+/// and a RED one are not among them.
+const BANDS: [[u8; 4]; 5] = [
+    [60, 160, 70, 255],   // a green wall in the light
+    [30, 90, 40, 255],    // and in the shade
+    [241, 201, 165, 255], // a face
+    [0, 0, 0, 255],
+    [140, 165, 140, 255], // grey hair with the wall's light on it
+];
+
+fn bands(dir: &std::path::Path) {
+    let picture = image::RgbaImage::from_fn(100, 32, |x, _| image::Rgba(BANDS[x as usize / 20]));
+    picture.save(dir.join("media/green.png")).unwrap();
+}
+
+/// What airs in the middle of each band.
+async fn across(e: &mut Engine) -> [[u8; 4]; 5] {
+    let f = frame(e).await;
+    std::array::from_fn(|i| px(&f, VIEW_W * (2 * i as u32 + 1) / 10, VIEW_H / 2))
+}
+
+fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
+}
+
+/// v0.4.46 row 57, §7.11: the wall goes, in its light and its shade, whoever
+/// is before it stays as they are, and its light on them is taken back.
+#[tokio::test]
+async fn e9_a_wall_is_taken_out_of_a_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    bands(dir.path());
+    let mut e = loaded_engine(dir.path()).await;
+    let shown = across(&mut e).await;
+    assert!(
+        shown.iter().zip(BANDS).all(|(s, b)| near(*s, b)),
+        "precondition: {shown:?}"
+    );
+
+    let key = |sv, key: serde_json::Value| set(sv, "top", serde_json::json!({ "chromaKey": key }));
+    e.handler
+        .apply(&key(
+            3,
+            serde_json::json!({ "enabled": true, "color": "green" }),
+        ))
+        .await
+        .unwrap();
+    let shown = across(&mut e).await;
+    assert_eq!(
+        shown[..2],
+        [RED, RED],
+        "the fill under it airs where the wall was"
+    );
+    assert!(
+        near(shown[2], BANDS[2]) && near(shown[3], BANDS[3]),
+        "{shown:?}"
+    );
+    let [r, g, b, _] = shown[4].map(i32::from);
+    assert!(
+        g - (r + b) / 2 <= 14 && g > 120,
+        "25 more green than the rest of it before: {:?}",
+        shown[4]
+    );
+
+    // The black behind a logo goes, and nothing else does.
+    let black =
+        serde_json::json!({ "enabled": true, "color": "custom", "customColorHex": "#000000" });
+    e.handler.apply(&key(4, black)).await.unwrap();
+    let shown = across(&mut e).await;
+    assert_eq!(shown[3], RED);
+    assert!(
+        [0, 1, 2, 4].iter().all(|&i| near(shown[i], BANDS[i])),
+        "{shown:?}"
+    );
+
+    // What is outside the part that is kept goes, whatever its colour.
+    let part = serde_json::json!({ "enabled": true, "color": "blue", "garbageMatte": { "x": 0.4, "w": 0.4 } });
+    e.handler.apply(&key(5, part)).await.unwrap();
+    let shown = across(&mut e).await;
+    assert_eq!([shown[0], shown[1], shown[4]], [RED; 3]);
+    assert!(
+        near(shown[2], BANDS[2]) && near(shown[3], BANDS[3]),
+        "{shown:?}"
+    );
+
+    e.handler
+        .apply(&key(6, serde_json::json!({ "enabled": false })))
+        .await
+        .unwrap();
+    let shown = across(&mut e).await;
+    assert!(
+        shown.iter().zip(BANDS).all(|(s, b)| near(*s, b)),
+        "as it was: {shown:?}"
+    );
+}
+
+/// v0.4.46 row 58: a part of a picture fills its box; a move leaves the part,
+/// and a part the box. As the show declares both, too.
+#[tokio::test]
+async fn e10_a_part_of_a_picture_is_shown_in_its_box() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    bands(dir.path());
+    let mut e = loaded_engine(dir.path()).await;
+    let face = serde_json::json!({ "u": 0.4, "w": 0.2 });
+    e.handler
+        .apply(&set(3, "top", serde_json::json!({ "crop": face })))
+        .await
+        .unwrap();
+    assert!(across(&mut e).await.iter().all(|c| near(*c, BANDS[2])));
+    e.handler
+        .apply(&set(
+            4,
+            "top",
+            serde_json::json!({ "transform": { "x": 0.5, "w": 0.5 } }),
+        ))
+        .await
+        .unwrap();
+    let shown = across(&mut e).await;
+    assert_eq!(shown[..2], [RED, RED]);
+    assert!(
+        near(shown[3], BANDS[2]) && near(shown[4], BANDS[2]),
+        "{shown:?}"
+    );
+    e.handler
+        .apply(&set(
+            5,
+            "top",
+            serde_json::json!({ "crop": { "u": 0.6, "w": 0.2 } }),
+        ))
+        .await
+        .unwrap();
+    let shown = across(&mut e).await;
+    assert_eq!(shown[..2], [RED, RED], "the box stays");
+    assert!(near(shown[4], BANDS[3]), "{shown:?}");
+
+    // A resync has the whole of it.
+    let patches = serde_json::json!({ "SCN_A1/top": { "crop": face, "chromaKey": { "enabled": true, "color": "custom", "customColorHex": "#f1c9a5" } } });
+    e.handler
+        .apply(&resync(6, dir.path(), 1, Some(patches)))
+        .await
+        .unwrap();
+    assert_eq!(across(&mut e).await, [RED; 5]);
+
+    let path = dir.path().join("manifest.json");
+    let mut m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let top = &mut m["scenes"][0]["elements"][1];
+    top["transform"] = serde_json::json!({ "crop": { "u": 0.0, "w": 0.6 } });
+    top["chromaKey"] = serde_json::json!({ "enabled": true });
+    std::fs::write(&path, m.to_string()).unwrap();
+    let mut e = loaded_engine(dir.path()).await;
+    let shown = across(&mut e).await;
+    assert_eq!([shown[0], shown[2]], [RED, RED], "{shown:?}");
+    assert!(near(shown[4], BANDS[2]), "{shown:?}");
 }

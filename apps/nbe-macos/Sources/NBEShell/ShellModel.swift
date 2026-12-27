@@ -294,6 +294,9 @@ public final class ShellModel: ObservableObject {
             loadFixture()
             show = Fixture.reordered
             status.previewItem = "C1"; telemetry.previewItem = "C1"
+        case .panel:
+            loadFixture()
+            show?.guestIds = ["g1", "g2", "g3"]
         case .missing:
             loadFixture(state: .stopped)
             show = Fixture.missing
@@ -402,7 +405,7 @@ public final class ShellModel: ObservableObject {
 
     /// An element under the hand (v0.4.46 row 23), by itself and its scope.
     public func setElement(_ command: ShellCommand) {
-        guard case .elementSet(let id, let scope, _, _, _) = command else { return run(command) }
+        guard case .elementSet(let id, let scope, _, _, _, _, _) = command else { return run(command) }
         hold("element/\(scope ?? "")/\(id)", command)
     }
 
@@ -561,7 +564,7 @@ public final class ShellModel: ObservableObject {
     private nonisolated static let drawnFrom: Set<String> = [
         "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages", "guests",
         "devices", "inputSettings", "webcam", "streamPlaces",
-        "previewPlaying", "visibleOverlays", "engine:adopted",
+        "previewPlaying", "visibleOverlays", "slides", "engine:adopted",
     ]
 
     func fold(_ frame: InboundFrame) {
@@ -713,6 +716,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     /// Loaded without the field report's video and a sound (v0.4.46 row 44):
     /// what is missing, and the keys that find it.
     case missing
+    /// Three guests, a page and a sound (v0.4.46 row 59): each input a line.
+    case panel
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own
@@ -829,7 +834,8 @@ public enum Fixture {
                      {"id":"guest","kind":"guest","source":{"kind":"guest","id":"g1"},"visible":true,"opacity":1,"box":{"x":0.51,"y":0.2,"w":0.46,"h":0.46},"boxFixed":false,
                       "declared":{"visible":true,"opacity":1,"box":{"x":0.51,"y":0.2,"w":0.46,"h":0.46}},"changedHere":[],"changedEverywhere":[]},
                      {"id":"cam","kind":"camera","source":{"kind":"camera","id":"main"},"visible":true,"opacity":0.8,"box":{"x":0.03,"y":0.04,"w":0.28,"h":0.28},"boxFixed":false,
-                      "declared":{"visible":true,"opacity":1,"box":{"x":0.03,"y":0.2,"w":0.46,"h":0.46}},"changedHere":["opacity","transform"],"changedEverywhere":[]},
+                      "crop":{"u":0,"v":0,"w":1,"h":1},"wall":{"color":"green","tolerance":0.3},
+                      "declared":{"visible":true,"opacity":1,"box":{"x":0.03,"y":0.2,"w":0.46,"h":0.46},"crop":{"u":0,"v":0,"w":1,"h":1},"wall":null},"changedHere":["chromaKey","opacity","transform"],"changedEverywhere":[]},
                      {"id":"bg","kind":"videoLoop","source":{"kind":"asset","id":"studio_loop"},"visible":false,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,
                       "declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":["visible"],"changedEverywhere":[]}]},
                    {"id":"SCN_GUEST","name":"Guest","elements":[
@@ -837,6 +843,9 @@ public enum Fixture {
                       "declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]},{"id":"SCN_FIELD","name":"Field report"},{"id":"SCN_CLOSE","name":"Close"}],
          "transitions":[{"id":"mix","kind":"mix","durationFrames":15},{"id":"wipe","kind":"wipe","durationFrames":20},{"id":"move","kind":"move","durationFrames":20},
                          {"id":"slide","kind":"slide","durationFrames":20},{"id":"dip","kind":"dip","durationFrames":30}],
+         "switches":[{"kind":"mix","durationFrames":15,"changed":false},{"kind":"wipe","durationFrames":20,"changed":false},{"kind":"move","durationFrames":20,"changed":false},
+                     {"kind":"slide","durationFrames":20,"changed":false},{"kind":"dip","durationFrames":30,"changed":false}],
+         "pictures":[{"id":"leaf","name":"Leaf"}],
          "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug"],
          "templates":[{"id":"tpl_name","kind":"lowerThirdName","fields":[{"name":"name","label":"Name"},{"name":"role","label":"Role / location"}]},
                       {"id":"tpl_headline","kind":"lowerThirdHeadline","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},

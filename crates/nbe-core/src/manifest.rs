@@ -714,6 +714,9 @@ pub struct Element {
     pub plugin_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<String>,
+    /// The pictures of a `slideshow`, and how it goes (v0.4.46 row 62).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slides: Option<Slides>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter_animation: Option<Animation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -733,7 +736,46 @@ pub enum ElementKind {
     Clock,
     SceneRef,
     Group,
+    Slideshow,
     Plugin,
+}
+
+/// Pictures of the show in one box, one after the other (SPEC §7.17).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Slides {
+    pub asset_ids: Vec<String>,
+    #[serde(default = "default_slide_seconds")]
+    pub seconds: f64,
+    #[serde(default)]
+    pub change: SlideChange,
+    #[serde(default = "default_slide_change")]
+    pub change_seconds: f64,
+    #[serde(default = "default_true", rename = "loop")]
+    pub loop_: bool,
+    #[serde(default)]
+    pub hide_when_done: bool,
+    #[serde(default)]
+    pub by_hand: bool,
+    #[serde(default)]
+    pub fill: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SlideChange {
+    Cut,
+    #[default]
+    Mix,
+    Slide,
+}
+
+fn default_slide_seconds() -> f64 {
+    5.0
+}
+
+fn default_slide_change() -> f64 {
+    0.5
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -811,6 +853,14 @@ pub struct TransitionPreset {
     /// A dip's colour, `#rrggbb` (SPEC v0.4.46 row 20); read only for `dip`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The opening a wipe makes, how wide its edge is and the picture it goes
+    /// by in place of the shape (SPEC v0.4.46 row 61); read only for `wipe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<WipeShape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub softness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte_asset_id: Option<String>,
     /// A sting's clip (SPEC v0.4.43 row 2); read only for `sting`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sting_asset_id: Option<String>,
@@ -831,6 +881,18 @@ pub enum WipeDirection {
     Left,
     Down,
     Up,
+}
+
+/// The form of the opening a wipe makes (SPEC v0.4.46 row 61).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WipeShape {
+    Edge,
+    Diagonal,
+    Circle,
+    Clock,
+    Doors,
+    Blinds,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

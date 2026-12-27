@@ -127,6 +127,8 @@ const rampMs = z.number().min(5).max(50);
 /** A wipe's edge direction (v0.4.43 row 1): which way the edge travels. */
 export const WipeDirectionSchema = z.enum(["right", "left", "down", "up"]);
 /** A dip's colour (v0.4.46 row 20): `#rrggbb`. */
+/** The form of the opening a wipe makes (v0.4.46 row 61). */
+export const WipeShapeSchema = z.enum(["edge", "diagonal", "circle", "clock", "doors", "blinds"]);
 export const DipColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const id = z.string().min(1);
 /** How long a graphic stays up before it goes by itself, in seconds (v0.4.46 row 34). */
@@ -183,14 +185,44 @@ const voiceSound = {
 export const InputSettingSchema = z.object({ device: deviceId.optional(), mirror: z.boolean(), ...voiceSound }).strict();
 export type InputSetting = z.infer<typeof InputSettingSchema>;
 /** Where an element is, the whole View being 0 to 1 each way: the manifest's ranges. */
+/** How far a box may lie from the frame and how large it may be, in frames: something small in a group is a large part of it, and the other way round (v0.4.46 row 60). */
+export const BOX_MOST = 100;
+const side = z.number().min(-BOX_MOST).max(BOX_MOST);
+const length = z.number().min(0).max(BOX_MOST);
 export const ElementBoxSchema = z
-  .object({ x: z.number().min(-2).max(3), y: z.number().min(-2).max(3), w: z.number().min(0).max(3), h: z.number().min(0).max(3) })
+  .object({ x: side, y: side, w: length, h: length })
   .strict();
-/** What an element made on the board shows: a camera, a guest, a web page, or a window or screen of this Mac by its id, or a file put into the show by its own. */
-export const ElementSourceSchema = z.object({ kind: z.enum(["camera", "guest", "browser", "screen", "media"]), id: madeId }).strict();
-/** What a command asks to be in a scene: something that is in it now, something another scene has, something new, or a file of the show's media folder. */
+/** What an element made on the board shows: a camera, a guest, a web page, or a window or screen of this Mac by its id, a file put into the show by its own, or (v0.4.46 row 60) another scene of the show by its. */
+export const ElementSourceSchema = z.object({ kind: z.enum(["camera", "guest", "browser", "screen", "media", "scene"]), id: madeId }).strict();
+/** v0.4.46 row 60: what is in a group, by the ids it has in its scene. */
+const inGroup = z.array(id).min(1).max(1_000);
+
+/** The most pictures a slideshow has (the manifest's `$defs.Slides`). */
+export const SLIDES_MAX = 100;
+/** How a slideshow goes (SPEC §7.17), but for which pictures it has. */
+const slidesWay = {
+  seconds: z.number().min(0.5).max(3_600),
+  change: z.enum(["cut", "mix", "slide"]),
+  changeSeconds: z.number().min(0).max(10),
+  loop: z.boolean(),
+  hideWhenDone: z.boolean(),
+  byHand: z.boolean(),
+  fill: z.boolean(),
+};
+/** v0.4.46 row 62: a slideshow made or changed on the board, whole. */
+export const SlidesSchema = z.object({ assetIds: z.array(madeId).min(1).max(SLIDES_MAX), ...slidesWay }).strict();
+export type Slides = z.infer<typeof SlidesSchema>;
+/** What a slideshow that says no more goes by: the manifest's defaults. */
+export const PLAIN_SLIDES: Omit<Slides, "assetIds"> = { seconds: 5, change: "mix", changeSeconds: 0.5, loop: true, hideWhenDone: false, byHand: false, fill: false };
+/** What a command says of a slideshow: its pictures, in their order, each one the show has or a file of its media folder; and how it goes. */
+const slidesPictures = z.array(z.union([z.object({ assetId: id }).strict(), z.object({ file: mediaFile, name: givenName }).strict()])).min(1).max(SLIDES_MAX);
+const askedSlides = z.object(slidesWay).partial().extend({ pictures: slidesPictures.optional() }).strict();
+export type AskedSlides = z.infer<typeof askedSlides>;
+/** What a command asks to be in a scene: something that is in it now (a group, with these in it from now on; a slideshow, going this way), some of it as one group, a new slideshow, something another scene has, something new, or a file of the show's media folder. */
 export const AskedElementSchema = z.union([
-  z.object({ id }).strict(),
+  z.object({ id, children: inGroup.optional(), slides: askedSlides.optional() }).strict(),
+  z.object({ group: inGroup }).strict(),
+  z.object({ slides: askedSlides.required({ pictures: true }), box: ElementBoxSchema.optional() }).strict(),
   z.object({ id, of: id }).strict(),
   z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional() }).strict(),
   z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional() }).strict(),
@@ -260,31 +292,14 @@ const transformSchema = z
   })
   .strict();
 
-/**
- * SPEC v0.4.44 row 5: what `element.toggle` and `element.set` changed on an
- * element, as the control plane keeps it, journals it and sends it in
- * `show.resync`'s `elementPatches`. `transform` is the element's whole box,
- * in the manifest's ranges (`$defs.Transform`), absent keys at its defaults.
- * `crop` and `chromaKey` are not here: nothing draws either in this build.
- * The engine reads the same shape (`scene.rs` `ElementPatch::read`).
- */
-export const ElementPatchSchema = z
-  .object({
-    visible: z.boolean().optional(),
-    opacity: z.number().min(0).max(1).optional(),
-    transform: z
-      .object({
-        x: z.number().min(-2).max(3).optional(),
-        y: z.number().min(-2).max(3).optional(),
-        w: z.number().min(0).max(3).optional(),
-        h: z.number().min(0).max(3).optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
-export type ElementPatch = z.infer<typeof ElementPatchSchema>;
+const boxShape = {
+  x: side.optional(),
+  y: side.optional(),
+  w: length.optional(),
+  h: length.optional(),
+};
 
+/** What of a picture's background is taken out of it (SPEC §7.11): the manifest's `$defs.ChromaKey`, each key by itself. */
 const chromaKeyPatchSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -294,8 +309,42 @@ const chromaKeyPatchSchema = z
     softness: z.number().min(0).max(1).optional(),
     spillSuppression: z.number().min(0).max(1).optional(),
     edgeFeather: z.number().min(0).max(1).optional(),
+    garbageMatte: z.object(boxShape).strict().optional(),
   })
   .strict();
+
+/** The part of a picture that is shown (`$defs.Transform.crop`). A side of nothing would show one line of it, drawn out. */
+const cropSchema = z
+  .object({
+    u: z.number().min(0).max(1).optional(),
+    v: z.number().min(0).max(1).optional(),
+    w: z.number().min(0.01).max(1).optional(),
+    h: z.number().min(0.01).max(1).optional(),
+  })
+  .strict();
+export type Crop = z.infer<typeof cropSchema>;
+
+/**
+ * SPEC v0.4.44 row 5: what `element.toggle` and `element.set` changed on an
+ * element, as the control plane keeps it, journals it and sends it in
+ * `show.resync`'s `elementPatches`. `transform` is the element's whole box,
+ * in the manifest's ranges (`$defs.Transform`), absent keys at its defaults.
+ * The part of the picture that is shown is a field of its own, `crop` (row
+ * 58 of v0.4.46), so that a move leaves it as it is; `chromaKey` (row 57) is
+ * whole, whatever part of it a command named.
+ * The engine reads the same shape (`scene.rs` `ElementPatch::read`).
+ */
+export const ElementPatchSchema = z
+  .object({
+    visible: z.boolean().optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    transform: z.object(boxShape).strict().optional(),
+    crop: cropSchema.optional(),
+    chromaKey: chromaKeyPatchSchema.required({ enabled: true }).optional(),
+  })
+  .strict();
+export type ElementPatch = z.infer<typeof ElementPatchSchema>;
+export type ChromaKey = NonNullable<ElementPatch["chromaKey"]>;
 
 // ---------------------------------------------------------------------------
 // Command payload schemas (Section 16 — one entry per command)
@@ -355,6 +404,12 @@ export const CommandPayloadSchemas = {
       // v0.4.46 row 20: a dip's colour, the payload's over the preset's,
       // black when neither names one.
       color: DipColorSchema.optional(),
+      // v0.4.46 row 61: the opening a wipe makes, how wide its edge is (0 to
+      // 1 of the whole way), and a picture of the show in place of the shape,
+      // its dark parts first.
+      shape: WipeShapeSchema.optional(),
+      softness: z.number().min(0).max(1).optional(),
+      matteAssetId: id.optional(),
       // v0.4.43 row 2: a sting's clip and its cut point (the sting's frame
       // the View cuts on), the payload's over the preset's.
       stingAssetId: id.optional(),
@@ -416,6 +471,11 @@ export const CommandPayloadSchemas = {
         .strict(),
     })
     .strict(),
+  // v0.4.46 row 62: a slideshow goes on (1), back (-1), or to a picture of it.
+  "slides.step": z
+    .object({ elementId: id, scope: id.optional(), by: z.union([z.literal(1), z.literal(-1)]).optional(), assetId: id.optional() })
+    .strict()
+    .refine((p) => (p.by === undefined) !== (p.assetId === undefined), { message: "say `by`, 1 or -1, or name an assetId, one of them" }),
   "graphic.show": z
     .object({
       templateId: id,
@@ -603,6 +663,20 @@ export const CommandPayloadSchemas = {
     .refine((p) => p.name !== undefined || p.elements !== undefined, { message: "give the scene a name, or what is in it" }),
   "rundown.remove": z.object({ itemId: id }).strict(),
   "rundown.graphic": z.object({ itemId: id, templateId: id, fields: sceneGraphicFields.nullable(), seconds: graphicSeconds }).strict(),
+  // v0.4.46 row 61: how the show's key of a kind goes. What is not named
+  // stays; with the kind alone, as the show was written. A shape takes a
+  // picture's place, and a picture the shape's.
+  "transition.set": z
+    .object({
+      kind: z.enum(["mix", "wipe", "move", "slide", "swipe", "dip"]),
+      durationFrames: z.number().int().min(1).max(600).optional(),
+      direction: WipeDirectionSchema.optional(),
+      shape: WipeShapeSchema.optional(),
+      softness: z.number().min(0).max(1).optional(),
+      picture: z.union([z.object({ assetId: id }).strict(), z.object({ file: mediaFile, name: givenName }).strict()]).optional(),
+      color: DipColorSchema.optional(),
+    })
+    .strict(),
   "rundown.restore": z.object({}).strict(),
   "edit.undo": z.object({}).strict(),
   "edit.redo": z.object({}).strict(),
@@ -1139,6 +1213,11 @@ export const TakeDirectivePayloadSchema = z
     // v0.4.46 row 18: a move's easing, its preset's (a slide's and a
     // swipe's too, row 20); the engine draws `easeInOut` when none is named.
     easing: z.enum(["linear", "easeIn", "easeOut", "easeInOut"]).optional(),
+    // v0.4.46 row 61: the opening a wipe makes; a straight, hard edge when
+    // none is named.
+    shape: WipeShapeSchema.optional(),
+    softness: z.number().min(0).max(1).optional(),
+    matteAssetId: id.optional(),
     // v0.4.46 row 20: a dip's colour; the engine dips to black when none is
     // named.
     color: DipColorSchema.optional(),
@@ -1274,6 +1353,20 @@ export const DevicesFrameSchema = z
 export type DevicesFrame = z.infer<typeof DevicesFrameSchema>;
 
 /**
+ * SPEC v0.4.46 row 62: where each slideshow is that is on the View or in the
+ * Preview, the whole set. Sent at each change and after a resync. No
+ * `sceneId`: an overlay's. No `assetId`: it is over, or has no picture.
+ */
+export const SlidesFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("slides"),
+    slides: z.array(z.object({ on: z.enum(["view", "preview"]), sceneId: z.string().optional(), elementId: z.string(), assetId: z.string().optional() }).strict()),
+  })
+  .strict();
+export type SlidesReport = z.infer<typeof SlidesFrameSchema>["slides"][number];
+
+/**
  * Review4 step 7a (the user's ruling of 2026-11-16 23:45): `engineHello`'s
  * package, the load identity §5.9.4's resync compares. Mirrored by
  * `nbe_protocol::HelloPackage` (the mirror audit reads this block).
@@ -1356,6 +1449,7 @@ export const EngineFrameSchema = z.union([
     AudioLevelCrossingFrameSchema,
     AudioLevelsFrameSchema,
     MediaReportFrameSchema,
+    SlidesFrameSchema,
     DevicesFrameSchema,
     EngineHelloFrameSchema,
   ]),

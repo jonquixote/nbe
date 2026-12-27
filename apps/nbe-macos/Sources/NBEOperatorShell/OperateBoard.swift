@@ -42,7 +42,7 @@ struct OperateBoard: View {
     private var previewItem: String? { OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem) }
     private var fallback: Bool { model.status.fallbackActive == true || model.telemetry.fallbackActive == true }
     private var switches: [TransitionChoice] { TransitionSwitches.of(model.show) }
-    private var transition: TransitionChoice { TransitionSwitches.resolve(selected: picked.isEmpty ? nil : picked, switches: switches) }
+    private var transition: TransitionChoice { TransitionSwitches.inForce(model.show, picked: picked) }
 
     var body: some View {
         GeometryReader { geo in
@@ -68,7 +68,7 @@ struct OperateBoard: View {
                 .coordinateSpace(name: BoardSpace.name)
                 .onDrop(of: FileDropping.types, delegate: FileDropping(
                     feed: filing, may: { model.may(.rundownAdd(.scene(""), before: nil)) },
-                    target: { $0.target(in: l, items: model.show?.rundown?.items ?? [], show: model.show, previewOn: previewOn) }, drop: put))
+                    target: { $0.target(in: l, items: model.show?.rundown?.items ?? [], show: model.show, previewOn: previewOn) }, drop: { put(on: $0, files: $1) }))
                 .overlay {
                     SceneDragView(feed: dragging, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                   running: showState == "RUNNING", transition: transition)
@@ -133,7 +133,7 @@ struct OperateBoard: View {
                     TransitionBar(model: model, previewOn: previewOn, switches: switches, inForce: transition,
                                   spaceGoes: TransitionSwitches.spaceGoes(show: model.show, viewItem: viewItem,
                                                                           previewItem: previewItem, previewOn: previewOn),
-                                  hasPreview: previewItem != nil, plan: l.bar, picked: $picked, armed: $armed)
+                                  hasPreview: previewItem != nil, plan: l.bar, media: media, say: { say($0) }, picked: $picked, armed: $armed)
                         .frame(width: l.bar.width, height: l.barHeight)
                 }
             }
@@ -143,7 +143,7 @@ struct OperateBoard: View {
             .background(GlassTile(line: nil))
             SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
                        media: media, breaking: $breaking, breakingOpen: $breakingOpen, previewOn: previewOn, goBreaking: goBreaking,
-                       bring: { files in put(on: .gap(model.show?.rundown?.items.count ?? 0)) { files } }, click: click) { item, drag in drop(item, drag, l) }
+                       bring: { files, slideshow in put(on: .gap(model.show?.rundown?.items.count ?? 0), slideshow: slideshow) { files } }, click: click) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
     }
@@ -184,7 +184,7 @@ struct OperateBoard: View {
 
     /// Files let go over the board (v0.4.46 row 36), one after the other from
     /// where the light was; the first goes where the hand put it.
-    private func put(on target: SceneDrag.Target, files: @escaping () async -> [URL]) {
+    private func put(on target: SceneDrag.Target, slideshow: Bool = false, files: @escaping () async -> [URL]) {
         if case .missing(let i) = target {
             guard let items = model.show?.rundown?.items, items.indices.contains(i), let asset = items[i].media?.id else { return }
             Task { put(in: asset, await files()) }
@@ -195,8 +195,14 @@ struct OperateBoard: View {
         let aired = viewItem
         let dropped = Date()
         Task {
-            for (i, file) in await files().enumerated() {
-                let (item, why) = await media.bring(file, before: before, model: model)
+            let files = await files()
+            // Among the scenes each is one; a monitor has one thing on it.
+            let given = if slideshow { [Slideshow.Given.slideshow(files)] } else if case .gap = target { files.map(Slideshow.Given.one) } else { Slideshow.given(files) }
+            for (i, what) in given.enumerated() {
+                let (item, why) = switch what {
+                case .one(let file): await media.bring(file, before: before, model: model)
+                case .slideshow(let files): await media.bring(slideshow: files, before: before, model: model)
+                }
                 if let why { say(why) }
                 guard i == 0, let item else { continue }
                 if target == .preview { drop(item, on: target) }
@@ -207,15 +213,29 @@ struct OperateBoard: View {
     }
 
     /// Files let go over the Scene list, or picked for it (v0.4.46 row 37):
-    /// into that scene, the last on top.
-    private func join(_ files: [URL], _ scene: InspectedScene) {
+    /// into that scene, the last on top; several pictures as one slideshow
+    /// (row 62), or into the one they were let go on.
+    private func join(_ files: [URL], _ scene: InspectedScene, _ use: Slideshow.Use) {
         Task {
-            for file in files {
-                let (there, why) = await media.fetch(file, model: model)
-                if let why { say(why) }
-                guard let there else { continue }
-                let rows = ElementInspector.rows(show: model.show, scene: scene.id, inputs: [])
-                await model.runSequence([AddMenu.put(file: there, name: MediaFiles.name(file), in: scene, rows: rows)])
+            for what in use == .scene ? Slideshow.given(files) : [.slideshow(files)] {
+                var add: ([ElementRow]) -> ShellCommand?
+                switch what {
+                case .one(let file):
+                    let (there, why) = await media.fetch(file, model: model)
+                    if let why { say(why) }
+                    guard let there else { continue }
+                    add = { AddMenu.put(file: there, name: MediaFiles.name(file), in: scene, rows: $0) }
+                case .slideshow(let files):
+                    let (pictures, why) = await media.pictures(files, model: model)
+                    if let why { say(why) }
+                    guard !pictures.isEmpty else { continue }
+                    add = { AddMenu.put(slideshow: pictures, in: scene, rows: $0) }
+                    if case .into(let id) = use {
+                        add = { rows in rows.first { $0.id == id }.map { Slideshow.add(pictures, to: $0, rows: rows, in: scene) } }
+                    }
+                }
+                // As the scene is by now: they may have taken a while.
+                if let command = add(ElementInspector.rows(show: model.show, scene: scene.id, inputs: [])) { await model.runSequence([command]) }
             }
         }
     }
@@ -224,7 +244,7 @@ struct OperateBoard: View {
     private func goOnAir(_ id: String, aired: String?, dropped: Date) async {
         while true {
             let item = model.show?.rundown?.items.first { $0.id == id }
-            let name = item?.media?.name ?? ""
+            let name = RunningOrder.name(id, show: model.show) ?? ""
             switch FileDrag.onAir(item, name: name, viewItem: viewItem, aired: aired, running: showState == "RUNNING",
                                   seconds: Date().timeIntervalSince(dropped)) {
             case .wait:
@@ -526,6 +546,8 @@ struct TransitionBar: View {
     let spaceGoes: TransitionChoice?
     let hasPreview: Bool
     let plan: BarPlan
+    let media: MediaDesk
+    let say: (String) -> Void
     @Binding var picked: String
     @Binding var armed: ArmedStops
 
@@ -582,7 +604,7 @@ struct TransitionBar: View {
             GeometryReader { g in
                 let tall = g.size.height >= 34
                 HStack(spacing: 7) {
-                    if g.size.width >= 74 { TransitionGlyph(kind: s.kind).frame(width: 17, height: 11) }
+                    if g.size.width >= 74 { TransitionGlyph(kind: s.kind, way: s.way).frame(width: 17, height: 11) }
                     let words = tall ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))
                     words {
                         Text(s.word).font(.system(size: tall ? 12 : 11, weight: .bold)).fontWidth(tall ? .expanded : .standard)
@@ -601,9 +623,41 @@ struct TransitionBar: View {
         .buttonStyle(BoardButtonStyle(role: .next, lit: !previewOn && s == inForce, line: previewOn && space && usable ? .bead(.green) : nil))
         .disabled(!usable)
         .frame(minHeight: plan.key, maxHeight: BarPlan.mostKey)
-        .help(previewOn
-              ? "Put the Preview on air with a \(s.kind.rawValue)" + (s == inForce ? ". Space does the same" : "")
-              : "Scenes you click go on air with a \(s.kind.rawValue). Space puts the next scene on air")
+        .help(help(s))
+        // v0.4.46 row 61: how it goes, never whether.
+        .contextMenu { menu(s) }
+    }
+
+    private func help(_ s: TransitionChoice) -> String {
+        let way = TransitionMenu.words(s, pictures: model.show?.pictures ?? [], rate: boardRate)
+        return (previewOn
+            ? "Put the Preview on air with \(way)" + (s == inForce ? ". Space does the same" : "")
+            : "Scenes you click go on air with \(way). Space puts the next scene on air")
+            + (s.way == nil || s.kind == .sting ? "" : ". Right-click to change how it goes")
+    }
+
+    @ViewBuilder private func menu(_ s: TransitionChoice) -> some View {
+        ForEach(TransitionMenu.of(s, pictures: model.show?.pictures ?? [], rate: boardRate)) { part in
+            if let title = part.title {
+                Menu(title) {
+                    choices(part)
+                    if part.picture {
+                        if !part.choices.isEmpty { Divider() }
+                        Button("Choose a Picture…") { FileDropping.picture { file in Task { if let why = await media.wipe(by: file, model: model) { say(why) } } } }
+                    }
+                }
+            } else {
+                if part.id == "written" { Divider() }
+                choices(part)
+                if part.id != "written" { Divider() }
+            }
+        }
+    }
+
+    private func choices(_ part: TransitionMenu.Part) -> some View {
+        ForEach(part.choices) { c in
+            Toggle(c.title, isOn: Binding(get: { c.on }, set: { _ in model.run(c.command) })).disabled(!model.may(c.command))
+        }
     }
 
     /// v0.4.46 row 10: what the space bar does. The next scene may come in
@@ -627,15 +681,27 @@ struct TransitionBar: View {
 /// A transition, drawn: the old picture an outline, the new one filled.
 struct TransitionGlyph: View {
     let kind: ShellCommand.Transition
+    /// v0.4.46 row 61: the way it goes, which the drawing has too.
+    var way: ShowStateView.TransitionKey?
 
     var body: some View {
         Canvas { g, size in
             let w = size.width, h = size.height, line = 1.0
             let all = CGRect(x: 0.5, y: 0.5, width: w - 1, height: h - 1)
             let ink = GraphicsContext.Shading.foreground
+            let side = way.map(TransitionMenu.side) ?? .right
+            // Drawn as it runs from the left, and turned to the side it does.
+            func turned(_ q: (Double, Double)) -> (Double, Double) {
+                switch side {
+                case .right: q
+                case .left: (1 - q.0, q.1)
+                case .down: (q.1, q.0)
+                case .up: (q.1, 1 - q.0)
+                }
+            }
             func shape(_ points: [(Double, Double)]) -> Path {
                 Path { p in
-                    for (i, q) in points.enumerated() {
+                    for (i, q) in points.map(turned).enumerated() {
                         let at = CGPoint(x: all.minX + q.0 * all.width, y: all.minY + q.1 * all.height)
                         if i == 0 { p.move(to: at) } else { p.addLine(to: at) }
                     }
@@ -654,17 +720,59 @@ struct TransitionGlyph: View {
                 half.fill(Path(CGRect(x: w * 0.36, y: 0, width: w * 0.64, height: h)), with: ink)
             case .wipe:
                 g.stroke(Path(all), with: ink, lineWidth: line)
-                fill([(0, 0), (0.7, 0), (0.4, 1), (0, 1)])
+                let closes = side == .left || side == .up
+                switch way.map(TransitionMenu.shape) {
+                case .some(.edge), .none:
+                    fill([(0, 0), (0.55, 0), (0.55, 1), (0, 1)])
+                case .some(.diagonal):
+                    let corner: [(Double, Double)] = switch side {
+                    case .right: [(0, 0), (1, 0), (0, 1)]
+                    case .left: [(1, 1), (1, 0), (0, 1)]
+                    case .down: [(1, 0), (0, 0), (1, 1)]
+                    case .up: [(0, 1), (0, 0), (1, 1)]
+                    }
+                    g.fill(Path { p in p.addLines(corner.map { CGPoint(x: all.minX + $0.0 * all.width, y: all.minY + $0.1 * all.height) }); p.closeSubpath() }, with: ink)
+                case .some(.circle):
+                    let r = h * 0.3
+                    var hole = Path(ellipseIn: CGRect(x: w / 2 - r, y: h / 2 - r, width: 2 * r, height: 2 * r))
+                    if closes { hole.addRect(all) }
+                    g.fill(hole, with: ink, style: FillStyle(eoFill: true))
+                case .some(.clock):
+                    var on = g
+                    on.clip(to: Path(all))
+                    on.fill(Path { p in
+                        p.move(to: CGPoint(x: w / 2, y: h / 2))
+                        p.addArc(center: CGPoint(x: w / 2, y: h / 2), radius: w, startAngle: .degrees(-90), endAngle: .degrees(closes ? -210 : 30), clockwise: closes)
+                        p.closeSubpath()
+                    }, with: ink)
+                case .some(.doors):
+                    let across = side == .right || side == .left
+                    let middle = across ? CGRect(x: w * 0.3, y: 0.5, width: w * 0.4, height: h - 1) : CGRect(x: 0.5, y: h * 0.28, width: w - 1, height: h * 0.44)
+                    var open = Path(middle)
+                    if closes { open.addRect(all) }
+                    g.fill(open, with: ink, style: FillStyle(eoFill: true))
+                case .some(.blinds):
+                    for i in 0..<4 { fill([(Double(i) / 4, 0), (Double(i) / 4 + 0.13, 0), (Double(i) / 4 + 0.13, 1), (Double(i) / 4, 1)]) }
+                case .some(nil):
+                    // A picture: its dark parts, then its light ones.
+                    for i in 0..<4 {
+                        var part = g
+                        part.opacity = 1 - Double(closes ? 3 - i : i) * 0.28
+                        part.fill(Path(CGRect(x: all.minX + all.width * Double(i) / 4, y: all.minY, width: all.width / 4, height: all.height)), with: ink)
+                    }
+                }
             case .move:
+                // It has no side to run from.
                 g.stroke(Path(CGRect(x: 0.5, y: 0.5, width: w * 0.36, height: h * 0.46)), with: ink, lineWidth: line)
                 g.stroke(Path { $0.move(to: CGPoint(x: w * 0.4, y: h * 0.42)); $0.addLine(to: CGPoint(x: w * 0.56, y: h * 0.56)) }, with: ink, lineWidth: line)
                 fill([(0.52, 0.4), (1, 0.4), (1, 1), (0.52, 1)])
             case .slide:
-                g.stroke(Path(CGRect(x: 0.5, y: 0.5, width: w * 0.32, height: h - 1)), with: ink, lineWidth: line)
-                fill([(0.46, 0), (1, 0), (1, 1), (0.46, 1)])
+                g.stroke(shape([(0.68, 0), (1, 0), (1, 1), (0.68, 1)]), with: ink, lineWidth: line)
+                fill([(0, 0), (0.54, 0), (0.54, 1), (0, 1)])
             case .swipe:
                 g.stroke(Path(all), with: ink, lineWidth: line)
-                fill([(0.42, 0), (1, 0), (1, 1), (0.42, 1)])
+                fill([(0, 0), (0.46, 0), (0.46, 1), (0, 1)])
+                fill([(0.6, 0), (0.68, 0), (0.68, 1), (0.6, 1)])
             case .dip:
                 g.stroke(Path(all), with: ink, lineWidth: line)
                 fill([(0.08, 0), (0.92, 0), (0.5, 0.95)])
@@ -835,7 +943,7 @@ struct SceneStrip: View {
     @Binding var breakingOpen: Bool
     let previewOn: Bool
     let goBreaking: () -> Void
-    let bring: ([URL]) -> Void
+    let bring: ([URL], _ slideshow: Bool) -> Void
     let click: (ShowStateView.Item) -> Void
     let drop: (ShowStateView.Item, SceneDrag) -> Void
     /// The item whose scene is getting another name.

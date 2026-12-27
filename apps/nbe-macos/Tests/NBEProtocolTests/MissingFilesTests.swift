@@ -190,6 +190,6 @@ final class MissingFilesTests: XCTestCase {
             return FileDrag(files: [URL(fileURLWithPath: "/v/new.mp4")], at: CGPoint(x: tile.minX + 10, y: tile.midY)).target(in: layout, items: items, show: s, previewOn: true)
         }
         XCTAssertEqual([over(0), over(1), over(2), over(3)], [.gap(0), .missing(1), .gap(2), .gap(3)], "elsewhere it is a scene more")
-        XCTAssertEqual(FileDrag.words(.missing(1)), "Let go: this is the missing file")
+        XCTAssertEqual(FileDrag(files: [], at: .zero).words(.missing(1)), "Let go: this is the missing file")
     }
 }

@@ -149,6 +149,8 @@ impl RuntimeGraphic {
         Some(Layer {
             source,
             rect: self.rect,
+            crop: crate::scene::FULL_RECT,
+            key: None,
             opacity: 1.0,
             z: self.z,
             out_after: self.out_after,

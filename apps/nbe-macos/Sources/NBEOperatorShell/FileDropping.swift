@@ -89,6 +89,27 @@ struct FileDropping: DropDelegate {
         panel.begin { if $0 == .OK { picked(panel.urls) } }
     }
 
+    /// The same for the pictures of a slideshow (v0.4.46 row 62).
+    @MainActor
+    static func pictures(_ what: String, _ picked: @escaping ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.message = "Pictures \(what), one after the other. Hold ⌘ to pick several"
+        panel.prompt = "Add"
+        panel.begin { if $0 == .OK { picked(panel.urls) } }
+    }
+
+    /// The same for the picture a wipe goes by (v0.4.46 row 61).
+    @MainActor
+    static func picture(_ picked: @escaping (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.message = "A picture for the wipe to go by: the new scene shows in its dark parts first"
+        panel.prompt = "Use This"
+        panel.begin { if $0 == .OK, let url = panel.url { picked(url) } }
+    }
+
     /// The same for a file the show was opened without (v0.4.46 row 44). It is
     /// looked for by its name, in the folder where the show's others are.
     @MainActor
@@ -131,12 +152,12 @@ struct FileDragView: View {
                 let target = drag.target(in: layout, items: items, show: show, previewOn: previewOn)
                 switch target {
                 case .gap(let gap): GapLight(gap: gap, count: items.count, tiles: layout.tilesFrame)
-                case .preview: MonitorLight(frame: layout.previewFrame, lamp: .green, words: FileDrag.words(target)!)
-                case .view where running: MonitorLight(frame: layout.viewFrame, lamp: .red, words: FileDrag.words(target)!)
+                case .preview: MonitorLight(frame: layout.previewFrame, lamp: .green, words: drag.words(target)!)
+                case .view where running: MonitorLight(frame: layout.viewFrame, lamp: .red, words: drag.words(target)!)
                 case .missing(let i):
                     let tile = SceneGrid.frame(i, count: items.count, in: layout.tilesFrame)
                     LampFrame(lamp: .green, width: 4, strength: 1).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
-                    OverTile(name: drag.title, words: FileDrag.words(target)!, lamp: .green, tile: tile, row: layout.tilesFrame)
+                    OverTile(name: drag.title, words: drag.words(target)!, lamp: .green, tile: tile, row: layout.tilesFrame)
                 case .view, .nowhere: EmptyView()
                 }
                 if case .missing = target {} else {

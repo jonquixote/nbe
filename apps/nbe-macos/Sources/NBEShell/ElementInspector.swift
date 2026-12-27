@@ -42,30 +42,91 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
         public let key: String
         public let plain: String
     }
-    /// What it is.
-    public let detail: String
+    /// What it is; of a group, how much is in it.
+    public internal(set) var detail: String
     public let symbol: String
     public let visible: Bool
     public let opacity: Double
+    /// Where the viewers see it; of a group, round what is in it.
     public internal(set) var box: ShowStateView.Box
+    /// The part of its picture that is shown, and what is taken out of the
+    /// picture's background (rows 58 and 57).
+    public internal(set) var crop = ShowStateView.Crop.all
+    public internal(set) var wall: ShowStateView.Wall? = nil
+    /// How high its whole picture is to how wide, both in parts of the frame:
+    /// 1 has the frame's own shape.
+    var shape = 1.0
     /// Its box can be moved.
     public let movable: Bool
+    /// A picture with a background of its own that a colour can be taken out
+    /// of: what is in a group or in another scene has its own row for that.
+    public internal(set) var hasWall = true
     /// It airs otherwise than the show's own plan for it in this scene.
     public let changed: Bool
     let declared: ShowStateView.SceneElement.Declared
+    /// Its pictures and how they go, where it is a slideshow (v0.4.46 row 62).
+    public internal(set) var slides: ShowStateView.Slides? = nil
+    /// Several things of the scene as one (v0.4.46 row 60). Its rows follow it.
+    public internal(set) var isGroup = false
+    /// The group it is in, and how many groups that is deep.
+    public internal(set) var group: String? = nil
+    public internal(set) var depth = 0
+    /// Where its box is reckoned from: the whole frame, or its group's; and of
+    /// a group, its own, with what is in it at `round` in the frame.
+    var frame = Frame()
+    struct Frame: Equatable, Sendable {
+        var of = ShowStateView.Box.full
+        var own = ShowStateView.Box.full
+        var round = ShowStateView.Box.full
+    }
 
-    /// The same element with its picture at `box`: where the hand put it,
-    /// until the control plane says so too.
-    public func at(_ box: ShowStateView.Box) -> ElementRow {
+    /// The box the show keeps for it, for it to be seen at `seen`.
+    func kept(at seen: ShowStateView.Box) -> ShowStateView.Box {
+        guard isGroup || group != nil else { return seen }
+        guard isGroup else { return seen.asPart(of: frame.of) }
+        // All of it goes the way what is seen of it goes.
+        return frame.own.asPart(of: frame.round).part(of: seen).asPart(of: frame.of)
+    }
+
+    /// The same element with its picture at `box`, and this part of it shown:
+    /// where the hand put it, until the control plane says so too.
+    public func at(_ box: ShowStateView.Box, _ crop: ShowStateView.Crop) -> ElementRow {
         var row = self
         row.box = box
+        row.crop = crop
         return row
     }
 }
 
+extension ShowStateView.Box {
+    /// This part of `whole`, in what `whole` is a part of.
+    func part(of whole: Self) -> Self {
+        .init(x: whole.x + x * whole.w, y: whole.y + y * whole.h, w: w * whole.w, h: h * whole.h)
+    }
+
+    /// The way back: which part of `whole` it is, to a hundred-thousandth.
+    func asPart(of whole: Self) -> Self {
+        guard whole.w > 0, whole.h > 0 else { return self }
+        let to = { (v: Double) in (v * 100_000).rounded() / 100_000 }
+        return .init(x: to((x - whole.x) / whole.w), y: to((y - whole.y) / whole.h), w: to(w / whole.w), h: to(h / whole.h))
+    }
+
+    /// Round both.
+    func with(_ b: Self) -> Self {
+        let (x, y) = (Swift.min(self.x, b.x), Swift.min(self.y, b.y))
+        return .init(x: x, y: y, w: Swift.max(self.x + w, b.x + b.w) - x, h: Swift.max(self.y + h, b.y + b.h) - y)
+    }
+
+    /// The same to a hair, as it is after it went to the show and back.
+    public func isAbout(_ b: Self) -> Bool {
+        zip([x, y, w, h], [b.x, b.y, b.w, b.h]).allSatisfy { abs($0 - $1) < 0.0005 }
+    }
+}
+
 /// A place for a picture, one press each. Each keeps the frame's shape (its
-/// width and height are the same part of the frame), so a picture is never
-/// stretched; the halves sit high, clear of a lower third.
+/// width and height are the same part of the frame), and a picture of another
+/// shape goes in the middle of it, so that none is ever stretched; the halves
+/// sit high, clear of a lower third.
 public enum BoxPreset: String, CaseIterable, Sendable, Identifiable {
     case full, left, right, topLeft, topRight, bottomLeft, bottomRight
 
@@ -95,13 +156,38 @@ public enum BoxPreset: String, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    /// The preset a box is on, to a hair; nil when it is none of them.
-    public static func of(_ box: ShowStateView.Box) -> BoxPreset? {
-        allCases.first { p in
-            let b = p.box
+    /// Where it puts `row`: as large as the part of its picture that is shown
+    /// goes into it.
+    public func box(for row: ElementRow) -> ShowStateView.Box {
+        let place = box
+        let (w, h) = (row.crop.w, row.crop.h * row.shape)
+        let size = min(place.w / w, place.h / h)
+        let to = { (v: Double) in (v * 10_000).rounded() / 10_000 }
+        return .init(x: to(place.x + (place.w - w * size) / 2), y: to(place.y + (place.h - h * size) / 2), w: to(w * size), h: to(h * size))
+    }
+
+    /// The preset a row's picture is on, to a hair; nil when it is on none.
+    public static func of(_ row: ElementRow) -> BoxPreset? {
+        let box = row.box
+        // What is in a group can be as small as nothing.
+        guard box.w > 0, box.h > 0 else { return nil }
+        return allCases.first { p in
+            let b = p.box(for: row)
             return abs(b.x - box.x) < 0.004 && abs(b.y - box.y) < 0.004 && abs(b.w - box.w) < 0.004 && abs(b.h - box.h) < 0.004
         }
     }
+}
+
+/// What the board takes out of a picture's background with one press: the
+/// walls people stand before, and the black behind a logo.
+public enum WallColor: String, CaseIterable, Sendable, Identifiable {
+    case green, blue, black = "#000000"
+
+    public var id: String { rawValue }
+
+    public var word: String { self == .black ? "black" : rawValue }
+    /// As much of it as goes until a hand says otherwise (SPEC §7.11).
+    public static let usual = 0.3
 }
 
 public enum ElementInspector {
@@ -134,28 +220,62 @@ public enum ElementInspector {
 
     // MARK: Its stack
 
-    /// The scene's elements, top first, as the control plane sends them.
+    /// The scene's elements, top first, as the control plane sends them, and
+    /// under each group what is in it.
     /// `inputs` are the IN column's rows: a camera and a guest are called
     /// here what they are called there (principle 10). `names` are the
     /// operator's (`InputNames`), and `package` is the show they are of.
     public static func rows(show: ShowStateView?, scene: String, inputs: [InputRow], names: [String: String] = [:], package: String? = nil) -> [ElementRow] {
-        (show?.scenes?.first { $0.id == scene }?.elements ?? []).map { e in
-            // v0.4.46 row 36: a file put into the show goes by its own name.
-            let file = show?.files?.first { e.source?.kind == "asset" && $0.id == e.source?.id }
-            let (name, detail, symbol) = file.map { ($0.name, $0.kind == "video" ? "video" : "picture", $0.kind == "video" ? "film.fill" : "photo.fill") }
-                ?? words(e, inputs: inputs)
-            let input = e.source.flatMap { s in inputs.first { $0.id == "\(s.kind):\(s.id ?? "")" } }
-            let key = InputNames.element(e.id, show: package)
-            let naming = input.map { i in i.defaultName.map { ElementRow.Naming(key: i.id, plain: $0) } } ?? ElementRow.Naming(key: key, plain: name)
-            return ElementRow(
-                id: e.id, name: input == nil ? names[key] ?? name : name, naming: naming, detail: detail, symbol: symbol, visible: e.visible, opacity: e.opacity, box: e.box,
-                movable: !e.boxFixed,
-                changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box,
-                declared: e.declared)
+        let all = show?.scenes?.first { $0.id == scene }?.elements ?? []
+        let groups = Set(all.filter { $0.kind == "group" }.map(\.id))
+        /// The rows in `group`, which is seen at `whole`.
+        func rows(in group: String?, at whole: ShowStateView.Box, depth: Int) -> [ElementRow] {
+            all.filter { ($0.group.flatMap { groups.contains($0) ? $0 : nil }) == group }.flatMap { e in
+                var row = row(e, show: show, inputs: inputs, names: names, package: package)
+                let own = group == nil ? e.box : e.box.part(of: whole)
+                (row.group, row.depth, row.box, row.frame) = (group, depth, own, .init(of: whole, own: own, round: own))
+                guard e.kind == "group" else { return [row] }
+                let inside = rows(in: e.id, at: own, depth: depth + 1)
+                // Round what is seen of it that has a place of its own; with
+                // nothing such in it, its own.
+                let pictures = inside.filter { $0.group == e.id && $0.movable }
+                let round = (pictures.contains(where: \.visible) ? pictures.filter(\.visible) : pictures).map(\.box)
+                (row.box, row.isGroup) = (round.dropFirst().reduce(round.first ?? own) { $0.with($1) }, true)
+                let count = inside.filter { $0.group == e.id }.count
+                row.detail = count == 1 ? "1 thing" : "\(count) things"
+                (row.frame.round, row.shape) = (row.box, row.box.w > 0 ? row.box.h / row.box.w : 1)
+                return [row] + inside
+            }
         }
+        return rows(in: nil, at: .full, depth: 0)
     }
 
-    private static func words(_ e: ShowStateView.SceneElement, inputs: [InputRow]) -> (String, String, String) {
+    private static func row(_ e: ShowStateView.SceneElement, show: ShowStateView?, inputs: [InputRow], names: [String: String], package: String?) -> ElementRow {
+        // v0.4.46 row 36: a file put into the show goes by its own name.
+        let file = show?.files?.first { e.source?.kind == "asset" && $0.id == e.source?.id }
+        let (name, detail, symbol) = file.map { ($0.name, $0.kind == "video" ? "video" : "picture", $0.kind == "video" ? "film.fill" : "photo.fill") }
+            ?? words(e, show: show, inputs: inputs)
+        let input = e.source.flatMap { s in inputs.first { $0.id == "\(s.kind):\(s.id ?? "")" } }
+        let key = InputNames.element(e.id, show: package)
+        let (crop, planned, plan) = (e.crop ?? .all, e.declared.crop ?? .all, e.declared.box)
+        // Another scene goes by that scene's name, which is changed there.
+        let naming = e.source?.kind == "scene" ? nil : input.map { i in i.defaultName.map { ElementRow.Naming(key: i.id, plain: $0) } } ?? ElementRow.Naming(key: key, plain: name)
+        var row = ElementRow(
+            id: e.id, name: input == nil && naming != nil ? names[key] ?? name : name, naming: naming, detail: detail, symbol: symbol, visible: e.visible, opacity: e.opacity, box: e.box,
+            crop: crop, wall: e.wall,
+            // A camera, a guest and a page have the frame's shape; a file
+            // has the one the show gave it.
+            shape: e.source?.kind == "asset" && plan.w > 0 && plan.h > 0 ? plan.h / planned.h / (plan.w / planned.w) : 1,
+            movable: !e.boxFixed,
+            changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box
+                || crop != planned || e.wall != e.declared.wall,
+            declared: e.declared)
+        row.hasWall = row.movable && e.kind != "group" && e.kind != "sceneRef" && e.kind != "slideshow"
+        row.slides = e.slides
+        return row
+    }
+
+    private static func words(_ e: ShowStateView.SceneElement, show: ShowStateView?, inputs: [InputRow]) -> (String, String, String) {
         let own = SoundName.of(e.id)
         switch (e.source?.kind, e.source?.id) {
         case ("camera", let id?):
@@ -168,6 +288,12 @@ public enum ElementInspector {
             return (row?.name ?? "Web page", "web page", "globe")
         case ("asset", let id?):
             return (SoundName.of(id), e.kind == "videoLoop" ? "video, looping" : "clip", "film.fill")
+        case ("scene", let id?):
+            return (show?.scenes?.first { $0.id == id }?.name ?? SoundName.of(id), "scene", "rectangle.on.rectangle.fill")
+        case (nil, _) where e.kind == "group":
+            return (own, "group", "square.on.square.dashed")
+        case (nil, _) where e.kind == "slideshow":
+            return (own, "slideshow", "photo.stack.fill")
         case ("template", _):
             return (own, e.kind == "ticker" ? "ticker" : "graphic", e.kind == "ticker" ? "text.line.first.and.arrowtriangle.forward" : "textformat")
         default:
@@ -191,11 +317,25 @@ public enum ElementInspector {
     }
 
     public static func place(_ preset: BoxPreset, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
-        put(preset.box, row, in: scene, everyScene: everyScene)
+        put(preset.box(for: row), row, in: scene, everyScene: everyScene)
     }
 
-    public static func put(_ box: ShowStateView.Box, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
-        .elementSet(elementId: row.id, scope: scope(scene, everyScene), box: box)
+    /// `crop`: this part of its picture from now on, where a hand on its edge
+    /// changed it.
+    public static func put(_ box: ShowStateView.Box, crop: ShowStateView.Crop? = nil, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
+        .elementSet(elementId: row.id, scope: scope(scene, everyScene), box: row.kept(at: box), crop: crop)
+    }
+
+    /// A press on a colour: it is taken out of the picture's background, or,
+    /// where it is, no more.
+    public static func wall(_ color: WallColor, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
+        let on = row.wall?.color.lowercased() == color.rawValue
+        return .elementSet(elementId: row.id, scope: scope(scene, everyScene), wall: on ? .init(enabled: false) : .init(enabled: true, color: color.rawValue))
+    }
+
+    /// How much of it goes.
+    public static func wall(much: Double, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
+        .elementSet(elementId: row.id, scope: scope(scene, everyScene), wall: .init(enabled: true, tolerance: (min(1, max(0, much)) * 100).rounded() / 100))
     }
 
     /// The scene a hand on a monitor's own picture changes (v0.4.46 row 33;
@@ -212,8 +352,10 @@ public enum ElementInspector {
     /// it. Always this scene alone: another scene plans it otherwise.
     public static func asPlanned(_ row: ElementRow, in scene: InspectedScene) -> ShellCommand? {
         guard row.changed else { return nil }
+        let crop = row.declared.crop ?? .all
         return .elementSet(elementId: row.id, scope: scene.id, visible: row.declared.visible, opacity: row.declared.opacity,
-                           box: row.movable ? row.declared.box : nil)
+                           box: row.movable ? row.declared.box : nil, crop: crop == row.crop ? nil : crop,
+                           wall: row.declared.wall == row.wall ? nil : .init(row.declared.wall))
     }
 
     // MARK: The room it has
@@ -235,15 +377,26 @@ public enum ElementInspector {
 
     public static let rowHeight = 30.0
     public static let gap = 4.0
-    /// The open row's controls: opacity, places, and the plan.
-    public static let openHeight = 98.0
+    /// The open row's controls: opacity, background, places, and the plan. In
+    /// a low window the first two take turns on one line. A slideshow has how
+    /// it goes in the background's place, and a line of its pictures.
+    static let openHeight = 132.0, lowOpenHeight = 100.0
+    static let slidesHeight = Slideshow.pictureHeight + 8
+
+    /// Whether `count` rows with all of the open one's controls are too high;
+    /// `slides`: a slideshow is among them.
+    public static func isLow(height: Double, count: Int, slides: Bool = false) -> Bool {
+        count > fit(height - openHeight - (slides ? slidesHeight : 0) - gap)
+    }
+
+    private static func fit(_ height: Double) -> Int { Int((height + gap) / (rowHeight + gap)) }
 
     /// How many rows fit in `height`, with one open (its controls stand in
     /// the room whether or not a row is open, so opening one never moves the
     /// page). The page's own keys take a row when there is more than a page.
-    public static func capacity(height: Double, count: Int) -> Int {
-        let fit = { (h: Double) in Int((h + gap) / (rowHeight + gap)) }
-        let all = fit(height - openHeight - gap)
-        return max(1, count <= all ? all : fit(height - openHeight - gap - rowHeight - gap))
+    public static func capacity(height: Double, count: Int, slides: Bool = false) -> Int {
+        let open = (isLow(height: height, count: count, slides: slides) ? lowOpenHeight : openHeight) + (slides ? slidesHeight : 0)
+        let all = fit(height - open - gap)
+        return max(1, count <= all ? all : fit(height - open - gap - rowHeight - gap))
     }
 }

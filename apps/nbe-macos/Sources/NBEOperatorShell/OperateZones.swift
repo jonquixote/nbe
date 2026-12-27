@@ -18,16 +18,27 @@ struct InColumn: View {
     let holding: GraphicDragFeed
     let drop: (GraphicDrag) -> Void
     /// Files for a scene.
-    let join: ([URL], InspectedScene) -> Void
+    let join: ([URL], InspectedScene, Slideshow.Use) -> Void
     @State private var links: [String: GuestLinkInfo] = [:]
     @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
     /// Principle 7: the operator's names for devices and guests, by source.
     @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
+    /// The row that is open while each is a line.
+    @State private var open: String?
+    /// Whether they are; nil until that was first asked.
+    @State private var folded: Bool?
 
     var body: some View {
+        GeometryReader { g in column(g.size) }
+    }
+
+    private func column(_ size: CGSize) -> some View {
         let names = InputNames.decode(namesJSON)
         let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
-        VStack(spacing: 0) {
+        let tight = InputFold.isTight(rows, links: Set(links.keys.map { "guest:\($0)" }), width: size.width, height: size.height)
+        // Nothing folds away from under somebody who types in it.
+        let typing = NSApp.keyWindow?.firstResponder is NSText
+        return VStack(spacing: 0) {
             // A piece for each input, its own sound (or its tally) the line
             // at its foot.
             VStack(spacing: 0) {
@@ -40,7 +51,11 @@ struct InColumn: View {
                         .background(GlassTile(foot: .panel))
                 }
                 ForEach(rows) { row in
-                    InputRowView(model: model, row: row, link: links[String(row.id.dropFirst("guest:".count))], newLink: { g, trusted in
+                    InputRowView(model: model, row: row, fold: folded ?? tight ? open == row.id ? .open : .line : .whole,
+                                 toggle: { open = open == row.id ? nil : row.id },
+                                 link: links[String(row.id.dropFirst("guest:".count))], newLink: { g, trusted in
+                        // It is there to be copied.
+                        open = row.id
                         Task {
                             if let r = await model.request(.guestLink(guestId: g, trusted: trusted)), r.ok,
                                let info = try? r.data?.decode(GuestLinkInfo.self) {
@@ -56,12 +71,15 @@ struct InColumn: View {
             LibraryPanel(model: model, hands: hands, holding: holding, drop: drop, join: join, inputs: rows, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
                 .frame(maxHeight: .infinity, alignment: .top)
         }
+        .onChange(of: [tight, typing], initial: true) { if !typing { folded = tight } }
     }
 }
 
 struct InputRowView: View {
     @ObservedObject var model: ShellModel
     let row: InputRow
+    let fold: InputFold.Row
+    let toggle: () -> Void
     let link: GuestLinkInfo?
     let newLink: (String, Bool) -> Void
     let rename: (String) -> Void
@@ -82,6 +100,51 @@ struct InputRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if fold == .line {
+                HStack(spacing: 8) {
+                    who
+                    Spacer(minLength: 0)
+                    ViewThatFits(in: .horizontal) {
+                        short(both: true)
+                        short(both: false)
+                    }
+                    turn
+                }
+            } else { whole }
+        }
+        .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Live(line: row.line) { GlassTile(line: $0, foot: .panel) })
+    }
+
+    /// Opens the row, or shuts it, while there is room for a line of each.
+    @ViewBuilder private var turn: some View {
+        if fold != .whole, !InputFold.hasMore(row) {
+            Color.clear.frame(width: 20, height: 27)
+        } else if fold != .whole {
+            Button(action: toggle) {
+                Image(systemName: fold == .open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.faint).frame(width: 20, height: 27).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(fold == .open ? "Close \(row.name)" : "More of \(row.name)")
+            .accessibilityLabel(fold == .open ? "Close \(row.name)" : "More of \(row.name)")
+        }
+    }
+
+    /// What a hand may need of it at any moment, on its line.
+    @ViewBuilder private func short(both: Bool) -> some View {
+        switch row.kind {
+        case .microphone: voice(talk: both)
+        case .guest where row.fader != nil: voice(talk: both)
+        case .page:
+            if let page { WebPageSoundKey(model: model, line: page) }
+        default: controls
+        }
+    }
+
+    private var whole: some View {
+        VStack(alignment: .leading, spacing: 6) {
             // The name is always read: where it and the keys do not both
             // fit, the keys go under it.
             ViewThatFits(in: .horizontal) {
@@ -90,12 +153,14 @@ struct InputRowView: View {
                     Spacer(minLength: 4)
                     controls
                     invite
+                    turn
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         who
                         Spacer(minLength: 4)
                         invite
+                        turn
                     }
                     controls.padding(.leading, 29)
                 }
@@ -116,9 +181,6 @@ struct InputRowView: View {
                 WebPageSound(model: model, row: row, line: line)
             }
         }
-        .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Live(line: row.line) { GlassTile(line: $0, foot: .panel) })
     }
 
     /// The open web page or screen share the row stands for.
@@ -184,15 +246,7 @@ struct InputRowView: View {
 
     @ViewBuilder private var controls: some View {
         switch row.kind {
-        case .microphone:
-            HStack(spacing: 0) {
-                // v0.4.46 row 11: talk to every guest, off the air.
-                if model.status.guests?.isEmpty == false {
-                    TalkKeyView(model: model, title: "TALK ALL", guestId: nil, to: "every guest")
-                }
-                MuteKeyView(model: model, id: MuteHold.mic, name: "the microphone", muted: row.muted,
-                            command: .audioBusMute(bus: "mic", muted: !row.muted), key: "M")
-            }
+        case .microphone: voice()
         case .camera:
             EmptyView()
         case .guest:
@@ -204,13 +258,7 @@ struct InputRowView: View {
                           command: connected ? .guestDisconnect(guestId: g)
                               : .guestConnect(guestId: g, whipUrl: GuestJoin.whipURL(guestId: g, port: GuestJoin.port())),
                           role: connected ? .onAir : .next)
-                if connected {
-                    HStack(spacing: 0) {
-                        TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name)
-                        MuteKeyView(model: model, id: row.id, name: row.name, muted: row.muted,
-                                    command: .guestMute(guestId: g, muted: !row.muted))
-                    }
-                }
+                if connected { voice() }
             }
         case .page:
             if let page { WebPageKeys(model: model, line: page) }
@@ -221,6 +269,26 @@ struct InputRowView: View {
                 RowButton(model: model, title: "STOP", command: .soundboardStop(assetId: asset), role: .onAir)
             }
         }
+    }
+
+    /// The keys of the microphone, or of a guest who is there: talk to them
+    /// off the air (row 11), and mute.
+    private func voice(talk: Bool = true) -> some View {
+        HStack(spacing: 0) {
+            if row.kind == .microphone {
+                if talk, model.status.guests?.isEmpty == false {
+                    TalkKeyView(model: model, title: "TALK ALL", guestId: nil, to: "every guest")
+                }
+                MuteKeyView(model: model, id: MuteHold.mic, name: "the microphone", muted: row.muted,
+                            command: .audioBusMute(bus: "mic", muted: !row.muted), key: "M")
+            } else {
+                let g = String(row.id.dropFirst("guest:".count))
+                if talk { TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name) }
+                MuteKeyView(model: model, id: row.id, name: row.name, muted: row.muted,
+                            command: .guestMute(guestId: g, muted: !row.muted))
+            }
+        }
+        .fixedSize()
     }
 
     /// Row 19: a click invites with this Mac's address hidden; a trusted
@@ -483,7 +551,7 @@ struct LibraryPanel: View {
     let hands: ElementHands
     let holding: GraphicDragFeed
     let drop: (GraphicDrag) -> Void
-    let join: ([URL], InspectedScene) -> Void
+    let join: ([URL], InspectedScene, Slideshow.Use) -> Void
     let inputs: [InputRow]
     @Binding var tab: LibraryTab
 

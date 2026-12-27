@@ -62,6 +62,12 @@ final class BoardHandsTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
     }
 
+    private func click(_ p: CGPoint) {
+        mouse(.leftMouseDown, p)
+        mouse(.leftMouseUp, p)
+        turn(0.1)
+    }
+
     /// The mouse comes to a place, or leaves the board. A window that is not
     /// in front is not told where it goes: the board is told here.
     private func hover(_ p: CGPoint?) {
@@ -214,6 +220,41 @@ final class BoardHandsTests: XCTestCase {
         }
     }
 
+    /// Row 59: with more inputs than there is room for, a line's arrow opens
+    /// it, and what was open closes.
+    func testAnInputsArrowOpensItAndClosesTheOneThatWasOpen() throws {
+        model.loadFixture(state: .panel)
+        turn(0.3)
+        let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show)
+        let guest = try XCTUnwrap(rows.firstIndex { $0.kind == .guest && $0.fader != nil })
+        XCTAssertEqual(rows[0].fader, "mic")
+        let top = OperateLayout.strip + 24
+        /// The arrow of the line at `row`, with `under` more than a line above it.
+        func arrow(_ row: Int, under: Double = 0) -> CGPoint {
+            CGPoint(x: layout.side - 20, y: top + InputFold.line * Double(row) + under + 21)
+        }
+        /// A hand on a fader there: whose level it moved.
+        func moves(_ y: Double) -> [String] {
+            let sent = model.fixtureSent.count
+            mouse(.leftMouseDown, CGPoint(x: 120, y: y))
+            for x in stride(from: 124.0, through: 150, by: 6) { mouse(.leftMouseDragged, CGPoint(x: x, y: y)) }
+            mouse(.leftMouseUp, CGPoint(x: 150, y: y))
+            return Array(Set(model.fixtureSent[sent...].map { sent in
+                if case .audioBusGain(let bus, _, let guest) = sent { guest.map { "guest:\($0)" } ?? bus } else { "\(sent)" }
+            }))
+        }
+        let ofMic = top + 51, ofGuest = top + InputFold.line * Double(guest) + InputFold.height(rows[guest], width: layout.side) - 22
+        XCTAssertEqual(moves(ofMic), [], "a line has no fader")
+        click(arrow(0))
+        picture("line-open")
+        XCTAssertEqual(moves(ofMic), ["mic"], "opened, it has")
+        click(arrow(guest, under: InputFold.height(rows[0], width: layout.side) - InputFold.line))
+        XCTAssertEqual(moves(ofMic), [], "another opened: this one is a line again")
+        XCTAssertEqual(moves(ofGuest), [rows[guest].fader!])
+        click(arrow(guest))
+        XCTAssertEqual(moves(ofGuest), [], "and its arrow closes it")
+    }
+
     func testAClickOnATileIsAClickStill() {
         mouse(.leftMouseDown, tile("C1"))
         mouse(.leftMouseUp, tile("C1"))
@@ -326,8 +367,8 @@ final class BoardHandsTests: XCTestCase {
         if letGo { mouse(.leftMouseUp, end) }
     }
 
-    private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?)] {
-        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box) = $0 { (id, scope, box) } else { nil } }
+    private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?, crop: ShowStateView.Crop?)] {
+        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _) = $0 { (id, scope, box, crop) } else { nil } }
     }
 
     private func turnThePreviewOff() {
@@ -358,6 +399,30 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(moved.y, 0.25, accuracy: 0.03)
     }
 
+    func testAPicturesEdgeIsPulledOverItAndTheColourBehindItTakenOut() throws {
+        let p = layout.previewFrame
+        drag(from: on(p, 0.997, 0.5), to: on(p, 0.6, 0.5))
+        picture("cropped")
+        let cropped = try XCTUnwrap(boxes().last)
+        XCTAssertEqual([cropped.id, cropped.scope], ["guest", "SCN_GUEST"])
+        let (box, crop) = (try XCTUnwrap(cropped.box), try XCTUnwrap(cropped.crop))
+        XCTAssertEqual([box.x, box.y, box.h, crop.u, crop.v, crop.h], [0, 0, 1, 0, 0, 1])
+        XCTAssertEqual(box.w, 0.603, accuracy: 0.02)
+        XCTAssertEqual(crop.w, box.w, "the picture is as large as it was")
+
+        turn(1.7)
+        let before = model.fixtureSent.count
+        UserDefaults.standard.set("scene", forKey: "operate.library")
+        defer { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        turn(0.3)
+        picture("wall")
+        // The first colour of the open row: under the fader of how solid it is.
+        let dot = CGPoint(x: 85, y: 645)
+        mouse(.leftMouseDown, dot)
+        mouse(.leftMouseUp, dot)
+        XCTAssertEqual(Array(model.fixtureSent[before...]), [.elementSet(elementId: "guest", scope: "SCN_GUEST", wall: .init(enabled: true, color: "green"))])
+    }
+
     func testTheViewsPicturesMoveOnlyWithThePreviewOff() throws {
         let start = (0.7, 0.4), end = (0.6, 0.6)
         drag(from: on(layout.viewFrame, start.0, start.1), to: on(layout.viewFrame, end.0, end.1))
@@ -381,7 +446,7 @@ final class BoardHandsTests: XCTestCase {
         mouse(.leftMouseDown, cam)
         mouse(.leftMouseUp, cam)
         XCTAssertEqual(model.fixtureSent, [
-            .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46)),
+            .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46), wall: .init(enabled: false)),
         ])
     }
 
@@ -627,10 +692,11 @@ final class BoardHandsTests: XCTestCase {
 
     /// `goesIn`: wait until something of it is sent.
     private func letGo(_ drag: Dragged, goesIn: Bool = true) {
+        let sent = model.fixtureSent.count
         let view = taker(at: CGPoint(x: drag.draggingLocation.x, y: size.height - drag.draggingLocation.y))
         if view.prepareForDragOperation(drag) { _ = view.performDragOperation(drag) }
         view.concludeDragOperation(drag)
-        for _ in 0..<60 where goesIn && model.fixtureSent.isEmpty { turn() }
+        for _ in 0..<60 where goesIn && model.fixtureSent.count == sent { turn() }
         turn(0.2)
     }
 
@@ -757,10 +823,97 @@ final class BoardHandsTests: XCTestCase {
         return (scene, elements.map { e in
             switch e {
             case .has(let id): id
+            case .holds(let id, let children): "\(id) of \(children.joined(separator: " and "))"
+            case .group(let children): "group of \(children.joined(separator: " and "))"
             case .source(let kind, let id, _): "\(kind.rawValue) \(id)"
+            case .slideshow(let pictures, _): "slideshow of \(pictures.map(Self.said).joined(separator: " and "))"
+            case .slides(let id, let change): "\(id) with \(change.pictures?.map(Self.said).joined(separator: " and ") ?? "its pictures")"
             case .file(let file, let name, let box): "\(name) as \(file.prefix { $0 != "-" })\(box == nil ? "" : " in a corner")"
             }
         })
+    }
+
+    private static func said(_ p: ShellCommand.Picture) -> String {
+        switch p {
+        case .has(let id): id
+        case .file(let file, _): String(file.prefix { $0 != "-" })
+        }
+    }
+
+    /// The Scene list with a slideshow of three over the guest, the second of
+    /// them in the Preview.
+    private func slideshow() -> (Int) -> CGPoint {
+        model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest"), .slideshow([.has("one"), .has("two"), .has("three")], box: nil)])
+        model.show?.slides = [.init(on: "preview", sceneId: "SCN_GUEST", elementId: "slideshow", assetId: "two")]
+        UserDefaults.standard.set("scene", forKey: "operate.library")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        turn(0.3)
+        return { CGPoint(x: 130, y: 585 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
+    }
+
+    /// Row 62: on its row it goes on and back; open, a press shows a picture
+    /// and a drag puts it elsewhere.
+    func testASlideshowGoesOnByItsRowAndItsPicturesAreInTheHand() throws {
+        let row = slideshow()
+        click(CGPoint(x: 334, y: row(0).y))
+        XCTAssertEqual(model.fixtureSent.last, .slidesStep(elementId: "slideshow", scope: "SCN_GUEST", .by(1)))
+        click(CGPoint(x: 273, y: row(0).y))
+        XCTAssertEqual(model.fixtureSent.last, .slidesStep(elementId: "slideshow", scope: "SCN_GUEST", .by(-1)))
+        XCTAssertEqual(model.fixtureSent.count, 2, "and its row stays shut")
+
+        click(row(0))
+        picture("slides-open")
+        let at = { (i: Int) in CGPoint(x: 43 + Double(i) * Slideshow.pictureWidth, y: row(0).y + 36) }
+        let under = { (i: Int) in CGRect(x: at(i).x - 15, y: at(i).y + 10, width: 30, height: 2) }
+        XCTAssertGreaterThan(light(in: under(1)).g, 0.8, "the one that is up has a light under it")
+        XCTAssertLessThan(light(in: under(0)).g, 0.5)
+        click(at(2))
+        XCTAssertEqual(model.fixtureSent.last, .slidesStep(elementId: "slideshow", scope: "SCN_GUEST", .picture("three")))
+
+        // The first behind the last; the place it would go to is lit first.
+        let end = CGPoint(x: at(2).x + 20, y: at(2).y)
+        drag(from: at(0), to: end, letGo: false)
+        picture("slides-held")
+        XCTAssertGreaterThan(light(in: CGRect(x: at(2).x + 21, y: at(2).y - 6, width: 4, height: 8)).g, 0.9)
+        XCTAssertEqual(model.fixtureSent.count, 3)
+        mouse(.leftMouseUp, end)
+        turn()
+        XCTAssertEqual(contents?.elements, ["guest", "slideshow with two and three and one"])
+
+        try choose("Take Out of the Slideshow", at: at(0))
+        XCTAssertEqual(contents?.elements, ["guest", "slideshow with three and one"])
+    }
+
+    /// Row 62: pictures let go on a slideshow go into it; several of them let
+    /// go where one thing is wanted are a new one.
+    func testPicturesLetGoTogetherAreASlideshow() throws {
+        let files = try someFiles()
+        let other = files.picture.deletingLastPathComponent().appendingPathComponent("Flood.png")
+        try FileManager.default.copyItem(at: files.picture, to: other)
+        let row = slideshow()
+        let (video, _) = carry([files.clip], to: row(0))
+        picture("slides-no-video")
+        letGo(video, goesIn: false)
+        XCTAssertEqual(model.fixtureSent, [], "a video is no picture")
+        let (one, does) = carry([files.picture], to: row(0))
+        XCTAssertEqual(does, .copy)
+        picture("slides-over")
+        letGo(one)
+        XCTAssertEqual(contents?.elements, ["guest", "slideshow with one and two and three and map"])
+
+        let (two, _) = carry([files.picture, other], to: CGPoint(x: row(0).x, y: row(5).y))
+        picture("slides-list")
+        letGo(two)
+        XCTAssertEqual(contents?.elements, ["guest", "slideshow", "slideshow of map and flood"])
+
+        let before = model.fixtureSent.count
+        let (next, _) = carry([files.picture, other], to: middle(layout.previewFrame))
+        picture("slides-preview")
+        letGo(next)
+        guard case .rundownAdd(.made(let name, let elements), _, _)? = model.fixtureSent.dropFirst(before).first else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertEqual(name, "Slideshow")
+        XCTAssertEqual(elements.count, 1)
+        XCTAssertEqual(model.fixtureSent.count, before + 2, "in the show, and in the Preview")
     }
 
     func testARowOfTheSceneListGoesWhereTheHandPutsIt() throws {
@@ -806,14 +959,20 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(sent, ["scene.set"], "and no scene of its own")
     }
 
-    /// The menu of a right-click at `p`, and what is chosen from it.
-    private func choose(_ title: String, at p: CGPoint) throws {
+    /// The menu of a right-click at `p`, and what is chosen from it, or from
+    /// its menu `inner`.
+    private func choose(_ title: String, from inner: String? = nil, at p: CGPoint) throws {
         let event = NSEvent.mouseEvent(
             with: .rightMouseDown, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
         let root = window.contentView!
-        let menu = try XCTUnwrap((root.hitTest(root.convert(event.locationInWindow, from: nil)) ?? root).menu(for: event))
+        var menu = try XCTUnwrap((root.hitTest(root.convert(event.locationInWindow, from: nil)) ?? root).menu(for: event))
         menu.update()
+        if let inner {
+            menu = try XCTUnwrap(menu.item(withTitle: inner)?.submenu, "\(menu.items.map(\.title))")
+            menu.delegate?.menuNeedsUpdate?(menu)
+            menu.update()
+        }
         let i = menu.indexOfItem(withTitle: title)
         XCTAssertGreaterThanOrEqual(i, 0, "\(menu.items.map(\.title))")
         guard i >= 0 else { return }
@@ -824,6 +983,61 @@ final class BoardHandsTests: XCTestCase {
         menu.delegate?.menuDidClose?(menu)
         menu.performActionForItem(at: i)
         turn(0.3)
+    }
+
+    /// The middle of a TO AIR key, by its place.
+    private func toAir(_ i: Int) -> CGPoint {
+        let l = layout, preview = l.previewFrame
+        // The keys and what the space bar does, one under the other, share the height.
+        let room = l.barHeight - BarPlan.title - BarPlan.split - 2 * BarPlan.stop
+        let key = min(BarPlan.mostKey, room / Double(TransitionSwitches.of(model.show).count + 1))
+        return CGPoint(x: preview.maxX + OperateLayout.air + (l.bar.width - 28) / 2, y: preview.minY + BarPlan.title + (Double(i) + 0.5) * key)
+    }
+
+    /// Row 61: how a key goes is set by a right-click, and nothing airs by it.
+    func testHowATransitionGoesIsSetOnItsKey() throws {
+        let wipe = try XCTUnwrap(TransitionSwitches.of(model.show).firstIndex { $0.kind == .wipe })
+        picture("keys")
+        try choose("Circle", at: toAir(wipe))
+        try choose("From the Top", from: "Which Way", at: toAir(wipe))
+        try choose("Soft", from: "Its Edge", at: toAir(wipe))
+        try choose("Leaf", from: "A Picture", at: toAir(wipe))
+        try choose("1.0 s", from: "How Long", at: toAir(wipe - 1))
+        try choose("To White", at: toAir(wipe + 3))
+        XCTAssertEqual(model.fixtureSent, [
+            .transitionSet(kind: .wipe, [.shape(.circle), .direction(.right)]), .transitionSet(kind: .wipe, [.direction(.down)]),
+            .transitionSet(kind: .wipe, [.softness(0.1)]), .transitionSet(kind: .wipe, [.picture("leaf"), .direction(.right)]),
+            .transitionSet(kind: .mix, [.durationFrames(30)]), .transitionSet(kind: .dip, [.color("#ffffff")]),
+        ])
+        model.show?.switches?[1] = .init(kind: "wipe", durationFrames: 20, direction: "down", shape: "doors", softness: 0.1, changed: true)
+        picture("keys-set")
+    }
+
+    /// Row 61: the drawing on a key says how it goes: no two ways look alike.
+    func testEachWayOfGoingHasItsOwnDrawing() throws {
+        typealias Setting = ShellCommand.TransitionSetting
+        let four = Setting.Side.allCases.map(\.rawValue), two = ["right", "left"]
+        let ways = Setting.Shape.allCases.flatMap { shape in ([.circle, .clock].contains(shape) ? two : four).map { ShowStateView.TransitionKey(kind: "wipe", direction: $0, shape: shape.rawValue) } }
+            + two.map { .init(kind: "wipe", direction: $0, matteAssetId: "leaf") }
+            + ["slide", "swipe"].flatMap { kind in four.map { .init(kind: kind, direction: $0) } }
+        let drawn = { (way: ShowStateView.TransitionKey) in
+            TransitionGlyph(kind: ShellCommand.Transition(rawValue: way.kind)!, way: way).frame(width: 17, height: 11).foregroundStyle(.white)
+        }
+        var seen: [Data: ShowStateView.TransitionKey] = [:]
+        for way in ways {
+            let r = ImageRenderer(content: drawn(way))
+            r.scale = 2
+            let bits = try XCTUnwrap(r.cgImage?.dataProvider?.data as Data?)
+            XCTAssertNil(seen[bits], "\(way) looks like \(String(describing: seen[bits]))")
+            seen[bits] = way
+        }
+        guard let dir = ProcessInfo.processInfo.environment["NBE_HANDS_PICTURES"] else { return }
+        let sheet = ImageRenderer(content: LazyVGrid(columns: Array(repeating: GridItem(.fixed(30)), count: 8), spacing: 12) {
+            ForEach(Array(ways.enumerated()), id: \.offset) { _, way in drawn(way) }
+        }.padding(12).frame(width: 320).background(.black))
+        sheet.scale = 3
+        let image = try XCTUnwrap(sheet.cgImage)
+        try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hands-glyphs.png"))
     }
 
     func testASceneIsNamedOnItsTile() throws {
@@ -842,5 +1056,29 @@ final class BoardHandsTests: XCTestCase {
         let ids = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements).map(\.id)
         try choose("Take Out of the Scene", at: row(0))
         XCTAssertEqual(contents?.elements, ids.dropFirst().reversed())
+    }
+
+    /// Row 60: two things made one by a right-click, the third dragged in
+    /// among them, and the group carried off on the monitor.
+    func testThingsAreOneGroupAndMoveAsOne() throws {
+        let row = sceneList()
+        try choose("Ana", from: "Group With", at: row(0))
+        XCTAssertEqual(contents?.elements, ["guest", "camera-main", "group of guest and camera-main"])
+        let its = { ElementInspector.rows(show: self.model.show, scene: "SCN_GUEST", inputs: []) }
+        XCTAssertEqual(its().map(\.id), ["group", "camera-main", "guest"])
+        XCTAssertEqual(its().map(\.depth), [0, 1, 1])
+        hover(row(0))
+        picture("group")
+
+        model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.source(.browser, "page1", box: BoxPreset.bottomLeft.box), .has("guest"), .has("camera-main"), .has("group")])
+        turn(0.2)
+        let between = CGPoint(x: 130, y: row(2).y - 12)
+        drag(from: row(3), to: between, letGo: false)
+        picture("into-group")
+        mouse(.leftMouseUp, between)
+        turn()
+        XCTAssertEqual(contents?.elements, ["guest", "browser-page1", "camera-main", "group of guest and browser-page1 and camera-main"])
+        try choose("Ungroup", at: row(0))
+        XCTAssertEqual(contents?.elements, ["guest", "browser-page1", "camera-main"])
     }
 }

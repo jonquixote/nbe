@@ -5,6 +5,7 @@ pub mod automation;
 pub mod automation_effects;
 pub mod manifest;
 pub mod preflight;
+pub mod scene_graph;
 pub mod unbuilt;
 pub mod validate;
 

@@ -2177,6 +2177,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // version of its own it would have a key's command refused that
           // was sent on what was seen just before (`baseStateVersion`).
           if (state.noteDevices(frame)) broadcastStateChange(state.stateVersion, ["devices"]);
+        } else if (frame.kind === "slides") {
+          // v0.4.46 row 62: a slideshow changes by itself, which is no change
+          // of the show either.
+          if (state.noteSlides(frame.slides)) broadcastStateChange(state.stateVersion, ["slides"]);
         } else if (frame.kind === "audioLevels") {
           // v0.4.46 row 26: a picture of the moment, to whoever asked for it.
           const levels = { ...frame, kind: "levels" };

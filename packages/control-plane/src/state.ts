@@ -23,6 +23,9 @@ import {
 } from "./captions.js";
 import {
   CpError,
+  PLAIN_SLIDES,
+  type Slides,
+  type SlidesReport,
   ElementPatchSchema,
   ResyncPackageSchema,
   ResyncViewItemEndSchema,
@@ -35,12 +38,15 @@ import {
   type InputSetting,
   type MediaReport,
   type ResyncViewItemEnd,
+  type ChromaKey,
+  type Crop,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
 import { mediaFolder, openFolder, type MediaKind } from "./media.js";
 import { BOX_FIXED_KINDS } from "./package.js";
+import { ALWAYS, framesOf, isSwitch, ofPreset, SWITCHES, type Switch, type SwitchKind } from "./transitions.js";
 import { asWritten, fitPlan, itemsOf, sameOrder, samePlan, withFiles, type AddedItem, type RundownPlan, type SceneGraphic, type ShowMedia } from "./rundown.js";
-import { elementsOf, sceneNow, type ShowScene, type WrittenScenes } from "./scenes.js";
+import { elementsOf, filesOf, groupsOf, picturesIn, sceneNow, scenesIn, type Look, type ShowScene, type WrittenScenes } from "./scenes.js";
 
 export type ItemState = "READY" | "ARMED" | "LIVE" | "PLAYING" | "DONE" | "MISSING" | "ERROR";
 export type SceneState = "IDLE" | "ARMED" | "VIEW" | "TRANSITIONING";
@@ -151,11 +157,22 @@ export interface PackageElement {
    */
   z?: number | undefined;
   opacity?: number | undefined;
-  transform?: { x?: number; y?: number; w?: number; h?: number } | undefined;
+  transform?: { x?: number; y?: number; w?: number; h?: number; crop?: Crop } | undefined;
+  chromaKey?: ChromaKey | undefined;
   assetId?: string | undefined;
   templateId?: string | undefined;
   /** v0.4.46 row 36: a `clip` element whose file is a picture: nothing of it plays. */
   still?: boolean | undefined;
+  /** v0.4.46 row 60: the scene a `sceneRef` shows, and what is in a `group`, by id. */
+  sceneRef?: string | undefined;
+  children?: readonly string[] | undefined;
+  /** v0.4.46 row 62: the pictures of a `slideshow`, and what it says of how it goes. */
+  slides?: (Partial<Slides> & Pick<Slides, "assetIds">) | undefined;
+}
+
+/** What is waited for when all of it is: something on its way before what failed; nothing when one of them is there, or there are none. */
+function firstOf(waits: ReadonlyArray<NotReady | undefined>): NotReady | undefined {
+  return waits.includes(undefined) ? undefined : (waits.find((f) => f!.state === "loading") ?? waits[0]);
 }
 
 /** What a package names things by, to which the operator adds. */
@@ -178,6 +195,17 @@ function fittedIn(area: ElementBox, shape: ElementBox): ElementBox {
 export function boxOf(t: { x?: number | undefined; y?: number | undefined; w?: number | undefined; h?: number | undefined } | undefined): ElementBox {
   return { x: t?.x ?? 0, y: t?.y ?? 0, w: t?.w ?? 1, h: t?.h ?? 1 };
 }
+/** The part of a picture that is shown, kept inside it (the render node's `crop_of`): all of it by default. */
+export function cropOf(c: Crop | undefined): Required<Crop> {
+  const [u, v] = [Math.min(c?.u ?? 0, 0.99), Math.min(c?.v ?? 0, 0.99)];
+  return { u, v, w: Math.min(c?.w ?? 1, 1 - u), h: Math.min(c?.h ?? 1, 1 - v) };
+}
+/** What is taken out of a picture's background: null for nothing. Which colour, its own one for any that is not named, and how much of it (SPEC §7.11's default). */
+export function wallOf(k: ChromaKey | undefined): { color: string; tolerance: number } | null {
+  if (k?.enabled !== true) return null;
+  const color = k.color ?? (k.customColorHex === undefined ? "green" : "custom");
+  return { color: color === "custom" ? k.customColorHex! : color, tolerance: k.tolerance ?? 0.3 };
+}
 
 /**
  * SPEC v0.4.46 row 23: one element of a scene as it airs in that scene, for
@@ -189,13 +217,20 @@ export interface SceneElementView {
   id: string;
   kind: string;
   /** Where it comes from (principle 7): an asset, a camera, a guest, a web page, a template; null for none. */
-  source: { kind: "asset" | "camera" | "guest" | "browser" | "template"; id: string } | null;
+  source: { kind: "asset" | "camera" | "guest" | "browser" | "template" | "scene"; id: string } | null;
+  /** The group it is in (v0.4.46 row 60), by its id; null for none. Its box is a part of that one's. */
+  group: string | null;
   visible: boolean;
   opacity: number;
   box: ElementBox;
+  /** The part of its picture that is shown (row 58), and what is taken out of the picture's background (row 57). */
+  crop: Required<Crop>;
+  wall: ReturnType<typeof wallOf>;
   /** Its box cannot move on air in this build (a graphic, a ticker, a clock). */
   boxFixed: boolean;
-  declared: { visible: boolean; opacity: number; box: ElementBox };
+  /** How a slideshow goes, and its pictures in their order, each with where it is on this Mac (row 62); null for what is none. */
+  slides: (Omit<Slides, "assetIds"> & { pictures: Array<{ id: string; name: string; state: MissingFile["state"]; path: string }> }) | null;
+  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall">;
   /** The fields this scene's own change holds, and those the change to every element with the id holds. */
   changedHere: string[];
   changedEverywhere: string[];
@@ -241,6 +276,10 @@ export interface PackageInfo {
   overlays: Set<string>;
   /** Each overlay's files, by asset id. */
   overlayFiles?: Map<string, string[]>;
+  /** And what is in each overlay, by its id. */
+  overlayElements?: Map<string, readonly PackageElement[]>;
+  /** The scenes in each overlay (v0.4.46 row 60). */
+  overlayScenes?: Map<string, string[]>;
   /** v0.4.46 row 28: each web page the show has, in manifest order, and the address it starts from, if the show gives one. */
   browsers?: Map<string, string | null>;
   templates: Set<string>;
@@ -268,6 +307,8 @@ export interface PackageInfo {
   /** The package's plain video clips (`video` or `alphaVideo`, no `loop`):
    *  what a sting may play (v0.4.43 row 2). Absent, any asset passes. */
   videoClips?: Set<string>;
+  /** The package's pictures, in manifest order: what a wipe may go by (v0.4.46 row 61). */
+  pictures?: string[];
   /** transition preset id → preset config (Section 16.2) */
   transitionPresets: Map<string, Record<string, unknown>>;
   fallbackAssetId: string | undefined;
@@ -342,7 +383,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "find";
+  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -846,6 +887,8 @@ export class ControlPlaneState {
   mediaRoot: string | null = null;
   /** How far the render node has each file of the show, by id, as it last said. Never journaled. */
   private mediaReports: ReadonlyMap<string, MediaReport> = new Map();
+  /** v0.4.46 row 62: which picture each slideshow is at that is on the View or in the Preview. */
+  private slidesAt: readonly SlidesReport[] = [];
   /** What can be undone and redone (`edit.undo`, `edit.redo`), the latest last. Of this run. */
   private undoList: Edit[] = [];
   private redoList: Edit[] = [];
@@ -975,6 +1018,15 @@ export class ControlPlaneState {
     );
   }
 
+  /** What is taken out of the background of element `elementId`, whether or not it is on: as `elementVisible` finds its own. */
+  chromaKeyOf(elementId: string, sceneId?: string): ChromaKey | undefined {
+    const scenes = this.requirePackage().scenes;
+    const as = (sc: { elements: PackageElement[] } | undefined) => sc?.elements.find((e) => e.id === elementId)?.chromaKey;
+    const own = sceneId === undefined ? undefined : this.elementPatches.get(scenePatchKey(sceneId, elementId))?.chromaKey;
+    const written = sceneId === undefined ? [...scenes.values()].map(as).find((k) => k !== undefined) : as(scenes.get(sceneId));
+    return own ?? this.elementPatches.get(elementId)?.chromaKey ?? written;
+  }
+
   /**
    * SPEC v0.4.44 row 5: lay `patch` over what element `elementId` already has
    * changed. In scene `sceneId` only (v0.4.46 row 22), keyed by
@@ -1056,13 +1108,20 @@ export class ControlPlaneState {
    */
   sceneElementsView(sceneId: string): SceneElementView[] {
     const elements = this.pkg?.scenes.get(sceneId)?.elements ?? [];
+    const groups = groupsOf(elements);
     return elements
       .map((e, i) => ({ e, i }))
       .sort((a, b) => (b.e.z ?? 0) - (a.e.z ?? 0) || b.i - a.i)
       .map(({ e }) => {
         const all = this.elementPatches.get(e.id) ?? {};
         const own = this.elementPatches.get(scenePatchKey(sceneId, e.id)) ?? {};
-        const declared = { visible: e.visible ?? true, opacity: e.opacity ?? 1, box: boxOf(e.transform) };
+        const declared = {
+          visible: e.visible ?? true,
+          opacity: e.opacity ?? 1,
+          box: boxOf(e.transform),
+          crop: cropOf(e.transform?.crop),
+          wall: wallOf(e.chromaKey),
+        };
         const transform = own.transform ?? all.transform;
         const source: SceneElementView["source"] = e.cameraId !== undefined
           ? { kind: "camera", id: e.cameraId }
@@ -1074,20 +1133,68 @@ export class ControlPlaneState {
                 ? { kind: "asset", id: e.assetId }
                 : e.templateId !== undefined
                   ? { kind: "template", id: e.templateId }
-                  : null;
+                  : e.sceneRef !== undefined
+                    ? { kind: "scene", id: e.sceneRef }
+                    : null;
         return {
           id: e.id,
           kind: e.kind,
           source,
+          group: groups.get(e.id) ?? null,
           visible: own.visible ?? all.visible ?? declared.visible,
           opacity: own.opacity ?? all.opacity ?? declared.opacity,
           box: transform !== undefined ? boxOf(transform) : declared.box,
+          crop: cropOf(own.crop ?? all.crop ?? e.transform?.crop),
+          wall: wallOf(own.chromaKey ?? all.chromaKey ?? e.chromaKey),
           boxFixed: e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind),
+          slides: this.slidesView(e),
           declared,
           changedHere: Object.keys(own),
           changedEverywhere: Object.keys(all),
         };
       });
+  }
+
+  /** How the slideshow `e` goes, and its pictures; null for what is none. */
+  private slidesView(e: PackageElement): SceneElementView["slides"] {
+    if (e.kind !== "slideshow" || !e.slides) return null;
+    const { assetIds, ...way } = { ...PLAIN_SLIDES, ...e.slides };
+    const [there, files, away] = [this.pictures(), this.files(), this.away()];
+    const picture = (id: string) => {
+      const f = files.find((f) => f.id === id) ?? away.find((f) => f.id === id);
+      const own = this.pkg!.assets.get(id) ?? id;
+      const put = files.find((f) => f.id === id) ?? this.rundownPlan()?.found.find((f) => f.id === id);
+      return {
+        id,
+        name: f?.name ?? there.find((p) => p.id === id)?.name ?? basename(own),
+        state: f?.state ?? ("ready" as const),
+        path: put ? join(this.mediaFolder() ?? "", put.file) : join(this.pkg!.packagePath, own),
+      };
+    };
+    return { ...way, pictures: assetIds.map(picture) };
+  }
+
+  /** Whether an element of the show, or the one scene `scope` has, is a slideshow. */
+  isSlideshow(elementId: string, scope?: string): boolean {
+    const pkg = this.requirePackage();
+    const e = scope === undefined ? pkg.elements.get(elementId) : pkg.scenes.get(scope)?.elements.find((e) => e.id === elementId);
+    return e?.kind === "slideshow";
+  }
+
+  /**
+   * The pictures of a slideshow the operator takes on or back: one that is on
+   * the View or in the Preview, by itself, in a scene there or over it. Any
+   * other is refused: it begins anew when it comes on.
+   */
+  slidesShown(elementId: string, scope?: string): string[] {
+    if (!this.isSlideshow(elementId, scope)) throw new CpError("E_BAD_PAYLOAD", `element ${elementId} is not a slideshow`);
+    const inPreview = this.previewItem === null ? undefined : this.pkg!.items.get(this.previewItem)?.sceneRef;
+    const scenes = [...this.scenesOnAir(this.look), ...(inPreview ? scenesIn(this.look, inPreview) : [])].filter((id) => scope === undefined || id === scope);
+    const seen = scenes.flatMap((id) => this.look(id) ?? []);
+    if (scope === undefined) seen.push(...[...this.visibleOverlays].flatMap((id) => this.pkg!.overlayElements?.get(id) ?? []));
+    const shown = seen.filter((e) => e.id === elementId && e.slides);
+    if (shown.length === 0) throw new CpError("E_FORBIDDEN_STATE", `slideshow ${elementId} is neither on the View nor in the Preview`);
+    return shown.flatMap((e) => e.slides!.assetIds);
   }
 
   /** SPEC v0.4.46 row 22: whether scene `sceneId` declares element `elementId`. */
@@ -1204,6 +1311,13 @@ export class ControlPlaneState {
             durationFrames: typeof t.durationFrames === "number" ? t.durationFrames : null,
           }))
         : null,
+      // v0.4.46 row 61: the transition keys, each with the way it goes now,
+      // and the pictures of the show a wipe can go by.
+      switches: pkg ? this.switches() : null,
+      // Row 62: which picture each slideshow is at that is on the View or in
+      // the Preview, as the render node says.
+      slides: this.slidesAt.map(({ on, sceneId, elementId, assetId }) => ({ on, sceneId: sceneId ?? null, elementId, assetId: assetId ?? null })),
+      pictures: pkg ? this.pictures() : null,
       // v0.4.46 row 37: a guest who is connected stays in the list when the
       // last scene that shows them is changed, and a page that is open too:
       // each can be put back in a scene, or let go.
@@ -1301,8 +1415,7 @@ export class ControlPlaneState {
     const pkg = this.pkg;
     if (pkg === null) return false;
     if (item.assetId !== undefined) return pkg.videoClips?.has(item.assetId) ?? false;
-    if (item.sceneRef === undefined) return false;
-    return (pkg.scenes.get(item.sceneRef)?.elements ?? []).some((e) => e.kind === "clip" && e.still !== true);
+    return this.picturesOf(item.sceneRef).some((e) => e.kind === "clip" && e.still !== true);
   }
 
   /** PLAYING -> READY. */
@@ -1496,6 +1609,9 @@ export class ControlPlaneState {
       // v0.4.46 row 39: the devices the operator chose, the whole set.
       inputs: Object.fromEntries(this.inputSettings),
       webcam: this.webcam,
+      // v0.4.46 row 62: a render node that starts anew has each slideshow on
+      // the View at the picture it was at.
+      slides: this.slidesAt.filter((s) => s.on === "view").map(({ on: _, ...s }) => s),
       fallbackActive: this.fallbackActive,
       // SPEC §5.9.4, §7.16 (v0.4.20 row 1): a resynced render node lands at
       // the faded state at once, with no ramp.
@@ -1600,6 +1716,8 @@ export class ControlPlaneState {
       visible: () => shown.every((e) => (e.visible ?? true) === patch.visible),
       opacity: () => all !== undefined && declared.every((e) => (e.opacity ?? 1) === patch.opacity),
       transform: () => all !== undefined && declared.every((e) => isDeepStrictEqual(boxOf(e.transform), boxOf(patch.transform))),
+      crop: () => all !== undefined && declared.every((e) => isDeepStrictEqual(cropOf(e.transform?.crop), cropOf(patch.crop))),
+      chromaKey: () => all !== undefined && patch.chromaKey?.enabled === false && declared.every((e) => e.chromaKey?.enabled !== true),
     };
     return Object.fromEntries(
       Object.entries(patch).filter(([f]) => (all !== undefined && f in all) || !same[f as keyof ElementPatch]()),
@@ -1760,6 +1878,13 @@ export class ControlPlaneState {
     return true;
   }
 
+  /** Where the render node says each slideshow is; whether it is news. */
+  noteSlides(slides: readonly SlidesReport[]): boolean {
+    if (JSON.stringify(slides) === JSON.stringify(this.slidesAt)) return false;
+    this.slidesAt = slides;
+    return true;
+  }
+
   /** What the render node says of this Mac's cameras and microphones; whether it is news. */
   noteDevices({ cameras, microphones, inputs, webcam }: DevicesFrame): boolean {
     const next = { cameras, microphones, inputs, webcam };
@@ -1793,9 +1918,9 @@ export class ControlPlaneState {
   /** The file an item waits for: it shows files alone, and none of them can be shown yet. */
   private waitsFor(item: PackageItem): NotReady | undefined {
     const files: NotReady[] = [...this.files(), ...this.away()];
-    const shows = (item.sceneRef == null ? undefined : this.pkg!.scenes.get(item.sceneRef)?.elements) ?? [];
-    const waits = shows.map((e) => files.find((f) => f.id === e.assetId && f.state !== "ready"));
-    return waits.includes(undefined) ? undefined : (waits.find((f) => f!.state === "loading") ?? waits[0]);
+    // Of a slideshow, one picture that is there is something to see.
+    const waits = this.picturesOf(item.sceneRef).map((e) => firstOf(filesOf(e).map((id) => files.find((f) => f.id === id && f.state !== "ready"))));
+    return firstOf(waits);
   }
 
   /** The file an item is of, or is held up by; null for one that has nothing to wait for. */
@@ -1827,6 +1952,55 @@ export class ControlPlaneState {
     return [...this.away().map((f) => `${f.name} ${is[f.state]}`), ...this.preflightWarnings];
   }
 
+  /** How the show was written to have a kind go: its first preset of it (v0.4.46 row 61). */
+  private presetOf(kind: string): Record<string, unknown> | undefined {
+    return [...(this.pkg?.transitionPresets.values() ?? [])].find((p) => p.kind === kind);
+  }
+
+  /** The way the show was written to have its key of a kind go. */
+  writtenSwitch(kind: SwitchKind): Switch {
+    return ofPreset(kind, this.presetOf(kind));
+  }
+
+  /**
+   * What a take of a kind goes by when it names nothing more: the way the
+   * operator set, over the show's first preset of it. A wipe's picture that is
+   * not in the show any more is the shape under it.
+   */
+  switchOf(kind: string): Record<string, unknown> {
+    const preset = this.presetOf(kind) ?? {};
+    if (!isSwitch(kind) || !this.pkg) return preset;
+    const { matteAssetId, ...way } = this.rundownPlan()?.switches[kind] ?? this.writtenSwitch(kind);
+    const there = matteAssetId !== undefined && this.pictures().some((p) => p.id === matteAssetId);
+    return { kind, durationFrames: framesOf(kind, this.pkg!.houseRate), ...(preset.easing === undefined ? {} : { easing: preset.easing }), ...way, ...(there ? { matteAssetId } : {}) };
+  }
+
+  /** The transition keys, in their places: a cut has nothing to it, so it is not among them. */
+  private switches(): Array<Record<string, unknown>> {
+    const set = this.rundownPlan()?.switches ?? {};
+    const keys = SWITCHES.filter((k) => ALWAYS.has(k) || this.presetOf(k)).map((kind) => {
+      const { easing: _curve, ...way } = this.switchOf(kind);
+      return { ...way, changed: set[kind] !== undefined };
+    });
+    const clip = this.presetOf("sting")?.stingAssetId;
+    return typeof clip === "string" && !this.hasNoClip(clip) ? [...keys, { kind: "sting", changed: false }] : keys;
+  }
+
+  /** The pictures of the show there are now, but for the slate; each by what it is called. */
+  pictures(): Array<{ id: string; name: string }> {
+    const found = new Map((this.rundownPlan()?.found ?? []).map((f) => [f.id, f]));
+    const away = new Set(this.away().map((f) => f.id));
+    const written = (this.pkg?.pictures ?? []).filter((id) => id !== this.pkg!.fallbackAssetId && !away.has(id) && (found.get(id)?.kind ?? "image") === "image");
+    const put = this.files().filter((f) => f.kind === "image" && f.state !== "failed");
+    return [...written.map((id) => ({ id, name: found.get(id)?.name ?? basename(this.pkg!.assets.get(id) ?? id) })), ...put.map(({ id, name }) => ({ id, name }))];
+  }
+
+  /** Refuses what is not a picture of the show. */
+  requirePicture(id: string): void {
+    if (this.pictures().some((p) => p.id === id)) return;
+    throw this.pkg?.assets.has(id) ? new CpError("E_BAD_PAYLOAD", `${id} is not a picture`) : new CpError("E_NOT_FOUND", `the show has no picture ${id}`);
+  }
+
   /** Whether the show was loaded without this clip and has none ready in its place. */
   hasNoClip(assetId: string): boolean {
     const found = this.rundownPlan()?.found.find((f) => f.id === assetId);
@@ -1849,12 +2023,14 @@ export class ControlPlaneState {
    * One change of the running order, which `edit.undo` takes back. An item on
    * the View or in the Preview cannot leave the show by it.
    */
-  changeRundown(did: Edit["did"], about: { itemId?: string; elementId?: string; sceneId?: string }, next: RundownPlan): void {
+  changeRundown(did: Edit["did"], about: { itemId?: string; elementId?: string; sceneId?: string }, next: RundownPlan, patches: ReadonlyArray<readonly [string, ElementPatch | null]> = []): void {
     const before = this.rundownPlan()!;
     if (samePlan(before, next)) return;
-    // The show as written has its elements as written too.
-    const byHand = did === "restore" ? Object.keys(before.patches) : [];
-    const after: EditSide = { plan: next, ...(byHand.length === 0 ? {} : { patches: byHand.map((k) => [k, null] as const) }) };
+    // The show as written has its elements as written too. `patches`: what of
+    // the elements' own changes goes with this one.
+    const goes = did === "restore" ? Object.keys(before.patches).map((k) => [k, null] as const) : patches;
+    const byHand = goes.map(([k]) => k);
+    const after: EditSide = { plan: next, ...(byHand.length === 0 ? {} : { patches: goes }) };
     const was: EditSide = { plan: before, ...(byHand.length === 0 ? {} : this.patchesNow(byHand)) };
     this.setSide(after);
     this.noteEdit({ did, itemId: about.itemId ?? null, elementId: about.elementId ?? null, sceneId: about.sceneId ?? null, before: was, after, at: Date.now() });
@@ -1874,7 +2050,14 @@ export class ControlPlaneState {
     this.patchElement(elementId, patch, sceneId);
     this.keepByHand(keys);
     const fields = Object.keys(patch);
-    const did = fields.length !== 1 ? "element" : patch.transform ? "place" : patch.opacity !== undefined ? "opacity" : patch.visible ? "show" : "hide";
+    const one = fields.length === 1;
+    // The edge of a picture moves with the part of it that is shown.
+    const did = patch.crop && fields.every((f) => f === "crop" || f === "transform") ? "crop"
+      : !one ? "element"
+      : patch.transform ? "place"
+      : patch.chromaKey ? "wall"
+      : patch.opacity !== undefined ? "opacity"
+      : patch.visible ? "show" : "hide";
     this.noteEdit({ did, itemId: null, elementId, sceneId: sceneId ?? null, before, after: this.patchesNow(keys), at: Date.now() });
   }
 
@@ -1909,7 +2092,7 @@ export class ControlPlaneState {
     const goesOn =
       last !== undefined &&
       this.redoList.length === 0 &&
-      (edit.did === "place" || edit.did === "opacity") &&
+      ["place", "crop", "wall", "opacity"].includes(edit.did) &&
       last.did === edit.did &&
       edit.at - last.at < EDIT_GOES_ON_MS &&
       JSON.stringify(last.after) === JSON.stringify(edit.before);
@@ -1925,14 +2108,33 @@ export class ControlPlaneState {
 
   /** The files the item's scene shows. */
   private shownBy(itemRef: string): string[] {
-    const sceneRef = this.pkg?.items.get(itemRef)?.sceneRef;
-    return (sceneRef == null ? [] : (this.pkg!.scenes.get(sceneRef)?.elements ?? [])).flatMap((e) => e.assetId ?? []);
+    return this.picturesOf(this.pkg?.items.get(itemRef)?.sceneRef).flatMap(filesOf);
   }
 
   /** The files the viewers see: of the scenes on the View, the one the T-bar brings in too, and of the overlays over them. */
   filesOnAir(): string[] {
     const items = [...this.itemsOnAir(), ...(this.tbar ? [this.tbar.item] : [])];
-    return [...items.flatMap((id) => this.shownBy(id)), ...[...this.visibleOverlays].flatMap((id) => this.pkg?.overlayFiles?.get(id) ?? [])];
+    const inOverlays = this.overlayScenes().flatMap((id) => this.picturesOf(id)).flatMap(filesOf);
+    return [...items.flatMap((id) => this.shownBy(id)), ...[...this.visibleOverlays].flatMap((id) => this.pkg?.overlayFiles?.get(id) ?? []), ...inOverlays];
+  }
+
+  /** What a scene of the loaded show has in it. */
+  private readonly look: Look = (id) => this.pkg?.scenes.get(id)?.elements;
+
+  /** The pictures of a scene, and of the scenes in it (v0.4.46 row 60). */
+  private picturesOf(sceneRef: string | null | undefined): PackageElement[] {
+    return picturesIn(this.look, sceneRef);
+  }
+
+  /** The scenes that are in the overlays the viewers see. */
+  private overlayScenes(): string[] {
+    return [...this.visibleOverlays].flatMap((id) => this.pkg?.overlayScenes?.get(id) ?? []);
+  }
+
+  /** The scenes the viewers see (v0.4.46 row 60: what is in one is seen with it), as `look` has them. */
+  scenesOnAir(look: Look): string[] {
+    const seen = [...this.itemsOnAir().flatMap((id) => this.pkg?.items.get(id)?.sceneRef ?? []), ...this.overlayScenes()];
+    return [...new Set(seen.flatMap((id) => scenesIn(look, id)))];
   }
 
   private mustKeepOnAir(next: RundownPlan): void {
@@ -2149,6 +2351,7 @@ export class ControlPlaneState {
     this.writtenItems = pkg.items;
     this.written = { scenes: pkg.scenes, elements: pkg.elements, assets: pkg.assets, browsers: pkg.browsers ?? new Map() };
     this.mediaReports = new Map();
+    this.slidesAt = [];
     this.undoList = [];
     this.redoList = [];
     const kept = this.rundownPlans.get(pkg.showId);
@@ -2304,6 +2507,7 @@ export class ControlPlaneState {
     this.writtenItems = new Map();
     this.written = { scenes: new Map(), elements: new Map(), assets: new Map(), browsers: new Map() };
     this.mediaReports = new Map();
+    this.slidesAt = [];
     this.undoList = [];
     this.redoList = [];
     this.showState = "UNLOADED";
@@ -2349,8 +2553,7 @@ export class ControlPlaneState {
     if (!item) return [];
     const out = new Set<string>();
     if (item.sourceId) out.add(item.sourceId);
-    const scene = item.sceneRef ? this.pkg.scenes.get(item.sceneRef) : undefined;
-    for (const el of scene?.elements ?? []) {
+    for (const el of this.picturesOf(item.sceneRef)) {
       if (el.cameraId) out.add(`camera:${el.cameraId}`);
       if (el.guestId) out.add(`guest:${el.guestId}`);
       if (el.browserId) out.add(`browser:${el.browserId}`);

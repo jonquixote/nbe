@@ -1,9 +1,9 @@
 //! Section 16.5 — element/graphic commands.
 
-import { CpError, ElementPatchSchema, type ElementPatch } from "../protocol.js";
+import { CpError, ElementPatchSchema, type ChromaKey, type Crop, type ElementPatch } from "../protocol.js";
 import { BOX_FIXED_KINDS } from "../package.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
-import type { ControlPlaneState } from "../state.js";
+import { cropOf, type ControlPlaneState } from "../state.js";
 
 /**
  * An element command's `scope` (SPEC v0.4.46 row 22): a scene of the loaded
@@ -29,6 +29,20 @@ function change(ctx: HandlerCtx, elementId: string, patch: ElementPatch, scope: 
 }
 
 /**
+ * What is taken out of a picture's background (SPEC §7.11), once a command
+ * changed what it names of it: the rest stays, also while it is off, and
+ * naming any of it turns it on the first time.
+ */
+function keyedAs(now: ChromaKey | undefined, given: Partial<ChromaKey>, elementId: string): ChromaKey {
+  const color = given.color ?? (given.customColorHex !== undefined ? ("custom" as const) : now?.color);
+  const key = { ...now, ...given, ...(color !== undefined && { color }), enabled: given.enabled ?? now?.enabled ?? true };
+  if (key.color === "custom" && key.customColorHex === undefined) {
+    throw new CpError("E_BAD_PAYLOAD", `element ${elementId}: a colour of its own needs customColorHex, #RRGGBB. Nothing changed`);
+  }
+  return key;
+}
+
+/**
  * The refusal of a command whose engine route is not built (SPEC v0.4.44
  * row 1): what was asked cannot happen in this build, and nothing changed.
  */
@@ -48,9 +62,9 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
   // or a resync can never flip it twice; `show.resync` carries the whole set.
   // A `scope` (v0.4.46 row 22) is a scene: the change is that scene's own,
   // and a change to every element with the id is the last word on what it
-  // changes. Row 1's refusal stands for what is still unbuilt: `chromaKey`
-  // (no keyer), `transform.crop` (nothing draws one) and the box of a
-  // graphic, ticker or clock. An undeclared element is E_NOT_FOUND first.
+  // changes. Row 1's refusal stands for what is still unbuilt: the box of a
+  // graphic, ticker or clock, which has no picture to key or to crop either.
+  // An undeclared element is E_NOT_FOUND first.
   reg.set("element.toggle", {
     forward: false,
     sends: true,
@@ -75,19 +89,13 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
       const scope = sceneScope(ctx.state, elementId, payload.scope);
-      const { chromaKey, ...rest } = payload.patch as Record<string, unknown>;
-      if (chromaKey !== undefined) {
-        throw new CpError(
-          "E_UNSUPPORTED_FEATURE",
-          `element ${elementId}: chromaKey cannot be changed, there is no keyer in this build. Nothing changed`,
-        );
-      }
-      const transform = rest.transform as Record<string, unknown> | undefined;
-      if (transform?.crop !== undefined) {
-        throw new CpError(
-          "E_UNSUPPORTED_FEATURE",
-          `element ${elementId}: transform.crop cannot be changed, nothing draws a crop in this build. Nothing changed`,
-        );
+      const { chromaKey, transform: moved, ...rest } = payload.patch as Record<string, unknown> & {
+        chromaKey?: Partial<ChromaKey>;
+        transform?: ElementPatch["transform"] & { crop?: Crop };
+      };
+      const { crop, ...transform } = moved ?? {};
+      if ((chromaKey !== undefined || crop !== undefined) && ctx.state.isSlideshow(elementId, scope)) {
+        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is a slideshow, which shows its pictures as they are. Nothing changed`);
       }
       // Scoped, the scene's own element; else every one with the id (a box
       // is fixed if any is).
@@ -95,22 +103,53 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const el = scope === undefined
         ? pkg.elements.get(elementId)!
         : pkg.scenes.get(scope)!.elements.find((e) => e.id === elementId)!;
-      if (transform !== undefined && (el.boxFixed ?? BOX_FIXED_KINDS.has(el.kind))) {
-        throw new CpError(
-          "E_UNSUPPORTED_FEATURE",
-          `element ${elementId} is a ${el.kind}, whose box cannot move on air in this build. Nothing changed`,
-        );
+      if (el.boxFixed ?? BOX_FIXED_KINDS.has(el.kind)) {
+        if (chromaKey !== undefined || crop !== undefined) {
+          throw new CpError(
+            "E_UNSUPPORTED_FEATURE",
+            `element ${elementId} is a ${el.kind}: it is no picture to take a background out of, or to show a part of. Nothing changed`,
+          );
+        }
+        if (moved !== undefined) {
+          throw new CpError(
+            "E_UNSUPPORTED_FEATURE",
+            `element ${elementId} is a ${el.kind}, whose box cannot move on air in this build. Nothing changed`,
+          );
+        }
       }
-      const parsed = ElementPatchSchema.safeParse(rest);
+      const parsed = ElementPatchSchema.safeParse({
+        ...rest,
+        // A crop alone leaves the box where it is, and a move the crop.
+        ...(moved !== undefined && (crop === undefined || Object.keys(transform).length > 0) && { transform }),
+        ...(crop !== undefined && { crop }),
+        ...(chromaKey !== undefined && { chromaKey: keyedAs(ctx.state.chromaKeyOf(elementId, scope), chromaKey, elementId) }),
+      });
       if (!parsed.success) {
         throw new CpError("E_BAD_PAYLOAD", `element ${elementId}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
       }
-      change(ctx, elementId, parsed.data, scope);
+      const patch = { ...parsed.data, ...(parsed.data.crop && { crop: cropOf(parsed.data.crop) }) };
+      change(ctx, elementId, patch, scope);
       const at = scope === undefined ? {} : { scope };
       return {
         data: { elementId, ...at },
-        extraDirectives: [{ command: "element.set", payload: { elementId, ...at, patch: parsed.data } }],
+        extraDirectives: [{ command: "element.set", payload: { elementId, ...at, patch } }],
       };
+    },
+  });
+
+  // v0.4.46 row 62: a slideshow by hand. Which picture is there is the render
+  // node's to say (its `slides` frame): it changes by itself, and is no part
+  // of the show's state.
+  reg.set("slides.step", {
+    forward: true,
+    handler: (ctx, payload): HandlerOutput => {
+      const elementId = String(payload.elementId);
+      ctx.state.requireElement(elementId);
+      const scope = sceneScope(ctx.state, elementId, payload.scope);
+      const pictures = ctx.state.slidesShown(elementId, scope);
+      const asked = payload.assetId as string | undefined;
+      if (asked !== undefined && !pictures.includes(asked)) throw new CpError("E_NOT_FOUND", `slideshow ${elementId} has no picture ${asked}`);
+      return {};
     },
   });
 

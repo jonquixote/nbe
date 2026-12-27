@@ -192,7 +192,15 @@ test("a slide, a swipe and a dip are drawn: each resolves as itself with its len
   }
   {
     const { directive } = await take({ transition: "dip", durationFrames: 12 });
-    assert.equal(directive.color, "#000000", "no colour named: black");
+    assert.deepEqual([directive.durationFrames, directive.color], [12, "#ffffff"], "no colour named: the show's own dip's (v0.4.46 row 61)");
+  }
+  {
+    const { deps, bridge } = makeDeps();
+    deps.state.pkg!.transitionPresets.delete("P_DIP_WHITE");
+    await run(deps, "preview.set", { itemRef: "A" });
+    bridge.drain();
+    await run(deps, "view.take", { transition: "dip", durationFrames: 12 });
+    assert.equal((bridge.drain()[0]!.payload as Record<string, unknown>).color, "#000000", "and the show has none: black");
   }
   {
     const { directive } = await take({ preset: "P_DIP_WHITE", color: "#102030" });
@@ -251,6 +259,8 @@ test("a sting with no clip, no cut point, an unknown clip, or one that is not a 
     [{ transition: "sting", stingAssetId: "LOOP", cutPointFrame: 10 }, "E_BAD_PAYLOAD"],
   ] as const) {
     const { deps, bridge } = makeDeps();
+    // A show with a sting of its own lends a bare one its clip (v0.4.46 row 61).
+    deps.state.pkg!.transitionPresets.delete("P_STING");
     await run(deps, "preview.set", { itemRef: "A" });
     bridge.drain();
     await assert.rejects(run(deps, "view.take", payload), (e: unknown) => (e as { code?: string }).code === code, JSON.stringify(payload));

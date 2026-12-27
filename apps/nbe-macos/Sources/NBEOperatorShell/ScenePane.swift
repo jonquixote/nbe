@@ -12,7 +12,7 @@ struct ScenePane: View {
     @ObservedObject var hands: ElementHands
     let inputs: [InputRow]
     /// Files for a scene.
-    let join: ([URL], InspectedScene) -> Void
+    let join: ([URL], InspectedScene, Slideshow.Use) -> Void
     /// Where the rows are, in the board's own coordinates.
     @State private var frames: [String: CGRect] = [:]
     @AppStorage("operate.previewOn") private var previewOn = true
@@ -32,7 +32,7 @@ struct ScenePane: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) {
                     ForEach(scenes) { key($0, held: $0.id == scene.id) }
-                    AddToSceneKey(model: model, scene: scene, rows: elements) { join($0, scene) }.frame(width: 44)
+                    AddToSceneKey(model: model, scene: scene, rows: elements) { join($0, scene, $1) }.frame(width: 44)
                 }
                 .frame(height: 40)
                 if rows.isEmpty {
@@ -47,7 +47,7 @@ struct ScenePane: View {
             .overlay { FileOverList(feed: hands.filing, scene: scene) }
             .onDrop(of: FileDropping.types, delegate: FileDropping(
                 feed: hands.filing, may: { model.may(.sceneSet(sceneId: scene.id, elements: [])) },
-                target: { $0.cannot == nil ? .gap(0) : .nowhere }, drop: { _, files in Task { join(await files(), scene) } }))
+                target: { $0.cannot == nil ? .gap(0) : .nowhere }, drop: { _, files in Task { join(await files(), scene, .scene) } }))
             .onChange(of: scene.id) { _, _ in page = 0; renaming = nil }
         } else {
             Text("No scene on a monitor. Press one below to set it up here.")
@@ -87,7 +87,8 @@ struct ScenePane: View {
     }
 
     private func stack(_ rows: [StackRow], _ elements: [ElementRow], scene: InspectedScene, height: Double) -> some View {
-        let capacity = ElementInspector.capacity(height: height, count: rows.count)
+        let slides = elements.contains { $0.slides != nil }
+        let capacity = ElementInspector.capacity(height: height, count: rows.count, slides: slides)
         let p = ElementInspector.page(count: rows.count, capacity: capacity, asked: page)
         let open = hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }
         // The elements on this page, and the one it starts with.
@@ -99,6 +100,8 @@ struct ScenePane: View {
                 case .graphic(let row): GraphicRowView(model: model, row: row)
                 case .element(let row):
                     ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id,
+                                   low: ElementInspector.isLow(height: height, count: rows.count, slides: slides),
+                                   rows: elements, sliding: hands.sliding, join: { join($0, scene, .into(row.id)) },
                                    takeOut: Layers.takeOut(row.id, rows: elements, in: scene),
                                    renamed: renaming == row.id ? { name in
                                        if let name { call(row, name) }
@@ -117,10 +120,21 @@ struct ScenePane: View {
                             if naming.plain != row.name { Button("Call It \(naming.plain) Again") { call(row, "") } }
                             Divider()
                         }
-                        ForEach(Layers.menu(row, rows: elements, in: scene)) { c in
-                            Button(c.not.map { "\(c.title) (\($0))" } ?? c.title) { model.run(c.command) }.disabled(c.not != nil || !model.may(c.command))
+                        if row.slides != nil {
+                            Button("Add Pictures…") { FileDropping.pictures("for \(row.name)") { join($0, scene, .into(row.id)) } }
+                            Divider()
                         }
+                        let groups = Layers.groupMenu(row, rows: elements, in: scene)
+                        if !groups.with.isEmpty {
+                            Menu("Group With") {
+                                ForEach(Array(groups.with.enumerated()), id: \.offset) { _, c in choice(c) }
+                            }
+                        }
+                        ForEach(groups.others) { choice($0) }
+                        if !groups.with.isEmpty || !groups.others.isEmpty { Divider() }
+                        ForEach(Layers.menu(row, rows: elements, in: scene)) { choice($0) }
                     }
+                    .padding(.leading, Double(row.depth) * Self.step)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(BoardSpace.name)) } action: { frames[row.id] = $0 }
                     .onHover { on in
                         let this = PickedElement(scene: scene.id, element: row.id)
@@ -147,9 +161,17 @@ struct ScenePane: View {
         .overlay(alignment: .topLeading) {
             RowDragView(feed: hands.lifting, rows: here, frames: frames) { drag in
                 let gap = Layers.gap(at: drag.at.y, rows: here.compactMap { frames[$0.id] })
-                return near(drag.at, here) && Layers.move(drag.element, to: first + gap, rows: elements, in: scene) != nil ? gap : nil
+                guard near(drag.at, here), Layers.move(drag.element, to: first + gap, rows: elements, in: scene) != nil else { return nil }
+                return (gap, Double(Layers.depth(at: first + gap, rows: elements)) * Self.step)
             }
         }
+    }
+
+    /// How far in what is in a group stands.
+    private static let step = 16.0
+
+    private func choice(_ c: SceneMenu.Choice) -> some View {
+        Button(c.not.map { "\(c.title) (\($0))" } ?? c.title) { model.run(c.command) }.disabled(c.not != nil || !model.may(c.command))
     }
 
     /// A hand that strays a little off the rows still means the rows.
@@ -173,12 +195,13 @@ private struct AddToSceneKey: View {
     @ObservedObject var model: ShellModel
     let scene: InspectedScene
     let rows: [ElementRow]
-    let bring: ([URL]) -> Void
+    let bring: ([URL], Slideshow.Use) -> Void
 
     var body: some View {
         Menu {
-            AddSourceLines(model: model, add: { s in Task { await model.runSequence(AddMenu.adding(s, AddMenu.put(s, in: scene, rows: rows))) } },
-                           file: { FileDropping.pick("to put in \(scene.name)", bring) })
+            AddSourceLines(model: model, scenes: AddMenu.scenes(for: scene.id, show: model.show), add: { s in Task { await model.runSequence(AddMenu.adding(s, AddMenu.put(s, in: scene, rows: rows))) } },
+                           file: { FileDropping.pick("to put in \(scene.name)") { bring($0, .scene) } },
+                           slideshow: { FileDropping.pictures("for a slideshow in \(scene.name)") { bring($0, .slideshow) } })
         } label: {
             RowEndKey(symbol: "plus", word: "ADD")
         }
@@ -194,8 +217,9 @@ private struct RowDragView: View {
     @ObservedObject var feed: RowDragFeed
     let rows: [ElementRow]
     let frames: [String: CGRect]
-    /// The gap among `rows` it would go into; nil where nothing would change.
-    let gap: (RowDrag) -> Int?
+    /// The gap among `rows` it would go into, and how far in that is; nil
+    /// where nothing would change.
+    let gap: (RowDrag) -> (at: Int, inset: Double)?
 
     var body: some View {
         GeometryReader { g in
@@ -203,10 +227,10 @@ private struct RowDragView: View {
             if let drag = feed.drag, let row = rows.first(where: { $0.id == drag.element }), let from = frames[row.id] {
                 Color.black.opacity(0.62).frame(width: from.width, height: from.height)
                     .offset(x: from.minX - origin.x, y: from.minY - origin.y)
-                if let gap = gap(drag), let next = rows.indices.contains(gap) ? frames[rows[gap].id]?.minY : rows.last.flatMap({ frames[$0.id]?.maxY }) {
+                if let (gap, inset) = gap(drag), let next = rows.indices.contains(gap) ? frames[rows[gap].id]?.minY : rows.last.flatMap({ frames[$0.id]?.maxY }) {
                     let half = ElementInspector.gap / 2
-                    Rectangle().fill(.white).frame(width: g.size.width, height: 3).shadow(color: .white.opacity(0.9), radius: 5)
-                        .offset(y: next - origin.y + (gap < rows.count ? -half : half) - 1.5)
+                    Rectangle().fill(.white).frame(width: g.size.width - inset, height: 3).shadow(color: .white.opacity(0.9), radius: 5)
+                        .offset(x: inset, y: next - origin.y + (gap < rows.count ? -half : half) - 1.5)
                 }
                 InHand(name: row.name, width: min(from.width, 190), lamp: .white, at: CGPoint(x: drag.at.x - origin.x, y: drag.at.y - origin.y + 27))
             }
@@ -225,7 +249,7 @@ private struct FileOverList: View {
             let lamp: Lamp = drag.cannot != nil ? .amber : scene.live ? .red : .green
             VStack {
                 Spacer()
-                Text(drag.cannot ?? "Let go: into \(scene.name)").font(.system(size: 13, weight: .bold)).foregroundStyle(Color.core(lamp))
+                Text(drag.cannot ?? (drag.pictures > 1 ? "Let go: a slideshow in \(scene.name)" : "Let go: into \(scene.name)")).font(.system(size: 13, weight: .bold)).foregroundStyle(Color.core(lamp))
                     .lineLimit(2).minimumScaleFactor(0.7).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 13)
                     .background(GlassTile(line: .on(lamp), foot: .panel, flood: 1)).padding(.bottom, 10)
             }
@@ -265,20 +289,40 @@ struct ElementRowView: View {
     let scene: InspectedScene
     @Binding var everyScene: Bool
     let isOpen: Bool
+    /// A low window: how solid it is and what goes of it take turns on a line.
+    let low: Bool
+    /// For a slideshow: the scene's rows, its picture in the hand, and files for it.
+    let rows: [ElementRow]
+    let sliding: SlideDragFeed
+    let join: ([URL]) -> Void
     let takeOut: ShellCommand
     /// Its name is being typed: this is told it, or nil to leave it.
     let renamed: ((String?) -> Void)?
     /// The row's name picked up: over or under another.
     let lift: Draggable<RowDrag>
     let toggle: () -> Void
-    /// The opacity under the hand, until the control plane's state carries it back.
-    @State private var held: Double?
-    @State private var start: Double?
+    @State private var turned = false
+    /// Files over a slideshow's row.
+    @StateObject private var filing = FileDragFeed()
 
     var body: some View {
+        if row.slides == nil { row(steps: nil) } else {
+            row(steps: Slideshow.now(row, in: scene, show: model.show))
+                .overlay { FileOverSlides(feed: filing, live: scene.live) }
+                .onDrop(of: FileDropping.types, delegate: FileDropping(
+                    feed: filing, may: { model.may(.sceneSet(sceneId: scene.id, elements: [])) },
+                    target: { $0.hasPictures ? .gap(0) : .nowhere }, drop: { _, files in Task { join(await files()) } }))
+        }
+    }
+
+    /// `steps`: where a slideshow is.
+    private func row(steps: Slideshow.Now?) -> some View {
         let eye = ElementInspector.eye(row, in: scene, everyScene: everyScene)
         let may = model.may(eye)
-        VStack(alignment: .leading, spacing: 8) {
+        let detail = row.slides.map { Slideshow.words(steps ?? .away, $0) } ?? row.detail
+        // One that is on a monitor says where it is between its keys.
+        let stepped = steps.map { $0 != .away } ?? false
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Button { model.setElement(eye) } label: {
                     Mark(row.visible ? "eye.fill" : "eye.slash", size: 12.5, strength: row.visible ? 1 : 0.6)
@@ -293,38 +337,68 @@ struct ElementRowView: View {
                     HStack(spacing: 7) {
                         Mark(row.symbol, size: 12, strength: 0.8).frame(width: 18)
                         Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(BoardRGB(0xE4E8EA))).lineLimit(1)
-                        Text(row.detail).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1)
+                        if !stepped { Text(detail).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1) }
                         Spacer(minLength: 0)
-                        if row.changed {
-                            Text("changed").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.ink(.warning))
+                        if !stepped {
+                            if row.changed {
+                                Text("changed").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.ink(.warning))
+                            }
+                            arrow
                         }
-                        Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color.faint).frame(width: 14)
                     }
                     .frame(height: ElementInspector.rowHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .modifier(lift)
                 .help(isOpen ? "Close \(row.name)" : "Change \(row.name). Drag it over or under another, or right-click for more")
+                if stepped {
+                    SlideStepper(model: model, row: row, words: detail, scene: scene)
+                    Button(action: toggle) { arrow.frame(height: ElementInspector.rowHeight).contentShape(Rectangle()) }.buttonStyle(.plain)
+                        .accessibilityLabel(isOpen ? "Close \(row.name)" : "Open \(row.name)")
+                }
                 }
             }
             .opacity(row.visible ? 1 : 0.6)
-            if isOpen { controls(may) }
+            if isOpen { controls(may, steps) }
         }
         .padding(.trailing, 6).padding(.bottom, isOpen ? 11 : 0)
         // One thin piece for each element; the open one is lit.
         .background(GlassTile(line: isOpen ? .on(scene.live ? .red : .green) : nil, foot: Foot(inset: 4, rise: 2.5, thickness: 1.25)))
     }
 
-    private func controls(_ may: Bool) -> some View {
+    private var arrow: some View {
+        Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
+            .foregroundStyle(Color.faint).frame(width: 14)
+    }
+
+    /// Two lines that take turns in a low window.
+    private var takesTurns: Bool { low && (row.hasWall || row.slides != nil) }
+
+    private func controls(_ may: Bool, _ steps: Slideshow.Now?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Solid").font(.system(size: 11)).foregroundStyle(Color.faint).frame(width: 34, alignment: .leading)
-                opacityFader(may)
+            if let slides = row.slides {
+                SlideStrip(model: model, feed: sliding, row: row, slides: slides, now: steps ?? .away, scene: scene, rows: rows,
+                           add: { FileDropping.pictures("for \(row.name)", join) })
+            }
+            if !takesTurns || !turned {
+                HStack(spacing: 8) {
+                    label("Solid", next: row.slides == nil ? "Remove" : "How it goes")
+                    RowFader(value: row.opacity, usual: 1, send: { model.setElement(ElementInspector.opacity($0, row, in: scene, everyScene: everyScene)) })
+                        .help("How solid \(row.name) is: at 0% it is not seen. Drag to change it; double-click for all the way")
+                        .disabled(!may).opacity(may ? 1 : 0.5)
+                }
+                .frame(height: 16)
+            }
+            if row.slides != nil, !low || turned {
+                HStack(spacing: 8) {
+                    if low { label("Goes", next: "How solid it is") }
+                    SlideSettings(model: model, settings: Slideshow.settings(row, rows: rows, in: scene), height: low ? 18 : 26)
+                }
             }
             if row.movable {
+                if row.hasWall, !low || turned { wall(may) }
                 HStack(spacing: 0) {
-                    let on = BoxPreset.of(row.box)
+                    let on = BoxPreset.of(row)
                     ForEach(BoxPreset.allCases) { p in
                         Button { model.setElement(ElementInspector.place(p, row, in: scene, everyScene: everyScene)) } label: {
                             // All seven fit the narrowest column (250 pt):
@@ -368,11 +442,75 @@ struct ElementRowView: View {
         .padding(.leading, 8)
     }
 
-    /// The board's fader, for how solid the element is: a drag moves the
-    /// knob from where it is, a double click makes it solid.
-    private func opacityFader(_ may: Bool) -> some View {
-        let value = held ?? row.opacity
+    /// What the line is for; in a low window, also the key to the other one.
+    @ViewBuilder private func label(_ word: String, next: String) -> some View {
+        let word = Text(word).font(.system(size: 11)).foregroundStyle(Color.faint)
+        if takesTurns {
+            Button { turned.toggle() } label: {
+                HStack(spacing: 2) {
+                    word
+                    Mark("chevron.up.chevron.down", size: 7, strength: 0.6)
+                }
+                .frame(width: 54, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("\(next) instead")
+        } else {
+            word.frame(width: 44, alignment: .leading)
+        }
+    }
+
+    /// What is taken out of the picture's background (row 57): a colour, and
+    /// while one is, how much of it.
+    private func wall(_ may: Bool) -> some View {
+        let on = row.wall.map { w in WallColor.allCases.first { $0.rawValue == w.color.lowercased() } }
+        let height: CGFloat = low ? 18 : 26
         return HStack(spacing: 8) {
+            label("Remove", next: "Solid")
+            HStack(spacing: 0) {
+                ForEach(WallColor.allCases) { c in
+                    Button { model.setElement(ElementInspector.wall(c, row, in: scene, everyScene: everyScene)) } label: {
+                        Circle().fill(Self.paint(c)).overlay(Circle().strokeBorder(.white.opacity(on == c ? 0.9 : 0.35), lineWidth: 1))
+                            .frame(width: low ? 8 : 11, height: low ? 8 : 11).padding(.bottom, low ? 4 : 6).frame(width: 26, height: height).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: on == c, inset: 3))
+                    .help(on == c ? "Leave the \(c.word) in" : "Take the \(c.word) behind \(row.name) out: what is under it shows")
+                    .accessibilityLabel("Remove \(c.word)")
+                }
+            }
+            .disabled(!may).opacity(may ? 1 : 0.5)
+            if let wall = row.wall {
+                RowFader(value: wall.tolerance, usual: WallColor.usual, send: { model.setElement(ElementInspector.wall(much: $0, row, in: scene, everyScene: everyScene)) })
+                    .help("How much of it goes: more, when some of it is still seen; less, when \(row.name) goes with it")
+                    .disabled(!may).opacity(may ? 1 : 0.5)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(height: height)
+    }
+
+    private static func paint(_ c: WallColor) -> Color {
+        switch c {
+        case .green: Color(BoardRGB(0x1AA633))
+        case .blue: Color(BoardRGB(0x1A40BF))
+        case .black: .black
+        }
+    }
+}
+
+/// The board's fader in an element's row, from none to all: a drag moves the
+/// knob from where it is, a double click puts it where it usually is.
+private struct RowFader: View {
+    let value: Double
+    let usual: Double
+    let send: (Double) -> Void
+    /// The value under the hand, until the control plane's state carries it back.
+    @State private var held: Double?
+    @State private var start: Double?
+
+    var body: some View {
+        let value = held ?? value
+        HStack(spacing: 8) {
             GeometryReader { g in
                 let w = g.size.width, x = w * value
                 ZStack(alignment: .leading) {
@@ -393,21 +531,19 @@ struct ElementRowView: View {
                         }
                 )
                 .simultaneousGesture(TapGesture(count: 2).onEnded {
-                    set(1)
+                    set(usual)
                     letGo()
                 })
             }
             .frame(height: 16)
             Text("\(Int((value * 100).rounded()))%").font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 40, alignment: .trailing)
         }
-        .disabled(!may).opacity(may ? 1 : 0.5)
-        .help("How solid \(row.name) is: at 0% it is not seen. Drag to change it; double-click for all the way")
     }
 
     private func set(_ value: Double) {
         guard value != held else { return }
         held = value
-        model.setElement(ElementInspector.opacity(value, row, in: scene, everyScene: everyScene))
+        send(value)
     }
 
     /// Show the value let go of for a moment, then the control plane's.

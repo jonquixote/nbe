@@ -41,7 +41,11 @@ public enum ShellCommand: Equatable, Sendable {
     case elementToggle(elementId: String, scope: String? = nil, visible: Bool?)
     /// v0.4.46 row 22-23: an element's visibility, opacity or box, in one
     /// scene (`scope`) or in every scene.
-    case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil)
+    case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil,
+                    crop: ShowStateView.Crop? = nil, wall: WallChange? = nil)
+    /// v0.4.46 row 62: a slideshow one picture on or back, or to one of them,
+    /// in the scene `scope` where that is on a monitor.
+    case slidesStep(elementId: String, scope: String? = nil, SlidesStep)
     /// A template's graphic on air (a lower third), its fields as text.
     /// `seconds`: it goes by itself after them (v0.4.46 row 34).
     case graphicShow(templateId: String, fields: [String: String], seconds: Double? = nil)
@@ -108,6 +112,9 @@ public enum ShellCommand: Equatable, Sendable {
     /// v0.4.46 row 44: files the board put in the show's media folder, each in
     /// the place of one the show was opened without.
     case assetSet(files: [FoundFile])
+    /// v0.4.46 row 61: how the key of a transition goes; with nothing said,
+    /// as the show was written.
+    case transitionSet(kind: Transition, [TransitionSetting])
     /// The show as it was written.
     case rundownRestore
     case editUndo
@@ -165,22 +172,84 @@ public enum ShellCommand: Equatable, Sendable {
     public enum SceneContent: Equatable, Sendable {
         /// What is in the scene now, by its id.
         case has(String)
+        /// A group that is in the scene now, with these in it from now on.
+        case holds(String, [String])
+        /// These, which are in the scene, as one group.
+        case group([String])
         /// Something new, by what it shows; with no box, over the whole picture.
         case source(SourceKind, String, box: ShowStateView.Box?)
         /// A file the board put in the show's media folder, and what it is called.
         case file(String, name: String, box: ShowStateView.Box?)
+        /// Pictures one after the other (v0.4.46 row 62), and one that is in
+        /// the scene now, going another way or with other pictures.
+        case slideshow([Picture], box: ShowStateView.Box?)
+        case slides(String, SlidesChange)
 
         var payload: JSONValue {
             switch self {
             case .has(let id): .object(["id": .string(id)])
+            case .holds(let id, let children): .object(["id": .string(id), "children": .array(children.map(JSONValue.string))])
+            case .group(let children): .object(["group": .array(children.map(JSONValue.string))])
             case .source(let kind, let id, let box): .object(["source": .object(["kind": .string(kind.rawValue), "id": .string(id)])].with(box: box))
             case .file(let file, let name, let box): .object(["file": .string(file), "name": .string(name)].with(box: box))
+            case .slideshow(let pictures, let box): .object(["slides": SlidesChange(pictures: pictures).payload].with(box: box))
+            case .slides(let id, let change): .object(["id": .string(id), "slides": change.payload])
             }
         }
     }
 
+    /// A picture of a slideshow: one the show has, or a file the board put in
+    /// the show's media folder.
+    public enum Picture: Equatable, Sendable {
+        case has(String)
+        case file(String, name: String)
+
+        fileprivate var payload: JSONValue {
+            switch self {
+            case .has(let id): .object(["assetId": .string(id)])
+            case .file(let file, let name): .object(["file": .string(file), "name": .string(name)])
+            }
+        }
+    }
+
+    /// What a press changes about a slideshow; what it does not name stays as it is.
+    public struct SlidesChange: Equatable, Sendable {
+        /// All of them, in their order.
+        public var pictures: [Picture]?
+        public var seconds: Double?
+        /// cut, mix, slide.
+        public var change: String?
+        public var loop: Bool?
+        public var hideWhenDone: Bool?
+        public var byHand: Bool?
+        public var fill: Bool?
+        public init(pictures: [Picture]? = nil, seconds: Double? = nil, change: String? = nil, loop: Bool? = nil, hideWhenDone: Bool? = nil,
+                    byHand: Bool? = nil, fill: Bool? = nil) {
+            self.pictures = pictures
+            self.seconds = seconds
+            self.change = change
+            self.loop = loop
+            self.hideWhenDone = hideWhenDone
+            self.byHand = byHand
+            self.fill = fill
+        }
+
+        fileprivate var payload: JSONValue {
+            .object([
+                "pictures": pictures.map { .array($0.map(\.payload)) }, "seconds": seconds.map { .number($0) }, "change": change.map { .string($0) },
+                "loop": loop.map { .bool($0) }, "hideWhenDone": hideWhenDone.map { .bool($0) }, "byHand": byHand.map { .bool($0) }, "fill": fill.map { .bool($0) },
+            ].compactMapValues { $0 })
+        }
+    }
+
+    public enum SlidesStep: Equatable, Sendable {
+        /// 1 on, -1 back.
+        case by(Int)
+        case picture(String)
+    }
+
     public enum SourceKind: String, CaseIterable, Equatable, Sendable {
-        case camera, guest, browser, screen, media
+        case camera, guest, browser, screen, media, scene
     }
 
     /// What `browser.control` asks of a page.
@@ -250,6 +319,28 @@ public enum ShellCommand: Equatable, Sendable {
     /// `levels`: the fast levels as well (v0.4.46 row 26).
     case telemetrySubscribe(intervalMs: Int, levels: Bool = false, chat: Bool = false)
 
+    public enum TransitionSetting: Equatable, Sendable {
+        case durationFrames(Int), direction(Side), shape(Shape), softness(Double), color(String)
+        /// A picture of the show, by its asset.
+        case picture(String)
+        /// One the board put in the show's media folder, and what it is called.
+        case file(String, name: String)
+        /// The way it runs: `right` begins at the left.
+        public enum Side: String, CaseIterable, Sendable { case right, left, down, up }
+        public enum Shape: String, CaseIterable, Sendable { case edge, diagonal, circle, clock, doors, blinds }
+
+        var field: (String, JSONValue) {
+            switch self {
+            case .durationFrames(let n): ("durationFrames", .number(Double(n)))
+            case .direction(let side): ("direction", .string(side.rawValue))
+            case .shape(let shape): ("shape", .string(shape.rawValue))
+            case .softness(let part): ("softness", .number(part))
+            case .color(let hex): ("color", .string(hex))
+            case .picture(let asset): ("picture", .object(["assetId": .string(asset)]))
+            case .file(let file, let name): ("picture", .object(["file": .string(file), "name": .string(name)]))
+            }
+        }
+    }
     public enum Transition: String, CaseIterable, Sendable { case cut, mix, wipe, sting, move, slide, swipe, dip, dve }
     public enum MicSound: Equatable, Sendable {
         case hissOff(Bool), tone(Tone), even(Even)
@@ -303,6 +394,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .itemReset: "item.reset"
         case .elementToggle: "element.toggle"
         case .elementSet: "element.set"
+        case .slidesStep: "slides.step"
         case .graphicShow: "graphic.show"
         case .graphicHide: "graphic.hide"
         case .breakingShow: "breaking.show"
@@ -330,6 +422,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .rundownRemove: "rundown.remove"
         case .sceneSet: "scene.set"
         case .assetSet: "asset.set"
+        case .transitionSet: "transition.set"
         case .rundownRestore: "rundown.restore"
         case .editUndo: "edit.undo"
         case .editRedo: "edit.redo"
@@ -408,6 +501,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["sceneId": .string(id)]
                 .merging(name.map { ["name": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(elements.map { ["elements": .array($0.map(\.payload))] } ?? [:]) { a, _ in a }
+        case .transitionSet(let kind, let settings):
+            ["kind": .string(kind.rawValue)].merging(settings.map(\.field)) { _, last in last }
         case .rundownRestore, .editUndo, .editRedo: [:]
         // The guest portal (row 19) spends a use on each join and each
         // reconnect, never on a page load; the most §9.6.1 allows sees a
@@ -447,12 +542,18 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
-        case .elementSet(let id, let scope, let visible, let opacity, let box):
+        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall):
             ["elementId": .string(id), "patch": .object(
                 (visible.map { ["visible": JSONValue.bool($0)] } ?? [:])
                     .merging(opacity.map { ["opacity": .number($0)] } ?? [:]) { a, _ in a }
-                    .merging(box.map { ["transform": $0.json] } ?? [:]) { a, _ in a }
+                    .merging(box == nil && crop == nil ? [:] : ["transform": .object(
+                        (box?.json ?? [:]).merging(crop.map { ["crop": .object($0.json)] } ?? [:]) { a, _ in a })]) { a, _ in a }
+                    .merging(wall.map { ["chromaKey": .object($0.json)] } ?? [:]) { a, _ in a }
             )].merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
+        case .slidesStep(let id, let scope, let step):
+            ["elementId": .string(id)]
+                .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
+                .merging({ if case .picture(let id) = step { ["assetId": .string(id)] } else if case .by(let n) = step { ["by": .number(Double(n))] } else { [:] } }()) { a, _ in a }
         case .graphicShow(let template, let fields, let seconds):
             ItemGraphic(templateId: template, fields: fields, seconds: seconds).payload
         case .graphicHide(let template): ["templateId": .string(template)]
@@ -490,6 +591,7 @@ public enum ShellCommand: Equatable, Sendable {
         .elementToggle(elementId: "cam", scope: "SCN_HOST", visible: false),
         .elementSet(elementId: "cam", scope: "SCN_HOST", opacity: 0.5),
         .elementSet(elementId: "cam", scope: nil, visible: true, opacity: 1, box: .init(x: 0.65, y: 0.05, w: 0.3, h: 0.3)),
+        .elementSet(elementId: "cam", scope: "SCN_HOST", crop: .init(u: 0.25, v: 0, w: 0.5, h: 1), wall: .init(enabled: true, color: "#000000", tolerance: 0.4)),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
@@ -517,11 +619,20 @@ public enum ShellCommand: Equatable, Sendable {
         .rundownAdd(.made(name: "Two shot", [.source(.camera, "main", box: nil), .source(.guest, "g1", box: .init(x: 0.6, y: 0.1, w: 0.35, h: 0.35))]), before: nil),
         .sceneSet(sceneId: "SCN_HOST", name: "Me"),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .source(.media, "media-storm", box: nil), .file("map-1.png", name: "Map", box: .full)]),
+        .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .has("logo"), .source(.scene, "SCN_TALK", box: nil), .group(["cam", "logo"]), .holds("duo", ["left"])]),
+        .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .slideshow([.file("map-1.png", name: "Map"), .has("photo")], box: .full)]),
+        .sceneSet(sceneId: "SCN_HOST", elements: [
+            .slides("trip", .init(pictures: [.has("photo")], seconds: 8, change: "mix", loop: false, hideWhenDone: true, byHand: false, fill: true)), .slides("more", .init(byHand: true)),
+        ]),
+        .slidesStep(elementId: "trip", scope: "SCN_HOST", .by(1)), .slidesStep(elementId: "trip", .by(-1)), .slidesStep(elementId: "trip", .picture("photo")),
         .rundownAdd(.scene("SCN_HOST"), before: "A2", graphic: .init(templateId: "tpl_banner", fields: ["headline": "BREAKING"], seconds: 8)),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: ["headline": "A headline"]),
         .rundownGraphic(itemId: "B1", templateId: "tpl_lt", fields: nil),
         .assetSet(files: [.init(assetId: "storm", file: "storm-1.mp4", name: "Storm"), .init(assetId: "horn", file: "horn-1.wav", name: "Horn")]),
+        .transitionSet(kind: .wipe, [.shape(.circle), .direction(.left), .softness(0.1), .durationFrames(30)]),
+        .transitionSet(kind: .wipe, [.picture("RAMP")]), .transitionSet(kind: .wipe, [.file("ramp-1.png", name: "Ramp")]),
+        .transitionSet(kind: .dip, [.color("#ffffff")]), .transitionSet(kind: .mix, []),
         .rundownRestore, .editUndo, .editRedo, .viewFtb(on: true), .viewFtb(on: false),
         .audioTalkback(on: true, guestId: "g1"), .audioTalkback(on: true, guestId: nil), .audioTalkback(on: false, guestId: nil),
         .dynamicsSet(processor: .compressor, active: false), .dynamicsSet(processor: .autoLevel, active: true),
@@ -565,7 +676,33 @@ public enum AC16Action: String, CaseIterable, Sendable {
 }
 
 extension ShowStateView.Box {
-    fileprivate var json: JSONValue { .object(["x": .number(x), "y": .number(y), "w": .number(w), "h": .number(h)]) }
+    fileprivate var json: [String: JSONValue] { ["x": .number(x), "y": .number(y), "w": .number(w), "h": .number(h)] }
+}
+
+extension ShowStateView.Crop {
+    fileprivate var json: [String: JSONValue] { ["u": .number(u), "v": .number(v), "w": .number(w), "h": .number(h)] }
+}
+
+/// What a press changes about what is taken out of a picture's background
+/// (v0.4.46 row 57); what it does not name stays as it is.
+public struct WallChange: Equatable, Sendable {
+    public let enabled: Bool
+    public let color: String?
+    public let tolerance: Double?
+    public init(enabled: Bool, color: String? = nil, tolerance: Double? = nil) {
+        self.enabled = enabled
+        self.color = color
+        self.tolerance = tolerance
+    }
+    /// All of it as `wall` has it; without one, off.
+    public init(_ wall: ShowStateView.Wall?) { self.init(enabled: wall != nil, color: wall?.color, tolerance: wall?.tolerance) }
+
+    fileprivate var json: [String: JSONValue] {
+        var out: [String: JSONValue] = ["enabled": .bool(enabled)]
+        if let color { out.merge(color.hasPrefix("#") ? ["color": "custom", "customColorHex": .string(color)] : ["color": .string(color)]) { a, _ in a } }
+        if let tolerance { out["tolerance"] = .number(tolerance) }
+        return out
+    }
 }
 
 extension [String: JSONValue] {
@@ -576,6 +713,6 @@ extension [String: JSONValue] {
 
     /// Where something in a scene is, when that is said.
     fileprivate func with(box: ShowStateView.Box?) -> Self {
-        merging(box.map { ["box": $0.json] } ?? [:]) { a, _ in a }
+        merging(box.map { ["box": .object($0.json)] } ?? [:]) { a, _ in a }
     }
 }

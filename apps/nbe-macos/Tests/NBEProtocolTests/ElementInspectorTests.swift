@@ -108,7 +108,7 @@ final class ElementInspectorTests: XCTestCase {
 
     func testAsPlannedPutsBackWhatTheShowHasInThisSceneAndIsQuietWhenItIsThere() {
         XCTAssertEqual(ElementInspector.asPlanned(row("cam"), in: onAir),
-                       .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46)))
+                       .elementSet(elementId: "cam", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.03, y: 0.2, w: 0.46, h: 0.46), wall: .init(enabled: false)))
         XCTAssertNil(ElementInspector.asPlanned(row("guest"), in: onAir))
     }
 
@@ -133,10 +133,49 @@ final class ElementInspectorTests: XCTestCase {
             XCTAssertEqual(p.box.w, p.box.h, "\(p): the same part of the frame each way, so the picture keeps its shape")
             XCTAssertGreaterThanOrEqual(min(p.box.x, p.box.y), 0, "\(p)")
             XCTAssertLessThanOrEqual(max(p.box.x + p.box.w, p.box.y + p.box.h), 1, "\(p)")
-            XCTAssertEqual(BoxPreset.of(p.box), p, "a box on a place lights that place and no other")
+            XCTAssertEqual(BoxPreset.of(guest(at: p.box)), p, "a box on a place lights that place and no other")
         }
-        XCTAssertNil(BoxPreset.of(.init(x: 0.1, y: 0.1, w: 0.5, h: 0.5)))
+        XCTAssertNil(BoxPreset.of(guest(at: .init(x: 0.1, y: 0.1, w: 0.5, h: 0.5))))
         XCTAssertLessThanOrEqual(BoxPreset.left.box.x + BoxPreset.left.box.w, BoxPreset.right.box.x, "side by side, never over each other")
+    }
+
+    private func guest(at box: ShowStateView.Box, _ crop: ShowStateView.Crop = .all) -> ElementRow { row("guest").at(box, crop) }
+
+    func testAPictureOfAnotherShapeGoesInTheMiddleOfItsPlace() throws {
+        // The left half of a guest is twice as high as it is wide.
+        let half = guest(at: .init(x: 0, y: 0, w: 0.5, h: 1), .init(u: 0, v: 0, w: 0.5, h: 1))
+        XCTAssertEqual(BoxPreset.full.box(for: half), .init(x: 0.25, y: 0, w: 0.5, h: 1))
+        XCTAssertEqual(BoxPreset.topRight.box(for: half), .init(x: 0.76, y: 0.04, w: 0.14, h: 0.28))
+        for p in BoxPreset.allCases { XCTAssertEqual(BoxPreset.of(half.at(p.box(for: half), half.crop)), p) }
+        XCTAssertEqual(ElementInspector.place(.full, half, in: onAir, everyScene: false),
+                       .elementSet(elementId: "guest", scope: "SCN_TWO_SHOT", box: .init(x: 0.25, y: 0, w: 0.5, h: 1)), "and the same part of it is shown")
+        // A file has the shape the show gave it: here a picture on its side.
+        let json = """
+        {"scenes":[{"id":"S","name":"S","elements":[{"id":"pic","kind":"clip","source":{"kind":"asset","id":"a"},"visible":true,"opacity":1,
+          "box":{"x":0.1,"y":0.1,"w":0.1,"h":0.4},"boxFixed":false,"crop":{"u":0,"v":0,"w":0.5,"h":1},"wall":{"color":"#000000","tolerance":0.4},
+          "declared":{"visible":true,"opacity":1,"box":{"x":0.4,"y":0.1,"w":0.2,"h":0.8},"crop":{"u":0,"v":0,"w":1,"h":1},"wall":null},
+          "changedHere":["crop"],"changedEverywhere":[]}]}]}
+        """
+        let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))
+        let pic = try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)
+        XCTAssertEqual(BoxPreset.full.box(for: pic), .init(x: 0.4375, y: 0, w: 0.125, h: 1), "an eighth as wide as it is high")
+        XCTAssertTrue(pic.changed)
+        XCTAssertEqual(ElementInspector.asPlanned(pic, in: onAir), .elementSet(
+            elementId: "pic", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .init(x: 0.4, y: 0.1, w: 0.2, h: 0.8), crop: .all, wall: .init(enabled: false)))
+    }
+
+    func testAColourIsTakenOutAndASecondPressLeavesItIn() throws {
+        let plain = row("guest")
+        func sent(_ c: WallColor, _ r: ElementRow) -> ShellCommand { ElementInspector.wall(c, r, in: onAir, everyScene: false) }
+        func patch(_ c: ShellCommand) -> JSONValue? { c.payload["patch"] }
+        XCTAssertEqual(patch(sent(.green, plain)), .object(["chromaKey": .object(["enabled": true, "color": "green"])]))
+        XCTAssertEqual(patch(sent(.black, plain)), .object(["chromaKey": .object(["enabled": true, "color": "custom", "customColorHex": "#000000"])]))
+        var green = plain
+        green.wall = .init(color: "green", tolerance: 0.3)
+        XCTAssertEqual(patch(sent(.green, green)), .object(["chromaKey": .object(["enabled": false])]))
+        XCTAssertEqual(patch(sent(.blue, green)), .object(["chromaKey": .object(["enabled": true, "color": "blue"])]), "another colour, as much of it")
+        XCTAssertEqual(patch(ElementInspector.wall(much: 1.234, green, in: onAir, everyScene: true)),
+                       .object(["chromaKey": .object(["enabled": true, "tolerance": 1])]))
     }
 
     // MARK: Nothing scrolls
@@ -159,12 +198,16 @@ final class ElementInspectorTests: XCTestCase {
             for count in 1...14 {
                 let c = ElementInspector.capacity(height: height, count: count)
                 let shown = Double(min(c, count)), paged = count > c
-                let used = shown * ElementInspector.rowHeight + (shown - 1) * ElementInspector.gap + ElementInspector.openHeight
+                let low = ElementInspector.isLow(height: height, count: count)
+                XCTAssertTrue(low || !paged, "the open row's controls make room before there is a second page")
+                let used = shown * ElementInspector.rowHeight + (shown - 1) * ElementInspector.gap
+                    + (low ? ElementInspector.lowOpenHeight : ElementInspector.openHeight)
                     + (paged ? ElementInspector.rowHeight + ElementInspector.gap : 0)
                 XCTAssertLessThanOrEqual(used, height, "\(count) elements in \(height) pt, \(c) to a page")
             }
         }
         XCTAssertEqual(ElementInspector.capacity(height: 236, count: 4), 4, "the live show's fullest scene fits the smallest window whole")
+        XCTAssertFalse(ElementInspector.isLow(height: 300, count: 4), "and has all of its controls at once in one a little higher")
     }
 
     // MARK: The board follows

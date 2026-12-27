@@ -1158,6 +1158,8 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["scene.apply", { sceneId: "SCN", target: "preview" }],
     ["element.toggle", { elementId: "main", visible: false }],
     ["element.set", { elementId: "main", patch: {} }],
+    // v0.4.46 row 62: refused, `main` is no slideshow, which raises nothing either.
+    ["slides.step", { elementId: "main", by: 1 }],
     ["graphic.show", { templateId: "TPL", fields: {} }],
     ["graphic.hide", {}],
     ["graphic.update", { elementId: "main", fields: {} }],
@@ -1195,6 +1197,8 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["scene.set", { sceneId: "SCN", elements: [{ id: "main" }, { source: { kind: "camera", id: "main" } }] }],
     // v0.4.46 row 44: nothing of this show is missing: refused.
     ["asset.set", { files: [{ assetId: "a_img", file: "storm.png", name: "Storm" }] }],
+    // v0.4.46 row 61: how a transition key goes.
+    ["transition.set", { kind: "wipe", shape: "circle" }],
     ["edit.undo", {}],
     ["edit.redo", {}],
     ["rundown.restore", {}],

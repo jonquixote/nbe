@@ -292,6 +292,7 @@ impl DirectiveHandler {
             }
             "clock.configure" => self.on_clock_configure(d).await?,
             "element.toggle" | "element.set" => self.on_element(d)?,
+            "slides.step" => self.on_slides_step(d)?,
             "item.stop" => self.on_item_stop(d),
             "preview.set" => self.on_preview_set(d),
             "preview.play" => self.on_preview_play(d),
@@ -561,7 +562,7 @@ impl DirectiveHandler {
             let pkg = self.state.package.locked();
             pkg.as_ref().is_some_and(|index| {
                 let scene = index.scene_of(&item_ref);
-                scene.is_some_and(|s| index.assets_in(s).any(|a| a == id) && index.waits_whole(s))
+                scene.is_some_and(|s| index.assets_in(s).contains(&id) && index.waits_whole(s))
             })
         };
         if nothing_is_left {
@@ -591,7 +592,8 @@ impl DirectiveHandler {
             .iter()
             .flatten()
             .filter_map(|item| index.scene_of(item))
-            .flat_map(|scene| index.assets_in(scene).map(str::to_string))
+            .flat_map(|scene| index.assets_in(scene))
+            .map(str::to_string)
             .collect()
     }
 
@@ -1241,6 +1243,7 @@ impl DirectiveHandler {
             prep.set_fonts(generation, faces);
         }
         *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::new();
+        self.state.slides.locked().clear();
         self.state.set_view_item(None);
         *self.state.view_hold.locked() = None;
         *self.state.preview_item.locked() = None;
@@ -1505,6 +1508,42 @@ impl DirectiveHandler {
         Ok(())
     }
 
+    /// How a take's wipe opens (v0.4.46 row 61). A picture the show does not
+    /// have is the shape under it: an edge, when none is named.
+    fn opening_of(
+        &self,
+        command: &str,
+        p: &nbe_protocol::TakePayload,
+    ) -> Result<crate::scene::Opening, DirectiveError> {
+        let shape = match p.shape.as_deref() {
+            None => crate::scene::WipeShape::default(),
+            Some(w) => crate::scene::WipeShape::parse(w).ok_or_else(|| {
+                DirectiveError::Invalid(format!(
+                    "{command}: unknown wipe shape {w:?} (edge, diagonal, circle, clock, doors, blinds)"
+                ))
+            })?,
+        };
+        let softness = p.softness.unwrap_or(0.0);
+        if !(0.0..=1.0).contains(&softness) {
+            return Err(DirectiveError::Invalid(format!(
+                "{command}: softness {softness} is not between 0 and 1"
+            )));
+        }
+        let there = |id: &String| {
+            let package = self.state.package.locked();
+            let there = package.as_ref().is_some_and(|i| i.images.contains_key(id));
+            if !there {
+                tracing::warn!(asset = %id, "a wipe's picture is not in the show; it goes without");
+            }
+            there
+        };
+        Ok(crate::scene::Opening {
+            shape,
+            picture: p.matte_asset_id.clone().filter(there),
+            softness: softness as f32,
+        })
+    }
+
     /// The take's application: the View, the transition, the clip bus's
     /// source (the media arm) and the playback generation. Shared by a take
     /// and a recall so the two cannot drift. `release_held` is the one
@@ -1549,6 +1588,8 @@ impl DirectiveHandler {
                     ))
                 })?,
             };
+            // How a wipe opens (v0.4.46 row 61).
+            let opening = self.opening_of(&d.command, &p)?;
             // A dip's colour (v0.4.46 row 20); black when the payload names
             // none (the control plane resolves the preset's).
             let color = match p.color.as_deref() {
@@ -1702,6 +1743,7 @@ impl DirectiveHandler {
                                         alpha: 1.0,
                                         t0: old.from_start_frame,
                                         clip: None,
+                                        mask: None,
                                     })
                                     .into_iter()
                                     .collect(),
@@ -1715,12 +1757,13 @@ impl DirectiveHandler {
                             // take would.
                             let frozen = old.progress(frozen_frame);
                             if frozen > 0.0 {
-                                let (alpha, clip) = old.incoming_at(frozen_frame);
+                                let (alpha, clip, mask) = old.incoming_at(frozen_frame);
                                 layers.push(crate::scene::FrozenLayer {
                                     item: old.to_item.clone(),
                                     alpha,
                                     t0: old.start_frame,
                                     clip,
+                                    mask,
                                 });
                             }
                             // Bound: every chained interrupt appends exactly one
@@ -1786,6 +1829,7 @@ impl DirectiveHandler {
                 to_item: r.to_string(),
                 kind,
                 direction,
+                opening,
                 // A sting is a cut at its cut point: no length of its own.
                 duration_frames: if sting.is_some() {
                     0
@@ -2821,6 +2865,8 @@ impl DirectiveHandler {
         let ducking = read_given::<GivenDucking>(d, "ducking")?;
         let guests =
             read_given::<std::collections::BTreeMap<String, GivenGuest>>(d, "guestLevels")?;
+        // v0.4.46 row 62: which picture each slideshow on the View was at.
+        let slides = read_given::<Vec<GivenSlides>>(d, "slides")?;
         // SPEC v0.4.8 row 5: the package identity, also read before anything
         // applies. A load generation with no path refuses the resync.
         let package = nbe_protocol::ResyncPackage::read(serde_json::json!({
@@ -3043,6 +3089,20 @@ impl DirectiveHandler {
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect();
             self.replace_overlays(ids, now);
+        }
+        // A slideshow that this node has not shown yet (it started anew) is at
+        // the picture it was at: one of the View item since that is on, one of
+        // an overlay since now.
+        let on_air = self.state.view_item_start_frame.load(Ordering::SeqCst);
+        {
+            let mut walks = self.state.slides.locked();
+            walks.told();
+            for s in slides.into_iter().flatten() {
+                for t0 in [on_air, now] {
+                    let of = (s.scene_id.clone(), s.element_id.clone());
+                    walks.resume(of, t0, s.asset_id.clone());
+                }
+            }
         }
         // v0.4.44 row 5: `elementPatches` is the whole set, as
         // `visibleOverlays` is: present (even empty) replaces what the engine
@@ -3812,11 +3872,16 @@ impl DirectiveHandler {
                             "E_NOT_FOUND: {command}: no element {element_id} in the loaded package"
                         ),
                     })
-                } else if patch.rect.is_some() {
+                } else if patch.rect.is_some() || patch.crop.is_some() || patch.key.is_some() {
                     named.iter().find(|e| e.box_fixed_on_air()).map(|e| {
                         format!(
-                            "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is a {}, whose box cannot move on air in this build; nothing changed",
-                            e.kind
+                            "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is a {}, {}; nothing changed",
+                            e.kind,
+                            if patch.rect.is_some() {
+                                "whose box cannot move on air in this build"
+                            } else {
+                                "which is no picture to take a background out of, or to show a part of"
+                            }
                         )
                     })
                 } else {
@@ -3831,6 +3896,34 @@ impl DirectiveHandler {
         };
         info!(element = element_id, scope, ?patch, "{command} applied");
         self.refresh_item_audio(audio);
+        Ok(())
+    }
+
+    /// `slides.step` (SPEC §16.5, v0.4.46 row 62): a slideshow goes on, back or
+    /// to one of its pictures, on the View when it is there and else in the
+    /// Preview. The control plane knows whether it is on either; one that is
+    /// about to be drawn there takes the step when it is.
+    fn on_slides_step(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Asked {
+            element_id: String,
+            scope: Option<String>,
+            by: Option<i64>,
+            asset_id: Option<String>,
+        }
+        let bad =
+            |why: String| DirectiveError::Invalid(format!("E_BAD_PAYLOAD: {}: {why}", d.command));
+        let asked: Asked =
+            serde_json::from_value(d.payload.clone()).map_err(|e| bad(e.to_string()))?;
+        let step = match (asked.by, asked.asset_id) {
+            (Some(1), None) => crate::slides::Step::On,
+            (Some(-1), None) => crate::slides::Step::Back,
+            (None, Some(id)) => crate::slides::Step::To(id),
+            _ => return Err(bad("name `by`, 1 or -1, or an assetId".into())),
+        };
+        let mut walks = self.state.slides.locked();
+        walks.step(asked.scope.as_deref(), &asked.element_id, step);
         Ok(())
     }
 
@@ -4486,6 +4579,15 @@ struct HeldGraphic {
     fields: serde_json::Map<String, serde_json::Value>,
     z: Option<i64>,
     seconds: Option<f64>,
+}
+
+/// Where a slideshow on the View was, as a resync carries it.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GivenSlides {
+    scene_id: Option<String>,
+    element_id: String,
+    asset_id: Option<String>,
 }
 
 /// The breaking banner's words, and how long it is for.

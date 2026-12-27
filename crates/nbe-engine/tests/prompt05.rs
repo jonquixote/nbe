@@ -957,6 +957,9 @@ fn a_fault_only_blames_items_that_would_actually_show_the_asset() {
                     nbe_engine::scene::LayerSource::Text(_) => None,
                     // Neither does a live camera (PR C).
                     nbe_engine::scene::LayerSource::Live { .. } => None,
+                    // Nor pictures drawn together, nor a slideshow: this show has none.
+                    nbe_engine::scene::LayerSource::Together { .. }
+                    | nbe_engine::scene::LayerSource::Slides { .. } => None,
                 })
                 .collect();
             assert!(

@@ -20,16 +20,20 @@ public struct TransitionChoice: Equatable, Sendable, Identifiable {
     /// or a pair's (the take is sent by the preset, which also carries a
     /// wipe's edge or a sting's clip); nil for a switch.
     public let preset: String?
+    /// v0.4.46 row 61: how it goes; nil for a cut and for a scene's own.
+    public let way: ShowStateView.TransitionKey?
 
-    public init(kind: ShellCommand.Transition, durationFrames: Int?, preset: String? = nil) {
+    public init(kind: ShellCommand.Transition, durationFrames: Int?, preset: String? = nil, way: ShowStateView.TransitionKey? = nil) {
         self.kind = kind
         self.durationFrames = kind == .cut || kind == .sting ? nil : durationFrames
         self.preset = preset
+        self.way = way
     }
 
     public static let cut = TransitionChoice(kind: .cut, durationFrames: nil)
 
-    public var id: String { durationFrames.map { "\(kind.rawValue)-\($0)" } ?? kind.rawValue }
+    /// Its kind: a key picked is the same key however it is set.
+    public var id: String { kind.rawValue }
 
     /// The switch's word.
     public var word: String { kind.rawValue.uppercased() }
@@ -53,42 +57,48 @@ public struct TransitionChoice: Equatable, Sendable, Identifiable {
 }
 
 public enum TransitionSwitches {
-    /// The kinds a switch offers: the engine draws these from a kind and a
-    /// length alone (a sting needs its clip, and dve is drawn as a cut,
-    /// v0.4.40 row 2; the move is drawn since v0.4.46 row 18, the slide, the
-    /// swipe and the dip since row 20).
-    static let offered: [ShellCommand.Transition] = [.cut, .mix, .wipe, .move, .slide, .swipe, .dip]
+    /// Every kind there can be a key of (dve is drawn as a cut, v0.4.40 row 2).
+    static let offered: [ShellCommand.Transition] = [.cut, .mix, .wipe, .move, .slide, .swipe, .dip, .sting]
 
     /// The kinds the hand can hold on the T-bar: every timed kind.
     static let held: Set<ShellCommand.Transition> = [.mix, .wipe, .move, .slide, .swipe, .dip]
 
-    /// From a control plane that names no presets: the live show's own.
+    /// With no show open: the keys there are in every one.
     static let fallback = [
         TransitionChoice.cut, TransitionChoice(kind: .mix, durationFrames: 15),
         TransitionChoice(kind: .wipe, durationFrames: 20), TransitionChoice(kind: .move, durationFrames: 20),
         TransitionChoice(kind: .slide, durationFrames: 20), TransitionChoice(kind: .dip, durationFrames: 30),
     ]
 
-    /// CUT, then one switch per kind the package's presets offer (the first
-    /// preset of each kind, in manifest order).
+    /// CUT, then the show's keys: the same kinds in the same places whatever
+    /// the show (v0.4.46 row 61; `transitions.ts`), each as it is set to go.
     public static func of(_ show: ShowStateView?) -> [TransitionChoice] {
-        guard let presets = show?.transitions else { return fallback }
-        var out = [TransitionChoice.cut]
-        for p in presets {
-            guard let k = p.kind.flatMap(ShellCommand.Transition.init(rawValue:)), offered.contains(k), k != .cut,
-                  !out.contains(where: { $0.kind == k }) else { continue }
-            out.append(TransitionChoice(kind: k, durationFrames: p.durationFrames))
+        guard let keys = show?.switches else { return fallback }
+        return [.cut] + keys.compactMap { key in
+            guard let kind = ShellCommand.Transition(rawValue: key.kind), offered.contains(kind), kind != .cut else { return nil }
+            return TransitionChoice(kind: kind, durationFrames: key.durationFrames, way: key)
         }
-        return out
+    }
+
+    /// The kind the show goes by until another is picked: its first preset
+    /// that is not a cut.
+    static func first(_ show: ShowStateView?) -> ShellCommand.Transition? {
+        (show?.transitions ?? []).lazy.compactMap { $0.kind.flatMap(ShellCommand.Transition.init(rawValue:)) }.first { offered.contains($0) && $0 != .cut }
+    }
+
+    /// The one in force on the board: what the operator `picked` ("" before they have).
+    public static func inForce(_ show: ShowStateView?, picked: String) -> TransitionChoice {
+        resolve(selected: picked.isEmpty ? nil : picked, switches: of(show), first: first(show))
     }
 
     /// Principle 5: a pair's preset, else the operator's pick, else the
     /// default: the show's first transition that is not a cut, a cut without
     /// one. Pair presets are not built (the package has no pair table yet);
     /// `pair` is where one will enter.
-    public static func resolve(pair: TransitionChoice? = nil, selected: String?, switches: [TransitionChoice]) -> TransitionChoice {
+    static func resolve(pair: TransitionChoice? = nil, selected: String?, switches: [TransitionChoice], first: ShellCommand.Transition? = nil) -> TransitionChoice {
         if let pair { return pair }
         if let selected, let pick = switches.first(where: { $0.id == selected }) { return pick }
+        if let first, let own = switches.first(where: { $0.kind == first }) { return own }
         return switches.first { $0.kind != .cut } ?? .cut
     }
 
@@ -734,6 +744,43 @@ public enum Inputs {
                                  played: v.durationMs > 0 ? min(1, max(0, Double(v.elapsedMs) / Double(v.durationMs))) : nil))
         }
         return rows
+    }
+}
+
+/// The IN column with more in it than there is room for (v0.4.46 row 59):
+/// each input is a line then, its MUTE still there, and one is open at a time,
+/// as in the Scene list. All of them are, or none: a column that folds a
+/// little more with each guest never has a key where it was.
+public enum InputFold {
+    /// How a row stands: with all it has, as a line, or as the one that is open.
+    public enum Row: Sendable { case whole, line, open }
+
+    /// What the library below needs: its keys, and a scene of four with one open.
+    public static let library = 332.0
+    static let head = 24.0, line = 51.0
+
+    /// The height of a row with all it has, in a column `width` wide.
+    public static func height(_ row: InputRow, width: Double, link: Bool = false) -> Double {
+        let note = row.device.flatMap(InputDevices.note) == nil ? 0 : 19.0
+        switch row.kind {
+        case .microphone: return (width < 300 ? 82 : line) + 22 + note
+        case .camera: return line + note
+        case .guest: return line + (row.fader == nil ? 0 : 53) + (link ? 21 : 0)
+        // Nothing open has no sound.
+        case .page: return line + 33 + (row.role == .done ? 0 : 33)
+        case .screen: return line + (row.role == .done ? 0 : 33)
+        case .sound: return line
+        }
+    }
+
+    /// Whether a line of it leaves anything out: a camera or a sound has all
+    /// it has on its line.
+    public static func hasMore(_ row: InputRow) -> Bool { height(row, width: .infinity) > line }
+
+    /// A sound that begins folds nothing: there is always room kept for one.
+    public static func isTight(_ rows: [InputRow], links: Set<String> = [], width: Double, height: Double) -> Bool {
+        let all = rows.reduce(0) { $0 + Self.height($1, width: width, link: links.contains($1.id)) }
+        return head + all + (rows.contains { $0.kind == .sound } ? 0 : line) + library > height
     }
 }
 

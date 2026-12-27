@@ -53,6 +53,7 @@ fn package() -> tempfile::TempDir {
             { "id": "HOST", "elements": [fill("back", "#0000ff", 0), red_box(1)] },
             { "id": "CAM", "elements": [camera("own", 0)] }
         ],
+        "overlays": [{ "id": "OV", "elements": [inset("HOST", 0, [0.0, 0.0, 0.5, 0.5])] }],
         "control": { "bindings": [] },
         "rundown": { "id": "R", "items": [
             { "id": "A", "kind": "sceneRef", "sceneRef": "GREEN" },
@@ -85,6 +86,20 @@ fn clip(z: i64, at: Option<[f64; 4]>) -> Value {
         e["transform"] = json!({ "x": x, "y": y, "w": w, "h": h });
     }
     e
+}
+
+/// Another scene, as one picture in a box (v0.4.46 row 60).
+fn inset(of: &str, z: i64, [x, y, w, h]: [f64; 4]) -> Value {
+    json!({ "id": format!("in-{of}"), "kind": "sceneRef", "z": z, "sceneRef": of,
+            "transform": { "x": x, "y": y, "w": w, "h": h } })
+}
+
+/// The right lower quarter.
+const QUARTER: [f64; 4] = [0.5, 0.5, 0.5, 0.5];
+
+fn with(mut element: Value, key: &str, value: Value) -> Value {
+    element[key] = value;
+    element
 }
 
 fn file() -> Value {
@@ -645,4 +660,175 @@ async fn a_machine_that_stood_still_does_not_lose_its_camera() {
     e.draw();
     let held = nbe_engine::state::FallbackSource::LiveLoss;
     assert!(e.state.fallback_held_by(held));
+}
+
+/// v0.4.46 row 60: another scene in this one is drawn whole first, and shown
+/// as one picture: in its box, with what is behind it seen where it has
+/// nothing, and what is done to it done to all of it at once.
+#[tokio::test]
+async fn a_scene_in_a_scene_is_one_picture() {
+    let mut e = Engine::new(json!({})).await;
+    let back = || fill("fill", "#00ff00", 0);
+    let (blue, red, outside) = ((0.6, 0.75), (0.9, 0.75), (0.25, 0.25));
+    let host = || inset("HOST", 1, QUARTER);
+    e.change(&made(vec![back(), host()])).await;
+    e.cut("scene-x-item").await;
+    assert_eq!(e.view([outside, blue, red]).await, [GREEN, BLUE, RED]);
+    e.cut("A").await;
+    let next = json!({ "itemRef": "scene-x-item" });
+    e.send("preview.set", json!({}), next).await.unwrap();
+    assert_eq!(e.preview([outside, blue, red]).await, [GREEN, BLUE, RED]);
+
+    // Half there: all of it, not the box over its own background.
+    e.cut("scene-x-item").await;
+    let half = with(host(), "opacity", json!(0.5));
+    e.change(&made(vec![back(), half])).await;
+    let [_, left, right] = e.view([outside, blue, red]).await;
+    assert!(near(left, [0, 128, 128]), "{left:?}");
+    assert!(near(right, [128, 128, 0]), "{right:?}");
+
+    // A part of it, its right half, in the whole box; and its blue taken out.
+    let crop = json!({ "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5,
+                       "crop": { "u": 0.5, "v": 0.0, "w": 0.5, "h": 1.0 } });
+    e.change(&made(vec![back(), with(host(), "transform", crop)]))
+        .await;
+    assert_eq!(e.view([outside, blue, red]).await, [GREEN, RED, RED]);
+    let key = json!({ "enabled": true, "color": "blue" });
+    e.change(&made(vec![back(), with(host(), "chromaKey", key)]))
+        .await;
+    assert_eq!(e.view([outside, blue, red]).await, [GREEN, GREEN, RED]);
+
+    // It is changed: so is every place it is in. Where it has nothing now,
+    // what is behind it is seen.
+    let mut show = made(vec![back(), host()]);
+    show.scenes.push(scene("HOST", vec![red_box(0)]));
+    e.change(&show).await;
+    assert_eq!(e.view([outside, blue, red]).await, [GREEN, GREEN, RED]);
+}
+
+/// Colours that are half there keep their strength on their way through.
+#[tokio::test]
+async fn what_is_half_there_in_it_is_half_there_outside_it() {
+    let mut e = Engine::new(json!({})).await;
+    let half = || with(fill("half", "#ff0000", 1), "opacity", json!(0.5));
+    e.change(&made(vec![fill("fill", "#00ff00", 0), half()]))
+        .await;
+    e.cut("scene-x-item").await;
+    let plainly = e.view([LEFT]).await;
+    let mut show = made(vec![
+        fill("fill", "#00ff00", 0),
+        inset("HOST", 1, [0.0, 0.0, 1.0, 1.0]),
+    ]);
+    show.scenes.push(scene("HOST", vec![half()]));
+    e.change(&show).await;
+    let [there] = e.view([LEFT]).await;
+    assert!(near(there, plainly[0]), "{there:?} is not {plainly:?}");
+}
+
+/// SPEC §7.6: what is in a group is moved, hidden and laid over the rest with
+/// it, and is nowhere else.
+#[tokio::test]
+async fn a_group_is_one_thing() {
+    let mut e = Engine::new(json!({})).await;
+    let patch = with(
+        fill("patch", "#0000ff", 9),
+        "transform",
+        json!({ "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0 }),
+    );
+    let group = json!({ "id": "both", "kind": "group", "z": 1, "children": ["box", "patch"],
+                        "transform": { "x": 0.5, "y": 0.5, "w": 0.5, "h": 0.5 } });
+    let all = |behind: bool| {
+        let mut its = vec![red_box(8), patch.clone(), group.clone()];
+        its.insert(if behind { 3 } else { 0 }, fill("fill", "#00ff00", 0));
+        made(its)
+    };
+    let (blue, red, outside) = ((0.6, 0.75), (0.9, 0.75), (0.9, 0.25));
+    e.change(&all(false)).await;
+    e.cut("scene-x-item").await;
+    assert_eq!(e.view([outside, blue, red]).await, [GREEN, BLUE, RED]);
+    // Behind the fill, with everything that is in it.
+    e.change(&all(true)).await;
+    assert_eq!(e.view([outside, blue, red]).await, [GREEN; 3]);
+    e.change(&all(false)).await;
+    for (id, then) in [("box", [BLUE, GREEN]), ("both", [GREEN, GREEN])] {
+        let hide = json!({ "elementId": id, "scope": "scene-x", "patch": { "visible": false } });
+        e.send("element.set", json!({}), hide).await.unwrap();
+        assert_eq!(e.view([blue, red]).await, then, "without {id}");
+    }
+}
+
+/// What a scene in a scene shows is heard, and once, however often it is
+/// there; and its file is prepared, waited for and kept as one of the item's.
+#[tokio::test]
+async fn what_it_shows_is_heard_once_and_stays_in_the_show() {
+    let mut e = Engine::new(json!({})).await;
+    let mut show = made(vec![fill("fill", "#00ff00", 0), inset("storm", 1, QUARTER)]);
+    show.media = vec![file()];
+    e.change(&show).await;
+    e.cut("scene-x-item").await;
+    assert!(e.plays("scene-x-item").is_empty(), "not ready yet");
+    e.settled().await;
+    e.cut("scene-x-item").await;
+    let wide = 720.0 / 1280.0 * 9.0 / 16.0;
+    let there = [0.75 - wide / 4.0, 0.5, wide / 2.0, 0.5];
+    assert!(e.shows_the_clip(there).await);
+    assert_eq!(e.plays("scene-x-item"), ["storm"]);
+
+    show.scenes[0] = scene(
+        "scene-x",
+        vec![
+            clip(0, None),
+            inset("storm", 1, QUARTER),
+            with(
+                inset("storm", 2, [0.0, 0.0, 0.5, 0.5]),
+                "id",
+                json!("again"),
+            ),
+        ],
+    );
+    e.change(&show).await;
+    e.cut("scene-x-item").await;
+    assert_eq!(e.plays("scene-x-item"), ["storm"], "once");
+    assert!(e.shows_the_clip(there).await);
+
+    // Out of the show, while the View shows it by way of the other scene.
+    e.change(&Changed::default()).await;
+    assert!(e.shows_the_clip(there).await);
+    e.cut("A").await;
+    e.change(&Changed::default()).await;
+    e.draw();
+    assert!(e.render.resident_loops().is_empty());
+    assert!(!e.has_scene("scene-x") && !e.has_scene("storm"));
+}
+
+/// A camera in it is opened, and is one the View can lose.
+#[tokio::test]
+async fn a_camera_in_it_is_the_shows_camera() {
+    let mut e = Engine::new(json!({})).await;
+    // The show runs, with its camera on.
+    e.slate_within(300).await;
+    e.change(&made(vec![inset("CAM", 0, [0.0, 0.0, 1.0, 1.0])]))
+        .await;
+    e.cut("scene-x-item").await;
+    assert!(!e.slate_within(1_500).await);
+    assert_ne!(e.view([(0.02, 0.02)]).await, [BLACK], "its picture");
+    let mut show = made(vec![inset("CAM", 0, [0.0, 0.0, 1.0, 1.0])]);
+    show.scenes.push(scene("CAM", vec![camera("dead", 0)]));
+    e.change(&show).await;
+    assert!(e.slate_within(1_500).await);
+}
+
+/// An overlay may be another scene too, over whatever is on.
+#[tokio::test]
+async fn an_overlay_can_be_a_scene() {
+    let mut e = Engine::new(json!({})).await;
+    e.cut("A").await;
+    e.send("overlay.show", json!({ "overlayId": "OV" }), json!({}))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        e.draw();
+    }
+    let seen = e.view([(0.1, 0.25), (0.4, 0.25), (0.75, 0.75)]).await;
+    assert_eq!(seen, [BLUE, RED, GREEN]);
 }

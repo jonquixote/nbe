@@ -15,6 +15,7 @@ import { CpError } from "./protocol.js";
 import { parseRules } from "./automation.js";
 import type { Manifest, Item, Scene, Asset } from "./generated/manifest-schema.js";
 import type { MissingAsset, PackageInfo, PackageItem, PackageElement } from "./state.js";
+import { filesOf } from "./scenes.js";
 import { isThisMac, streamHost } from "./stream-url.js";
 
 
@@ -613,9 +614,13 @@ export function indexPackage(packagePath: string): PackageInfo {
   }
   const overlays = new Set<string>();
   const overlayFiles = new Map<string, string[]>();
+  const overlayElements = new Map<string, PackageElement[]>();
+  const overlayScenes = new Map<string, string[]>();
   for (const o of manifest.overlays ?? []) {
     overlays.add(o.id);
-    overlayFiles.set(o.id, (o.elements as PackageElement[]).flatMap((el) => el.assetId ?? []));
+    overlayElements.set(o.id, o.elements as PackageElement[]);
+    overlayFiles.set(o.id, (o.elements as PackageElement[]).flatMap(filesOf));
+    overlayScenes.set(o.id, (o.elements as PackageElement[]).flatMap((el) => el.sceneRef ?? []));
     for (const el of o.elements) indexElement(el);
   }
 
@@ -650,6 +655,8 @@ export function indexPackage(packagePath: string): PackageInfo {
     elements,
     overlays,
     overlayFiles,
+    overlayElements,
+    overlayScenes,
     browsers,
     templates: new Set(templates),
     templateKinds: new Map((manifest.templates ?? []).map((t) => [t.id, t.kind])),
@@ -677,6 +684,7 @@ export function indexPackage(packagePath: string): PackageInfo {
         .filter((a) => (a.kind === "video" || a.kind === "alphaVideo") && a.loop === undefined)
         .map((a) => a.id),
     ),
+    pictures: (manifest.assets as Asset[]).filter((a) => a.kind === "image").map((a) => a.id),
     transitionPresets: new Map(
       (manifest.transitions ?? []).map((t) => [
         t.id,
@@ -687,6 +695,9 @@ export function indexPackage(packagePath: string): PackageInfo {
             ["easing", t.easing],
             ["direction", t.direction],
             ["color", t.color],
+            ["shape", t.shape],
+            ["softness", t.softness],
+            ["matteAssetId", t.matteAssetId],
             ["stingAssetId", t.stingAssetId],
             ["cutPointFrame", t.cutPointFrame],
           ] as const).filter(([, v]) => v !== undefined),
