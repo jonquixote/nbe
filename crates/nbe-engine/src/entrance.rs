@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::effects::Effects;
+use crate::frame::Shape;
 use crate::scene::{scene_patch_key, ElementSpec, Layer, LayerSource, PackageIndex, Seen};
 
 /// How something comes, and goes the same way back.
@@ -80,13 +81,15 @@ impl Entrance {
     }
 }
 
-/// What is seen of an element: how much of it, where, and which part.
+/// What is seen of an element: how much of it, where, which part, and in what
+/// frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     pub alpha: f32,
     pub rect: [f32; 4],
     pub crop: [f32; 4],
     pub effects: Effects,
+    pub frame: Option<Shape>,
 }
 
 impl Look {
@@ -96,12 +99,16 @@ impl Look {
             rect: layer.rect,
             crop: layer.crop,
             effects: layer.effects,
+            frame: layer.frame.as_ref().map(|f| f.shape),
         }
     }
 
     pub fn put_on(self, layer: &mut Layer) {
         (layer.opacity, layer.rect, layer.crop) = (self.alpha, self.rect, self.crop);
         layer.effects = self.effects;
+        if let (Some(f), Some(shape)) = (&mut layer.frame, self.frame) {
+            f.shape = shape;
+        }
     }
 
     /// Where `kind` has it come from, and go to. `bounds` is what is seen of
@@ -179,16 +186,20 @@ impl Move {
         (gone < self.frames).then(|| gone as f32 / self.frames as f32)
     }
 
-    fn look(&self, there: Look, frame: u64) -> Option<Look> {
-        let p = self.part(frame)?;
-        let to = self.away.unwrap_or(there);
-        // It arrives softly, leaves softly from where it was, and between two
-        // places does both.
-        let eased = match self.way {
+    /// How much of its way `p` of its time is: it arrives softly, leaves softly
+    /// from where it was, and between two places does both.
+    fn eased(&self, p: f32) -> f32 {
+        match self.way {
             Way::In => 1.0 - (1.0 - p).powi(3),
             Way::Out => p.powi(3),
             Way::Over => p * p * (3.0 - 2.0 * p),
-        };
+        }
+    }
+
+    fn look(&self, there: Look, frame: u64) -> Option<Look> {
+        let p = self.part(frame)?;
+        let to = self.away.unwrap_or(there);
+        let eased = self.eased(p);
         let part = |a: f32, b: f32, p: f32| a + (b - a) * p;
         let all = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| part(a[i], b[i], eased));
         Some(Look {
@@ -196,6 +207,7 @@ impl Move {
             rect: all(self.from.rect, to.rect),
             crop: all(self.from.crop, to.crop),
             effects: self.from.effects.toward(to.effects, eased),
+            frame: Shape::between(self.from.frame, to.frame, (self.from.rect, to.rect), eased),
         })
     }
 }
@@ -243,6 +255,17 @@ impl Moves {
             on_its_way()
         };
         now.or(shown.then_some(there))
+    }
+
+    /// Where an element comes from that goes to another place, and how much of
+    /// its way it has gone.
+    pub fn came_from(&self, scene: Option<&str>, element: &str, frame: u64) -> Option<(Look, f32)> {
+        if self.moving.is_empty() {
+            return None;
+        }
+        let going = self.moving.get(&key(scene, element))?;
+        let part = going.part(frame).filter(|_| going.way == Way::Over)?;
+        Some((going.from, going.eased(part)))
     }
 
     /// Put what is still leaving `scene` between its layers.
@@ -339,6 +362,13 @@ impl Before {
 }
 
 impl PackageIndex {
+    /// The scenes that are on a monitor, and those in them.
+    pub fn scenes_shown(&self, showing: &Showing) -> Vec<&str> {
+        let of = |item: &String| self.item_scene.get(item).map(String::as_str);
+        let shown = showing.items.iter().filter_map(of);
+        shown.flat_map(|scene| self.scenes_in(scene)).collect()
+    }
+
     /// What is drawn now, before a change.
     pub fn before(&self, showing: &Showing) -> Before {
         let Some(frame) = showing.now else {
@@ -939,6 +969,25 @@ mod tests {
         });
         assert_eq!(look(&index, 200, "file").unwrap().alpha, 0.0);
         assert_eq!(look(&index, 209, "file").unwrap().alpha, 1.0);
+    }
+
+    #[test]
+    fn a_frames_box_is_not_cut_to_its_picture() {
+        let mut index = show(vec![]);
+        index.add_media("clip-1", crate::media::MediaKind::Video);
+        let file = |id: &str, frame| {
+            json!({ "id": id, "kind": "clip", "assetId": "clip-1", "z": 0, "frame": frame,
+                    "transform": { "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5 } })
+        };
+        let files = vec![
+            file("bare", json!({})),
+            file("framed", json!({ "opacity": 1.0 })),
+        ];
+        put(&mut index, 100, files);
+        index.place_media("clip-1", [0.25, 0.0, 0.5, 1.0], false);
+        let rect = |id| look(&index, 200, id).unwrap().rect;
+        assert_eq!(rect("bare"), [0.625, 0.0, 0.25, 0.5]);
+        assert_eq!(rect("framed"), [0.5, 0.0, 0.5, 0.5]);
     }
 
     #[test]

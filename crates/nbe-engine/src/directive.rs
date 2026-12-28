@@ -292,7 +292,7 @@ impl DirectiveHandler {
                 self.on_ticker(d).await?
             }
             "clock.configure" => self.on_clock_configure(d).await?,
-            "element.toggle" | "element.set" => self.on_element(d)?,
+            "element.toggle" | "element.set" => self.on_element(d).await?,
             "slides.step" => self.on_slides_step(d)?,
             "item.stop" => self.on_item_stop(d),
             "preview.set" => self.on_preview_set(d),
@@ -447,6 +447,7 @@ impl DirectiveHandler {
         };
         crate::record::captions::set_items(captions);
         self.refresh_item_audio(audio);
+        self.ask_for_frames();
         info!(count, "the operator's added items are in the show");
         if media.is_some() {
             self.report_media();
@@ -1316,6 +1317,7 @@ impl DirectiveHandler {
         if let Some(prep) = self.state.text_prep() {
             prep.set_fonts(generation, faces);
         }
+        self.ask_for_frames();
         *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::new();
         self.state.slides.locked().clear();
         self.state.set_view_item(None);
@@ -3623,6 +3625,41 @@ impl DirectiveHandler {
         outcome
     }
 
+    /// Have the words of frames shaped before they are seen (§7.19): those on a
+    /// monitor are waited for, all of them together for as long as one text is
+    /// at the most, and the others are asked for. What is late comes when it is
+    /// ready: until then the words before it are drawn.
+    async fn shape_frames(&self, (seen, others): FrameWords) {
+        let Some(prep) = self.state.text_prep() else {
+            return;
+        };
+        if !seen.is_empty() {
+            let (prep, until) = (prep.clone(), Instant::now() + TEXT_PREP_TIMEOUT);
+            let shape = move || {
+                for line in &seen {
+                    match until.saturating_duration_since(Instant::now()) {
+                        Duration::ZERO => prep.request_line(line),
+                        left => drop(prep.prepare_line(line, left)),
+                    }
+                }
+            };
+            let _ = tokio::task::spawn_blocking(shape).await;
+        }
+        others.iter().for_each(|line| prep.request_line(line));
+    }
+
+    /// Ask for the words of every frame in the show, and wait for none.
+    fn ask_for_frames(&self) {
+        let Some(prep) = self.state.text_prep() else {
+            return;
+        };
+        let words = match self.state.package.locked().as_ref() {
+            Some(index) => index.framed_words(None),
+            None => return,
+        };
+        words.iter().for_each(|line| prep.request_line(line));
+    }
+
     /// Publish a runtime graphic once its text exists, up for `seconds` from
     /// then when it has a time.
     async fn publish_graphic(&self, mut g: crate::graphics::RuntimeGraphic, seconds: Option<f64>) {
@@ -3877,7 +3914,7 @@ impl DirectiveHandler {
     /// What an item plays follows what it shows (`drawn_elements`, D4): a
     /// hidden clip is not heard. So the items' audio is rebuilt from the
     /// patched index, and the View item's is re-issued when it changed.
-    fn on_element(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+    async fn on_element(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
         let command = d.command.as_str();
         let element_id = d
             .payload
@@ -3929,9 +3966,9 @@ impl DirectiveHandler {
             ),
         };
         let showing = self.showing();
-        let audio = {
-            let mut pkg = self.state.package.locked();
-            let Some(index) = pkg.as_mut() else {
+        let words: FrameWords = {
+            let pkg = self.state.package.locked();
+            let Some(index) = pkg.as_ref() else {
                 return Err(DirectiveError::ForbiddenState(format!(
                     "{command}: no show package loaded"
                 )));
@@ -3961,6 +3998,14 @@ impl DirectiveHandler {
                             "E_NOT_FOUND: {command}: no element {element_id} in the loaded package"
                         ),
                     })
+                } else if !patch.frame.is_empty()
+                    && named
+                        .iter()
+                        .any(|e| e.box_fixed_on_air() || e.kind == "group")
+                {
+                    Some(format!(
+                        "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is no picture to put in a frame; nothing changed"
+                    ))
                 } else if patch.rect.is_some() || patch.crop.is_some() || patch.key.is_some() {
                     named.iter().find(|e| e.box_fixed_on_air()).map(|e| {
                         format!(
@@ -3980,6 +4025,27 @@ impl DirectiveHandler {
             if let Some(why) = refusal {
                 return Err(DirectiveError::Invalid(why));
             }
+            // Its words are broken into other lines when its box is another.
+            let other = !patch.frame.is_empty() || patch.rect.is_some();
+            let words = match other {
+                true => index.framed_words(Some((element_id, scope, &patch))),
+                false => Vec::new(),
+            };
+            let seen = index.scenes_shown(&showing);
+            words.into_iter().partition(|line| match line.scene() {
+                "" => !showing.overlays.is_empty(),
+                scene => seen.contains(&scene),
+            })
+        };
+        self.shape_frames(words).await;
+        let showing = self.showing();
+        let audio = {
+            let mut pkg = self.state.package.locked();
+            let Some(index) = pkg.as_mut() else {
+                return Err(DirectiveError::ForbiddenState(format!(
+                    "{command}: no show package loaded"
+                )));
+            };
             let before = index.before(&showing);
             index.patch_element(element_id, scope, &patch);
             index.soften(before, over, self.state.house_rate());
@@ -4041,6 +4107,7 @@ impl DirectiveHandler {
             index.soften(before, Some(Entrance::usual(rate).frames_in), rate);
             Self::item_audio_of(index)
         };
+        self.ask_for_frames();
         info!(count, "every element's changes replaced");
         self.refresh_item_audio(audio);
         Ok(())
@@ -4693,6 +4760,9 @@ struct BreakingWords {
     subhead: Option<String>,
     seconds: Option<f64>,
 }
+
+/// The words of frames that are on a monitor, and the others.
+type FrameWords = (Vec<crate::frame::Line>, Vec<crate::frame::Line>);
 
 /// The text a graphic needs shaped, when it draws any.
 fn text_job(g: &crate::graphics::RuntimeGraphic) -> Option<TextJob> {

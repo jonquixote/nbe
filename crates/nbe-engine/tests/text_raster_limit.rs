@@ -147,6 +147,7 @@ fn a_graphic_that_fits_is_as_it_was() {
     let mut book = FontBook::from_packaged(vec![font_bytes()]);
     let as_asked = TextSpec {
         grow_to_text: true,
+        face: nbe_engine::text::Face::Show,
         ..spec_for("HEADLINE", WHITE, false, 1920, 1080, LOWER_THIRD)
     };
     let asked = TextRaster::rasterize_checked(&mut book, &as_asked).expect("words are drawn");

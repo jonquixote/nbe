@@ -14,8 +14,25 @@
 //! therefore built by handing it font *bytes*; it has no path to a system
 //! directory, and `cosmic-text` is compiled without `fontconfig` so the
 //! machinery to find one is not linked in.
+//!
+//! One face is the engine's own (v0.4.46 row 69): the words of a frame (§7.19)
+//! are in it unless they are in the show's. It is in the program, so it too is
+//! the same on every machine.
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+
+/// Inter, every weight of it (SIL Open Font License, `fonts/Inter-OFL.txt`).
+static HOUSE: &[u8] = include_bytes!("../fonts/Inter.ttf");
+
+/// Whose letters a text is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Face {
+    /// The show's first, and none when it has none.
+    #[default]
+    Show,
+    /// The house's, this heavy; `own`: the show's, when it has one.
+    House { weight: u16, own: bool },
+}
 
 /// The faces a show package declared, and nothing else.
 ///
@@ -28,6 +45,8 @@ pub struct FontBook {
     /// Family names registered, in declaration order. The first is the default
     /// for text that names no family.
     families: Vec<String>,
+    /// The house face's ([`HOUSE`]). It is no show's, so it is not among them.
+    house: Option<String>,
 }
 
 impl std::fmt::Debug for FontBook {
@@ -69,10 +88,31 @@ impl FontBook {
                 }
             }
         }
+        let house = cosmic_text::fontdb::Source::Binary(std::sync::Arc::new(HOUSE));
+        let ids = system.db_mut().load_font_source(house);
+        let face = ids.first().and_then(|id| system.db().face(*id));
+        let house = face.and_then(|f| Some(f.families.first()?.0.clone()));
         Self {
             system,
             cache: SwashCache::new(),
             families,
+            house,
+        }
+    }
+
+    /// The family `face` is in, and how heavy it is there; `None`: there is
+    /// none.
+    fn family(&self, face: Face) -> Option<(String, Weight)> {
+        let own = || Some((self.families.first()?.clone(), Weight::NORMAL));
+        match face {
+            Face::Show => own(),
+            Face::House {
+                weight,
+                own: theirs,
+            } => {
+                let house = || Some((self.house.clone()?, Weight(weight)));
+                theirs.then(own).flatten().or_else(house)
+            }
         }
     }
 
@@ -106,6 +146,7 @@ pub struct TextSpec {
     /// wide as the text needs, so scrolling is a sampling offset over a texture
     /// that already contains the whole item.
     pub grow_to_text: bool,
+    pub face: Face,
 }
 
 impl TextSpec {
@@ -114,8 +155,14 @@ impl TextSpec {
     /// a cache can enforce rather than a promise a caller has to keep.
     pub fn cache_key(&self) -> String {
         format!(
-            "{}|{:.2}|{:?}|{}x{}|{}",
-            self.text, self.size_px, self.color, self.width_px, self.height_px, self.grow_to_text
+            "{}|{:.2}|{:?}|{}x{}|{}|{:?}",
+            self.text,
+            self.size_px,
+            self.color,
+            self.width_px,
+            self.height_px,
+            self.grow_to_text,
+            self.face
         )
     }
 }
@@ -174,12 +221,12 @@ impl TextRaster {
     /// raster. A text too large for a texture is refused after shaping and
     /// before its pixels are allocated.
     pub fn rasterize_checked(book: &mut FontBook, spec: &TextSpec) -> Result<Self, TextRefusal> {
-        if book.is_empty() || spec.width_px == 0 || spec.height_px == 0 {
+        if spec.width_px == 0 || spec.height_px == 0 {
             return Err(TextRefusal::Nothing);
         }
 
-        let family = book.families.first().ok_or(TextRefusal::Nothing)?.clone();
-        let attrs = Attrs::new().family(Family::Name(&family));
+        let (family, weight) = book.family(spec.face).ok_or(TextRefusal::Nothing)?;
+        let attrs = Attrs::new().family(Family::Name(&family)).weight(weight);
         let mut buffer = Buffer::new(&mut book.system, line_of(spec.size_px));
 
         // A ticker item is one unwrapped line; everything else wraps to its box.
@@ -233,11 +280,7 @@ impl TextRaster {
         // swash gives coverage per pixel; the colour is ours. Coverage becomes
         // alpha, so the compositor's existing blend does the rest and text needs
         // no special blending path.
-        let FontBook {
-            system,
-            cache,
-            families: _,
-        } = book;
+        let FontBook { system, cache, .. } = book;
         buffer.draw(
             system,
             cache,
@@ -464,6 +507,7 @@ mod tests {
             width_px: 400,
             height_px: 48,
             grow_to_text: false,
+            face: Face::Show,
         };
         assert!(
             TextRaster::rasterize(&mut book, &spec).is_none(),

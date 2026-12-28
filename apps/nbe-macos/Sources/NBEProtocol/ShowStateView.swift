@@ -356,13 +356,17 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public let path: String?
         /// A video's, when it has an end.
         public let durationFrames: Int?
-        public init(id: String, name: String? = nil, kind: String, state: String = "ready", path: String? = nil, durationFrames: Int? = nil) {
+        /// v0.4.46 row 69: how high its picture is by its width, 1 for one
+        /// shaped as the View; nil for one that is not measured yet.
+        public let shape: Double?
+        public init(id: String, name: String? = nil, kind: String, state: String = "ready", path: String? = nil, durationFrames: Int? = nil, shape: Double? = nil) {
             self.id = id
             self.name = name
             self.kind = kind
             self.state = state
             self.path = path
             self.durationFrames = durationFrames
+            self.shape = shape
         }
     }
     /// v0.4.46 row 44: the files the show was opened without. Nil without a
@@ -465,6 +469,41 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public var bothWays: Bool { [.brightness, .contrast, .saturation, .warmth].contains(self) }
     }
 
+    /// What is round a picture, and its words (v0.4.46 row 69): an edge, a
+    /// panel under it, a band for its heading, a shadow.
+    public struct Frame: Decodable, Equatable, Sendable {
+        public var color: String
+        public var width: Double
+        public var corners: Double
+        public var panel: String
+        /// How much of the panel there is.
+        public var opacity: Double
+        /// The band's colour; nil: the heading is on the panel.
+        public var accent: String?
+        public var shadow: Double
+        public var heading: String
+        public var text: String
+        /// All of the picture is seen, rather than its place being filled.
+        public var whole: Bool
+        /// Its words are in the show's own letters.
+        public var font: Font
+        public enum Font: String, Decodable, Sendable { case house, show }
+
+        public init(color: String = "#ffffff", width: Double = 0, corners: Double = 0, panel: String = "#0b0e13", opacity: Double = 0, accent: String? = nil,
+                    shadow: Double = 0, heading: String = "", text: String = "", whole: Bool = false, font: Font = .house) {
+            (self.color, self.width, self.corners, self.panel, self.opacity) = (color, width, corners, panel, opacity)
+            (self.accent, self.shadow, self.heading, self.text, self.whole, self.font) = (accent, shadow, heading, text, whole, font)
+        }
+
+        /// As a picture without one is.
+        public static let none = Frame()
+        /// Its words, as much of them as there can be.
+        public static let headingMost = 160, textMost = 800
+        public var hasWords: Bool { !heading.isEmpty || !text.isEmpty }
+        /// There is something of it to see.
+        public var isThere: Bool { width > 0 || opacity > 0 || shadow > 0 || hasWords }
+    }
+
     /// How an element comes into the picture, and goes the same way back
     /// (v0.4.46 row 65).
     public struct Entrance: Decodable, Equatable, Sendable {
@@ -510,7 +549,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             public let effects: [String: Double]?
             public let sound: Sound?
             public let entrance: Entrance?
-            public init(visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil, effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil) {
+            public let frame: Frame?
+            public init(visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil, effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil,
+                        frame: Frame? = nil) {
                 self.visible = visible
                 self.opacity = opacity
                 self.box = box
@@ -519,11 +560,12 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
                 self.effects = effects
                 self.sound = sound
                 self.entrance = entrance
+                self.frame = frame
             }
             /// Seen, all of it, at `box`, and it comes and goes as most do:
             /// as anything put in a scene is.
-            init(_ box: Box, sound: Sound? = nil) {
-                self.init(visible: true, opacity: 1, box: box, sound: sound, entrance: .init(kind: .fade, durationFrames: 9))
+            init(_ box: Box, sound: Sound? = nil, frame: Frame? = nil) {
+                self.init(visible: true, opacity: 1, box: box, sound: sound, entrance: .init(kind: .fade, durationFrames: 9), frame: frame)
             }
         }
         public let id: String
@@ -545,13 +587,16 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public let boxFixed: Bool
         /// How a slideshow goes, and its pictures (v0.4.46 row 62); nil for what is none.
         public var slides: Slides?
-        public let declared: Declared
+        /// What is round it, and its words (v0.4.46 row 69); nil where nothing
+        /// was ever said of one.
+        public private(set) var frame: Frame?
+        public private(set) var declared: Declared
         /// The fields this scene's own change holds, and those the change to
         /// every element with the id holds.
         public let changedHere: [String]
         public let changedEverywhere: [String]
         public init(id: String, kind: String, source: Source?, group: String? = nil, visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil,
-                    effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil, boxFixed: Bool, declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
+                    effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil, frame: Frame? = nil, boxFixed: Bool, declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
             self.id = id
             self.kind = kind
             self.source = source
@@ -564,6 +609,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.effects = effects
             self.sound = sound
             self.entrance = entrance
+            self.frame = frame
             self.boxFixed = boxFixed
             self.declared = declared
             self.changedHere = changedHere
@@ -574,6 +620,14 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public func showing(_ slides: Slides) -> SceneElement {
             var e = self
             e.slides = slides
+            return e
+        }
+
+        /// The same in this frame from the start, for a board on a fixture.
+        public func wearing(_ frame: Frame) -> SceneElement {
+            var e = self
+            let d = declared
+            (e.frame, e.declared) = (frame, .init(visible: d.visible, opacity: d.opacity, box: d.box, crop: d.crop, wall: d.wall, effects: d.effects, sound: d.sound, entrance: d.entrance, frame: frame))
             return e
         }
 
@@ -767,13 +821,14 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         let files = media
         // The board is told the top first.
         let now = elements?.reversed().compactMap { given -> SceneElement? in
-            let (content, quiet) = if case .quiet(let inner) = given { (inner, true) } else { (given, false) }
+            let (inner, frame): (ShellCommand.SceneContent, Frame?) = if case .framed(let inner, let change) = given { (inner, Frame.none.after(change)) } else { (given, nil) }
+            let (content, quiet) = if case .quiet(let inner) = inner { (inner, true) } else { (inner, false) }
             let made = { (kind: String, source: String, asset: String, box: Box?) in
                 let still = files?.first { $0.id == asset }.map { $0.kind == "image" } ?? asset.hasSuffix(".png")
                 let at = Declared(box ?? .full, sound: kind == "clip" && !still ? .init(gainDb: 0, muted: quiet) : nil)
                 return SceneElement(id: "\(source)-\(asset)", kind: kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, sound: at.sound, entrance: at.entrance, boxFixed: false, declared: at)
             }
-            return switch content {
+            let element: SceneElement? = switch content {
             case .has(let e), .holds(let e, _): was.elements?.first { $0.id == e }?.within(groups[e])
             case .group: SceneElement(id: "group", kind: "group", source: nil, visible: true, opacity: 1, box: .full, entrance: Declared(.full).entrance, boxFixed: false, declared: Declared(.full))
             case .source(let kind, let source, let box): made(kind == .media ? "clip" : kind == .scene ? "sceneRef" : kind.rawValue, kind == .media ? "asset" : kind.rawValue, source, box)
@@ -782,8 +837,12 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             case .slideshow(let pictures, let box):
                 SceneElement(id: "slideshow", kind: "slideshow", source: nil, visible: true, opacity: 1, box: box ?? .full, entrance: Declared(.full).entrance, boxFixed: false, declared: Declared(box ?? .full))
                     .showing(Slides([]).after(.init(pictures: pictures)))
-            case .quiet: nil
+            case .card(let change, let box):
+                SceneElement(id: "words", kind: "card", source: nil, visible: true, opacity: 1, box: box ?? .full, entrance: Declared(.full).entrance, boxFixed: false, declared: Declared(box ?? .full))
+                    .wearing(Frame.none.after(change))
+            case .quiet, .framed: nil
             }
+            return frame.flatMap { f in element?.wearing(f) } ?? element
         }
         scenes?[i] = Scene(id: id, name: name ?? was.name, elements: now ?? was.elements)
     }

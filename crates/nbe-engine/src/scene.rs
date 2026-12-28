@@ -9,6 +9,7 @@
 
 use crate::effects::{Effects, Named};
 use crate::entrance::{Entrance, Look};
+use crate::frame::{Frame, Framed, Named as FrameNamed};
 use crate::key::Key;
 use nbe_core::scene_graph::DEEPEST;
 use std::collections::HashMap;
@@ -204,6 +205,9 @@ pub struct Layer {
     /// The frame it is gone again on the View, counted from its clock's `t0`
     /// (v0.4.46 row 34, [`crate::graphics::still_up`]); `None`: it stays.
     pub out_after: Option<u64>,
+    /// The frame round it (§7.19, v0.4.46 row 69): `rect` is all of the box
+    /// then, and `source` is in its place in there.
+    pub frame: Option<Framed>,
 }
 
 /// The resolved contents of one bus at one master-clock frame.
@@ -222,7 +226,8 @@ impl ResolvedScene {
     pub fn pictures(&self) -> Vec<(&Layer, [f32; 4])> {
         fn add<'a>(layers: &'a [Layer], place: Place, out: &mut Vec<(&'a Layer, [f32; 4])>) {
             for l in layers {
-                let rect = place.of(l.rect);
+                let inside = l.frame.as_ref().map(|f| f.shape.plan.picture);
+                let rect = place.of(inside.map_or(l.rect, |p| crate::frame::part_of(l.rect, p)));
                 match &l.source {
                     LayerSource::Together { layers, .. } => {
                         add(layers, Place { rect, crop: l.crop }, out);
@@ -424,7 +429,7 @@ pub fn scene_patch_key(scene_id: &str, element_id: &str) -> String {
 /// value until the next load; an absent field leaves it. Unscoped, it applies
 /// to every element with the id, in every scene and overlay that declares
 /// one; scoped to a scene (v0.4.46 row 22), to that scene's element only.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ElementPatch {
     pub visible: Option<bool>,
     pub opacity: Option<f32>,
@@ -437,6 +442,8 @@ pub struct ElementPatch {
     pub key: Option<Option<Key>>,
     /// Those of its `effects` that were changed.
     pub effects: Named,
+    /// What was changed of its `frame` (v0.4.46 row 69).
+    pub frame: FrameNamed,
     /// How it comes and goes (v0.4.46 row 65).
     pub entrance: Option<Entrance>,
     /// How loud its own sound is, and whether it is on (v0.4.46 row 67).
@@ -481,9 +488,9 @@ pub struct PatchRefusal {
 
 impl ElementPatch {
     /// Read a patch as the control plane sends one: `{ visible?, opacity?,
-    /// transform?, crop?, chromaKey?, effects?, entrance?, audio? }`: the box and the
-    /// part of the picture in it are two, so that a move leaves the part as it
-    /// is.
+    /// transform?, crop?, chromaKey?, effects?, entrance?, audio?, frame? }`: the
+    /// box and the part of the picture in it are two, so that a move leaves
+    /// the part as it is.
     pub fn read(v: &serde_json::Value) -> Result<Self, PatchRefusal> {
         let bad = |reason: String| PatchRefusal {
             code: "E_BAD_PAYLOAD",
@@ -513,6 +520,7 @@ impl ElementPatch {
                 "crop" => patch.crop = Some(crop_rect(value)?),
                 "chromaKey" => patch.key = Some(Key::read(value).map_err(bad)?),
                 "effects" => patch.effects = Named::read(value).map_err(bad)?,
+                "frame" => patch.frame = FrameNamed::read(value).map_err(bad)?,
                 "entrance" => patch.entrance = Some(Entrance::read(value).map_err(bad)?),
                 "audio" => patch.sound = Sound::read(value).map_err(bad)?,
                 other => {
@@ -533,6 +541,7 @@ impl ElementPatch {
         self.crop = over.crop.or(self.crop);
         self.key = over.key.or(self.key);
         self.effects = self.effects.with(over.effects);
+        self.frame = std::mem::take(&mut self.frame).with(&over.frame);
         self.entrance = over.entrance.or(self.entrance);
         self.sound = Sound {
             gain_db: over.sound.gain_db.or(self.sound.gain_db),
@@ -567,6 +576,7 @@ impl ElementPatch {
             },
             key: if other.key.is_some() { None } else { self.key },
             effects: self.effects.without(other.effects),
+            frame: self.frame.without(&other.frame),
             entrance: if other.entrance.is_some() {
                 None
             } else {
@@ -718,6 +728,8 @@ pub struct ElementSpec {
     pub key: Option<Key>,
     /// `effects` (§7.18).
     pub effects: Effects,
+    /// `frame` (§7.19).
+    pub frame: Frame,
     pub opacity: f32,
     /// `enterAnimation.durationFrames`, if the element declares one. The
     /// overlay level reads these to bound a show/hide animation (§7.10); the
@@ -760,6 +772,11 @@ impl ElementSpec {
     /// row 5); a picture element (a clip, a loop, a camera, a guest) moves.
     pub fn box_fixed_on_air(&self) -> bool {
         matches!(self.kind.as_str(), "graphic" | "ticker" | "clock")
+    }
+
+    /// Words in a frame, and no picture (§7.19).
+    pub fn is_card(&self) -> bool {
+        self.kind == "card"
     }
 }
 
@@ -1284,6 +1301,7 @@ impl PackageIndex {
                         opacity: 1.0,
                         z: 0,
                         out_after: None,
+                        frame: None,
                     },
                 )]
             } else {
@@ -1480,7 +1498,11 @@ impl PackageIndex {
                 if let Some(file) = file {
                     match self.media_shapes.get(file) {
                         Some((shape, has_audio)) => {
-                            e.rect = fitted_in(e.rect, *shape);
+                            // A frame's box is the frame's: the picture
+                            // has its place in it (§7.19).
+                            if !e.frame.is_there() {
+                                e.rect = fitted_in(e.rect, *shape);
+                            }
                             e.no_sound = !has_audio;
                         }
                         None => e.no_sound = true,
@@ -1694,7 +1716,7 @@ impl PackageIndex {
     /// `scene` (`None` for an overlay's): the change to every element with
     /// its id, with the scene's own laid over it (v0.4.46 row 22).
     pub fn patch_of(&self, e: &ElementSpec, scene: Option<&str>) -> ElementPatch {
-        let mut patch = self.element_patches.get(&e.id).copied().unwrap_or_default();
+        let mut patch = self.element_patches.get(&e.id).cloned().unwrap_or_default();
         if let Some(own) = scene.and_then(|s| self.element_patches.get(&scene_patch_key(s, &e.id)))
         {
             patch.merge(own);
@@ -1722,17 +1744,78 @@ impl PackageIndex {
         scene: Option<&str>,
         at: Option<u64>,
     ) -> Option<Look> {
-        // The box and the opacity as `element.set` left them, in this scene
-        // or everywhere, else as declared (v0.4.44 row 5, v0.4.46 row 22).
-        let patch = self.patch_of(e, scene);
-        let there = Look {
-            alpha: patch.opacity.unwrap_or(e.opacity),
-            rect: patch.rect.unwrap_or(e.rect),
-            crop: patch.crop.unwrap_or(e.crop),
-            effects: patch.effects.on(e.effects),
-        };
+        let (there, _) = self.at_rest(e, &self.patch_of(e, scene));
         self.moves
             .look(scene, &e.id, there, self.shown(e, scene), at)
+    }
+
+    /// Where `e` is to be, and its frame: the box and the opacity as `patch`,
+    /// what `element.set` left, has them, else as declared (v0.4.44 row 5,
+    /// v0.4.46 row 22).
+    fn at_rest(&self, e: &ElementSpec, patch: &ElementPatch) -> (Look, Frame) {
+        let rect = patch.rect.unwrap_or(e.rect);
+        let frame = patch.frame.on(&e.frame);
+        let look = Look {
+            alpha: patch.opacity.unwrap_or(e.opacity),
+            rect,
+            crop: patch.crop.unwrap_or(e.crop),
+            effects: patch.effects.on(e.effects),
+            frame: frame.on(rect, !e.is_card()),
+        };
+        (look, frame)
+    }
+
+    /// The frame round `e` as it is drawn, `look` being what is seen of it.
+    /// Its words are broken into lines for where it is to be; on its way there
+    /// from another place they take the place of those it had.
+    fn framed(
+        &self,
+        e: &ElementSpec,
+        scene: Option<&str>,
+        look: &Look,
+        at: Option<u64>,
+    ) -> Option<Framed> {
+        let shape = look.frame?;
+        let (there, frame) = self.at_rest(e, &self.patch_of(e, scene));
+        let id = scene_patch_key(scene.unwrap_or_default(), &e.id);
+        let lines = |l: &Look| {
+            let shape = l.frame.as_ref();
+            shape.map_or(Vec::new(), |s| frame.lines(&id, l.rect, s))
+        };
+        let lines = match at.and_then(|now| self.moves.came_from(scene, &e.id, now)) {
+            Some((was, part)) => crate::frame::passing(lines(&was), lines(&there), part),
+            None => lines(&there),
+        };
+        Some(Framed { shape, lines })
+    }
+
+    /// The words in the frames of the show, as they are laid out where each is
+    /// to be: those of `element`, in `scene` or wherever it is, with `patch`
+    /// laid over it, or all there are.
+    pub fn framed_words(
+        &self,
+        element: Option<(&str, Option<&str>, &ElementPatch)>,
+    ) -> Vec<crate::frame::Line> {
+        let scenes = self.scenes.iter().map(|(id, els)| (Some(id.as_str()), els));
+        let places = scenes.chain(self.overlays.values().map(|els| (None, els)));
+        let mut out = Vec::new();
+        for (scene, elements) in places {
+            for e in elements {
+                let mut patch = self.patch_of(e, scene);
+                if let Some((id, of, over)) = element {
+                    if e.id != id || of.is_some_and(|of| Some(of) != scene) {
+                        continue;
+                    }
+                    patch.merge(over);
+                }
+                let (there, frame) = self.at_rest(e, &patch);
+                if let Some(shape) = &there.frame {
+                    let id = scene_patch_key(scene.unwrap_or_default(), &e.id);
+                    out.extend(frame.lines(&id, there.rect, shape));
+                }
+            }
+        }
+        out
     }
 
     /// How `e` comes and goes, if anything says so: `entrance`, or the length
@@ -1978,6 +2061,8 @@ impl PackageIndex {
             "browser" => LayerSource::Live {
                 source_id: crate::live::browser_source_id(e.browser_id.as_deref()?),
             },
+            // Words in a frame: there is no picture in it.
+            "card" => LayerSource::Solid([0.0; 4]),
             // Those of its pictures that are there: one that is still loading,
             // or that the show is without, is passed over.
             "slideshow" => {
@@ -2008,8 +2093,13 @@ impl PackageIndex {
             _ => return None,
         };
         let look = self.look_at(e, scene, at)?;
+        let frame = self.framed(e, scene, &look, at);
+        if e.is_card() && frame.is_none() {
+            return None;
+        }
         Some(Layer {
             source,
+            frame,
             rect: look.rect,
             crop: look.crop,
             key: self.patch_of(e, scene).key.unwrap_or(e.key),
@@ -2099,6 +2189,10 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
         .and_then(|f| f.get("color"))
         .and_then(|c| c.as_str())
         .and_then(parse_hex_rgb);
+    // What is no picture wears none (preflight has said so).
+    let bare = matches!(kind.as_str(), "graphic" | "ticker" | "clock" | "group");
+    let frame = e.get("frame").filter(|_| !bare);
+    let frame = frame.and_then(|v| Frame::read(v).ok()).unwrap_or_default();
     Some(ElementSpec {
         id,
         kind,
@@ -2138,6 +2232,7 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
             .get("effects")
             .and_then(|v| Effects::read(v).ok())
             .unwrap_or_default(),
+        frame,
         opacity,
         // Preflight has refused one that does not read.
         entrance: e.get("entrance").and_then(|v| Entrance::read(v).ok()),
@@ -2516,6 +2611,7 @@ pub fn move_between(
                     // A wall is out, or it is there: as in the scene it goes to.
                     key: l.key,
                     effects: f.effects.toward(l.effects, e),
+                    frame: Framed::between(f.frame.as_ref(), l.frame.as_ref(), (f.rect, l.rect), e),
                     opacity: lerp(f.opacity, l.opacity),
                     z: l.z,
                     out_after: l.out_after,
@@ -2818,6 +2914,7 @@ pub fn solid_scene(color: [f32; 4]) -> ResolvedScene {
             opacity: 1.0,
             z: 0,
             out_after: None,
+            frame: None,
         }],
     }
 }
@@ -3030,6 +3127,7 @@ mod move_tests {
             opacity: 1.0,
             z,
             out_after: None,
+            frame: None,
         }
     }
     fn image(id: &str, rect: [f32; 4], z: i64) -> Layer {
@@ -3042,6 +3140,7 @@ mod move_tests {
             opacity: 1.0,
             z,
             out_after: None,
+            frame: None,
         }
     }
     /// Each layer its own element id, `e0`, `e1`, … unless given.
@@ -3198,6 +3297,7 @@ mod move_tests {
             opacity: 1.0,
             z: 0,
             out_after: None,
+            frame: None,
         };
         let a = ided(vec![("bg", fill(0.0, FULL))]);
         let b = ided(vec![("bg", fill(1.0, LEFT_HALF))]);

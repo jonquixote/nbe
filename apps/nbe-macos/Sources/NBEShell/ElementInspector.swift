@@ -76,6 +76,11 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     /// It airs otherwise than the show's own plan for it in this scene.
     public let changed: Bool
     let declared: ShowStateView.SceneElement.Declared
+    /// It can be in a frame, and the one it is in (v0.4.46 row 69); words
+    /// alone are always in one.
+    public internal(set) var canWear = false
+    public internal(set) var wears: ShowStateView.Frame? = nil
+    public internal(set) var isCard = false
     /// Its pictures and how they go, where it is a slideshow (v0.4.46 row 62).
     public internal(set) var slides: ShowStateView.Slides? = nil
     /// Several things of the scene as one (v0.4.46 row 60). Its rows follow it.
@@ -170,13 +175,7 @@ public enum BoxPreset: String, CaseIterable, Sendable, Identifiable {
 
     /// Where it puts `row`: as large as the part of its picture that is shown
     /// goes into it.
-    public func box(for row: ElementRow) -> ShowStateView.Box {
-        let place = box
-        let (w, h) = (row.crop.w, row.crop.h * row.shape)
-        let size = min(place.w / w, place.h / h)
-        let to = { (v: Double) in (v * 10_000).rounded() / 10_000 }
-        return .init(x: to(place.x + (place.w - w * size) / 2), y: to(place.y + (place.h - h * size) / 2), w: to(w * size), h: to(h * size))
-    }
+    public func box(for row: ElementRow) -> ShowStateView.Box { row.wears == nil ? row.shaped(in: box) : framed }
 
     /// The preset a row's picture is on, to a hair; nil when it is on none.
     public static func of(_ row: ElementRow) -> BoxPreset? {
@@ -206,7 +205,7 @@ public enum WallColor: String, CaseIterable, Sendable, Identifiable {
 /// is, its colours, its edges; in a low window its line takes turns with
 /// another, which is one of them then.
 public enum RowDial: Hashable, Sendable {
-    case solid, sound, effect(ShowStateView.Effect), background, slides
+    case solid, sound, effect(ShowStateView.Effect), frame(FramePart), background, slides
 
     public var word: String {
         switch self {
@@ -221,6 +220,7 @@ public enum RowDial: Hashable, Sendable {
         case .effect(.sharpness): "Sharp"
         case .effect(.blur): "Blur"
         case .effect(.corners): "Corners"
+        case .frame(let part): part.rawValue.capitalized
         }
     }
 
@@ -234,6 +234,11 @@ public enum RowDial: Hashable, Sendable {
         case .effect(.corners): "Round Corners"
         case .effect(.sharpness): "Sharpness"
         case .effect: word
+        case .frame(.panel): "Panel Behind It"
+        case .frame(.band): "Band Under the Headline"
+        case .frame(.edge): "Edge"
+        case .frame(.corners): "Round Corners"
+        case .frame(.shadow): "Shadow"
         }
     }
 
@@ -252,6 +257,11 @@ public enum RowDial: Hashable, Sendable {
         case .effect(.sharpness): "How sharp the edges in \(name) are. \(back)"
         case .effect(.blur): "How blurred \(name) is: at 100% nobody can be told in it. \(back)"
         case .effect(.corners): "How round the corners of \(name) are: at 100% a square is a circle. \(back)"
+        case .frame(.panel): "How much of the panel behind \(name) there is: at 0% what is under it is seen. Drag to change it; double-click for the usual"
+        case .frame(.band): "The color that the headline of \(name) stands on"
+        case .frame(.edge): "How wide the edge of \(name) is: at 0% there is none. Drag to change it; double-click for the usual"
+        case .frame(.corners): "How round the corners of \(name) are. Drag to change it; double-click for the usual"
+        case .frame(.shadow): "How deep the shadow of \(name) is. Drag to change it; double-click for the usual"
         }
     }
 }
@@ -324,21 +334,32 @@ public enum ElementInspector {
         let input = e.source.flatMap { s in inputs.first { $0.id == "\(s.kind):\(s.id ?? "")" } }
         let key = InputNames.element(e.id, show: package)
         let (crop, planned, plan) = (e.crop ?? .all, e.declared.crop ?? .all, e.declared.box)
+        // A camera, a guest and a page have the View's shape; a file has the
+        // one the show gave it, or its own where that is a frame's.
+        let shape: Double = if e.source?.kind != "asset" || plan.w <= 0 || plan.h <= 0 {
+            1
+        } else if e.declared.frame?.isThere == true {
+            show?.media?.first { $0.id == e.source?.id }?.shape ?? 1
+        } else {
+            plan.h / planned.h / (plan.w / planned.w)
+        }
         // Another scene goes by that scene's name, which is changed there.
         let naming = e.source?.kind == "scene" ? nil : input.map { i in i.defaultName.map { ElementRow.Naming(key: i.id, plain: $0) } } ?? ElementRow.Naming(key: key, plain: name)
         var row = ElementRow(
             id: e.id, name: input == nil && naming != nil ? names[key] ?? name : name, naming: naming, detail: detail, symbol: symbol, visible: e.visible, opacity: e.opacity, box: e.box,
-            crop: crop, wall: e.wall,
-            // A camera, a guest and a page have the frame's shape; a file
-            // has the one the show gave it.
-            shape: e.source?.kind == "asset" && plan.w > 0 && plan.h > 0 ? plan.h / planned.h / (plan.w / planned.w) : 1,
+            crop: crop, wall: e.wall, shape: shape,
             movable: !e.boxFixed,
             changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box
-                || crop != planned || e.wall != e.declared.wall || effects(e.effects) != effects(e.declared.effects) || e.sound != e.declared.sound || e.entrance != e.declared.entrance,
+                || crop != planned || e.wall != e.declared.wall || effects(e.effects) != effects(e.declared.effects) || e.sound != e.declared.sound || e.entrance != e.declared.entrance
+                || (e.frame ?? .none) != (e.declared.frame ?? .none),
             declared: e.declared)
-        row.hasWall = row.movable && e.kind != "group" && e.kind != "sceneRef" && e.kind != "slideshow"
+        row.isCard = e.kind == "card"
+        row.canWear = row.movable && e.kind != "group" && !row.isCard
+        row.wears = row.isCard ? e.frame ?? .none : row.canWear && e.frame?.isThere == true ? e.frame : nil
+        row.hasWall = row.canWear && e.kind != "sceneRef" && e.kind != "slideshow"
         row.slides = e.slides
-        row.canHave = e.boxFixed || e.kind == "slideshow" ? [] : ShowStateView.Effect.allCases.filter { e.kind != "group" || $0 != .corners }
+        // In a frame it is the frame's corners that are round.
+        row.canHave = !row.movable || row.isCard || e.kind == "slideshow" ? [] : ShowStateView.Effect.allCases.filter { $0 != .corners || (e.kind != "group" && row.wears == nil) }
         row.effects = effects(e.effects)
         row.sound = e.sound
         row.entrance = e.entrance
@@ -369,6 +390,8 @@ public enum ElementInspector {
             return (show?.scenes?.first { $0.id == id }?.name ?? SoundName.of(id), "scene", "rectangle.on.rectangle.fill")
         case (nil, _) where e.kind == "group":
             return (own, "group", "square.on.square.dashed")
+        case (nil, _) where e.kind == "card":
+            return ([e.frame?.heading, e.frame?.text].compactMap { $0 }.first { !$0.isEmpty } ?? own, "words", "text.rectangle")
         case (nil, _) where e.kind == "slideshow":
             return (own, "slideshow", "photo.stack.fill")
         case ("template", _):
@@ -383,7 +406,7 @@ public enum ElementInspector {
     /// `everyScene`: every scene's element with the id; else the scene's own
     /// (row 22). The value is always the one the hand asked for, never "the
     /// other one", so a press that arrives twice does the same thing.
-    private static func scope(_ scene: InspectedScene, _ everyScene: Bool) -> String? { everyScene ? nil : scene.id }
+    static func scope(_ scene: InspectedScene, _ everyScene: Bool) -> String? { everyScene ? nil : scene.id }
 
     public static func eye(_ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
         .elementSet(elementId: row.id, scope: scope(scene, everyScene), visible: !row.visible)
@@ -399,7 +422,7 @@ public enum ElementInspector {
 
     /// `shown`: it is seen from now on, where it was hidden: it comes there.
     public static func place(_ preset: BoxPreset, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool, shown: Bool = false) -> ShellCommand {
-        .elementSet(elementId: row.id, scope: scope(scene, everyScene), visible: shown && !row.visible ? true : nil, box: row.kept(at: preset.box(for: row)), over: glide)
+        .elementSet(elementId: row.id, scope: scope(scene, everyScene), visible: shown && !row.visible ? true : nil, box: row.kept(at: preset.box(for: row)), over: row.wears == nil ? glide : boxGlide)
     }
 
     /// Where the hand has it, at once: it is the hand that moves it. `crop`:
@@ -454,12 +477,14 @@ public enum ElementInspector {
     public static func dials(_ row: ElementRow, low: Bool) -> [[RowDial]] {
         let effects = [row.canHave.filter(\.bothWays), row.canHave.filter { !$0.bothWays }].map { $0.map(RowDial.effect) }
         let below: [RowDial] = !low ? [] : row.slides != nil ? [.slides] : row.hasWall ? [.background] : []
-        return ([row.sound == nil ? [.solid] : [.solid, .sound]] + effects + [below]).filter { !$0.isEmpty }
+        let frame = row.wears == nil ? [] : FramePart.allCases.map(RowDial.frame)
+        return ([row.sound == nil ? [.solid] : [.solid, .sound]] + [frame] + effects + [below]).filter { !$0.isEmpty }
     }
 
     /// The words of one in that menu: one that does something says how much.
     public static func title(_ dial: RowDial, _ row: ElementRow) -> String {
         if dial == .sound, loudness(row) != 1 { return "\(dial.title)  \(percent(loudness(row), bothWays: false))" }
+        if case .frame(let part) = dial, let much = much(part, row) { return "\(dial.title)  \(percent(much, bothWays: false))" }
         guard case .effect(let e) = dial, let much = row.effects[e] else { return dial.title }
         return "\(dial.title)  \(percent(much, bothWays: e.bothWays))"
     }
@@ -520,7 +545,7 @@ public enum ElementInspector {
                            wall: row.declared.wall == row.wall ? nil : .init(row.declared.wall), effects: others.isEmpty ? nil : others,
                            sound: row.declared.sound == row.sound ? nil : row.declared.sound.map { .init(gainDb: $0.gainDb, muted: $0.muted) },
                            entrance: row.declared.entrance == row.entrance ? nil : row.declared.entrance.map { .init(kind: $0.kind, durationFrames: $0.durationFrames) },
-                           over: glide)
+                           frame: (row.declared.frame ?? .none) == (row.wears ?? .none) ? nil : .init(row.declared.frame ?? .none), over: glide)
     }
 
     // MARK: The room it has
@@ -547,11 +572,19 @@ public enum ElementInspector {
     /// it goes in the background's place, and a line of its pictures.
     static let openHeight = 132.0, lowOpenHeight = 100.0
     static let slidesHeight = Slideshow.pictureHeight + 8
+    /// What is in a frame has two lines for its words.
+    public static let headingHeight = 26.0, textHeight = 38.0
+    static let wordsHeight = headingHeight + 8 + textHeight + 8
+
+    /// The most that one of `rows` has more than others when it is open.
+    public static func more(_ rows: [ElementRow]) -> Double {
+        rows.map { ($0.slides == nil ? 0 : slidesHeight) + ($0.wears == nil ? 0 : wordsHeight) }.max() ?? 0
+    }
 
     /// Whether `count` rows with all of the open one's controls are too high;
-    /// `slides`: a slideshow is among them.
-    public static func isLow(height: Double, count: Int, slides: Bool = false) -> Bool {
-        count > fit(height - openHeight - (slides ? slidesHeight : 0) - gap)
+    /// `more`: what one of them has more than others.
+    public static func isLow(height: Double, count: Int, more: Double = 0) -> Bool {
+        count > fit(height - openHeight - more - gap)
     }
 
     private static func fit(_ height: Double) -> Int { Int((height + gap) / (rowHeight + gap)) }
@@ -559,8 +592,8 @@ public enum ElementInspector {
     /// How many rows fit in `height`, with one open (its controls stand in
     /// the room whether or not a row is open, so opening one never moves the
     /// page). The page's own keys take a row when there is more than a page.
-    public static func capacity(height: Double, count: Int, slides: Bool = false) -> Int {
-        let open = (isLow(height: height, count: count, slides: slides) ? lowOpenHeight : openHeight) + (slides ? slidesHeight : 0)
+    public static func capacity(height: Double, count: Int, more: Double = 0) -> Int {
+        let open = (isLow(height: height, count: count, more: more) ? lowOpenHeight : openHeight) + more
         let all = fit(height - open - gap)
         return max(1, count <= all ? all : fit(height - open - gap - rowHeight - gap))
     }

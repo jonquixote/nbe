@@ -35,7 +35,7 @@ struct ScenePane: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) {
                     ForEach(scenes) { key($0, held: $0.id == scene.id) }
-                    AddToSceneKey(model: model, scene: scene, rows: elements) { join($0, scene, $1) }.frame(width: 44)
+                    AddToSceneKey(model: model, scene: scene, rows: elements, frames: hands.frames) { join($0, scene, $1) }.frame(width: 44)
                 }
                 .frame(height: 40)
                 if rows.isEmpty {
@@ -93,8 +93,8 @@ struct ScenePane: View {
     }
 
     private func stack(_ rows: [StackRow], _ elements: [ElementRow], scene: InspectedScene, height: Double) -> some View {
-        let slides = elements.contains { $0.slides != nil }
-        let capacity = ElementInspector.capacity(height: height, count: rows.count, slides: slides)
+        let more = ElementInspector.more(elements)
+        let capacity = ElementInspector.capacity(height: height, count: rows.count, more: more)
         let p = ElementInspector.page(count: rows.count, capacity: capacity, asked: page)
         let open = hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }
         // The elements on this page, and the one it starts with.
@@ -106,8 +106,8 @@ struct ScenePane: View {
                 case .graphic(let row): GraphicRowView(model: model, row: row)
                 case .element(let row):
                     ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, dial: $hands.dial, isOpen: open == row.id,
-                                   low: ElementInspector.isLow(height: height, count: rows.count, slides: slides),
-                                   rows: elements, sliding: hands.sliding, join: { join($0, scene, .into(row.id)) },
+                                   low: ElementInspector.isLow(height: height, count: rows.count, more: more),
+                                   rows: elements, frames: hands.frames, sliding: hands.sliding, join: { join($0, scene, .into(row.id)) },
                                    takeOut: Layers.takeOut(row.id, rows: elements, in: scene),
                                    renamed: renaming == row.id ? { name in
                                        if let name { call(row, name) }
@@ -130,13 +130,17 @@ struct ScenePane: View {
                             Button("Add Pictures…") { FileDropping.pictures("for \(row.name)") { join($0, scene, .into(row.id)) } }
                             Divider()
                         }
-                        if !row.canHave.isEmpty {
+                        if !row.canHave.isEmpty || row.wears != nil {
                             Menu(row.sound == nil ? "Colors and Edges" : "Sound, Colors and Edges") {
                                 DialMenu(row: row, low: false, dial: Binding(get: { open == row.id ? hands.dial : nil }, set: { dial in
                                     hands.picked = PickedElement(scene: scene.id, element: row.id)
                                     hands.dial = dial ?? .solid
                                 }))
                             }
+                            Divider()
+                        }
+                        if row.canWear || row.isCard {
+                            FrameMenu(model: model, row: row, scene: scene, everyScene: everyScene, frames: hands.frames)
                             Divider()
                         }
                         let ways = ElementInspector.entrance(row, in: scene, everyScene: everyScene, rate: boardRate)
@@ -180,6 +184,12 @@ struct ScenePane: View {
                 .frame(height: ElementInspector.rowHeight)
             }
         }
+        // What was put over a shoulder opens, for its words to be typed.
+        .onChange(of: elements.map(\.id)) { _, ids in
+            guard let had = hands.frames.waits(for: scene.id), let new = ids.first(where: { !had.contains($0) }) else { return }
+            hands.picked = PickedElement(scene: scene.id, element: new)
+            hands.frames.typing = new
+        }
         // Picked by its picture on a monitor: its page comes up.
         .onChange(of: open, initial: true) { _, id in
             if let i = rows.firstIndex(where: { $0.id == id }) { page = i / max(1, capacity) }
@@ -222,6 +232,7 @@ private struct AddToSceneKey: View {
     @ObservedObject var model: ShellModel
     let scene: InspectedScene
     let rows: [ElementRow]
+    let frames: FrameHands
     let bring: ([URL], Slideshow.Use) -> Void
 
     var body: some View {
@@ -229,6 +240,16 @@ private struct AddToSceneKey: View {
             AddSourceLines(model: model, scenes: AddMenu.scenes(for: scene.id, show: model.show), add: { s in Task { await model.runSequence(AddMenu.adding(s, AddMenu.put(s, in: scene, rows: rows))) } },
                            file: { FileDropping.pick("to put in \(scene.name)") { bring($0, .scene) } },
                            slideshow: { FileDropping.pictures("for a slideshow in \(scene.name)") { bring($0, .slideshow) } })
+            Divider()
+            Menu {
+                Button { shoulder(nil) } label: { Label("Words", systemImage: "text.rectangle") }
+                Button { FileDropping.pick("to put over a shoulder in \(scene.name)") { frames.wait(for: rows, in: scene.id); bring($0, .shoulder) } } label: {
+                    Label("Video or Picture…", systemImage: "photo.on.rectangle")
+                }
+                ForEach(FrameLook.sources(show: model.show, inputs: model.namedInputs), id: \.first!.id) { kind in
+                    Section { ForEach(kind) { s in Button { shoulder(s) } label: { Label(s.title, systemImage: s.symbol) } } }
+                }
+            } label: { Label("Over the Shoulder", systemImage: "person.crop.rectangle") }
         } label: {
             RowEndKey(symbol: "plus", word: "ADD")
         }
@@ -236,6 +257,11 @@ private struct AddToSceneKey: View {
         .buttonStyle(BoardButtonStyle(role: scene.live ? .onAir : .neutral, lit: false, inset: 0))
         .disabled(!model.may(.sceneSet(sceneId: scene.id, elements: [])))
         .help(scene.live ? "Put something more in \(scene.name): it is on the air, and seen at once" : "Put something more in \(scene.name)")
+    }
+
+    private func shoulder(_ source: AddSource?) {
+        frames.wait(for: rows, in: scene.id)
+        Task { await model.runSequence([FrameLook.shoulder(source, in: scene, rows: rows, show: model.show)]) }
     }
 }
 
@@ -321,6 +347,7 @@ struct ElementRowView: View {
     let low: Bool
     /// For a slideshow: the scene's rows, its picture in the hand, and files for it.
     let rows: [ElementRow]
+    @ObservedObject var frames: FrameHands
     let sliding: SlideDragFeed
     let join: ([URL]) -> Void
     let takeOut: ShellCommand
@@ -420,9 +447,21 @@ struct ElementRowView: View {
                 SlideStrip(model: model, feed: sliding, row: row, slides: slides, now: steps ?? .away, scene: scene, rows: rows,
                            add: { FileDropping.pictures("for \(row.name)", join) })
             }
+            if let worn = row.wears {
+                FrameWords(worn: worn, live: scene.live, name: row.name, typing: frames.typing == row.id, typed: { frames.typing = nil }) { heading, text in
+                    if let c = ElementInspector.words(heading: heading, text: text, row, in: scene, everyScene: everyScene) { model.setElement(c) }
+                }
+                .disabled(!may).opacity(may ? 1 : 0.5)
+            }
             if !turned {
                 HStack(spacing: 8) {
                     label(word)
+                    if case .frame(let part) = word, part.hasColor {
+                        FrameColorKey(part: part, color: ElementInspector.color(part, row), name: row.name) { hex in
+                            if let c = ElementInspector.color(part, hex, row, in: scene, everyScene: everyScene) { model.setElement(c) }
+                        }
+                        .disabled(!may).opacity(may ? 1 : 0.5)
+                    }
                     fader.help(word.help(row.name)).disabled(!may).opacity(may ? 1 : 0.5).id(word)
                 }
                 .frame(height: 16)
@@ -437,9 +476,22 @@ struct ElementRowView: View {
                 if row.hasWall, !low || turned { wall(may) }
                 HStack(spacing: 0) {
                     let on = BoxPreset.of(row)
+                    if row.canWear {
+                        // First, for what it changes all the places are for.
+                        Button { frames.press(row, in: scene, everyScene: everyScene, model: model) } label: {
+                            FrameGlyph(lit: row.wears != nil).aspectRatio(16 / 9, contentMode: .fit)
+                                .frame(maxWidth: 24)
+                                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(BoardButtonStyle(role: .neutral, lit: row.wears != nil, inset: 3))
+                        .disabled(!may)
+                        .help(row.wears == nil ? "Put \(row.name) in a frame: an edge, a panel, and words of its own" : "Take \(row.name) out of its frame. Press again for the same one")
+                        .accessibilityLabel(row.wears == nil ? "Put in a frame" : "Take out of the frame")
+                    }
                     ForEach(BoxPreset.allCases) { p in
                         Button { model.setElement(ElementInspector.place(p, row, in: scene, everyScene: everyScene)) } label: {
-                            // All seven fit the narrowest column (250 pt):
+                            // All of them fit the narrowest column (250 pt):
                             // the picture of the place gives way, not a place.
                             BoxGlyph(box: p.box, lit: on == p).aspectRatio(16 / 9, contentMode: .fit)
                                 .frame(maxWidth: 24)
@@ -482,13 +534,26 @@ struct ElementRowView: View {
 
     /// What the fader is on: never what this row has none of.
     private var word: RowDial {
-        if case .effect(let e) = dial, row.canHave.contains(e) { dial } else if dial == .sound, row.sound != nil { dial } else { .solid }
+        switch dial {
+        case .effect(let e) where row.canHave.contains(e): dial
+        case .frame where row.wears != nil: dial
+        case .sound where row.sound != nil: dial
+        default: .solid
+        }
     }
 
     @ViewBuilder private var fader: some View {
         if case .effect(let e) = word {
             RowFader(value: row.effects[e] ?? 0, usual: 0, bothWays: e.bothWays,
                      send: { model.setElement(ElementInspector.effect(e, $0, row, in: scene, everyScene: everyScene)) })
+        } else if case .frame(let part) = word {
+            if let much = ElementInspector.much(part, row) {
+                RowFader(value: much, usual: ElementInspector.usual(part), send: { v in
+                    if let c = ElementInspector.frame(part, v, row, in: scene, everyScene: everyScene) { model.setElement(c) }
+                })
+            } else {
+                Spacer(minLength: 0)
+            }
         } else if word == .sound {
             RowFader(value: ElementInspector.loudness(row), usual: 1, send: { model.setElement(ElementInspector.sound($0, row, in: scene, everyScene: everyScene)) })
         } else {

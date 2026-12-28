@@ -51,7 +51,15 @@ pub struct PreparedText {
     pub tex: wgpu::Texture,
     pub period_px: u32,
     pub width: u32,
+    /// The height its letters were asked for at.
+    pub size_px: f32,
+    /// How many were made before it.
+    made: u64,
 }
+
+/// How many of the words of one frame stay here, the newest: on the way from
+/// one place to another two of them are drawn.
+const LINES_KEPT: usize = 2;
 
 /// The raster spec for a string in its element's box — the one formula,
 /// shared by the render loop's cache and this worker.
@@ -123,6 +131,7 @@ pub fn spec_for(
         width_px: box_w,
         height_px: box_h,
         grow_to_text: scroll,
+        face: Default::default(),
     }
 }
 
@@ -141,6 +150,8 @@ enum Msg {
         element_id: String,
         spec: TextSpec,
         scroll: bool,
+        /// The words of a frame: they are drawn from here ([`LINES_KEPT`]).
+        stays: bool,
         done: Option<mpsc::SyncSender<PrepOutcome>>,
     },
 }
@@ -219,6 +230,7 @@ impl TextPrep {
                                 element_id,
                                 spec,
                                 scroll,
+                                stays,
                                 done,
                             } => {
                                 // One job cannot take the worker down: a panic
@@ -261,6 +273,9 @@ impl TextPrep {
                                     refused_total.fetch_add(1, Ordering::SeqCst);
                                     lock(&refused).insert(key.clone());
                                     tracing::warn!(element = %element_id, reason = %why, "text prep: refused");
+                                }
+                                if stays {
+                                    keep_newest(&mut lock(&ready), &element_id);
                                 }
                                 lock(&pending).remove(&key);
                                 if let Some(done) = done {
@@ -334,6 +349,16 @@ impl TextPrep {
     /// Ask for a texture without waiting. A request already queued is not
     /// queued twice.
     pub fn request(&self, key: String, element_id: &str, spec: TextSpec, scroll: bool) {
+        self.ask(key, element_id, spec, scroll, false);
+    }
+
+    /// The same of the words of a frame ([`crate::frame::Line`]).
+    pub fn request_line(&self, line: &crate::frame::Line) {
+        let spec = line.spec(self.view_size());
+        self.ask(key_for(&line.id, &spec), &line.id, spec, false, true);
+    }
+
+    fn ask(&self, key: String, element_id: &str, spec: TextSpec, scroll: bool, stays: bool) {
         if lock(&self.ready).contains_key(&key) || lock(&self.refused).contains(&key) {
             return;
         }
@@ -345,6 +370,7 @@ impl TextPrep {
             element_id: element_id.to_string(),
             spec,
             scroll,
+            stays,
             done: None,
         });
     }
@@ -378,6 +404,25 @@ impl TextPrep {
     ) -> PrepOutcome {
         let TextBox { rect, inset_px } = text_box;
         let (key, spec) = self.key_and_spec(element_id, content, color, scroll, rect, inset_px);
+        self.prepare_spec(element_id, key, spec, (scroll, false), timeout)
+    }
+
+    /// The same of the words of a frame ([`crate::frame::Line`]), whose layout
+    /// the caller has already.
+    pub fn prepare_line(&self, line: &crate::frame::Line, timeout: Duration) -> PrepOutcome {
+        let spec = line.spec(self.view_size());
+        let key = key_for(&line.id, &spec);
+        self.prepare_spec(&line.id, key, spec, (false, true), timeout)
+    }
+
+    fn prepare_spec(
+        &self,
+        element_id: &str,
+        key: String,
+        spec: TextSpec,
+        (scroll, stays): (bool, bool),
+        timeout: Duration,
+    ) -> PrepOutcome {
         if lock(&self.ready).contains_key(&key) {
             return PrepOutcome::Ready;
         }
@@ -389,6 +434,7 @@ impl TextPrep {
                 element_id: element_id.to_string(),
                 spec,
                 scroll,
+                stays,
                 done: Some(done_tx),
             })
             .is_err()
@@ -405,11 +451,41 @@ impl TextPrep {
         lock(&self.ready).get(key).cloned()
     }
 
+    /// The words of a frame as they are to be drawn; those before them until
+    /// they are made, which they are asked for.
+    pub fn line(&self, line: &crate::frame::Line) -> Option<PreparedText> {
+        let spec = line.spec(self.view_size());
+        if let Some(made) = self.get(&key_for(&line.id, &spec)) {
+            return Some(made);
+        }
+        self.request_line(line);
+        let own = format!("{}|", line.id);
+        let ready = lock(&self.ready);
+        let before = ready.iter().filter(|(k, _)| k.starts_with(&own));
+        before.map(|(_, p)| p).max_by_key(|p| p.made).cloned()
+    }
+
     /// Hand a prepared texture over to the render loop's own cache, removing
     /// it here, so a stream of clock faces or ticker overrides does not
     /// accumulate textures in two places.
     pub fn take(&self, key: &str) -> Option<PreparedText> {
         lock(&self.ready).remove(key)
+    }
+}
+
+/// Of the words of frame `id`, the newest [`LINES_KEPT`]: a box in the hand has
+/// another size thirty times a second.
+fn keep_newest(ready: &mut HashMap<String, PreparedText>, id: &str) {
+    let own = format!("{id}|");
+    let mut made: Vec<u64> = ready
+        .iter()
+        .filter(|(k, _)| k.starts_with(&own))
+        .map(|(_, p)| p.made)
+        .collect();
+    made.sort_unstable();
+    if let Some(n) = made.len().checked_sub(LINES_KEPT) {
+        let first = made[n];
+        ready.retain(|k, p| p.made >= first || !k.starts_with(&own));
     }
 }
 
@@ -436,7 +512,7 @@ fn prepare_one(
         Err(TextRefusal::Nothing) => return PrepOutcome::TimedOut,
         Err(too_large) => return PrepOutcome::Refused(too_large.to_string()),
     };
-    shaped_total.fetch_add(1, Ordering::SeqCst);
+    let made = shaped_total.fetch_add(1, Ordering::SeqCst);
     let tex = match make_texture_checked(
         device,
         queue,
@@ -459,6 +535,8 @@ fn prepare_one(
             tex,
             period_px,
             width: raster.width,
+            size_px: spec.size_px,
+            made,
         },
     );
     PrepOutcome::Ready

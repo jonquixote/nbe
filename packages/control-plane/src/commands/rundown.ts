@@ -126,7 +126,8 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       if (!("file" in w)) return w as Wanted;
       const put = withFile(state, plan, w.file, w.name);
       plan = put.plan;
-      return { source: { kind: "media", id: put.sceneId }, ...(w.box === undefined ? {} : { box: w.box }), ...(w.audio === undefined ? {} : { audio: w.audio }) };
+      const { file: _, name: __, ...as } = w;
+      return { ...as, source: { kind: "media", id: put.sceneId } };
     });
     return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), (id) => (plan.media.some((m) => m.id === id) ? { kind: "media", id } : state.ownMedia(id))) };
   };

@@ -1195,6 +1195,121 @@
                     "strict": true
                   }
                 },
+                "frame": {
+                  "required": false,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "object",
+                    "keys": {
+                      "color": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "width": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "number",
+                          "integer": false,
+                          "min": 0,
+                          "max": 1
+                        }
+                      },
+                      "corners": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "number",
+                          "integer": false,
+                          "min": 0,
+                          "max": 1
+                        }
+                      },
+                      "panel": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "opacity": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "number",
+                          "integer": false,
+                          "min": 0,
+                          "max": 1
+                        }
+                      },
+                      "accent": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": true,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "shadow": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "number",
+                          "integer": false,
+                          "min": 0,
+                          "max": 1
+                        }
+                      },
+                      "heading": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "text": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "whole": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "boolean"
+                        }
+                      },
+                      "font": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string",
+                          "enum": [
+                            "house",
+                            "show"
+                          ]
+                        }
+                      }
+                    },
+                    "strict": true
+                  }
+                },
                 "entrance": {
                   "required": false,
                   "hasDefault": false,
@@ -2556,6 +2671,121 @@
                                 },
                                 "strict": true
                               }
+                            },
+                            "frame": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "color": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "width": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "corners": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "panel": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "opacity": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "accent": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": true,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "shadow": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "heading": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "text": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "whole": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "font": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "house",
+                                        "show"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
                             }
                           },
                           "strict": true
@@ -2704,6 +2934,121 @@
                                 },
                                 "strict": true
                               }
+                            },
+                            "frame": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "color": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "width": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "corners": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "panel": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "opacity": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "accent": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": true,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "shadow": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "heading": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "text": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "whole": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "font": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "house",
+                                        "show"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
                             }
                           },
                           "strict": true
@@ -2806,6 +3151,297 @@
                                     "nullable": false,
                                     "value": {
                                       "type": "boolean"
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
+                            },
+                            "frame": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "color": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "width": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "corners": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "panel": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "opacity": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "accent": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": true,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "shadow": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "heading": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "text": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "whole": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "font": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "house",
+                                        "show"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
+                            }
+                          },
+                          "strict": true
+                        },
+                        {
+                          "type": "object",
+                          "keys": {
+                            "frame": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "color": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "width": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "corners": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "panel": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "opacity": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "accent": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": true,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "shadow": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 1
+                                    }
+                                  },
+                                  "heading": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "text": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "whole": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "font": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "house",
+                                        "show"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
+                            },
+                            "box": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "x": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": -100,
+                                      "max": 100
+                                    }
+                                  },
+                                  "y": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": -100,
+                                      "max": 100
+                                    }
+                                  },
+                                  "w": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 100
+                                    }
+                                  },
+                                  "h": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "number",
+                                      "integer": false,
+                                      "min": 0,
+                                      "max": 100
                                     }
                                   }
                                 },
@@ -3260,6 +3896,121 @@
                                       },
                                       "strict": true
                                     }
+                                  },
+                                  "frame": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "object",
+                                      "keys": {
+                                        "color": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "width": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "corners": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "panel": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "opacity": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "accent": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": true,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "shadow": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "heading": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "text": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "whole": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "font": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string",
+                                            "enum": [
+                                              "house",
+                                              "show"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "strict": true
+                                    }
                                   }
                                 },
                                 "strict": true
@@ -3408,6 +4159,121 @@
                                       },
                                       "strict": true
                                     }
+                                  },
+                                  "frame": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "object",
+                                      "keys": {
+                                        "color": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "width": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "corners": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "panel": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "opacity": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "accent": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": true,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "shadow": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "heading": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "text": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "whole": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "font": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string",
+                                            "enum": [
+                                              "house",
+                                              "show"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "strict": true
+                                    }
                                   }
                                 },
                                 "strict": true
@@ -3510,6 +4376,297 @@
                                           "nullable": false,
                                           "value": {
                                             "type": "boolean"
+                                          }
+                                        }
+                                      },
+                                      "strict": true
+                                    }
+                                  },
+                                  "frame": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "object",
+                                      "keys": {
+                                        "color": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "width": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "corners": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "panel": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "opacity": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "accent": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": true,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "shadow": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "heading": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "text": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "whole": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "font": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string",
+                                            "enum": [
+                                              "house",
+                                              "show"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "strict": true
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              },
+                              {
+                                "type": "object",
+                                "keys": {
+                                  "frame": {
+                                    "required": true,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "object",
+                                      "keys": {
+                                        "color": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "width": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "corners": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "panel": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "opacity": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "accent": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": true,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "shadow": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 1
+                                          }
+                                        },
+                                        "heading": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "text": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "whole": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "font": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string",
+                                            "enum": [
+                                              "house",
+                                              "show"
+                                            ]
+                                          }
+                                        }
+                                      },
+                                      "strict": true
+                                    }
+                                  },
+                                  "box": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "object",
+                                      "keys": {
+                                        "x": {
+                                          "required": true,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": -100,
+                                            "max": 100
+                                          }
+                                        },
+                                        "y": {
+                                          "required": true,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": -100,
+                                            "max": 100
+                                          }
+                                        },
+                                        "w": {
+                                          "required": true,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 100
+                                          }
+                                        },
+                                        "h": {
+                                          "required": true,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "number",
+                                            "integer": false,
+                                            "min": 0,
+                                            "max": 100
                                           }
                                         }
                                       },
@@ -4213,6 +5370,121 @@
                           },
                           "strict": true
                         }
+                      },
+                      "frame": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "color": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "width": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "corners": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "panel": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "opacity": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "accent": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": true,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "shadow": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "heading": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "text": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "whole": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "boolean"
+                              }
+                            },
+                            "font": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "house",
+                                  "show"
+                                ]
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
                       }
                     },
                     "strict": true
@@ -4361,6 +5633,121 @@
                           },
                           "strict": true
                         }
+                      },
+                      "frame": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "color": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "width": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "corners": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "panel": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "opacity": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "accent": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": true,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "shadow": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "heading": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "text": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "whole": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "boolean"
+                              }
+                            },
+                            "font": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "house",
+                                  "show"
+                                ]
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
                       }
                     },
                     "strict": true
@@ -4463,6 +5850,297 @@
                               "nullable": false,
                               "value": {
                                 "type": "boolean"
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      },
+                      "frame": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "color": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "width": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "corners": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "panel": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "opacity": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "accent": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": true,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "shadow": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "heading": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "text": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "whole": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "boolean"
+                              }
+                            },
+                            "font": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "house",
+                                  "show"
+                                ]
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      }
+                    },
+                    "strict": true
+                  },
+                  {
+                    "type": "object",
+                    "keys": {
+                      "frame": {
+                        "required": true,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "color": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "width": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "corners": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "panel": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "opacity": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "accent": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": true,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "shadow": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 1
+                              }
+                            },
+                            "heading": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "text": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "whole": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "boolean"
+                              }
+                            },
+                            "font": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "house",
+                                  "show"
+                                ]
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      },
+                      "box": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "x": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": -100,
+                                "max": 100
+                              }
+                            },
+                            "y": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": -100,
+                                "max": 100
+                              }
+                            },
+                            "w": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 100
+                              }
+                            },
+                            "h": {
+                              "required": true,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "number",
+                                "integer": false,
+                                "min": 0,
+                                "max": 100
                               }
                             }
                           },

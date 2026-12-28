@@ -368,7 +368,7 @@ final class BoardHandsTests: XCTestCase {
     }
 
     private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?, crop: ShowStateView.Crop?)] {
-        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
+        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
     }
 
     private func turnThePreviewOff() {
@@ -1071,6 +1071,9 @@ final class BoardHandsTests: XCTestCase {
             case .slides(let id, let change): "\(id) with \(change.pictures?.map(Self.said).joined(separator: " and ") ?? "its pictures")"
             case .file(let file, let name, let box): "\(name) as \(file.prefix { $0 != "-" })\(box == nil ? "" : " in a corner")"
             case .quiet: "a quiet one"
+            case .framed(.source(_, let id, _), _): "\(id) in a frame"
+            case .framed: "something in a frame"
+            case .card: "words"
             }
         })
     }
@@ -1321,7 +1324,7 @@ final class BoardHandsTests: XCTestCase {
         picture("blur")
         let y = row(0).y + 31
         drag(from: CGPoint(x: 87, y: y), to: CGPoint(x: 147, y: y))
-        guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
+        guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertEqual(Array(blur.keys), [.blur])
@@ -1333,7 +1336,7 @@ final class BoardHandsTests: XCTestCase {
         picture("warmth")
         let before = model.fixtureSent.count
         drag(from: CGPoint(x: 147, y: y), to: CGPoint(x: 117, y: y))
-        guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _) = model.fixtureSent.last else {
+        guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _, _) = model.fixtureSent.last else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertLessThan(try XCTUnwrap(warmth[.warmth]), -0.2)
@@ -1347,7 +1350,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("speaker")
         let last = { (m: ShellModel) -> (String, String?, SoundChange)? in
-            guard case .elementSet(let id, let scope, nil, nil, nil, nil, nil, nil, let sound?, nil, nil)? = m.fixtureSent.last else { return nil }
+            guard case .elementSet(let id, let scope, nil, nil, nil, nil, nil, nil, let sound?, nil, nil, nil)? = m.fixtureSent.last else { return nil }
             return (id, scope, sound)
         }
         // The list is 250 to 480 wide: the speaker stands before the arrow.
@@ -1364,6 +1367,103 @@ final class BoardHandsTests: XCTestCase {
         let y = row(0).y + 31
         drag(from: CGPoint(x: end - 100, y: y), to: CGPoint(x: end - 150, y: y))
         XCTAssertLessThan(try XCTUnwrap(last(model)?.2.gainDb), -1, "\(model.fixtureSent)")
+    }
+
+    /// Row 69: a picture is put in a frame on its row, and taken out of it by
+    /// the same key.
+    func testAPictureIsPutInAFrame() throws {
+        let row = sceneList()
+        try choose("Put in a Frame", at: row(1))
+        XCTAssertEqual(model.fixtureSent, [.elementSet(elementId: "guest", scope: "SCN_GUEST", frame: .init(look: FrameLook.first))])
+        click(row(1))
+        turn(0.3)
+        picture("frame-off")
+        // The first of the places' keys, at the foot of the open row.
+        click(CGPoint(x: 38, y: row(1).y + 15 + 8 + 16 + 8 + 26 + 8 + 16))
+        XCTAssertEqual(model.fixtureSent.count, 2)
+        XCTAssertEqual(model.fixtureSent.last, model.fixtureSent.first)
+    }
+
+    /// A click into a line to type in. The line itself waits for the button to
+    /// come up, so that is on its way before the press.
+    private func clickInto(_ p: CGPoint) {
+        let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+        NSApp.postEvent(up, atStart: false)
+        mouse(.leftMouseDown, p)
+        turn(0.2)
+        XCTAssertTrue(window.firstResponder is NSText, "ready to type")
+    }
+
+    /// A picture over a shoulder, as it is in the show, its row open.
+    private func shoulder(live: Bool = false) -> CGPoint {
+        let row = sceneList()
+        var frame = FrameLook.first
+        (frame.heading, frame.text) = ("Harbour reopens", "The first ship is in.")
+        let scene = live ? "SCN_TWO_SHOT" : "SCN_GUEST"
+        model.show?.set(scene: scene, name: nil, elements: [.has("guest"), .framed(.source(.media, "leaf", box: BoxPreset.topRight.framed), .init(frame))])
+        if live { turnThePreviewOff() }
+        turn(0.3)
+        click(row(0))
+        turn(0.4)
+        return row(0)
+    }
+
+    /// Its words are typed on its row, and are in it with Return or, for what
+    /// is next, by leaving the line.
+    func testTheWordsOfAFrameAreTypedOnItsRow() throws {
+        let row = shoulder()
+        picture("frame")
+        let heading = CGPoint(x: 90, y: row.y + 15 + 8 + 13), text = CGPoint(x: 90, y: heading.y + 13 + 8 + 19)
+        clickInto(heading)
+        type(" today")
+        picture("frame-typed")
+        XCTAssertEqual(model.fixtureSent, [], "not while it is typed")
+        type("\r")
+        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let first?, nil) = try XCTUnwrap(model.fixtureSent.last) else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertTrue(first.heading?.contains(" today") == true, "\(first)")
+        XCTAssertNil(first.text, "the other line is as it was")
+        let before = model.fixtureSent.count
+        clickInto(text)
+        type("New")
+        clickInto(heading)
+        XCTAssertEqual(model.fixtureSent.count, before, "from one line to the other it is still being typed")
+        window.makeFirstResponder(nil)
+        turn(0.2)
+        guard case .elementSet(_, _, _, _, _, _, _, _, _, _, let then?, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertTrue(then.text?.contains("New") == true, "\(then)")
+    }
+
+    /// The one fader of its row is for the parts of its frame too, each with
+    /// its colour beside it; and one place's key takes it to the full screen.
+    func testThePartsOfAFrameAreOnTheFaderAndAPlaceTakesItToTheFullScreen() throws {
+        let row = shoulder()
+        try choose("Panel Behind It  92%", from: "Colors and Edges", at: row)
+        turn(0.3)
+        picture("frame-panel")
+        // Under the words: the fader, then the places.
+        let fader = row.y + 15 + 8 + 26 + 8 + 38 + 8 + 9
+        drag(from: CGPoint(x: 290, y: fader), to: CGPoint(x: 200, y: fader))
+        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let panel?, nil)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertLessThan(try XCTUnwrap(panel.opacity), 0.9)
+        XCTAssertEqual(panel, .init(opacity: panel.opacity))
+        try choose("Band Under the Headline", from: "Colors and Edges", at: row)
+        turn(0.3)
+        picture("frame-band")
+        click(CGPoint(x: 85, y: fader + 9 + 8 + 13 + 13 + 8 + 14))
+        XCTAssertEqual(model.fixtureSent.last, .elementSet(elementId: "asset-leaf", scope: "SCN_GUEST", box: .full, over: ElementInspector.boxGlide), "\(model.fixtureSent.suffix(1))")
+    }
+
+    /// On the air a line half typed stays on the board.
+    func testWordsHalfTypedAreNotPutOnTheAir() throws {
+        let row = shoulder(live: true)
+        clickInto(CGPoint(x: 90, y: row.y + 15 + 8 + 13))
+        type(" today")
+        window.makeFirstResponder(nil)
+        turn(0.2)
+        picture("frame-waits")
+        XCTAssertEqual(model.fixtureSent, [])
     }
 
     /// Row 60: two things made one by a right-click, the third dragged in

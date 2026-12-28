@@ -110,6 +110,11 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
                     "is a slideshow, which shows its pictures as they are".to_string(),
                     "7.17",
                 )),
+                "card" => Some((
+                    "Card",
+                    "is words in a frame, which have no picture to colour".to_string(),
+                    "7.19",
+                )),
                 "graphic" | "ticker" | "clock" => Some((
                     "NoPicture",
                     format!("is a {kind}, which has no picture to colour"),
@@ -122,6 +127,12 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
                     "effects{name}: {what} \"{hid}\" element \"{eid}\" {why}: its effects do nothing (SPEC §{rule})"
                 ));
             }
+            if el.get("frame").is_some() && matches!(kind, "graphic" | "ticker" | "clock" | "group")
+            {
+                warnings.push(format!(
+                    "frameNoPicture: {what} \"{hid}\" element \"{eid}\" is a {kind}, which is no picture to put in a frame: its frame does nothing (SPEC §7.19)"
+                ));
+            }
             let key = el
                 .get("chromaKey")
                 .filter(|k| k.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false));
@@ -129,6 +140,10 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
             if kind == "slideshow" {
                 warnings.push(format!(
                     "chromaKeySlides: {what} \"{hid}\" element \"{eid}\" is a slideshow, which shows its pictures as they are: its chromaKey does nothing (SPEC §7.17)"
+                ));
+            } else if kind == "card" {
+                warnings.push(format!(
+                    "chromaKeyCard: {what} \"{hid}\" element \"{eid}\" is words in a frame, which have no picture to take a background out of: its chromaKey does nothing (SPEC §7.19)"
                 ));
             } else if matches!(kind, "graphic" | "ticker" | "clock") {
                 warnings.push(format!(
@@ -376,6 +391,53 @@ mod tests {
             let start = format!("{name}Slides: {of} is a slideshow");
             assert!(said(i).1.starts_with(&start), "{found:?}");
         }
+    }
+
+    /// v0.4.46 row 69: a picture wears a frame, words are in one alone, and
+    /// what is neither is told that its own does nothing.
+    #[test]
+    fn a_frame_goes_round_a_picture_or_words() {
+        let mut m = manifest();
+        let frame = serde_json::json!({
+            "color": "#c8102e", "width": 0.3, "panel": "#0b1a2e", "opacity": 1, "accent": null,
+            "heading": "Harbour reopens", "text": "The first ship is in.", "whole": true, "font": "show",
+        });
+        m["scenes"][1]["elements"] = serde_json::json!([
+            { "id": "cam", "kind": "camera", "cameraId": "host", "z": 1, "frame": frame.clone() },
+            { "id": "box", "kind": "card", "z": 2, "frame": frame.clone() },
+        ]);
+        assert_eq!(unbuilt_findings(&m), vec![]);
+        assert_eq!(load_refusals(&m), Vec::<String>::new());
+        let read: crate::manifest::Manifest = serde_json::from_value(m.clone()).unwrap();
+        let card = read.scenes[1].elements[1].frame.as_ref().unwrap();
+        assert_eq!(card.heading, "Harbour reopens");
+        assert_eq!(
+            (card.accent.as_deref(), card.font),
+            (None, crate::manifest::FrameFont::Show)
+        );
+
+        let elements = &mut m["scenes"][1]["elements"];
+        elements[1]["effects"] = serde_json::json!({ "corners": 1 });
+        elements[1]["chromaKey"] = serde_json::json!({ "enabled": true });
+        elements[0] = serde_json::json!({ "id": "now", "kind": "clock", "z": 1, "frame": frame });
+        let found = unbuilt_findings(&m);
+        let names: Vec<_> = found
+            .iter()
+            .map(|f| f.message.split(':').next().unwrap())
+            .collect();
+        assert_eq!(names, ["frameNoPicture", "effectsCard", "chromaKeyCard"]);
+        assert!(found.iter().all(|f| f.severity == Severity::Warning));
+
+        // Words in no frame are none.
+        m["scenes"][1]["elements"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("frame");
+        let refused = load_refusals(&m);
+        assert!(
+            refused[0].contains("\"frame\" is a required property"),
+            "{refused:?}"
+        );
     }
 
     #[test]

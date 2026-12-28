@@ -707,6 +707,9 @@ pub struct Element {
     /// Its colours and its edges (v0.4.46 row 66).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<Effects>,
+    /// The frame it wears; of a `card`, all there is (v0.4.46 row 69).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<LayerAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -743,7 +746,42 @@ pub enum ElementKind {
     SceneRef,
     Group,
     Slideshow,
+    Card,
     Plugin,
+}
+
+/// The frame a picture wears, or words alone (SPEC §7.19); what is not named
+/// is not there.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Frame {
+    /// Of its edge, how wide that is, and how round its corners are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub width: f64,
+    pub corners: f64,
+    /// Of its ground, and how much of that there is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
+    pub opacity: f64,
+    /// Of the band its heading is on; none: the heading is on the ground.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    pub shadow: f64,
+    pub heading: String,
+    pub text: String,
+    /// All of the picture is seen; else it fills its place.
+    pub whole: bool,
+    pub font: FrameFont,
+}
+
+/// Whose letters the words of a frame are in.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FrameFont {
+    #[default]
+    House,
+    Show,
 }
 
 /// How a picture looks beside what is in it (SPEC §7.18); at 0 each does nothing.

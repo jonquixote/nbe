@@ -95,6 +95,9 @@ public struct ElementDrag: Equatable, Sendable {
     /// The part of the picture that was shown.
     public let shown: ShowStateView.Crop
     let start: CGPoint
+    /// It is in a frame (row 69): its box has any shape, and an edge moves a
+    /// side of the box, for the picture fills the place it is given.
+    let anyShape: Bool
     /// The lines it comes to rest on: the frame's edges, its margins (those
     /// of `BoxPreset`) and middle, and the other pictures' edges and middles.
     let xs: [Double]
@@ -105,6 +108,7 @@ public struct ElementDrag: Equatable, Sendable {
         self.grip = grip
         from = row.box
         shown = row.crop
+        anyShape = row.wears != nil
         self.start = start
         // What goes along with it is no line to rest on: what is in it, and
         // the groups it is in.
@@ -122,9 +126,32 @@ public struct ElementDrag: Equatable, Sendable {
     /// `reach` of a line it rests on it, unless `free`.
     public func box(at p: CGPoint, reach: CGSize, free: Bool = false) -> (box: ShowStateView.Box, crop: ShowStateView.Crop, guides: [Guide]) {
         let dx = p.x - start.x, dy = p.y - start.y, reach = free ? .zero : reach
+        if anyShape, grip.part != .body {
+            let (box, guides) = stretched(dx, dy, reach)
+            return (box, shown, guides)
+        }
         if ElementGrip.Part.edges.contains(grip.part) { return cropped(dx, dy, reach) }
         let (box, guides) = grip.part == .body ? moved(dx, dy, reach) : sized(dx, dy, reach)
         return (box, shown, guides)
+    }
+
+    /// The sides under the hand go with it, each by itself, and the others
+    /// stay where they are.
+    private func stretched(_ dx: Double, _ dy: Double, _ reach: CGSize) -> (ShowStateView.Box, [Guide]) {
+        func side(_ way: Double, _ by: Double, _ start: Double, _ length: Double, _ lines: [Double], _ reach: Double) -> (Double, Double, Double?) {
+            guard way != 0 else { return (start, length, nil) }
+            let end = start + length
+            // One that is smaller already does not jump.
+            let least = min(length, Self.least)
+            let range = way < 0 ? min(0, start)...(end - least) : (start + least)...max(1, end)
+            let wanted = min(range.upperBound, max(range.lowerBound, (way < 0 ? start : end) + by))
+            let near = lines.filter { range.contains($0) && abs($0 - wanted) < reach }.min { abs($0 - wanted) < abs($1 - wanted) }
+            let at = near ?? wanted
+            return way < 0 ? (at, end - at, near) : (start, at - start, near)
+        }
+        let (x, w, gx) = side(grip.part.side.x, dx, from.x, from.w, xs, reach.width)
+        let (y, h, gy) = side(grip.part.side.y, dy, from.y, from.h, ys, reach.height)
+        return (Self.kept(x, y, w, h), [gx.map(Guide.x), gy.map(Guide.y)].compactMap { $0 })
     }
 
     /// From an edge: it goes over the picture, which stays where it is and as

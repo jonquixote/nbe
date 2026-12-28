@@ -171,6 +171,8 @@ public enum Slideshow {
         case slideshow
         /// Into this slideshow of it.
         case into(String)
+        /// Over a shoulder, in a frame (v0.4.46 row 69).
+        case shoulder
     }
 
     /// What a new one's scene is called.

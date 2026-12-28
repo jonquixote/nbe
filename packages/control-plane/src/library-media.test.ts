@@ -75,7 +75,7 @@ function board(pkg = pack()) {
   const view = () =>
     state.showStateView() as {
       scenes: Array<{ id: string; elements: SceneElementView[] }>;
-      media: Array<{ id: string; name: string | null; kind: string; state: string; path: string; durationFrames: number | null }>;
+      media: Array<{ id: string; name: string | null; kind: string; state: string; path: string; durationFrames: number | null; shape: number | null }>;
       rundown: { items: Array<{ id: string; sceneRef: string; durationFrames: number | null }> };
     };
   const seen = (sceneId: string, elementId: string) => view().scenes.find((s) => s.id === sceneId)?.elements.find((e) => e.id === elementId);
@@ -100,7 +100,7 @@ test("the library has every video and picture but the slate and what transitions
 test("a file put into the show is in it too, after the show's own", async () => {
   const { run, view, folder } = board();
   await run("rundown.add", { file: "fire-1.mp4", name: "Fire", beforeItemId: null });
-  assert.deepEqual(view().media.at(-1), { id: "media-fire", name: "Fire", kind: "video", state: "loading", path: join(folder, "fire-1.mp4"), durationFrames: null });
+  assert.deepEqual(view().media.at(-1), { id: "media-fire", name: "Fire", kind: "video", state: "loading", path: join(folder, "fire-1.mp4"), durationFrames: null, shape: null });
 });
 
 test("a scene of one of the show's clips plays it, and is as long as it", async () => {

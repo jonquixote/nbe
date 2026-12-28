@@ -767,7 +767,7 @@ fn patches(e: &Engine) -> std::collections::BTreeMap<String, nbe_engine::scene::
         .unwrap()
         .element_patches
         .iter()
-        .map(|(k, v)| (k.clone(), *v))
+        .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
 

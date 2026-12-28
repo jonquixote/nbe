@@ -197,6 +197,38 @@ export const ElementSourceSchema = z.object({ kind: z.enum(["camera", "guest", "
 /** How loud an element's own sound is in a scene, and whether it is on (SPEC §7.4, v0.4.46 row 67). */
 export const soundSchema = z.object({ gainDb: z.number().min(-60).max(12).optional(), muted: z.boolean().optional() }).strict();
 
+/** The most letters of a frame's heading, and of its text. */
+export const [HEADING_MOST, FRAME_TEXT_MOST] = [160, 800];
+const [colour, part] = [z.string().regex(/^#[0-9a-fA-F]{6}$/), z.number().min(0).max(1)];
+/**
+ * The frame a picture wears (SPEC §7.19, v0.4.46 row 69), the manifest's
+ * `$defs.Frame`: an edge, a ground, and words of its own. A box over a
+ * shoulder is a picture in one, or words alone.
+ */
+export const frameSchema = z
+  .object({
+    color: colour, // of its edge
+    width: part,
+    corners: part,
+    panel: colour, // of the ground
+    opacity: part,
+    accent: colour.nullable(), // of the band its heading is on; null: on the ground
+    shadow: part,
+    heading: z.string().max(HEADING_MOST),
+    text: z.string().max(FRAME_TEXT_MOST),
+    whole: z.boolean(), // all of the picture is seen; else it fills its place
+    font: z.enum(["house", "show"]),
+  })
+  .strict();
+const someOfAFrame = frameSchema.partial();
+/** What is said of a frame: the rest is as it was, or not there. */
+export type FramePart = z.infer<typeof someOfAFrame>;
+export type Frame = z.infer<typeof frameSchema>;
+/** A frame of which nothing is there: the manifest's defaults. */
+export const NO_FRAME: Frame = {
+  color: "#ffffff", width: 0, corners: 0, panel: "#0b0e13", opacity: 0, accent: null, shadow: 0, heading: "", text: "", whole: false, font: "house",
+};
+
 /** v0.4.46 row 60: what is in a group, by the ids it has in its scene. */
 const inGroup = z.array(id).min(1).max(1_000);
 
@@ -221,14 +253,15 @@ export const PLAIN_SLIDES: Omit<Slides, "assetIds"> = { seconds: 5, change: "mix
 const slidesPictures = z.array(z.union([z.object({ assetId: id }).strict(), z.object({ file: mediaFile, name: givenName }).strict()])).min(1).max(SLIDES_MAX);
 const askedSlides = z.object(slidesWay).partial().extend({ pictures: slidesPictures.optional() }).strict();
 export type AskedSlides = z.infer<typeof askedSlides>;
-/** What a command asks to be in a scene: something that is in it now (a group, with these in it from now on; a slideshow, going this way), some of it as one group, a new slideshow, something another scene has, something new, or a file of the show's media folder. */
+/** What a command asks to be in a scene: something that is in it now (a group, with these in it from now on; a slideshow, going this way), some of it as one group, a new slideshow, something another scene has, something new, a file of the show's media folder, or (v0.4.46 row 69) words in a frame. What is new may come in a frame. */
 export const AskedElementSchema = z.union([
   z.object({ id, children: inGroup.optional(), slides: askedSlides.optional() }).strict(),
   z.object({ group: inGroup }).strict(),
-  z.object({ slides: askedSlides.required({ pictures: true }), box: ElementBoxSchema.optional() }).strict(),
+  z.object({ slides: askedSlides.required({ pictures: true }), box: ElementBoxSchema.optional(), frame: someOfAFrame.optional() }).strict(),
   z.object({ id, of: id }).strict(),
-  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional() }).strict(),
-  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional(), audio: soundSchema.optional() }).strict(),
+  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional() }).strict(),
+  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional() }).strict(),
+  z.object({ frame: someOfAFrame, box: ElementBoxSchema.optional() }).strict(),
 ]);
 export type AskedElement = z.infer<typeof AskedElementSchema>;
 /** The most elements a command may put in one scene. */
@@ -349,8 +382,9 @@ export type Entrance = z.infer<z.ZodObject<typeof entranceShape>>;
  * in the manifest's ranges (`$defs.Transform`), absent keys at its defaults.
  * The part of the picture that is shown is a field of its own, `crop` (row
  * 58 of v0.4.46), so that a move leaves it as it is; `chromaKey` (row 57) is
- * whole, whatever part of it a command named. `effects` (row 66) and `audio`
- * (row 67) have what was changed of them, and no word on the rest.
+ * whole, whatever part of it a command named. `effects` (row 66), `audio`
+ * (row 67) and `frame` (row 69) have what was changed of them, and no word on
+ * the rest.
  * The engine reads the same shape (`scene.rs` `ElementPatch::read`).
  */
 export const ElementPatchSchema = z
@@ -362,13 +396,14 @@ export const ElementPatchSchema = z
     chromaKey: chromaKeyPatchSchema.required({ enabled: true }).optional(),
     effects: effectsSchema.optional(),
     audio: soundSchema.optional(),
+    frame: someOfAFrame.optional(),
     entrance: z.object(entranceShape).strict().optional(),
   })
   .strict();
 export type ElementPatch = z.infer<typeof ElementPatchSchema>;
 export type ChromaKey = NonNullable<ElementPatch["chromaKey"]>;
 /** The fields of a change that are changed part by part: one part says nothing of another. */
-export const IN_PARTS = ["effects", "audio"] as const satisfies ReadonlyArray<keyof ElementPatch>;
+export const IN_PARTS = ["effects", "audio", "frame"] as const satisfies ReadonlyArray<keyof ElementPatch>;
 
 // ---------------------------------------------------------------------------
 // Command payload schemas (Section 16 — one entry per command)
@@ -493,6 +528,7 @@ export const CommandPayloadSchemas = {
           chromaKey: chromaKeyPatchSchema.optional(),
           effects: effectsSchema.optional(),
           audio: soundSchema.optional(),
+          frame: someOfAFrame.optional(),
           entrance: z.object(entranceShape).partial().strict().optional(),
         })
         .strict(),

@@ -27,6 +27,7 @@ pub mod effects;
 /// session surface is re-exported through `encode` (WU2).
 pub mod encode;
 pub mod entrance;
+pub mod frame;
 pub mod gpu;
 pub mod graphics;
 pub mod guest;
