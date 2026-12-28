@@ -215,6 +215,8 @@ public enum BoardKey: Equatable, Sendable {
     case scene(Int)
     case next
     case breaking
+    /// A whole story to add (v0.4.46 row 68).
+    case story
     /// The microphone's MUTE, by the same hand: tapped or held.
     case mute
     case escape
@@ -224,6 +226,7 @@ public enum BoardKey: Equatable, Sendable {
         switch c {
         case " ": return .next
         case "b", "B": return .breaking
+        case "s", "S": return .story
         case "m", "M": return .mute
         case "\u{1b}": return .escape
         case "0": return .scene(9)
@@ -252,6 +255,8 @@ public enum KeyAction: Equatable, Sendable {
     case disarm
     /// Open the place breaking news is typed.
     case breaking
+    /// Open the place a story is put together.
+    case story
     /// The microphone's MUTE key, while it is down.
     case mute
     /// Nothing, and why, for the board to say.
@@ -268,6 +273,9 @@ public enum KeyAction: Equatable, Sendable {
         case .breaking:
             if let not = Breaking.not(show) { return .nothing(not) }
             return may(.rundownAdd(.scene(""), before: nil)) ? .breaking : .nothing("A scene cannot be added now")
+        case .story:
+            if let not = Story.not(show) { return .nothing(not) }
+            return may(.rundownAdd(.scene(""), before: nil)) ? .story : .nothing("A scene cannot be added now")
         case .scene(let i):
             guard items.indices.contains(i) else { return .nothing("No scene \(BoardKey.label(tile: i) ?? "") on the board") }
             return .click(items[i])

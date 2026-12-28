@@ -7,6 +7,7 @@
 //! plane channel (SPEC §7.13) — decode and upload happen at `show.load`.
 
 use crate::decode::{DecodedFrame, Normalized};
+use crate::effects::Effects;
 use crate::gpu::Gpu;
 use crate::lock::LockExt;
 use crate::media::Landing;
@@ -60,6 +61,11 @@ struct LayerUniform {
     /// The opening a wipe's scene is seen through, and the way it runs
     /// ([`crate::scene::Mask::told`]). All zero hides nothing.
     mask: [[f32; 4]; 2],
+    /// Its colours and its edges ([`Effects::told`]).
+    effects: [[f32; 4]; 2],
+    /// Along one line of a small picture ([`SMALL`]) it is blurred: a step of
+    /// it in the texture, and how many each way. All zero blurs nothing.
+    blur: [f32; 4],
 }
 
 impl LayerUniform {
@@ -73,6 +79,8 @@ impl LayerUniform {
             luma: NO_LUMA,
             key: NO_KEY,
             mask: NO_MASK,
+            effects: Effects::NONE.told(),
+            blur: [0.0; 4],
         }
     }
 }
@@ -115,8 +123,13 @@ const UNIFORM_STRIDE: u64 = 256;
 const MAX_LAYERS: u64 = 64;
 /// The most that is drawn first in one frame, 10 MiB each: two scenes and the
 /// overlays with as many scenes and groups in them as one may have
-/// ([`nbe_core::scene_graph::MOST`]).
-const CANVASES_MAX: usize = 4 * nbe_core::scene_graph::MOST;
+/// ([`nbe_core::scene_graph::MOST`]), and as many blurred pictures in two.
+const CANVASES_MAX: usize = (4 + 2 * 3) * nbe_core::scene_graph::MOST;
+/// The part of a canvas, each way, that a picture is blurred in: what is lost
+/// of it by being so small, no blur would have left.
+const SMALL: f32 = 0.25;
+/// The most steps each way a blur takes along its line.
+const BLUR_STEPS: f32 = 32.0;
 /// The frame's layer uniforms laid out at `UNIFORM_STRIDE` (`render_bus`).
 const UNIFORM_SCRATCH_BYTES: usize = (UNIFORM_STRIDE * MAX_LAYERS) as usize;
 
@@ -145,7 +158,8 @@ impl Draw {
             color, rect, key, ..
         } = self.how;
         let no_alpha = crate::gpu::luma_size(&self.tex).is_some() || self.tex == *white;
-        no_alpha && color[3] >= 1.0 && key == NO_KEY && rect == crate::scene::FULL_RECT
+        let square = self.how.effects[1][3] == 0.0;
+        no_alpha && color[3] >= 1.0 && key == NO_KEY && square && rect == crate::scene::FULL_RECT
     }
 }
 
@@ -2171,6 +2185,7 @@ impl RenderLoop {
                     rect: crate::scene::FULL_RECT,
                     crop: crate::scene::FULL_RECT,
                     key: None,
+                    effects: Effects::NONE,
                     opacity: 1.0,
                     z: 0,
                     out_after: None,
@@ -2945,10 +2960,13 @@ impl RenderLoop {
                 self.slides(layer, alpha, slides, &shown, &mut draws.list);
                 return;
             }
-            LayerSource::Together { layers, .. } => {
-                self.together(bus, layer, layers, alpha, clock, draws)
-            }
-            _ => self.draw_for(bus, layer, alpha, clock),
+            LayerSource::Together { layers, .. } => self
+                .together(bus, layer, layers, alpha, clock, draws)
+                .and_then(|d| self.blurred(bus, d, layer.effects, draws)),
+            LayerSource::Text(_) | LayerSource::Solid(_) => self.draw_for(bus, layer, alpha, clock),
+            _ => self
+                .draw_for(bus, layer, alpha, clock)
+                .and_then(|d| self.blurred(bus, d, layer.effects, draws)),
         }) else {
             return;
         };
@@ -3049,9 +3067,55 @@ impl RenderLoop {
                 uv: layer.crop,
                 luma: COMPOSED,
                 key: layer.key.map_or(NO_KEY, |k| k.told()),
+                effects: layer.effects.told(),
                 ..LayerUniform::plain(color, layer.rect)
             },
         ))
+    }
+
+    /// `d`, blurred where its element is: drawn small first, and that along
+    /// each line and then down each. Nothing at all when there is no canvas
+    /// left for it: what is to be blurred is not shown as it is.
+    fn blurred(&self, bus: Bus, d: Draw, effects: Effects, draws: &mut Draws) -> Option<Draw> {
+        let far = effects.blur();
+        if far <= 0.0 {
+            return Some(d);
+        }
+        let (rect, color) = (d.how.rect, d.how.color);
+        let small = [0.0, 0.0, SMALL, SMALL];
+        let mut first = d;
+        let corners = std::mem::take(&mut first.how.effects[1][3]);
+        (first.how.rect, first.how.color) = (small, [1.0; 4]);
+        let mut canvas = self.on_canvas(bus, &mut vec![first], draws)?;
+        let size = [canvas.width() as f32, canvas.height() as f32];
+        // As far each way on the frame, whatever the shape of its box: in small
+        // pixels, a step of up to two of which reads both.
+        let shape = size[0] / size[1];
+        let far = far * (rect[2] * shape).min(rect[3]);
+        let along = [far / (rect[2] * shape), far / rect[3]];
+        for way in 0..2 {
+            let pixels = along[way] * SMALL * size[way];
+            let steps = (pixels / 2.0).ceil().clamp(1.0, BLUR_STEPS);
+            let mut blur = [0.0, 0.0, steps, 0.0];
+            blur[way] = pixels / steps / size[way];
+            let how = LayerUniform {
+                uv: small,
+                luma: COMPOSED,
+                blur,
+                ..LayerUniform::plain([1.0; 4], small)
+            };
+            canvas = self.on_canvas(bus, &mut vec![Draw::new(canvas, how)], draws)?;
+        }
+        // Its edge is the middle of its outermost pixels: beyond them there is
+        // nothing.
+        let [w, h] = size.map(|s| 0.5 / s);
+        let mut how = LayerUniform {
+            uv: [w, h, SMALL - 2.0 * w, SMALL - 2.0 * h],
+            luma: COMPOSED,
+            ..LayerUniform::plain(color, rect)
+        };
+        how.effects[1][3] = corners;
+        Some(Draw::new(canvas, how))
     }
 
     fn draw_for(&self, bus: Bus, layer: &Layer, alpha: f32, clock: Clock) -> Option<Draw> {
@@ -3165,15 +3229,18 @@ impl RenderLoop {
             // v0.4.46 row 58: the part of the picture that is shown.
             _ => layer.crop,
         };
-        let key = match (&layer.source, &layer.key) {
-            (LayerSource::Text(_) | LayerSource::Solid(_), _) | (_, None) => NO_KEY,
-            (_, Some(k)) => k.told(),
+        // Words and a colour have no picture to do anything to.
+        let (key, effects) = match (&layer.source, &layer.key) {
+            (LayerSource::Text(_) | LayerSource::Solid(_), _) => (NO_KEY, Effects::NONE),
+            (_, None) => (NO_KEY, layer.effects),
+            (_, Some(k)) => (k.told(), layer.effects),
         };
         Some(Draw::new(
             tex,
             LayerUniform {
                 uv,
                 key,
+                effects: effects.told(),
                 ..LayerUniform::plain(color, rect)
             },
         ))
@@ -3887,6 +3954,12 @@ struct Params {
   // wide its edge and the frame for its height; then the way it runs.
   shape: vec4<f32>,
   run: vec4<f32>,
+  // What each colour is multiplied by, and the power it is raised to; then the
+  // contrast, how full the colours are, how sharp and how round the corners.
+  tone: vec4<f32>,
+  edges: vec4<f32>,
+  // A step of a blur along its line, and how many each way.
+  blur: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -4017,6 +4090,63 @@ fn keyed(c: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
   return vec4<f32>(rgb, c.a * kept);
 }
 
+// Its colours as they are set (SPEC 7.18): `effects.rs` has the same sum.
+fn toned(c: vec3<f32>) -> vec3<f32> {
+  let lit = pow(min(c * p.tone.rgb, vec3<f32>(1.0)), vec3<f32>(p.tone.w));
+  let far = (lit - 0.5) * p.edges.x + 0.5;
+  return clamp(mix(vec3<f32>(split(far).x), far, p.edges.y), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// How bright it is there, and whether anything is.
+fn light(uv: vec2<f32>) -> vec2<f32> {
+  if (p.luma.x > 0.0) {
+    let at = clamp(uv * p.luma.xy, vec2<f32>(0.5), p.luma.xy - 0.5);
+    let y = textureSampleLevel(tex, samp, at / (p.luma.xy * vec2<f32>(1.0, 1.5)), 0.0).r;
+    return vec2<f32>((y * 255.0 - 16.0) / 219.0, 1.0);
+  }
+  let c = plain(textureSampleLevel(tex, samp, uv, 0.0));
+  return vec2<f32>(split(c.rgb).x * c.a, c.a);
+}
+
+// How much brighter it is there than round it, `d` away.
+fn stands_out(uv: vec2<f32>, d: vec2<f32>) -> f32 {
+  let x = vec2<f32>(d.x, 0.0);
+  let y = vec2<f32>(0.0, d.y);
+  let round = light(uv + x) + light(uv - x) + light(uv + y) + light(uv - y);
+  let here = light(uv);
+  if (here.y <= 0.0 || round.y <= 0.0) {
+    return 0.0;
+  }
+  return here.x / here.y - round.x / round.y;
+}
+
+// The picture along a line, the nearer the more of it; its colours have its
+// transparency in them.
+fn blurred(uv: vec2<f32>) -> vec4<f32> {
+  let half = 0.5 / vec2<f32>(textureDimensions(tex));
+  let steps = i32(p.blur.z);
+  var sum = vec4<f32>(0.0);
+  var all = 0.0;
+  for (var i = -steps; i <= steps; i++) {
+    let far = f32(i) / p.blur.z;
+    let much = exp(-4.5 * far * far);
+    let at = clamp(uv + f32(i) * p.blur.xy, p.uv.xy + half, p.uv.xy + p.uv.zw - half);
+    sum += much * textureSampleLevel(tex, samp, at, 0.0);
+    all += much;
+  }
+  return sum / all;
+}
+
+// How much of the box is there, its corners round; `pixel` is one's height.
+fn rounded(at: vec2<f32>, pixel: f32) -> f32 {
+  let shape = vec2<f32>(16.0 / 9.0, 1.0);
+  let half = p.rect.zw * shape * 0.5;
+  let round = p.edges.w * min(half.x, half.y);
+  let q = abs((at - p.rect.xy) * shape - half) - half + round;
+  let out = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - round;
+  return clamp(0.5 - out / pixel, 0.0, 1.0);
+}
+
 // When the opening comes to a place on the frame: 0 at its start, 1 at its end.
 fn comes(at: vec2<f32>) -> f32 {
   let along = dot(at, p.run.xy) + p.run.z;
@@ -4053,13 +4183,33 @@ fn left(at: vec2<f32>) -> f32 {
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-  // Sampled first: a texture sample needs uniform control flow.
+  // Sampled first: a texture sample needs uniform control flow, and so does
+  // what a pixel of the target is.
   var c = plain(textureSample(tex, samp, in.uv));
+  let step = fwidth(in.uv);
+  let pixel = fwidth(in.at.y);
   if (p.luma.x > 0.0) {
     c = nv12(in.uv);
   }
+  if (p.blur.z > 0.0) {
+    c = plain(blurred(in.uv));
+  }
   if (p.wall.w > 0.0) {
     c = keyed(c, in.uv);
+  }
+  if (p.edges.z > 0.0) {
+    var size = p.luma.xy;
+    if (size.x == 0.0) {
+      size = vec2<f32>(textureDimensions(tex));
+    }
+    let more = 1.5 * p.edges.z * stands_out(in.uv, max(step, 1.0 / size));
+    c = vec4<f32>(clamp(c.rgb + more, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
+  }
+  if (p.tone.w > 0.0) {
+    c = vec4<f32>(toned(c.rgb), c.a);
+  }
+  if (p.edges.w > 0.0) {
+    c.a = c.a * rounded(in.at, pixel);
   }
   c = c * p.color;
   if (p.shape.x == 7.0) {

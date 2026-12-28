@@ -110,7 +110,7 @@ impl Show {
             samples,
             t0: frame as u64,
             looping: false,
-            gain: 1.0,
+            gain: 1.0.into(),
         }]
     }
 

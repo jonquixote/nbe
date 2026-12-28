@@ -68,6 +68,7 @@ public enum RunningOrder {
         case "skip": "Skip"
         case "unskip": "Put Back"
         case "add": "Add"
+        case "story": "Add Story"
         case "remove": "Remove"
         case "graphic": "Graphic on"
         case "graphicOff": "Graphic off"
@@ -75,6 +76,8 @@ public enum RunningOrder {
         case "crop": "Crop"
         case "entrance": "Entrance of"
         case "wall": "Background of"
+        case "effects": "Look of"
+        case "sound": "Sound of"
         case "opacity": "Fade"
         case "show": "Show"
         case "hide": "Hide"
@@ -97,7 +100,9 @@ public enum RunningOrder {
         }
         // A change of the scene itself is said of the scene.
         let scene = element == nil && edit.itemId == nil ? edit.sceneId.map { id in show?.scenes?.first { $0.id == id }?.name ?? SoundName.of(id) } : nil
-        return ([verb, what] + [edit.itemId.flatMap { name($0, show: show) }, element, scene].compactMap { $0 }).joined(separator: " ")
+        // A story is all of its scenes, not the first.
+        let item = edit.did == "story" ? nil : edit.itemId.flatMap { name($0, show: show) }
+        return ([verb, what] + [item, element, scene].compactMap { $0 }).joined(separator: " ")
     }
 }
 
@@ -126,6 +131,8 @@ public struct SceneDrag: Equatable, Sendable {
         case corner(InspectedScene.Place, BoxPreset)
         case tile(Int)
         case list(InspectedScene)
+        /// On that part of the story being put together (row 68).
+        case part(Int)
         case nowhere
     }
 
@@ -154,7 +161,7 @@ public struct SceneDrag: Equatable, Sendable {
     ) -> SceneClick? {
         let items = show?.rundown?.items ?? []
         switch target {
-        case .nowhere, .missing, .corner, .tile, .list: return nil
+        case .nowhere, .missing, .corner, .tile, .list, .part: return nil
         case .gap(let gap):
             guard let at = items.firstIndex(where: { $0.id == item.id }), gap != at, gap != at + 1 else { return nil }
             return .send([.rundownMove(itemId: item.id, before: items.indices.contains(gap) ? items[gap].id : nil)])
@@ -178,7 +185,7 @@ public struct SceneDrag: Equatable, Sendable {
         case .view:
             "Let go: ON AIR, " + (TransitionSwitches.pair(to: item, from: viewItem, show: show) ?? transition).label(rate: rate)
         case .preview: "Let go: into the Preview"
-        case .gap, .missing, .corner, .tile, .list, .nowhere: nil
+        case .gap, .missing, .corner, .tile, .list, .part, .nowhere: nil
         }
     }
 }

@@ -164,7 +164,7 @@ test("what is not a slideshow, or no picture, is refused, and nothing changes", 
   await assert.rejects(trip([{ file: "four-1.png", name: "Four" }]), code("E_NOT_FOUND"));
   await assert.rejects(trip([]), code("E_BAD_PAYLOAD"));
   await assert.rejects(set("HOST", [{ slides: { seconds: 3 } }]), code("E_BAD_PAYLOAD"), "a new one has pictures");
-  for (const patch of [{ chromaKey: { enabled: true } }, { transform: { crop: { u: 0.1 } } }]) {
+  for (const patch of [{ chromaKey: { enabled: true } }, { transform: { crop: { u: 0.1 } } }, { effects: { warmth: 0.1 } }]) {
     await assert.rejects(run("element.set", { elementId: "trip", patch }), code("E_UNSUPPORTED_FEATURE", /is a slideshow/));
     await assert.rejects(run("element.set", { elementId: "trip", scope: "TRIP", patch }), code("E_UNSUPPORTED_FEATURE", /is a slideshow/));
   }

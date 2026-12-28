@@ -732,7 +732,7 @@ fn the_house_rate_is_configuration_not_a_constant() {
             samples,
             t0: 25,
             looping: false,
-            gain: 1.0,
+            gain: 1.0.into(),
         }],
     );
     let mut buf = buffer(512);
@@ -1864,6 +1864,40 @@ fn a_muted_take_silences_the_clip_bus_without_a_step() {
     // unmissable; this join cannot see it, because the swap has already taken
     // the bus through silence by the time the gain moves.
     println!("muted take: baseline {baseline:.1} dBFS, muted {worst:.1} dBFS");
+}
+
+/// v0.4.46 row 67: how loud a video is in its scene moves while it is on the
+/// air, thirty times a second under a hand: it plays on, and goes there.
+#[test]
+fn an_item_heard_louder_or_softer_plays_on() {
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    let samples = tone_samples(440.0, 0.8, SAMPLE_RATE as usize);
+    let library = BTreeMap::from([("A1".to_string(), samples)]);
+    let at = |gain_db: f32| AudioCommand::TakeItem {
+        item_ref: "A1".into(),
+        sources: vec![nbe_engine::scene::ElementAudio {
+            gain_db,
+            ..clip_element("A1")
+        }],
+        t0: 0,
+        mode: "follow".into(),
+        ramp_ms: 10.0,
+        crossfade_frames: 0,
+        library_db: None,
+        mic_closed: false,
+    };
+    apply(&mut g, vec![at(0.0)], &library);
+    let whole = render_across_change(&mut g, 0, |_| {});
+    let (loud, slope) = (settled_peak_dbfs(&whole), worst_discontinuity_dbfs(&whole));
+    let softer = render_across_change(&mut g, 2, |g| apply(g, vec![at(-12.0)], &library));
+    let soft = settled_peak_dbfs(&render_across_change(&mut g, 4, |_| {}));
+    assert!((loud - soft - 12.0).abs() < 0.5, "{loud:.1} then {soft:.1}");
+    // Neither a step nor a hole: every 5 ms of it, two turns of the tone, is
+    // at least as loud as where it goes.
+    assert!(worst_discontinuity_dbfs(&softer) <= slope + 1.0);
+    let (parts, _) = softer.as_chunks::<{ SAMPLE_RATE as usize / 200 * 2 }>();
+    let least = parts.iter().map(|p| peak_dbfs(p)).fold(0.0, f32::min);
+    assert!(least > soft - 0.5, "{least:.1} on the way to {soft:.1}");
 }
 
 #[test]

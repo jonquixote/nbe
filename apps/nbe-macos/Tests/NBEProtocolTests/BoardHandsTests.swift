@@ -368,7 +368,7 @@ final class BoardHandsTests: XCTestCase {
     }
 
     private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?, crop: ShowStateView.Crop?)] {
-        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
+        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
     }
 
     private func turnThePreviewOff() {
@@ -417,7 +417,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("wall")
         // The first colour of the open row: under the fader of how solid it is.
-        let dot = CGPoint(x: 85, y: 645)
+        let dot = CGPoint(x: 99, y: 645)
         mouse(.leftMouseDown, dot)
         mouse(.leftMouseUp, dot)
         XCTAssertEqual(Array(model.fixtureSent[before...]), [.elementSet(elementId: "guest", scope: "SCN_GUEST", wall: .init(enabled: true, color: "green"))])
@@ -638,6 +638,140 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         guard case .rundownAdd(_, _, let banner)? = model.fixtureSent.dropLast().last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertEqual(banner?.fields, ["headline": "Storm"])
+    }
+
+    // MARK: A whole story (v0.4.46 row 68)
+
+    /// The middle of a part of the story on the desk.
+    private func part(_ i: Int, _ kind: Story.Kind) -> CGPoint { middle(StoryDeskPlan.parts(kind.shape, in: layout.tilesFrame).parts[i]) }
+
+    /// AT END and NEXT, at the desk's right.
+    private func storyKey(next: Bool) -> CGPoint {
+        CGPoint(x: layout.tilesFrame.maxX - StoryDeskPlan.key * (next ? 1.5 : 0.5), y: layout.tilesFrame.midY)
+    }
+
+    /// The board drawn anew, with the desk of that kind of story open.
+    private func openStory(_ kind: Story.Kind) {
+        UserDefaults.standard.set(kind.rawValue, forKey: "fixture.story")
+        defer { UserDefaults.standard.removeObject(forKey: "fixture.story") }
+        let hosting = Hosting(rootView: OperateBoard(model: model).frame(width: size.width, height: size.height))
+        hosting.frame = CGRect(origin: .zero, size: size)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        turn(0.6)
+    }
+
+    func testAStoryIsAKeyAHeadlineAndReturn() throws {
+        key("s")
+        turn(0.3)
+        XCTAssertTrue(window.firstResponder is NSText, "ready to type")
+        click(storyKey(next: false))
+        XCTAssertEqual(model.fixtureSent, [], "with no headline there is nothing to read")
+        window.makeFirstResponder(nil)
+        key("s")
+        key("s")
+        turn(0.3)
+        type("Fire b 2")
+        picture("story-reading")
+        type("\r")
+        turn(0.3)
+        XCTAssertEqual(model.fixtureSent, [
+            .rundownAdd(.story([.made(name: "You: Fire b 2", [.source(.camera, "main", box: nil)], graphic: .init(templateId: "tpl_headline", fields: ["headline": "Fire b 2"]))]), before: nil),
+        ], "what is typed is the headline's, and the story is at the end of the show")
+        // The scenes are back, one more of them.
+        XCTAssertEqual(model.show?.rundown?.items.count, 7)
+        key("7")
+        turn()
+        guard case .previewSet? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+    }
+
+    func testVideosAreCarriedOntoTheirPartsOfAStoryAndItIsNext() throws {
+        let tile = try mediaTiles()
+        openStory(.said)
+        // A picture says nothing: it is not taken where somebody speaks.
+        drag(from: tile(1), to: part(2, .said), letGo: true)
+        turn(0.2)
+        drag(from: tile(0), to: part(1, .said), letGo: false)
+        picture("story-carried")
+        mouse(.leftMouseUp, part(1, .said))
+        turn(0.2)
+        click(storyKey(next: true))
+        XCTAssertEqual(model.fixtureSent, [], "one part of it is still open")
+        drag(from: tile(0), to: part(2, .said), letGo: true)
+        turn(0.2)
+        picture("story-whole")
+        XCTAssertEqual(model.fixtureSent, [], "nothing is in the show until its key is pressed")
+        click(storyKey(next: true))
+        turn(0.4)
+        XCTAssertEqual(model.fixtureSent, [
+            .rundownAdd(.story([
+                .made(name: "You", [.source(.camera, "main", box: nil)], graphic: nil),
+                .made(name: "Video", [.quiet(.source(.media, "storm", box: nil))], graphic: nil),
+                .made(name: "They speak", [.source(.media, "storm", box: nil)], graphic: nil),
+            ]), before: "B3"),
+        ])
+        picture("story-in")
+    }
+
+    func testAStoryIsGivenAnotherShapeWithARightClick() throws {
+        let tile = try mediaTiles()
+        openStory(.said)
+        drag(from: tile(0), to: part(1, .said), letGo: true)
+        drag(from: tile(0), to: part(2, .said), letGo: true)
+        turn(0.2)
+        try choose("A Video You Talk Over", from: "Then", at: part(2, .said))
+        let four: [Story.Shows] = [.you, .over, .speaks, .over]
+        let at = { (i: Int) in self.middle(StoryDeskPlan.parts(four, in: self.layout.tilesFrame).parts[i]) }
+        picture("story-shape")
+        click(storyKey(next: false))
+        XCTAssertEqual(model.fixtureSent, [], "the new part is still empty")
+        drag(from: tile(1), to: at(3), letGo: true)
+        turn(0.2)
+        try choose("Take Out of the Story", at: at(0))
+        picture("story-shaped")
+        click(storyKey(next: false))
+        turn(0.4)
+        guard case .rundownAdd(.story(let scenes), nil, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertEqual(scenes, [
+            .made(name: "Video", [.quiet(.source(.media, "storm", box: nil))], graphic: nil),
+            .made(name: "They speak", [.source(.media, "storm", box: nil)], graphic: nil),
+            .made(name: "Picture", [.source(.media, "map", box: nil)], graphic: nil),
+        ])
+    }
+
+    func testAFileOfTheMacIsDroppedOnItsPartAndAGraphicInTheHandHasTheScenes() throws {
+        let files = try someFiles()
+        openStory(.report)
+        let (no, never) = carry([files.picture], to: part(1, .report))
+        XCTAssertEqual(never, [], "a report is a video")
+        letGo(no, goesIn: false)
+        let (drag, does) = carry([files.clip], to: part(1, .report))
+        XCTAssertEqual(does, .copy)
+        picture("story-file")
+        letGo(drag, goesIn: false)
+        XCTAssertEqual(model.fixtureSent, [])
+        click(storyKey(next: false))
+        for _ in 0..<60 where model.fixtureSent.isEmpty { turn() }
+        guard case .rundownAdd(.story(let scenes), nil, _)? = model.fixtureSent.last, scenes.count == 2,
+              case .made("Report", let inside, nil) = scenes[1], case .file(let file, "Storm surge", nil)? = inside.first else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertTrue(file.hasPrefix("storm"), file)
+
+        // A graphic may be for any scene: they are in sight while it is in the
+        // hand, and the story is there again after it.
+        let at = keptGraphics()
+        key("s")
+        turn(0.3)
+        self.drag(from: at.cy, to: tile("C1"), letGo: false)
+        turn(0.2)
+        picture("story-graphic")
+        mouse(.leftMouseUp, tile("C1"))
+        turn(0.3)
+        XCTAssertEqual(model.fixtureSent.last?.name, "rundown.graphic")
+        window.makeFirstResponder(nil)
+        key("\u{1b}")
+        turn(0.2)
+        click(tile("C1"))
+        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: "C1"), "Escape puts the scenes back")
     }
 
     // MARK: Files from the Mac (v0.4.46 row 36)
@@ -936,6 +1070,7 @@ final class BoardHandsTests: XCTestCase {
             case .slideshow(let pictures, _): "slideshow of \(pictures.map(Self.said).joined(separator: " and "))"
             case .slides(let id, let change): "\(id) with \(change.pictures?.map(Self.said).joined(separator: " and ") ?? "its pictures")"
             case .file(let file, let name, let box): "\(name) as \(file.prefix { $0 != "-" })\(box == nil ? "" : " in a corner")"
+            case .quiet: "a quiet one"
             }
         })
     }
@@ -1175,6 +1310,60 @@ final class BoardHandsTests: XCTestCase {
             .elementSet(elementId: "camera-main", scope: "SCN_GUEST", entrance: .init(kind: .slide)),
             .elementSet(elementId: "guest", scope: "SCN_GUEST", entrance: .init(durationFrames: 15)),
         ])
+    }
+
+    /// Row 66: a right-click says what the fader of the row is on, and the
+    /// hand draws it.
+    func testHowAPictureLooksIsDrawnOnItsRow() throws {
+        let row = sceneList()
+        try choose("Blur", from: "Colors and Edges", at: row(0))
+        turn(0.3)
+        picture("blur")
+        let y = row(0).y + 31
+        drag(from: CGPoint(x: 87, y: y), to: CGPoint(x: 147, y: y))
+        guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
+            return XCTFail("\(model.fixtureSent)")
+        }
+        XCTAssertEqual(Array(blur.keys), [.blur])
+        XCTAssertGreaterThan(try XCTUnwrap(blur[.blur]), 0.2)
+        picture("blurred")
+        // One that goes both ways stands in the middle until it is moved.
+        try choose("Warmth", from: "Colors and Edges", at: row(0))
+        turn(0.3)
+        picture("warmth")
+        let before = model.fixtureSent.count
+        drag(from: CGPoint(x: 147, y: y), to: CGPoint(x: 117, y: y))
+        guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _) = model.fixtureSent.last else {
+            return XCTFail("\(model.fixtureSent)")
+        }
+        XCTAssertLessThan(try XCTUnwrap(warmth[.warmth]), -0.2)
+    }
+
+    /// Row 67: a video's speaker is on its row, and how loud it is is one of
+    /// the things its fader can be on.
+    func testAVideoIsHeardOrNotByTheSpeakerOnItsRow() throws {
+        let row = sceneList()
+        model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest"), .source(.media, "open_titles", box: nil)])
+        turn(0.3)
+        picture("speaker")
+        let last = { (m: ShellModel) -> (String, String?, SoundChange)? in
+            guard case .elementSet(let id, let scope, nil, nil, nil, nil, nil, nil, let sound?, nil, nil)? = m.fixtureSent.last else { return nil }
+            return (id, scope, sound)
+        }
+        // The list is 250 to 480 wide: the speaker stands before the arrow.
+        let size = try XCTUnwrap(window.contentView).bounds.size
+        let end = OperateLayout.compute(width: size.width, height: size.height, switches: 3).side
+        let speaker = CGPoint(x: end - 48, y: row(0).y)
+        click(speaker)
+        XCTAssertEqual(last(model)?.0, "asset-open_titles")
+        XCTAssertEqual(last(model)?.1, "SCN_GUEST")
+        XCTAssertEqual(last(model)?.2, .init(muted: true))
+        try choose("How Loud", from: "Sound, Colors and Edges", at: row(0))
+        turn(0.3)
+        picture("loud")
+        let y = row(0).y + 31
+        drag(from: CGPoint(x: end - 100, y: y), to: CGPoint(x: end - 150, y: y))
+        XCTAssertLessThan(try XCTUnwrap(last(model)?.2.gainDb), -1, "\(model.fixtureSent)")
     }
 
     /// Row 60: two things made one by a right-click, the third dragged in

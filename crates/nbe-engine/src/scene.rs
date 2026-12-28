@@ -7,6 +7,7 @@
 //! Decoding happens here, at `show.load` time, never in the render loop
 //! (SPEC §7.13).
 
+use crate::effects::{Effects, Named};
 use crate::entrance::{Entrance, Look};
 use crate::key::Key;
 use nbe_core::scene_graph::DEEPEST;
@@ -196,6 +197,8 @@ pub struct Layer {
     pub crop: [f32; 4],
     /// The wall that is taken out of it (§7.11, v0.4.46 row 57).
     pub key: Option<Key>,
+    /// Its colours and its edges (§7.18, v0.4.46 row 66).
+    pub effects: Effects,
     pub opacity: f32,
     pub z: i64,
     /// The frame it is gone again on the View, counted from its clock's `t0`
@@ -432,8 +435,41 @@ pub struct ElementPatch {
     pub crop: Option<[f32; 4]>,
     /// The whole of its `chromaKey`; `Some(None)` is none.
     pub key: Option<Option<Key>>,
+    /// Those of its `effects` that were changed.
+    pub effects: Named,
     /// How it comes and goes (v0.4.46 row 65).
     pub entrance: Option<Entrance>,
+    /// How loud its own sound is, and whether it is on (v0.4.46 row 67).
+    pub sound: Sound,
+}
+
+/// What a change says of an element's own sound, each part by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sound {
+    pub gain_db: Option<f32>,
+    pub muted: Option<bool>,
+}
+
+impl Sound {
+    /// Read `audio` as `element.set` has it.
+    fn read(v: &serde_json::Value) -> Result<Self, String> {
+        let mut out = Self::default();
+        for (name, value) in v.as_object().ok_or("audio is not an object")? {
+            match name.as_str() {
+                "muted" => {
+                    let muted = value.as_bool().ok_or("audio.muted is not true or false")?;
+                    out.muted = Some(muted);
+                }
+                "gainDb" => {
+                    let db = value.as_f64().filter(|v| (-60.0..=12.0).contains(v));
+                    let db = db.ok_or("audio.gainDb is not a number from -60 to 12")?;
+                    out.gain_db = Some(db as f32);
+                }
+                other => return Err(format!("audio names `{other}`")),
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// A patch that cannot apply: the code it is refused with, and why.
@@ -445,8 +481,9 @@ pub struct PatchRefusal {
 
 impl ElementPatch {
     /// Read a patch as the control plane sends one: `{ visible?, opacity?,
-    /// transform?, crop?, chromaKey? }`: the box and the part of the picture
-    /// in it are two, so that a move leaves the part as it is.
+    /// transform?, crop?, chromaKey?, effects?, entrance?, audio? }`: the box and the
+    /// part of the picture in it are two, so that a move leaves the part as it
+    /// is.
     pub fn read(v: &serde_json::Value) -> Result<Self, PatchRefusal> {
         let bad = |reason: String| PatchRefusal {
             code: "E_BAD_PAYLOAD",
@@ -475,7 +512,9 @@ impl ElementPatch {
                 "transform" => patch.rect = Some(transform_rect(value)?),
                 "crop" => patch.crop = Some(crop_rect(value)?),
                 "chromaKey" => patch.key = Some(Key::read(value).map_err(bad)?),
+                "effects" => patch.effects = Named::read(value).map_err(bad)?,
                 "entrance" => patch.entrance = Some(Entrance::read(value).map_err(bad)?),
+                "audio" => patch.sound = Sound::read(value).map_err(bad)?,
                 other => {
                     return Err(bad(format!(
                         "the patch names `{other}`, which no element has"
@@ -493,7 +532,12 @@ impl ElementPatch {
         self.rect = over.rect.or(self.rect);
         self.crop = over.crop.or(self.crop);
         self.key = over.key.or(self.key);
+        self.effects = self.effects.with(over.effects);
         self.entrance = over.entrance.or(self.entrance);
+        self.sound = Sound {
+            gain_db: over.sound.gain_db.or(self.sound.gain_db),
+            muted: over.sound.muted.or(self.sound.muted),
+        };
     }
 
     /// This patch without the fields `other` gives: a change to every
@@ -522,10 +566,15 @@ impl ElementPatch {
                 self.crop
             },
             key: if other.key.is_some() { None } else { self.key },
+            effects: self.effects.without(other.effects),
             entrance: if other.entrance.is_some() {
                 None
             } else {
                 self.entrance
+            },
+            sound: Sound {
+                gain_db: self.sound.gain_db.filter(|_| other.sound.gain_db.is_none()),
+                muted: self.sound.muted.filter(|_| other.sound.muted.is_none()),
             },
         }
     }
@@ -654,6 +703,8 @@ pub struct ElementSpec {
     /// `element.audio.gainDb` (SPEC §7.4), 0 dB by default: the element's
     /// level on its bus (D4; U2, which found it parsed and ignored).
     pub audio_gain_db: f32,
+    /// Its file has no sound, or is not ready: there is none to turn on.
+    pub no_sound: bool,
     pub color: Option<[f32; 4]>,
     /// `fields.backingColor` at `fields.backingOpacity` ([`backing_of`]): a
     /// fill under the element's text, in its box.
@@ -665,6 +716,8 @@ pub struct ElementSpec {
     pub crop: [f32; 4],
     /// `chromaKey` (§7.11), when it is enabled.
     pub key: Option<Key>,
+    /// `effects` (§7.18).
+    pub effects: Effects,
     pub opacity: f32,
     /// `enterAnimation.durationFrames`, if the element declares one. The
     /// overlay level reads these to bound a show/hide animation (§7.10); the
@@ -939,13 +992,15 @@ impl PackageIndex {
     /// - the item is not `audioPolicy: "mute"` (SPEC §17);
     /// - the element is a `clip` or a `videoLoop` (a loop loops its audio), a
     ///   `camera` (its microphone) or a `browser` (what its page plays);
-    /// - it does not declare `audio.muted` (SPEC §7.4);
+    /// - it does not declare `audio.muted` (SPEC §7.4), and is not muted in
+    ///   the scene (v0.4.46 row 67);
     /// - its asset can carry audio: `video`, `alphaVideo` or `audio`. A
     ///   picture with no track, or an asset the load never made resident,
     ///   misses in the library and plays nothing.
     ///
     /// Each source goes to the bus its `audio.bus` declares, at its
-    /// `audio.gainDb`, and sources on one bus sum. In z then manifest order.
+    /// `audio.gainDb`, or the one the scene was given for it, and sources on
+    /// one bus sum. In z then manifest order.
     ///
     /// What another scene in this one shows is heard too (v0.4.46 row 60), and
     /// once: a source that is there already is not added again.
@@ -971,7 +1026,7 @@ impl PackageIndex {
         let mut plays: Vec<ElementAudio> = Vec::new();
         let own = self.scene_of(item_ref);
         for (e, scene) in self.drawn_elements(item_ref) {
-            let Some(a) = self.element_audio(e) else {
+            let Some(a) = self.element_audio(e, scene) else {
                 continue;
             };
             let there = |p: &ElementAudio| p.asset_id == a.asset_id;
@@ -982,11 +1037,29 @@ impl PackageIndex {
         plays
     }
 
-    /// What one element plays, if it plays anything.
-    fn element_audio(&self, e: &ElementSpec) -> Option<ElementAudio> {
+    /// What `element.set` left of the sound of `e` in `scene`: a video's, and
+    /// of nothing else. A camera of the same name keeps its microphone as it
+    /// is declared, and so do a guest and a page (v0.4.46 row 67).
+    fn sound_of(&self, e: &ElementSpec, scene: Option<&str>) -> Sound {
+        match e.kind.as_str() {
+            "clip" | "videoLoop" => self.patch_of(e, scene).sound,
+            _ => Sound::default(),
+        }
+    }
+
+    /// Whether the sound of `e` is off in `scene`, as declared or as
+    /// `element.set` left it.
+    fn sound_is_off(&self, e: &ElementSpec, scene: Option<&str>) -> bool {
+        e.no_sound || self.sound_of(e, scene).muted.unwrap_or(e.audio_muted)
+    }
+
+    /// What one element plays in `scene`, if it plays anything.
+    fn element_audio(&self, e: &ElementSpec, scene: Option<&str>) -> Option<ElementAudio> {
+        let gain_db = self.sound_of(e, scene).gain_db;
+        let gain_db = gain_db.unwrap_or(e.audio_gain_db);
         Some(e)
             .filter(|e| matches!(e.kind.as_str(), "clip" | "videoLoop" | "camera" | "browser"))
-            .filter(|e| !e.audio_muted)
+            .filter(|e| !self.sound_is_off(e, scene))
             .and_then(|e| {
                 // A camera's mic (PR C): a live input, keyed by the camera's
                 // source id, on the element's bus (`mic` unless it says). And
@@ -1001,7 +1074,7 @@ impl PackageIndex {
                         element_id: e.id.clone(),
                         asset_id,
                         bus: e.audio_bus.clone(),
-                        gain_db: e.audio_gain_db,
+                        gain_db,
                         looping: false,
                     });
                 }
@@ -1010,7 +1083,7 @@ impl PackageIndex {
                     element_id: e.id.clone(),
                     asset_id: asset.to_string(),
                     bus: e.audio_bus.clone(),
-                    gain_db: e.audio_gain_db,
+                    gain_db,
                     looping: e.kind == "videoLoop",
                 })
             })
@@ -1037,7 +1110,7 @@ impl PackageIndex {
                     && self
                         .drawn_elements(item)
                         .iter()
-                        .any(|(e, _)| e.kind == "guest" && !e.audio_muted))
+                        .any(|(e, s)| e.kind == "guest" && !self.sound_is_off(e, *s)))
             })
             .cloned()
             .collect()
@@ -1052,7 +1125,7 @@ impl PackageIndex {
             let cameras = drawn.iter().filter(|(e, _)| e.kind == "camera");
             let mut cameras = cameras.peekable();
             self.item_audio_policy.get(item).map(String::as_str) == Some("mute")
-                || (cameras.peek().is_some() && cameras.all(|(e, _)| e.audio_muted))
+                || (cameras.peek().is_some() && cameras.all(|(e, s)| self.sound_is_off(e, *s)))
         };
         // Every item: a slate has no scene, and may have it off.
         self.item_kind
@@ -1207,6 +1280,7 @@ impl PackageIndex {
                         rect: FULL_RECT,
                         crop: FULL_RECT,
                         key: None,
+                        effects: Effects::NONE,
                         opacity: 1.0,
                         z: 0,
                         out_after: None,
@@ -1407,9 +1481,9 @@ impl PackageIndex {
                     match self.media_shapes.get(file) {
                         Some((shape, has_audio)) => {
                             e.rect = fitted_in(e.rect, *shape);
-                            e.audio_muted |= !has_audio;
+                            e.no_sound = !has_audio;
                         }
-                        None => e.audio_muted = true,
+                        None => e.no_sound = true,
                     }
                 }
                 e
@@ -1489,11 +1563,12 @@ impl PackageIndex {
             .insert(id.to_string(), kind.as_str().to_string());
         let element = element_spec(&serde_json::json!({
             "id": id, "kind": "clip", "z": 0, "assetId": id,
-            // Nothing to hear until it is ready.
-            "audio": { "muted": true },
         }));
         self.media_shapes.remove(id);
-        let own: Vec<ElementSpec> = element.into_iter().collect();
+        let mut own: Vec<ElementSpec> = element.into_iter().collect();
+        for e in &mut own {
+            e.no_sound = true; // nothing to hear until it is ready
+        }
         match self.changed_scenes.get_mut(id) {
             Some(changed) => changed.written = Some(own),
             None => {
@@ -1513,7 +1588,7 @@ impl PackageIndex {
         };
         for e in own.into_iter().flatten() {
             e.rect = rect;
-            e.audio_muted = !has_audio;
+            e.no_sound = !has_audio;
         }
         self.lay_changed_scenes();
     }
@@ -1654,6 +1729,7 @@ impl PackageIndex {
             alpha: patch.opacity.unwrap_or(e.opacity),
             rect: patch.rect.unwrap_or(e.rect),
             crop: patch.crop.unwrap_or(e.crop),
+            effects: patch.effects.on(e.effects),
         };
         self.moves
             .look(scene, &e.id, there, self.shown(e, scene), at)
@@ -1937,6 +2013,7 @@ impl PackageIndex {
             rect: look.rect,
             crop: look.crop,
             key: self.patch_of(e, scene).key.unwrap_or(e.key),
+            effects: look.effects,
             opacity: look.alpha,
             z: e.z,
             out_after: None,
@@ -2049,6 +2126,7 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0)
             .clamp(-60.0, 12.0) as f32,
+        no_sound: false,
         color,
         backing: backing_of(e.get("fields")),
         backing_padding_px: backing_padding_of(e.get("fields")),
@@ -2056,6 +2134,10 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
         crop: crop_of(e.get("transform").and_then(|t| t.get("crop"))),
         // Preflight has refused one that does not read.
         key: e.get("chromaKey").and_then(|k| Key::read(k).ok()).flatten(),
+        effects: e
+            .get("effects")
+            .and_then(|v| Effects::read(v).ok())
+            .unwrap_or_default(),
         opacity,
         // Preflight has refused one that does not read.
         entrance: e.get("entrance").and_then(|v| Entrance::read(v).ok()),
@@ -2433,6 +2515,7 @@ pub fn move_between(
                     crop: from_to(f.crop, l.crop),
                     // A wall is out, or it is there: as in the scene it goes to.
                     key: l.key,
+                    effects: f.effects.toward(l.effects, e),
                     opacity: lerp(f.opacity, l.opacity),
                     z: l.z,
                     out_after: l.out_after,
@@ -2731,6 +2814,7 @@ pub fn solid_scene(color: [f32; 4]) -> ResolvedScene {
             rect: FULL_RECT,
             crop: FULL_RECT,
             key: None,
+            effects: Effects::NONE,
             opacity: 1.0,
             z: 0,
             out_after: None,
@@ -2942,6 +3026,7 @@ mod move_tests {
             rect,
             crop: FULL_RECT,
             key: None,
+            effects: Effects::NONE,
             opacity: 1.0,
             z,
             out_after: None,
@@ -2953,6 +3038,7 @@ mod move_tests {
             rect,
             crop: FULL_RECT,
             key: None,
+            effects: Effects::NONE,
             opacity: 1.0,
             z,
             out_after: None,
@@ -3108,6 +3194,7 @@ mod move_tests {
             rect,
             crop: FULL_RECT,
             key: None,
+            effects: Effects::NONE,
             opacity: 1.0,
             z: 0,
             out_after: None,

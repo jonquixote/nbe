@@ -34,7 +34,7 @@ public enum Loose {
         case .corner(let place, _): scene(on: place, show: show, viewItem: viewItem, previewItem: previewItem)
         case .tile(let i): scene(tile: i, show: show, viewItem: viewItem)
         case .list(let scene): scene
-        case .gap, .preview, .view, .missing, .nowhere: nil
+        case .gap, .preview, .view, .missing, .part, .nowhere: nil
         }
     }
 
@@ -138,7 +138,7 @@ public struct SourceDrag: Equatable, Sendable {
             if let own = own(show) { return .take(own) }
             return .make(make(before, show))
         case .gap: return .send([own(show).map { .rundownAdd(.item($0.id), before: before) } ?? make(before, show)])
-        case .corner, .tile, .list, .missing, .nowhere: return nil
+        case .corner, .tile, .list, .missing, .part, .nowhere: return nil
         }
     }
 
@@ -184,6 +184,7 @@ public struct SourceDrag: Equatable, Sendable {
             let own = own(show)
             return "Let go: ON AIR, " + (own.flatMap { TransitionSwitches.pair(to: $0, from: viewItem, show: show) } ?? transition).label(rate: rate)
         case .preview: return "Let go: into the Preview"
+        case .part: return "Let go: \(source.name) in the story"
         case .gap, .corner, .tile, .list, .missing, .nowhere: return nil
         }
     }

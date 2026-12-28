@@ -95,8 +95,8 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     return withMedia(plan, state.declared(), file, name);
   };
   /** What a command asks to be in a scene, `now` being what is in it; and the plan with the files among it. */
-  const elementsAsked = (state: ControlPlaneState, given: unknown, now?: ShowScene) => {
-    let plan = state.rundownPlan()!;
+  const elementsAsked = (state: ControlPlaneState, given: unknown, now?: ShowScene, from = state.rundownPlan()!) => {
+    let plan = from;
     // A slideshow's pictures by their ids, each once; one it has already may be on its way, or gone.
     const slides = ({ pictures, ...given }: AskedSlides, has: readonly string[] = []): SlidesChange => {
       const way = given as SlidesChange; // as JSON has it: a key that is there says something
@@ -126,7 +126,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       if (!("file" in w)) return w as Wanted;
       const put = withFile(state, plan, w.file, w.name);
       plan = put.plan;
-      return { source: { kind: "media", id: put.sceneId }, ...(w.box === undefined ? {} : { box: w.box }) };
+      return { source: { kind: "media", id: put.sceneId }, ...(w.box === undefined ? {} : { box: w.box }), ...(w.audio === undefined ? {} : { audio: w.audio }) };
     });
     return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), (id) => (plan.media.some((m) => m.id === id) ? { kind: "media", id } : state.ownMedia(id))) };
   };
@@ -135,6 +135,18 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     const templateId = String(given.templateId);
     if (!state.requirePackage().templates.has(templateId)) throw new CpError("E_NOT_FOUND", `no such template: ${templateId}`);
     return { templateId, fields: given.fields as Record<string, unknown>, seconds: (given.seconds as number | undefined) ?? null };
+  };
+
+  /** With a scene of the operator's making (v0.4.46 row 37), and its id. */
+  const withMade = (state: ControlPlaneState, plan: RundownPlan, name: string, elements: unknown) => {
+    const asked = elementsAsked(state, elements, undefined, plan);
+    const sceneId = sceneIdFor(name, (id) => state.sceneIdTaken(id) || asked.plan.scenes.some((s) => s.id === id));
+    return { sceneId, plan: withNewScene(asked.plan, { id: sceneId, name, made: true, elements: asked.elements }) };
+  };
+  /** With another airing in front of `before` (null: at the end). */
+  const withAiring = (state: ControlPlaneState, plan: RundownPlan, what: { itemId: string } | { sceneId: string }, before: string | null, graphic: unknown) => {
+    const has = (id: string) => state.pkg!.scenes.has(id) || plan.media.some((m) => m.id === id) || plan.scenes.some((s) => s.id === id);
+    return adding(plan, state.itemsAsWritten(), { has }, what, before, (id) => state.itemIdTaken(id), graphic === undefined ? undefined : graphicOf(state, graphic as Record<string, unknown>));
   };
 
   reg.set("rundown.move", {
@@ -159,7 +171,18 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     sends: true,
     handler: (ctx, payload) => {
       const { state } = ctx;
+      const before = payload.beforeItemId as string | null;
       let plan = planOf(state);
+      // v0.4.46 row 68: a story's scenes, in one step.
+      if (payload.scenes !== undefined) {
+        const itemIds = (payload.scenes as Array<{ sceneId: string; graphic?: unknown } | { name: string; elements: unknown; graphic?: unknown }>).map((s) => {
+          const made = "sceneId" in s ? { plan, sceneId: s.sceneId } : withMade(state, plan, s.name, s.elements);
+          const next = withAiring(state, made.plan, { sceneId: made.sceneId }, before, s.graphic);
+          plan = next.plan;
+          return next.id;
+        });
+        return put(ctx, "story", itemIds[0]!, mustNest(state, plan), { itemId: itemIds[0], itemIds });
+      }
       let what = payload.itemId !== undefined ? { itemId: String(payload.itemId) } : { sceneId: String(payload.sceneId) };
       if (payload.file !== undefined) {
         const added = withFile(state, plan, String(payload.file), String(payload.name));
@@ -169,13 +192,11 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       // v0.4.46 row 37: a scene of the operator's own making.
       if (payload.scene !== undefined) {
         const { name, elements } = payload.scene as { name: string; elements: unknown };
-        const asked = elementsAsked(state, elements);
-        const sceneId = sceneIdFor(name, (id) => state.sceneIdTaken(id));
-        plan = withNewScene(asked.plan, { id: sceneId, name, made: true, elements: asked.elements });
-        what = { sceneId };
+        const made = withMade(state, plan, name, elements);
+        plan = made.plan;
+        what = { sceneId: made.sceneId };
       }
-      const graphic = payload.graphic === undefined ? undefined : graphicOf(state, payload.graphic as Record<string, unknown>);
-      const next = adding(plan, state.itemsAsWritten(), { has: (id) => state.pkg!.scenes.has(id) || plan.media.some((m) => m.id === id) || plan.scenes.some((s) => s.id === id) }, what, payload.beforeItemId as string | null, (id) => state.itemIdTaken(id), graphic);
+      const next = withAiring(state, plan, what, before, payload.graphic);
       return put(ctx, "add", next.id, mustNest(state, next.plan), { itemId: next.id });
     },
   });

@@ -1,6 +1,6 @@
 //! Section 16.5 — element/graphic commands.
 
-import { CpError, ElementPatchSchema, type ChromaKey, type Crop, type ElementPatch, type Entrance } from "../protocol.js";
+import { CpError, ElementPatchSchema, type ChromaKey, type Crop, type Effects, type ElementPatch, type Entrance } from "../protocol.js";
 import { BOX_FIXED_KINDS } from "../package.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
 import { cropOf, type ControlPlaneState } from "../state.js";
@@ -63,7 +63,8 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
   // A `scope` (v0.4.46 row 22) is a scene: the change is that scene's own,
   // and a change to every element with the id is the last word on what it
   // changes. Row 1's refusal stands for what is still unbuilt: the box of a
-  // graphic, ticker or clock, which has no picture to key or to crop either.
+  // graphic, ticker or clock, which has no picture to key, to crop or to
+  // colour either.
   // An undeclared element is E_NOT_FOUND first.
   reg.set("element.toggle", {
     forward: false,
@@ -89,14 +90,19 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
       const scope = sceneScope(ctx.state, elementId, payload.scope);
-      const { chromaKey, entrance, transform: moved, ...rest } = payload.patch as Record<string, unknown> & {
+      const { chromaKey, effects, entrance, transform: moved, ...rest } = payload.patch as Record<string, unknown> & {
         chromaKey?: Partial<ChromaKey>;
+        effects?: Effects;
         entrance?: Partial<Entrance>;
         transform?: ElementPatch["transform"] & { crop?: Crop };
       };
       const { crop, ...transform } = moved ?? {};
-      if ((chromaKey !== undefined || crop !== undefined) && ctx.state.isSlideshow(elementId, scope)) {
+      const ofItsPicture = chromaKey !== undefined || crop !== undefined || effects !== undefined;
+      if (ofItsPicture && ctx.state.isSlideshow(elementId, scope)) {
         throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is a slideshow, which shows its pictures as they are. Nothing changed`);
+      }
+      if (rest.audio !== undefined && !ctx.state.playsSound(elementId, scope)) {
+        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is no video with sound of its own${scope === undefined ? " in every scene that has it" : ""}. Nothing changed`);
       }
       // Scoped, the scene's own element; else every one with the id (a box
       // is fixed if any is).
@@ -105,10 +111,10 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
         ? pkg.elements.get(elementId)!
         : pkg.scenes.get(scope)!.elements.find((e) => e.id === elementId)!;
       if (el.boxFixed ?? BOX_FIXED_KINDS.has(el.kind)) {
-        if (chromaKey !== undefined || crop !== undefined) {
+        if (ofItsPicture) {
           throw new CpError(
             "E_UNSUPPORTED_FEATURE",
-            `element ${elementId} is a ${el.kind}: it is no picture to take a background out of, or to show a part of. Nothing changed`,
+            `element ${elementId} is a ${el.kind}: it is no picture to take a background out of, to show a part of, or to colour. Nothing changed`,
           );
         }
         if (moved !== undefined) {
@@ -124,6 +130,7 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
         ...(moved !== undefined && (crop === undefined || Object.keys(transform).length > 0) && { transform }),
         ...(crop !== undefined && { crop }),
         ...(chromaKey !== undefined && { chromaKey: keyedAs(ctx.state.chromaKeyOf(elementId, scope), chromaKey, elementId) }),
+        ...(effects !== undefined && { effects }),
         ...(entrance !== undefined && { entrance: { ...ctx.state.entranceOf(elementId, scope), ...entrance } }),
       });
       if (!parsed.success) {

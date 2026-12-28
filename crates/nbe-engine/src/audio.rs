@@ -338,6 +338,48 @@ impl Bus {
     }
 }
 
+/// How loud a source is, linear; one that is changed gets there in 30 ms. It
+/// is worked out from the place in the show, not counted: the program and each
+/// guest's return play the same source, and have it alike.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Level {
+    from: f32,
+    to: f32,
+    /// The sample it starts from `from` at.
+    since: i64,
+}
+
+impl From<f32> for Level {
+    fn from(gain: f32) -> Self {
+        Self {
+            from: gain,
+            to: gain,
+            since: 0,
+        }
+    }
+}
+
+impl Level {
+    const SAMPLES: i64 = SAMPLE_RATE as i64 * 30 / 1000;
+
+    #[inline]
+    fn at(self, sample: i64) -> f32 {
+        let gone = (sample - self.since).clamp(0, Self::SAMPLES);
+        self.from + (self.to - self.from) * gone as f32 / Self::SAMPLES as f32
+    }
+
+    /// From where it is at `sample`, to `to`.
+    fn go(&mut self, to: f32, sample: i64) {
+        if to != self.to {
+            *self = Self {
+                from: self.at(sample),
+                to,
+                since: sample,
+            };
+        }
+    }
+}
+
 /// What a bus is fed by. Sources are pre-rendered or generated; nothing here
 /// reads a file (SPEC §8.9's rule: decode happens at load/arm, elsewhere).
 #[derive(Debug, Clone)]
@@ -349,8 +391,9 @@ pub enum Source {
         t0: u64,
         looping: bool,
         /// Linear gain: the element's `audio.gainDb` (the device-audio design
-        /// record, D4; U2). 1.0 for a source no element declares.
-        gain: f32,
+        /// record, D4; U2), or the one its scene was given (v0.4.46 row 67).
+        /// 1.0 for a source no element declares.
+        gain: Level,
     },
     /// A test tone, for the synthetic guest bus and the acceptance tests.
     Tone { hz: f32, amplitude: f32 },
@@ -381,6 +424,28 @@ impl Source {
                 Source::Live { input: b, gain: y },
             ) if std::sync::Arc::ptr_eq(a, b) && x == y
         )
+    }
+
+    /// Whether `next` is this same file from the same moment on, or this same
+    /// live input at its level: at most how loud it is differs.
+    fn is_same_as(&self, next: &Self) -> bool {
+        match (self, next) {
+            (
+                Source::Pcm {
+                    samples: a,
+                    t0: from_a,
+                    looping: round_a,
+                    ..
+                },
+                Source::Pcm {
+                    samples: b,
+                    t0: from_b,
+                    looping: round_b,
+                    ..
+                },
+            ) => std::sync::Arc::ptr_eq(a, b) && from_a == from_b && round_a == round_b,
+            _ => self.goes_on_as(next),
+        }
     }
 
     /// Whether this Mac plays it by itself, beside the show.
@@ -560,6 +625,8 @@ pub struct AudioGraph {
     voice_scratch: Vec<f32>,
     voice_block: usize,
     voice_base: i64,
+    /// The sample after the last program block, where a level begins to move.
+    next_sample: i64,
     /// Voices that ended since the last [`AudioGraph::take_ended_voices`].
     /// Allocated once (32): the render pushes only while there is room, and
     /// counts the rest in `ended_overflow`, so it never allocates.
@@ -619,6 +686,7 @@ impl AudioGraph {
             voice_scratch: vec![0.0; 8192],
             voice_block: 0,
             voice_base: 0,
+            next_sample: 0,
             ended: Vec::with_capacity(32),
             ended_overflow: 0,
             guest_scratch: BTreeMap::new(),
@@ -867,6 +935,30 @@ impl AudioGraph {
         now.map_or(feed.is_empty(), |now| {
             now.len() == feed.len() && now.iter().zip(feed).all(|(a, b)| a.goes_on_as(b))
         })
+    }
+
+    /// Bring what bus `id` plays to the levels `feed` has, when it plays those
+    /// very sources: a level under the hand is no swap, thirty times a second.
+    /// `false`, and nothing done, when it plays anything else.
+    pub fn move_levels(&mut self, id: BusId, feed: &[Source]) -> bool {
+        let next = self.next_sample;
+        let now = match self.pending_swaps.iter_mut().rev().find(|p| p.bus == id) {
+            Some(p) => p.sources.as_mut(),
+            None => self.sources.get_mut(&id),
+        };
+        let Some(now) = now.filter(|now| {
+            !feed.is_empty()
+                && now.len() == feed.len()
+                && now.iter().zip(feed).all(|(a, b)| a.is_same_as(b))
+        }) else {
+            return false;
+        };
+        for (is, to) in now.iter_mut().zip(feed) {
+            if let (Source::Pcm { gain, .. }, Source::Pcm { gain: to, .. }) = (is, to) {
+                gain.go(to.to, next);
+            }
+        }
+        true
     }
 
     /// Whether something in the program is not for this Mac to play: the
@@ -1285,6 +1377,7 @@ impl AudioGraph {
             limiter,
             program_meter,
             next_out_pos,
+            next_sample,
             talk,
             talk_trace,
             talk_trace_len,
@@ -1301,6 +1394,7 @@ impl AudioGraph {
         }
         *voice_block = 0;
         *voice_base = base;
+        *next_sample = base + frames as i64;
         // Talkback's share per frame, advanced once here; the mic's program
         // share below and each return read these values.
         for t in talk_trace[..frames].iter_mut() {
@@ -1905,6 +1999,7 @@ fn render_sources(
                     } else {
                         pos * CHANNELS as i64
                     };
+                    let gain = gain.at(base_sample + f as i64);
                     for c in 0..CHANNELS {
                         let i = (idx + c as i64) as usize % samples.len();
                         out[f * CHANNELS + c] += samples[i] * gain;

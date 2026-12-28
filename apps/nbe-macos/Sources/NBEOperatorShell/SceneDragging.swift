@@ -122,7 +122,7 @@ struct SceneDragView: View {
         return switch target {
         case .view: .red
         case .preview: .green
-        case .gap, .missing, .corner, .tile, .list, .nowhere: .white
+        case .gap, .missing, .corner, .tile, .list, .part, .nowhere: .white
         }
     }
 
@@ -136,7 +136,7 @@ struct SceneDragView: View {
         case .view, .preview:
             MonitorLight(frame: target == .view ? layout.viewFrame : layout.previewFrame, lamp: target == .view ? .red : .green,
                          words: SceneDrag.words(target, item: item, show: show, viewItem: viewItem, transition: transition, rate: boardRate) ?? "")
-        case .missing, .corner, .tile, .list, .nowhere: EmptyView()
+        case .missing, .corner, .tile, .list, .part, .nowhere: EmptyView()
         }
     }
 }
@@ -153,6 +153,8 @@ struct SourceDragView: View {
     let transition: TransitionChoice
     /// Where the Scene list is, while it is open.
     let list: () -> CGRect?
+    /// The story being put together, while its desk is open.
+    let story: Story?
     let target: (SourceDrag) -> SceneDrag.Target
 
     var body: some View {
@@ -162,7 +164,7 @@ struct SourceDragView: View {
                 LooseLight(target: target, name: drag.source.name,
                            words: drag.words(target, show: show, viewItem: viewItem, previewItem: previewItem, transition: transition, rate: boardRate),
                            scene: Loose.scene(target, show: show, viewItem: viewItem, previewItem: previewItem),
-                           layout: layout, count: show?.rundown?.items.count ?? 0, running: running, list: list(), at: drag.at)
+                           layout: layout, count: show?.rundown?.items.count ?? 0, running: running, list: list(), story: story, at: drag.at)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -183,13 +185,14 @@ struct LooseLight: View {
     let count: Int
     let running: Bool
     var list: CGRect? = nil
+    var story: Story? = nil
     let at: CGPoint
     var width = 190.0
 
     private var lamp: Lamp {
         switch target {
         case .view: running ? .red : .white
-        case .preview, .missing: .green
+        case .preview, .missing, .part: .green
         case .corner, .tile, .list: scene?.live == true ? .red : .green
         case .gap, .nowhere: .white
         }
@@ -208,6 +211,8 @@ struct LooseLight: View {
             OverTile(name: name, words: words ?? "", lamp: lamp, tile: tile, row: layout.tilesFrame)
         case .list:
             if let list { LampFrame(lamp: lamp, width: 2, radius: 7).frame(width: list.width, height: list.height).offset(x: list.minX, y: list.minY) }
+        case .part(let part):
+            if let story { StoryPartLight(part: part, shape: story.shape, tiles: layout.tilesFrame) }
         case .view, .nowhere: EmptyView()
         }
         switch target {
@@ -362,9 +367,7 @@ struct AddSourceLines: View {
     let slideshow: () -> Void
 
     var body: some View {
-        let names = InputNames.decode(UserDefaults.standard.string(forKey: InputNames.storageKey) ?? "{}")
-        let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
-        ForEach(AddMenu.sources(show: model.show, inputs: inputs), id: \.first!.id) { kind in
+        ForEach(AddMenu.sources(show: model.show, inputs: model.namedInputs), id: \.first!.id) { kind in
             Section {
                 ForEach(kind) { s in
                     Button { add(s) } label: { Label(s.title, systemImage: s.symbol) }
@@ -390,6 +393,8 @@ struct AddSceneKey: View {
     /// Files picked in the Mac's own window, for the end of the show: each a
     /// scene, or all of them one slideshow.
     let bring: ([URL], _ slideshow: Bool) -> Void
+    /// A whole story, put together where the scenes are.
+    let tell: (Story.Kind) -> Void
 
     var body: some View {
         let scenes = model.show?.scenes ?? []
@@ -398,6 +403,11 @@ struct AddSceneKey: View {
                            slideshow: { FileDropping.pictures("for a slideshow at the end of the show") { bring($0, true) } })
             Button { model.run(AddMenu.scene(of: nil)) } label: { Label("Empty Scene", systemImage: "rectangle.dashed") }
             Divider()
+            Menu("A Whole Story") {
+                ForEach(Story.Kind.allCases) { kind in
+                    Button { tell(kind) } label: { Label(kind.title, systemImage: kind.symbol) }.help(kind.words)
+                }
+            }
             Menu("Show a Scene Again") {
                 ForEach(scenes) { scene in
                     Button(scene.name ?? SoundName.of(scene.id)) { model.run(.rundownAdd(.scene(scene.id), before: nil)) }
@@ -413,7 +423,7 @@ struct AddSceneKey: View {
         .menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, cut: .tile, inset: 0))
         .disabled(model.show?.rundown == nil || !model.may(.rundownAdd(.scene(""), before: nil)))
-        .help("Add a scene: a camera, a guest, a web page, your screen, a video, a picture or a slideshow. Files can be dropped on the board too")
+        .help("Add a scene: a camera, a guest, a web page, your screen, a video, a picture or a slideshow, or a whole story (key S). Files can be dropped on the board too")
     }
 }
 

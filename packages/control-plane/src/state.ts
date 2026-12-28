@@ -40,6 +40,8 @@ import {
   type ResyncViewItemEnd,
   type ChromaKey,
   type Entrance,
+  type Effects,
+  IN_PARTS,
   type Crop,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
@@ -160,6 +162,10 @@ export interface PackageElement {
   opacity?: number | undefined;
   transform?: { x?: number; y?: number; w?: number; h?: number; crop?: Crop } | undefined;
   chromaKey?: ChromaKey | undefined;
+  /** v0.4.46 row 66: its colours and its edges. */
+  effects?: Effects | undefined;
+  /** v0.4.46 row 67: its own sound. */
+  audio?: { gainDb?: number | undefined; muted?: boolean | undefined } | undefined;
   assetId?: string | undefined;
   templateId?: string | undefined;
   /** v0.4.46 row 36: a `clip` element whose file is a picture: nothing of it plays. */
@@ -214,6 +220,36 @@ export function cropOf(c: Crop | undefined): Required<Crop> {
   const [u, v] = [Math.min(c?.u ?? 0, 0.99), Math.min(c?.v ?? 0, 0.99)];
   return { u, v, w: Math.min(c?.w ?? 1, 1 - u), h: Math.min(c?.h ?? 1, 1 - v) };
 }
+/** A change to an element with `over` laid on it: its fields replace, and of the ones that are in parts each part. */
+function laidOver(patch: ElementPatch | undefined, over: ElementPatch): ElementPatch {
+  const parts = IN_PARTS.filter((f) => patch?.[f] && over[f]).map((f) => [f, { ...patch![f], ...over[f] }]);
+  return { ...patch, ...over, ...Object.fromEntries(parts) };
+}
+/**
+ * What is left of a change when `goes` is taken out of it: a field that is in
+ * parts loses those parts alone, so a scene that blurs somebody goes on
+ * blurring them when every scene is made warmer (SPEC §7.18).
+ */
+function leftOf(patch: ElementPatch, goes: (field: keyof ElementPatch, part?: string) => boolean): ElementPatch {
+  const inParts = new Set<string>(IN_PARTS);
+  return Object.fromEntries(
+    Object.entries(patch).flatMap(([field, value]): Array<[string, unknown]> => {
+      const f = field as keyof ElementPatch;
+      if (!inParts.has(field)) return goes(f) ? [] : [[field, value]];
+      const kept = Object.entries(value as object).filter(([part]) => !goes(f, part));
+      return kept.length === 0 ? [] : [[field, Object.fromEntries(kept)]];
+    }),
+  ) as ElementPatch;
+}
+/** The files that are pictures, by their names. */
+const IMAGE_FILE = /\.(png|jpe?g|webp)$/i;
+/** An element whose file can have sound of its own: a video, not a picture. */
+const hasSound = (e: PackageElement, assets: ReadonlyMap<string, string>): boolean =>
+  (e.kind === "clip" || e.kind === "videoLoop") && e.still !== true && !IMAGE_FILE.test(assets.get(e.assetId ?? "") ?? "");
+/** The effects that do anything (SPEC §7.18): one at 0 is none. */
+export function whatIsSet(effects: Effects | undefined): Effects {
+  return Object.fromEntries(Object.entries(effects ?? {}).filter(([, much]) => much !== 0));
+}
 /** How an element comes and goes as the show has it: a fade of 0.3 s when it says nothing (the render node's `Entrance::usual`). */
 export function entranceAs(e: PackageElement | undefined, houseRate: number): Entrance {
   const frames = e?.entrance?.durationFrames ?? e?.enterAnimation?.durationFrames ?? e?.exitAnimation?.durationFrames;
@@ -245,13 +281,17 @@ export interface SceneElementView {
   /** The part of its picture that is shown (row 58), and what is taken out of the picture's background (row 57). */
   crop: Required<Crop>;
   wall: ReturnType<typeof wallOf>;
+  /** Its colours and its edges, those that are not as they came (row 66). */
+  effects: Effects;
+  /** Its own sound in the scene: how loud, and whether it is on (row 67); null for what has none. */
+  sound: { gainDb: number; muted: boolean } | null;
   /** How it comes into the scene, and leaves it (row 65). */
   entrance: Entrance;
   /** Its box cannot move on air in this build (a graphic, a ticker, a clock). */
   boxFixed: boolean;
   /** How a slideshow goes, and its pictures in their order, each with where it is on this Mac (row 62); null for what is none. */
   slides: (Omit<Slides, "assetIds"> & { pictures: Array<{ id: string; name: string; state: MissingFile["state"]; path: string }> }) | null;
-  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "entrance">;
+  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "effects" | "sound" | "entrance">;
   /** The fields this scene's own change holds, and those the change to every element with the id holds. */
   changedHere: string[];
   changedEverywhere: string[];
@@ -406,7 +446,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
+  did: "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -1069,17 +1109,17 @@ export class ControlPlaneState {
   patchElement(elementId: string, patch: ElementPatch, sceneId?: string): void {
     if (sceneId !== undefined) {
       const key = scenePatchKey(sceneId, elementId);
-      this.elementPatches.set(key, { ...this.elementPatches.get(key), ...patch });
+      this.elementPatches.set(key, laidOver(this.elementPatches.get(key), patch));
       return;
     }
     const suffix = `/${elementId}`;
     for (const [key, own] of [...this.elementPatches]) {
       if (!key.endsWith(suffix)) continue;
-      const kept = Object.fromEntries(Object.entries(own).filter(([field]) => !(field in patch))) as ElementPatch;
+      const kept = leftOf(own, (field, part) => (part === undefined ? field in patch : part in (patch[field] as object | undefined ?? {})));
       if (Object.keys(kept).length === 0) this.elementPatches.delete(key);
       else this.elementPatches.set(key, kept);
     }
-    this.elementPatches.set(elementId, { ...this.elementPatches.get(elementId), ...patch });
+    this.elementPatches.set(elementId, laidOver(this.elementPatches.get(elementId), patch));
   }
 
   /**
@@ -1147,12 +1187,15 @@ export class ControlPlaneState {
       .map(({ e }) => {
         const all = this.elementPatches.get(e.id) ?? {};
         const own = this.elementPatches.get(scenePatchKey(sceneId, e.id)) ?? {};
+        const plays = hasSound(e, this.pkg!.assets);
         const declared = {
           visible: e.visible ?? true,
           opacity: e.opacity ?? 1,
           box: boxOf(e.transform),
           crop: cropOf(e.transform?.crop),
           wall: wallOf(e.chromaKey),
+          effects: whatIsSet(e.effects),
+          sound: plays ? { gainDb: e.audio?.gainDb ?? 0, muted: e.audio?.muted ?? false } : null,
           entrance: entranceAs(e, this.pkg!.houseRate),
         };
         const transform = own.transform ?? all.transform;
@@ -1179,6 +1222,11 @@ export class ControlPlaneState {
           box: transform !== undefined ? boxOf(transform) : declared.box,
           crop: cropOf(own.crop ?? all.crop ?? e.transform?.crop),
           wall: wallOf(own.chromaKey ?? all.chromaKey ?? e.chromaKey),
+          effects: whatIsSet({ ...e.effects, ...all.effects, ...own.effects }),
+          sound: declared.sound && {
+            gainDb: own.audio?.gainDb ?? all.audio?.gainDb ?? declared.sound.gainDb,
+            muted: own.audio?.muted ?? all.audio?.muted ?? declared.sound.muted,
+          },
           entrance: own.entrance ?? all.entrance ?? declared.entrance,
           boxFixed: e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind),
           slides: this.slidesView(e),
@@ -1206,6 +1254,18 @@ export class ControlPlaneState {
       };
     };
     return { ...way, pictures: assetIds.map(picture) };
+  }
+
+  /**
+   * Whether a change to the sound of `elementId`, in scene `scope` or in every
+   * one, is a video's (v0.4.46 row 67). One that would reach a camera, a guest
+   * or a page of the same name is not: it is not to open anybody's microphone.
+   */
+  playsSound(elementId: string, scope?: string): boolean {
+    const pkg = this.requirePackage();
+    const of = scope === undefined ? [...[...pkg.scenes.values()].map((s) => s.elements), ...(pkg.overlayElements?.values() ?? [])] : [pkg.scenes.get(scope)?.elements ?? []];
+    const named = of.flat().filter((e) => e.id === elementId);
+    return named.some((e) => hasSound(e, pkg.assets)) && !named.some((e) => ["camera", "guest", "browser"].includes(e.kind));
   }
 
   /** Whether an element of the show, or the one scene `scope` has, is a slideshow. */
@@ -1748,7 +1808,7 @@ export class ControlPlaneState {
     const declared = all ? inScene(this.pkg!.scenes.get(key.slice(0, slash))) : [...this.pkg!.scenes.values()].flatMap(inScene);
     const anywhere = this.pkg!.elements.get(id);
     const shown = all || !anywhere ? declared : [...declared, anywhere];
-    const same: Record<keyof ElementPatch, () => boolean> = {
+    const same: Record<Exclude<keyof ElementPatch, (typeof IN_PARTS)[number]>, () => boolean> = {
       visible: () => shown.every((e) => (e.visible ?? true) === patch.visible),
       opacity: () => all !== undefined && declared.every((e) => (e.opacity ?? 1) === patch.opacity),
       transform: () => all !== undefined && declared.every((e) => isDeepStrictEqual(boxOf(e.transform), boxOf(patch.transform))),
@@ -1756,9 +1816,14 @@ export class ControlPlaneState {
       chromaKey: () => all !== undefined && patch.chromaKey?.enabled === false && declared.every((e) => e.chromaKey?.enabled !== true),
       entrance: () => all !== undefined && declared.every((e) => isDeepStrictEqual(entranceAs(e, this.pkg!.houseRate), patch.entrance)),
     };
-    return Object.fromEntries(
-      Object.entries(patch).filter(([f]) => (all !== undefined && f in all) || !same[f as keyof ElementPatch]()),
-    ) as ElementPatch;
+    // One that was not written is 0, and of a sound, on.
+    const part = (field: (typeof IN_PARTS)[number], name: string, of: Partial<Record<string, unknown>> | undefined) =>
+      of?.[name] ?? (field === "audio" && name === "muted" ? false : 0);
+    return leftOf(patch, (field, name) => {
+      if (name === undefined) return !(all !== undefined && field in all) && same[field as keyof typeof same]();
+      const f = field as (typeof IN_PARTS)[number];
+      return all !== undefined && !(name in (all[f] ?? {})) && declared.every((e) => part(f, name, e[f]) === part(f, name, patch[f]));
+    });
   }
 
   /** The keys of the elements' changes that were made by hand since the load. */
@@ -2129,6 +2194,8 @@ export class ControlPlaneState {
       : !one ? "element"
       : patch.transform ? "place"
       : patch.chromaKey ? "wall"
+      : patch.effects ? "effects"
+      : patch.audio ? "sound"
       : patch.entrance ? "entrance"
       : patch.opacity !== undefined ? "opacity"
       : patch.visible ? "show" : "hide";

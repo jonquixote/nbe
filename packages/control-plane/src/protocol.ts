@@ -194,6 +194,9 @@ export const ElementBoxSchema = z
   .strict();
 /** What an element made on the board shows: a camera, a guest, a web page, or a window or screen of this Mac by its id, a file put into the show by its own, or (v0.4.46 row 60) another scene of the show by its. */
 export const ElementSourceSchema = z.object({ kind: z.enum(["camera", "guest", "browser", "screen", "media", "scene"]), id: madeId }).strict();
+/** How loud an element's own sound is in a scene, and whether it is on (SPEC §7.4, v0.4.46 row 67). */
+export const soundSchema = z.object({ gainDb: z.number().min(-60).max(12).optional(), muted: z.boolean().optional() }).strict();
+
 /** v0.4.46 row 60: what is in a group, by the ids it has in its scene. */
 const inGroup = z.array(id).min(1).max(1_000);
 
@@ -224,14 +227,18 @@ export const AskedElementSchema = z.union([
   z.object({ group: inGroup }).strict(),
   z.object({ slides: askedSlides.required({ pictures: true }), box: ElementBoxSchema.optional() }).strict(),
   z.object({ id, of: id }).strict(),
-  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional() }).strict(),
-  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional() }).strict(),
+  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional(), audio: soundSchema.optional() }).strict(),
 ]);
 export type AskedElement = z.infer<typeof AskedElementSchema>;
 /** The most elements a command may put in one scene. */
 export const SCENE_ELEMENTS_MAX = 24;
 /** What is in a scene, the lowest first. */
 const sceneElements = z.array(AskedElementSchema).max(SCENE_ELEMENTS_MAX);
+/** A graphic that comes in with a scene and goes with it (v0.4.46 row 34). */
+const sceneGraphic = z.object({ templateId: id, fields: sceneGraphicFields, seconds: graphicSeconds }).strict();
+/** The most scenes one story brings (v0.4.46 row 68). */
+export const STORY_MAX = 12;
 
 /**
  * Whether `url` is a page on the web (v0.4.46 row 28): http or https, with a
@@ -324,6 +331,13 @@ const cropSchema = z
   .strict();
 export type Crop = z.infer<typeof cropSchema>;
 
+/** How a picture looks beside what is in it (SPEC §7.18, v0.4.46 row 66): the manifest's `$defs.Effects`. One at 0 does nothing. */
+const [eitherWay, some] = [z.number().min(-1).max(1).optional(), z.number().min(0).max(1).optional()];
+const effectsSchema = z
+  .object({ brightness: eitherWay, contrast: eitherWay, saturation: eitherWay, warmth: eitherWay, sharpness: some, blur: some, corners: some })
+  .strict();
+export type Effects = z.infer<typeof effectsSchema>;
+
 /** How an element comes into a picture, and leaves it the same way (SPEC §7.4, v0.4.46 row 65). */
 const entranceShape = { kind: z.enum(["cut", "fade", "slide", "grow"]), durationFrames: z.number().int().min(1).max(600) };
 export type Entrance = z.infer<z.ZodObject<typeof entranceShape>>;
@@ -335,7 +349,8 @@ export type Entrance = z.infer<z.ZodObject<typeof entranceShape>>;
  * in the manifest's ranges (`$defs.Transform`), absent keys at its defaults.
  * The part of the picture that is shown is a field of its own, `crop` (row
  * 58 of v0.4.46), so that a move leaves it as it is; `chromaKey` (row 57) is
- * whole, whatever part of it a command named.
+ * whole, whatever part of it a command named. `effects` (row 66) and `audio`
+ * (row 67) have what was changed of them, and no word on the rest.
  * The engine reads the same shape (`scene.rs` `ElementPatch::read`).
  */
 export const ElementPatchSchema = z
@@ -345,11 +360,15 @@ export const ElementPatchSchema = z
     transform: z.object(boxShape).strict().optional(),
     crop: cropSchema.optional(),
     chromaKey: chromaKeyPatchSchema.required({ enabled: true }).optional(),
+    effects: effectsSchema.optional(),
+    audio: soundSchema.optional(),
     entrance: z.object(entranceShape).strict().optional(),
   })
   .strict();
 export type ElementPatch = z.infer<typeof ElementPatchSchema>;
 export type ChromaKey = NonNullable<ElementPatch["chromaKey"]>;
+/** The fields of a change that are changed part by part: one part says nothing of another. */
+export const IN_PARTS = ["effects", "audio"] as const satisfies ReadonlyArray<keyof ElementPatch>;
 
 // ---------------------------------------------------------------------------
 // Command payload schemas (Section 16 — one entry per command)
@@ -472,6 +491,8 @@ export const CommandPayloadSchemas = {
           opacity: z.number().min(0).max(1).optional(),
           transform: transformSchema.optional(),
           chromaKey: chromaKeyPatchSchema.optional(),
+          effects: effectsSchema.optional(),
+          audio: soundSchema.optional(),
           entrance: z.object(entranceShape).partial().strict().optional(),
         })
         .strict(),
@@ -659,11 +680,24 @@ export const CommandPayloadSchemas = {
       file: mediaFile.optional(),
       name: givenName.optional(),
       scene: z.object({ name: givenName, elements: sceneElements }).strict().optional(),
+      // v0.4.46 row 68: a story's, one after the other, each with its graphic:
+      // one the show has, shown again, or one that is made for it.
+      scenes: z
+        .array(
+          z.union([
+            z.object({ sceneId: id, graphic: sceneGraphic.optional() }).strict(),
+            z.object({ name: givenName, elements: sceneElements, graphic: sceneGraphic.optional() }).strict(),
+          ]),
+        )
+        .min(1)
+        .max(STORY_MAX)
+        .optional(),
       beforeItemId: id.nullable(),
-      graphic: z.object({ templateId: id, fields: sceneGraphicFields, seconds: graphicSeconds }).strict().optional(),
+      graphic: sceneGraphic.optional(),
     })
     .strict()
-    .refine((p) => [p.itemId, p.sceneId, p.file, p.scene].filter((v) => v !== undefined).length === 1, { message: "name an itemId, a sceneId, a file or a scene, one of them" })
+    .refine((p) => [p.itemId, p.sceneId, p.file, p.scene, p.scenes].filter((v) => v !== undefined).length === 1, { message: "name an itemId, a sceneId, a file, a scene or scenes, one of them" })
+    .refine((p) => p.scenes === undefined || p.graphic === undefined, { message: "each of the scenes has its own graphic" })
     .refine((p) => (p.name === undefined) === (p.file === undefined), { message: "a file has a name, and only a file" }),
   "scene.set": z
     .object({ sceneId: id, name: givenName.optional(), elements: sceneElements.optional() })

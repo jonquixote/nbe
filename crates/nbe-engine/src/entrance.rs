@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::effects::Effects;
 use crate::scene::{scene_patch_key, ElementSpec, Layer, LayerSource, PackageIndex, Seen};
 
 /// How something comes, and goes the same way back.
@@ -85,6 +86,7 @@ pub struct Look {
     pub alpha: f32,
     pub rect: [f32; 4],
     pub crop: [f32; 4],
+    pub effects: Effects,
 }
 
 impl Look {
@@ -93,11 +95,13 @@ impl Look {
             alpha: layer.opacity,
             rect: layer.rect,
             crop: layer.crop,
+            effects: layer.effects,
         }
     }
 
     pub fn put_on(self, layer: &mut Layer) {
         (layer.opacity, layer.rect, layer.crop) = (self.alpha, self.rect, self.crop);
+        layer.effects = self.effects;
     }
 
     /// Where `kind` has it come from, and go to. `bounds` is what is seen of
@@ -191,6 +195,7 @@ impl Move {
             alpha: part(self.from.alpha, to.alpha, p),
             rect: all(self.from.rect, to.rect),
             crop: all(self.from.crop, to.crop),
+            effects: self.from.effects.toward(to.effects, eased),
         })
     }
 }

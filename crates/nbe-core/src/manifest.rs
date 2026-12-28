@@ -704,6 +704,9 @@ pub struct Element {
     pub opacity: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chroma_key: Option<ChromaKey>,
+    /// Its colours and its edges (v0.4.46 row 66).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Effects>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<LayerAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -741,6 +744,19 @@ pub enum ElementKind {
     Group,
     Slideshow,
     Plugin,
+}
+
+/// How a picture looks beside what is in it (SPEC §7.18); at 0 each does nothing.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct Effects {
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub warmth: f64,
+    pub sharpness: f64,
+    pub blur: f64,
+    pub corners: f64,
 }
 
 /// How something comes into a picture, and leaves it the same way (SPEC §7.4).

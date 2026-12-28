@@ -29,6 +29,8 @@ fn index() -> nbe_engine::scene::PackageIndex {
                 { "id": "c", "kind": "clip", "z": 0, "assetId": "clip" } ] },
             { "id": "SCN_CAM", "elements": [
                 { "id": "cam", "kind": "camera", "z": 0, "cameraId": "cam1" } ] },
+            { "id": "SCN_CAM_MUTED", "elements": [
+                { "id": "c", "kind": "camera", "z": 0, "cameraId": "cam1", "audio": { "muted": true } } ] },
             { "id": "SCN_GUEST", "elements": [
                 { "id": "g", "kind": "guest", "z": 0, "guestId": "G" } ] },
             { "id": "SCN_GUEST_MUTED", "elements": [
@@ -43,6 +45,7 @@ fn index() -> nbe_engine::scene::PackageIndex {
             { "id": "STILL", "kind": "sceneRef", "sceneRef": "SCN_STILL" },
             { "id": "CLIP", "kind": "sceneRef", "sceneRef": "SCN_CLIP" },
             { "id": "CAM", "kind": "sceneRef", "sceneRef": "SCN_CAM" },
+            { "id": "CAM_MUTED", "kind": "sceneRef", "sceneRef": "SCN_CAM_MUTED" },
             { "id": "GUEST", "kind": "sceneRef", "sceneRef": "SCN_GUEST" },
             { "id": "GUEST_MUTED", "kind": "sceneRef", "sceneRef": "SCN_GUEST_MUTED" },
             { "id": "GUEST_HIDDEN", "kind": "sceneRef", "sceneRef": "SCN_GUEST_HIDDEN" },
@@ -347,4 +350,26 @@ fn every_change_of_the_view_item_republishes_whether_it_has_audio() {
         Some(true),
         "view.take after the reload: the set is the new package's",
     );
+}
+
+/// v0.4.46 row 67: the sound a scene is given for an element is a video's. A
+/// camera, a guest and a page of that name are heard as they are declared: no
+/// change to a clip opens a microphone.
+#[test]
+fn a_change_to_a_videos_sound_opens_no_microphone_of_its_name() {
+    let mut idx = index();
+    let on = serde_json::json!({ "audio": { "muted": false, "gainDb": -6 } });
+    let on = nbe_engine::scene::ElementPatch::read(&on).unwrap();
+    let before = [idx.item_audio("CAM_MUTED"), idx.item_audio("PAGE")];
+    assert!(before[0].is_empty() && before[1].len() == 1);
+    for id in ["c", "g", "q"] {
+        idx.patch_element(id, None, &on);
+    }
+    assert_eq!(
+        [idx.item_audio("CAM_MUTED"), idx.item_audio("PAGE")],
+        before
+    );
+    assert_eq!(idx.item_audio("CLIP")[0].gain_db, -6.0);
+    let own = idx.items_with_own_audio(&idx.item_audio_map());
+    assert!(!own.contains("GUEST_MUTED") && !own.contains("CAM_MUTED"));
 }
