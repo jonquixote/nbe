@@ -405,7 +405,7 @@ public final class ShellModel: ObservableObject {
 
     /// An element under the hand (v0.4.46 row 23), by itself and its scope.
     public func setElement(_ command: ShellCommand) {
-        guard case .elementSet(let id, let scope, _, _, _, _, _, _, _) = command else { return run(command) }
+        guard case .elementSet(let id, let scope, _, _, _, _, _, _, _, _, _) = command else { return run(command) }
         hold("element/\(scope ?? "")/\(id)", command)
     }
 
@@ -510,6 +510,7 @@ public final class ShellModel: ObservableObject {
             switch command {
             case .rundownAdd(.scene(let scene), let before, _): return (true, show?.add(scene: scene, before: before))
             case .rundownAdd(.made(let name, let elements), let before, _): return (true, show?.add(made: name, elements, before: before))
+            case .rundownAdd(.story(let scenes), let before, _): return (true, show?.add(story: scenes, before: before))
             case .rundownAdd(.file(let file, let name), let before, _): return (true, show?.add(file: file, name: name, before: before, state: "loading"))
             default: return (true, nil)
             }
@@ -530,6 +531,12 @@ public final class ShellModel: ObservableObject {
     public var breakingScene: String? {
         get { status.package.flatMap { pageDefaults.string(forKey: "nbe.breakingScene." + $0.path) } }
         set { if let path = status.package?.path { pageDefaults.set(newValue, forKey: "nbe.breakingScene." + path) } }
+    }
+
+    /// The scene the operator reads from in their stories, the same way (v0.4.46 row 68).
+    public var readingScene: String? {
+        get { status.package.flatMap { pageDefaults.string(forKey: "nbe.readingScene." + $0.path) } }
+        set { if let path = status.package?.path { pageDefaults.set(newValue, forKey: "nbe.readingScene." + path) } }
     }
 
     /// Ask `show.getState` again (after connect and after a command). A control

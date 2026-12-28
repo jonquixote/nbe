@@ -110,6 +110,7 @@ export type Element = {
   transform?: Transform;
   opacity?: number;
   chromaKey?: ChromaKey;
+  effects?: Effects;
   audio?: LayerAudio;
   clock?: ClockConfig;
   sceneRef?: Id;
@@ -351,6 +352,15 @@ export interface ChromaKey {
   spillSuppression?: number;
   edgeFeather?: number;
   garbageMatte?: Transform;
+}
+export interface Effects {
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  warmth?: number;
+  sharpness?: number;
+  blur?: number;
+  corners?: number;
 }
 export interface LayerAudio {
   bus?: "clip" | "guest" | "sfx" | "music" | "mic";

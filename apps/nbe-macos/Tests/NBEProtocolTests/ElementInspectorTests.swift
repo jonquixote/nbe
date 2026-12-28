@@ -205,6 +205,87 @@ final class ElementInspectorTests: XCTestCase {
         XCTAssertEqual(menu(try pic("null")), [])
     }
 
+    /// v0.4.46 row 66.
+    func testAPicturesLookIsOneFaderOnOneThingAtATime() throws {
+        let guest = row("guest")
+        func words(_ r: ElementRow, low: Bool = false) -> [[String]] { ElementInspector.dials(r, low: low).map { $0.map { ElementInspector.title($0, r) } } }
+        let colors = ["Light", "Contrast", "Color", "Warmth"], edges = ["Sharpness", "Blur", "Round Corners"]
+        XCTAssertEqual(words(guest), [["How Solid"], colors, edges])
+        XCTAssertEqual(words(guest, low: true), [["How Solid"], colors, edges, ["Remove a Color"]], "in a low window the line below is one of them")
+        XCTAssertEqual(words(row("name_box"), low: true), [["How Solid"]], "words have no picture")
+        let json = #"{"scenes":[{"id":"S","name":"S","elements":[{"id":"two","kind":"group","source":null,"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]}]}"#
+        let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))
+        XCTAssertEqual(words(try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)), [["How Solid"], colors, ["Sharpness", "Blur"]],
+                       "a group is as large as the frame: its corners are not those of what is in it")
+        func sent(_ e: ShowStateView.Effect, _ v: Double) -> JSONValue? { ElementInspector.effect(e, v, guest, in: onAir, everyScene: false).payload["patch"] }
+        XCTAssertEqual(sent(.warmth, -0.2049), .object(["effects": .object(["warmth": -0.2])]), "the others stay as they are")
+        XCTAssertEqual(sent(.saturation, -3), .object(["effects": .object(["saturation": -1])]))
+        XCTAssertEqual(sent(.blur, -3), .object(["effects": .object(["blur": 0])]))
+        XCTAssertEqual([0.2, -0.2, 0].map { ElementInspector.percent($0, bothWays: true) }, ["+20%", "-20%", "0%"])
+        XCTAssertEqual(ElementInspector.percent(0.2, bothWays: false), "20%")
+    }
+
+    func testALookThatIsNotAsPlannedIsPutBackWhole() throws {
+        let json = { (now: String) in """
+            {"scenes":[{"id":"S","name":"S","elements":[{"id":"pic","kind":"clip","source":{"kind":"asset","id":"a"},"visible":true,"opacity":1,
+              "box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"effects":\(now),
+              "declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"effects":{"corners":1,"contrast":0.1}},
+              "changedHere":["effects"],"changedEverywhere":[]}]}]}
+            """ }
+        func pic(_ now: String) throws -> ElementRow {
+            let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json(now).utf8))
+            return try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)
+        }
+        let other = try pic(#"{"warmth":-0.4,"contrast":0.1,"glow":1}"#)
+        XCTAssertEqual(other.effects, [.warmth: -0.4, .contrast: 0.1], "one this board does not know is not shown")
+        XCTAssertEqual(ElementInspector.title(.effect(.warmth), other), "Warmth  -40%")
+        XCTAssertTrue(other.changed)
+        XCTAssertEqual(ElementInspector.asPlanned(other, in: onAir), .elementSet(
+            elementId: "pic", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .full, effects: [.warmth: 0, .corners: 1], over: 9))
+        XCTAssertFalse(try pic(#"{"contrast":0.1,"corners":1,"blur":0}"#).changed)
+        // From a control plane that does not say, nothing is.
+        XCTAssertEqual(row("guest").effects, [:])
+    }
+
+    /// v0.4.46 row 67.
+    func testAVideosSoundIsOffAndOnAndAsLoudAsItIsPut() throws {
+        func video(_ now: String, _ plan: String = #"{"gainDb":0,"muted":false}"#) throws -> ElementRow {
+            let json = """
+                {"scenes":[{"id":"S","name":"S","elements":[{"id":"v","kind":"clip","source":{"kind":"asset","id":"a"},"visible":true,"opacity":1,
+                  "box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"sound":\(now),
+                  "declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"sound":\(plan)},"changedHere":[],"changedEverywhere":[]}]}]}
+                """
+            let s = try JSONDecoder().decode(ShowStateView.self, from: Data(json.utf8))
+            return try XCTUnwrap(ElementInspector.rows(show: s, scene: "S", inputs: []).first)
+        }
+        func sent(_ c: ShellCommand?) -> JSONValue? { c?.payload["patch"] }
+        func press(_ r: ElementRow) -> JSONValue? { sent(ElementInspector.speaker(r, in: onAir, everyScene: false)) }
+        func put(_ v: Double, _ r: ElementRow) -> JSONValue? { sent(ElementInspector.sound(v, r, in: onAir, everyScene: false)) }
+        func audio(_ of: [String: JSONValue]) -> JSONValue { .object(["audio": .object(of)]) }
+        let on = try video(#"{"gainDb":0,"muted":false}"#), off = try video(#"{"gainDb":-12,"muted":true}"#)
+        XCTAssertEqual([on, off].map(ElementInspector.loudness), [1, 0])
+        XCTAssertEqual([on.changed, off.changed], [false, true])
+        // The speaker: off, and on again as loud as it was; what a hand left
+        // at next to nothing comes on as it came.
+        XCTAssertEqual(press(on), audio(["muted": true]))
+        XCTAssertEqual(press(off), audio(["muted": false]))
+        XCTAssertEqual(press(try video(#"{"gainDb":-52,"muted":true}"#)), audio(["muted": false, "gainDb": 0]))
+        // The fader: at nothing it is off; an off one that is moved up is on.
+        XCTAssertEqual(put(0.5, on), audio(["gainDb": -6]))
+        XCTAssertEqual(put(0, on), audio(["muted": true]))
+        XCTAssertEqual(put(0.25, off), audio(["gainDb": -12, "muted": false]))
+        XCTAssertEqual(put(2, on), audio(["gainDb": 0]))
+        XCTAssertEqual(ElementInspector.dials(on, low: false)[0], [.solid, .sound])
+        XCTAssertEqual([on, off].map { ElementInspector.title(.sound, $0) }, ["How Loud", "How Loud  0%"])
+        XCTAssertEqual(ElementInspector.asPlanned(off, in: onAir), .elementSet(
+            elementId: "v", scope: "SCN_TWO_SHOT", visible: true, opacity: 1, box: .full, sound: .init(gainDb: 0, muted: false), over: 9))
+        // What has no sound has no speaker, nor from a control plane that does not say.
+        for r in [row("guest"), try video("null", "null")] {
+            XCTAssertNil(press(r))
+            XCTAssertEqual(ElementInspector.dials(r, low: false)[0], [.solid])
+        }
+    }
+
     func testAColourIsTakenOutAndASecondPressLeavesItIn() throws {
         let plain = row("guest")
         func sent(_ c: WallColor, _ r: ElementRow) -> ShellCommand { ElementInspector.wall(c, r, in: onAir, everyScene: false) }

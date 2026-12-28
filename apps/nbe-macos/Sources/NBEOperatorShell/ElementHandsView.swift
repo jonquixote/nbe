@@ -13,7 +13,9 @@ import SwiftUI
 @MainActor
 final class ElementHands: ObservableObject {
     @Published var place = InspectedScene.Place.next
-    @Published var picked: PickedElement?
+    @Published var picked: PickedElement? { didSet { if picked != oldValue { dial = .solid } } }
+    /// What the fader of its row is on (row 66).
+    @Published var dial = RowDial.solid
     /// A row of the Scene list in the hand, and files over the list (v0.4.46
     /// row 37).
     let lifting = RowDragFeed()
@@ -40,6 +42,7 @@ final class ElementHands: ObservableObject {
         place = UserDefaults.standard.string(forKey: "fixture.place").flatMap(InspectedScene.Place.init) ?? .next
         let open = UserDefaults.standard.string(forKey: "fixture.open")?.split(separator: "/").map(String.init) ?? []
         if open.count == 2 { picked = PickedElement(scene: open[0], element: open[1]) }
+        dial = UserDefaults.standard.string(forKey: "fixture.dial").flatMap(ShowStateView.Effect.init).map(RowDial.effect) ?? .solid
     }
 
     /// Escape: the picture in the hand goes back to where it was. True when

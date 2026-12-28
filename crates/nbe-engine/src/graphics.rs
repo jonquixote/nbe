@@ -34,6 +34,7 @@
 //! before the command is acknowledged ([`crate::text_prep`]); the layers this
 //! module hands the render loop are `prepared_only`.
 
+use crate::effects::Effects;
 use crate::scene::{ClockSpec, ElementSpec, Layer, LayerSource, PackageIndex, TextContent};
 use std::collections::BTreeMap;
 
@@ -151,6 +152,7 @@ impl RuntimeGraphic {
             rect: self.rect,
             crop: crate::scene::FULL_RECT,
             key: None,
+            effects: Effects::NONE,
             opacity: 1.0,
             z: self.z,
             out_after: self.out_after,

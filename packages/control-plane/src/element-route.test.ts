@@ -188,6 +188,108 @@ test("a wall and a part made by hand are kept with the show, undone by their nam
   assert.deepEqual(kept(), {});
 });
 
+test("v0.4.46 row 66: a picture's colours and edges, each by itself; one at 0 is none; kept with the show and undone by their name", async () => {
+  const { deps, bridge, state } = makeDeps();
+  const set = (effects: Record<string, unknown>, scope?: string) =>
+    run(deps, "element.set", { elementId: "PIC", ...(scope && { scope }), patch: { effects } });
+  const look = () => state.sceneElementsView("S").find((x) => x.id === "PIC")!.effects;
+  const kept = () => (state as unknown as { rundownPlan(): { patches: object } }).rundownPlan().patches;
+  assert.deepEqual(look(), {});
+  await set({ brightness: 0.4, corners: 1 });
+  bridge.drain();
+  await set({ warmth: -0.2 }, "S");
+  assert.deepEqual(sent(bridge), [{ command: "element.set", payload: { elementId: "PIC", scope: "S", patch: { effects: { warmth: -0.2 } } } }]);
+  assert.deepEqual(look(), { brightness: 0.4, corners: 1, warmth: -0.2 });
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { PIC: { effects: { brightness: 0.4, corners: 1 } }, "S/PIC": { effects: { warmth: -0.2 } } });
+  assert.equal((state.showStateView().rundown as { undo: { did: string } | null }).undo?.did, "effects");
+  await set({ brightness: 0, warmth: 0 }, "S");
+  assert.deepEqual(look(), { corners: 1 });
+  // This scene's own 0 stands against the others' light, and is kept.
+  assert.deepEqual(kept(), { PIC: { effects: { brightness: 0.4, corners: 1 } }, "S/PIC": { effects: { brightness: 0 } } });
+});
+
+test("v0.4.46 row 67: how loud a video is, and whether it is on, is set for a scene or for every one", async () => {
+  const { deps, bridge, state } = makeDeps();
+  const set = (audio: Record<string, unknown>, scope?: string, elementId = "PIC") =>
+    run(deps, "element.set", { elementId, ...(scope && { scope }), patch: { audio } });
+  const sound = (id = "PIC", scene = "S") => state.sceneElementsView(scene).find((x) => x.id === id)!.sound;
+  const kept = () => (state as unknown as { rundownPlan(): { patches: object } }).rundownPlan().patches;
+  assert.deepEqual([sound(), sound("CARD")], [{ gainDb: 0, muted: false }, null]);
+
+  await set({ gainDb: -18 }, "S");
+  assert.deepEqual(sent(bridge), [{ command: "element.set", payload: { elementId: "PIC", scope: "S", patch: { audio: { gainDb: -18 } } } }]);
+  // Off everywhere, it is as loud as it was where it is put on again.
+  await set({ muted: true });
+  assert.deepEqual([sound(), sound("PIC", "S2")], [{ gainDb: -18, muted: true }, { gainDb: 0, muted: true }]);
+  await set({ muted: false }, "S");
+  assert.deepEqual(sound(), { gainDb: -18, muted: false });
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { PIC: { audio: { muted: true } }, "S/PIC": { audio: { gainDb: -18, muted: false } } });
+  assert.equal((state.showStateView().rundown as { undo: { did: string } | null }).undo?.did, "sound");
+  // Put back in this scene it is as written there, but for the others' being off.
+  await set({ gainDb: 0 }, "S");
+  assert.deepEqual([sound(), kept()], [{ gainDb: 0, muted: false }, { PIC: { audio: { muted: true } }, "S/PIC": { audio: { muted: false } } }]);
+
+  for (const [audio, scope, id] of [[{ gainDb: 13 }], [{ bus: "sfx" }], [{ muted: true }, "S", "CARD"], [{ muted: true }, undefined, "CARD"]] as const) {
+    await assert.rejects(run(deps, "element.set", { elementId: id ?? "PIC", ...(scope && { scope }), patch: { audio } }), { name: "CpError" }, JSON.stringify(audio));
+  }
+  // Where it is a graphic it has none; where it is a video, it has.
+  await assert.rejects(set({ muted: true }, "S", "MIXED"), { code: "E_UNSUPPORTED_FEATURE" });
+  await set({ muted: true }, "S2", "MIXED");
+  // A camera has the name in another scene: its microphone is nobody's to open
+  // with a video's sound, nor by the way.
+  const s2 = state.pkg!.scenes.get("S2")!.elements;
+  s2.push({ id: "HIDDEN", kind: "camera", cameraId: "main", audio: { muted: true } });
+  await assert.rejects(set({ muted: false }, undefined, "HIDDEN"), { code: "E_UNSUPPORTED_FEATURE" });
+  await assert.rejects(set({ muted: false }, "S2", "HIDDEN"), { code: "E_UNSUPPORTED_FEATURE" });
+  await set({ muted: false, gainDb: -3 }, "S", "HIDDEN");
+  assert.equal(sound("HIDDEN", "S2"), null);
+  // A clip that is a picture has none.
+  state.pkg!.assets.set("map", "media/map.png");
+  state.pkg!.scenes.get("S")!.elements.find((e) => e.id === "PIC")!.assetId = "map";
+  assert.equal(sound(), null);
+});
+
+// Somebody who is not to be told is blurred in one scene; whatever is done to
+// the colours in every scene, they still are.
+test("v0.4.46 row 66: a change to every scene takes no scene's own blur away, made by hand or written", async () => {
+  const { deps, state } = makeDeps();
+  const set = (effects: Record<string, unknown>, scope?: string) =>
+    run(deps, "element.set", { elementId: "PIC", ...(scope && { scope }), patch: { effects } });
+  const look = () => state.sceneElementsView("S").find((x) => x.id === "PIC")!.effects;
+  const kept = () => (state as unknown as { rundownPlan(): { patches: object } }).rundownPlan().patches;
+  await set({ blur: 1, warmth: 0.5 }, "S");
+  await set({ warmth: 0.1 });
+  assert.deepEqual(look(), { blur: 1, warmth: 0.1 });
+  assert.deepEqual(state.resyncSnapshot().elementPatches, { PIC: { effects: { warmth: 0.1 } }, "S/PIC": { effects: { blur: 1 } } });
+  // Undone, each scene has what it had.
+  await run(deps, "edit.undo", {});
+  assert.deepEqual(look(), { blur: 1, warmth: 0.5 });
+
+  await set({ blur: 0, warmth: 0 });
+  assert.deepEqual(look(), {});
+  state.pkg!.scenes.get("S")!.elements.find((e) => e.id === "PIC")!.effects = { blur: 0.5 };
+  await set({ blur: 0.5, warmth: 0 }, "S");
+  await set({ contrast: 0.2 });
+  assert.deepEqual(look(), { blur: 0.5, contrast: 0.2 });
+  // Named for every scene it goes from every scene, as a command that says so.
+  await set({ blur: 0 });
+  assert.deepEqual([look(), kept()], [{ contrast: 0.2 }, { PIC: { effects: { blur: 0, warmth: 0, contrast: 0.2 } }, "S/PIC": { effects: { warmth: 0 } } }]);
+});
+
+test("v0.4.46 row 66: words have no picture to colour, and no effect goes further than it can", async () => {
+  const { deps, bridge, state } = makeDeps();
+  const fixed = [...state.pkg!.elements.values()].find((e) => e.kind === "graphic" || e.kind === "ticker")!;
+  const refused = async (elementId: string, effects: Record<string, unknown>) => {
+    try { await run(deps, "element.set", { elementId, patch: { effects } }); } catch (e) { return (e as { code?: string }).code; }
+    return "accepted";
+  };
+  assert.equal(await refused(fixed.id, { blur: 0.5 }), "E_UNSUPPORTED_FEATURE");
+  for (const effects of [{ blur: -0.1 }, { warmth: 1.1 }, { sharpness: "very" }, { glow: 0.5 }]) {
+    assert.equal(await refused("PIC", effects), "E_BAD_PAYLOAD", JSON.stringify(effects));
+  }
+  assert.deepEqual(sent(bridge), []);
+});
+
 test("v0.4.46 row 65: how it comes and goes, each part by itself; kept with the show and undone by its name", async () => {
   const { deps, bridge, state } = makeDeps();
   state.pkg!.scenes.set("S3", { elements: [

@@ -104,6 +104,24 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
                     "badSlides: {what} \"{hid}\" element \"{eid}\" shows \"{picture}\", {why} (SPEC §7.17)"
                 ));
             }
+            let does_nothing = match kind {
+                "slideshow" => Some((
+                    "Slides",
+                    "is a slideshow, which shows its pictures as they are".to_string(),
+                    "7.17",
+                )),
+                "graphic" | "ticker" | "clock" => Some((
+                    "NoPicture",
+                    format!("is a {kind}, which has no picture to colour"),
+                    "7.18",
+                )),
+                _ => None,
+            };
+            if let (Some(_), Some((name, why, rule))) = (el.get("effects"), does_nothing) {
+                warnings.push(format!(
+                    "effects{name}: {what} \"{hid}\" element \"{eid}\" {why}: its effects do nothing (SPEC §{rule})"
+                ));
+            }
             let key = el
                 .get("chromaKey")
                 .filter(|k| k.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false));
@@ -262,6 +280,7 @@ mod tests {
                 { "id": "g", "kind": "group", "z": 2, "children": ["gone"] }]);
         m["scenes"][1]["base"] = serde_json::json!("SCN");
         m["scenes"][0]["elements"][0]["chromaKey"] = serde_json::json!({ "enabled": true });
+        m["scenes"][0]["elements"][0]["effects"] = serde_json::json!({ "blur": 0.5 });
         m["scenes"][0]["elements"]
             .as_array_mut()
             .unwrap()
@@ -296,6 +315,7 @@ mod tests {
         assert_eq!(
             names(Severity::Warning),
             [
+                "effectsNoPicture",
                 "chromaKeyNoPicture",
                 "unbuiltTransition",
                 "unbuiltPlugin",
@@ -334,9 +354,10 @@ mod tests {
         assert_eq!(unbuilt_findings(&m), vec![]);
         m["scenes"][1]["elements"][0]["slides"] = slides(&["slate", "clip", "gone"]);
         m["scenes"][1]["elements"][0]["chromaKey"] = serde_json::json!({ "enabled": true });
+        m["scenes"][1]["elements"][0]["effects"] = serde_json::json!({ "corners": 1 });
         let found = unbuilt_findings(&m);
         let said = |i: usize| (found[i].severity, found[i].message.as_str());
-        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found.len(), 4, "{found:?}");
         let of = "scene \"SCN2\" element \"trip\"";
         for (i, what) in [
             "\"clip\", which is not a picture",
@@ -350,9 +371,11 @@ mod tests {
             let start = format!("badSlides: {of} shows {what}");
             assert!(message.starts_with(&start), "{message}");
         }
-        assert_eq!(said(2).0, Severity::Warning);
-        let start = format!("chromaKeySlides: {of} is a slideshow");
-        assert!(said(2).1.starts_with(&start), "{found:?}");
+        for (i, name) in [(2, "effects"), (3, "chromaKey")] {
+            assert_eq!(said(i).0, Severity::Warning);
+            let start = format!("{name}Slides: {of} is a slideshow");
+            assert!(said(i).1.starts_with(&start), "{found:?}");
+        }
     }
 
     #[test]

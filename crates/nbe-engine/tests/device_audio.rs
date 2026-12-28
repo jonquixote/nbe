@@ -1034,7 +1034,7 @@ fn the_driver_compensates_the_limiters_lookahead() {
             samples: Arc::new(impulse),
             t0: 2,
             looping: false,
-            gain: 1.0,
+            gain: 1.0.into(),
         }],
     );
     for f in 0..4 {

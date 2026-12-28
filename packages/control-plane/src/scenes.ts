@@ -17,7 +17,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, type AskedElement, type Slides } from "./protocol.js";
+import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, soundSchema, type AskedElement, type Slides } from "./protocol.js";
 import type { ElementBox, PackageElement } from "./state.js";
 
 /** As the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
@@ -33,10 +33,10 @@ export type Media = (id: string) => Source | null;
 /** What is in a group, when that is not what the package has in it. */
 const children = z.array(id).min(1).max(1_000);
 
-/** An element as scene `of` has it, one made here, a slideshow or a group made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole). */
+/** An element as scene `of` has it, one made here, a slideshow or a group made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole); `audio`, how a video made part of a story is heard in it (row 68). */
 const SceneElementSchema = z.union([
   z.object({ id, of: id, box: ElementBoxSchema.optional(), children: children.optional(), slides: SlidesSchema.optional() }).strict(),
-  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional() }).strict(),
   z.object({ id, slides: SlidesSchema, box: ElementBoxSchema.optional() }).strict(),
   z.object({ id, children }).strict(),
 ]);
@@ -175,7 +175,7 @@ export function elementsOf(scene: ShowScene, scenes: WrittenScenes): PackageElem
       const was = written(scenes, e.of, e.id);
       return was ? [{ ...was, z, ...(e.box && { transform: e.box }), ...(e.children && { children: e.children }), ...(e.slides && { slides: e.slides }) }] : [];
     }
-    if ("source" in e) return [{ id: e.id, z, ...(e.box && { transform: e.box }), ...declared(e.source) }];
+    if ("source" in e) return [{ id: e.id, z, ...(e.box && { transform: e.box }), ...(e.audio && { audio: e.audio }), ...declared(e.source) }];
     if ("slides" in e) return [{ id: e.id, z, ...(e.box && { transform: e.box }), kind: "slideshow", slides: e.slides }];
     return [{ id: e.id, z, kind: "group", children: e.children }];
   });
@@ -259,12 +259,13 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
     if ("source" in w) {
       const source = w.source.kind === "media" ? media(w.source.id) : w.source;
       if (!source) throw new CpError("E_NOT_FOUND", `the show has no video or picture ${w.source.id}`);
+      if (w.audio && source.kind !== "media") throw new CpError("E_BAD_PAYLOAD", "only a video comes with its sound set: a microphone is the show's");
       if (w.source.kind === "scene" && !sceneNow(changed, scenes, w.source.id)) throw new CpError("E_NOT_FOUND", `the show has no scene ${w.source.id}`);
       const byIt = [...known].find(([id, shows]) => !taken.has(id) && shows.some((s) => same(s, w.source)));
       const stem = w.source.kind === "media" ? w.source.id.slice(0, 120) : `${w.source.kind}-${w.source.id}`.slice(0, 120);
       const elementId = byIt?.[0] ?? free(stem);
       taken.add(elementId);
-      out.push({ id: elementId, source, ...(w.box === undefined ? {} : { box: w.box }) });
+      out.push({ id: elementId, source, ...(w.box === undefined ? {} : { box: w.box }), ...(w.audio === undefined ? {} : { audio: w.audio }) });
       continue;
     }
     if ("group" in w) {

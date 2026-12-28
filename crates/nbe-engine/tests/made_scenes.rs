@@ -862,6 +862,55 @@ async fn a_group_is_one_thing() {
     }
 }
 
+/// v0.4.46 row 66: its colours and its edges are those of one picture, and get
+/// there over the frames that the change asks for.
+#[tokio::test]
+async fn a_scene_in_a_scene_looks_as_one_picture_is_told_to() {
+    let mut e = Engine::new(json!({})).await;
+    let of = |look: Value| {
+        let two = with(inset("HOST", 1, QUARTER), "effects", look);
+        made(vec![fill("fill", "#00ff00", 0), two])
+    };
+    let (blue, red, outside) = ((0.6, 0.75), (0.9, 0.75), (0.25, 0.25));
+    e.change(&of(json!({ "saturation": -1 }))).await;
+    e.cut("scene-x-item").await;
+    let grey = |y: u8| [y; 3];
+    let [out, left, right] = e.view([outside, blue, red]).await;
+    assert_eq!(out, GREEN);
+    assert!(
+        near(left, grey(18)) && near(right, grey(54)),
+        "{left:?} {right:?}"
+    );
+
+    // Its two halves run into each other, and its corners are its own.
+    e.change(&of(json!({ "blur": 1, "corners": 0.5 }))).await;
+    let middle = (0.75, 0.75);
+    let [out, both, corner] = e.view([outside, middle, (0.505, 0.51)]).await;
+    assert_eq!([out, corner], [GREEN; 2]);
+    assert!(near(both, [128, 0, 128]), "{both:?}");
+
+    e.change(&of(json!({}))).await;
+    assert_eq!(e.view([outside, blue, red]).await, [GREEN, BLUE, RED]);
+    while e.state.master_frame().unwrap() == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let from = e.state.master_frame().unwrap();
+    let patch = json!({ "effects": { "saturation": -1 } });
+    let set =
+        json!({ "elementId": "in-HOST", "scope": "scene-x", "patch": patch, "overFrames": 9 });
+    e.send("element.set", json!({}), set).await.unwrap();
+    e.frame = from - 1;
+    let mut reds = Vec::new();
+    while reds.last() != Some(&54) && reds.len() < 60 {
+        let [[r, ..]] = e.view([red]).await;
+        reds.push(r);
+    }
+    assert_eq!(reds[0], 255, "{reds:?}");
+    let steps: std::collections::BTreeSet<u8> = reds.iter().copied().collect();
+    assert_eq!((steps.len(), reds.last()), (10, Some(&54)), "{reds:?}");
+    assert!(reds.is_sorted_by(|a, b| a >= b), "{reds:?}");
+}
+
 /// What a scene in a scene shows is heard, and once, however often it is
 /// there; and its file is prepared, waited for and kept as one of the item's.
 #[tokio::test]

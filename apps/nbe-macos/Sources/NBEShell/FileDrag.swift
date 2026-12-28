@@ -58,6 +58,7 @@ public struct FileDrag: Equatable, Sendable {
         case .view: pictures > 1 ? "Let go: a slideshow ON AIR as soon as it is ready" : "Let go: ON AIR as soon as it is ready"
         case .preview: pictures > 1 ? "Let go: a slideshow into the Preview" : "Let go: into the Preview"
         case .missing: "Let go: this is the missing file"
+        case .part: "Let go: in the story"
         case .gap, .corner, .tile, .list, .nowhere: nil
         }
     }

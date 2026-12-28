@@ -424,13 +424,16 @@ extension View {
 
 /// The groove a fader runs in, lit as far as its knob.
 struct FaderGroove: View {
+    /// Where the light starts: at the end, or in the middle of one that goes
+    /// both ways.
+    var from = 0.0
     let to: Double
 
     var body: some View {
         ZStack(alignment: .leading) {
             Capsule().fill(Color(BoardRGB(0x050505))).overlay { Capsule().strokeBorder(Color(BoardRGB(0x3C3C3A)), lineWidth: 0.75) }
             Capsule().fill(LinearGradient(colors: [.glow(.gold).opacity(0.35), .body(.gold).opacity(0.9)], startPoint: .leading, endPoint: .trailing))
-                .frame(width: max(0, to)).padding(.vertical, 1)
+                .scaleEffect(x: to < from ? -1 : 1).frame(width: abs(to - from)).padding(.vertical, 1).offset(x: min(from, to))
         }
         .frame(height: 4)
     }

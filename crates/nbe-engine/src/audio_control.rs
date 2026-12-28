@@ -506,7 +506,7 @@ pub fn apply(
                                     samples: samples.clone(),
                                     t0,
                                     looping: e.looping,
-                                    gain: db_to_linear(e.gain_db),
+                                    gain: db_to_linear(e.gain_db).into(),
                                 })
                         })
                         .collect()
@@ -524,8 +524,13 @@ pub fn apply(
                         // The clip bus takes the item's audio mode, as it
                         // always has, and a silent item clears it rather than
                         // leaving the previous item audible under the new
-                        // picture.
-                        graph.swap_source_through_silence(bus, feed, gain_db, ramp);
+                        // picture. The same ones from the same moment on play
+                        // on: only how loud they are was changed.
+                        if graph.move_levels(bus, &feed) {
+                            graph.set_bus_level(bus, gain_db, fade_ms);
+                        } else {
+                            graph.swap_source_through_silence(bus, feed, gain_db, ramp);
+                        }
                     } else if bus == BusId::Mic || !feed.is_empty() || graph.has_sources(bus) {
                         // Another element bus returns to the operator's level
                         // (`audio.bus.set`), muted only by a `mute` take: a take
@@ -535,7 +540,9 @@ pub fn apply(
                         } else {
                             graph.bus(bus).effective_gain_db()
                         };
-                        if bus == BusId::Mic && graph.plays(bus, &feed) {
+                        if (bus == BusId::Mic && graph.plays(bus, &feed))
+                            || graph.move_levels(bus, &feed)
+                        {
                             graph.set_bus_level(bus, level, fade_ms);
                             continue;
                         }

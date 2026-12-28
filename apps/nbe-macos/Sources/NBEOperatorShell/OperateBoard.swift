@@ -35,6 +35,9 @@ struct OperateBoard: View {
     /// Breaking news as it is typed (row 35); its words stay until it goes.
     @State private var breaking = Breaking()
     @State private var breakingOpen = boardFixture && UserDefaults.standard.bool(forKey: "fixture.breaking")
+    /// A whole story as it is put together (row 68); it stays until it goes.
+    @State private var story = Story(boardFixture ? UserDefaults.standard.string(forKey: "fixture.story").flatMap(Story.Kind.init) ?? .reading : .reading)
+    @State private var storyOpen = boardFixture && UserDefaults.standard.string(forKey: "fixture.story") != nil
     /// A graphic put up goes by itself after `GraphicsPane.time` (row 34).
     @AppStorage(GraphicsPane.timedKey) private var graphicsTimed = false
 
@@ -70,15 +73,15 @@ struct OperateBoard: View {
                 .coordinateSpace(name: BoardSpace.name)
                 .onDrop(of: FileDropping.types, delegate: FileDropping(
                     feed: filing, may: { model.may(.rundownAdd(.scene(""), before: nil)) },
-                    target: { $0.target(in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn) }, drop: { put(on: $0, files: $1) }))
+                    target: { target($0, l) }, drop: { put(on: $0, files: $1) }))
                 .overlay {
                     SceneDragView(feed: dragging, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                                   running: showState == "RUNNING", transition: transition)
                     GraphicDragView(feed: holding, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
-                    FileDragView(feed: filing, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
-                                 running: showState == "RUNNING")
+                    FileDragView(feed: filing, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem,
+                                 running: showState == "RUNNING", story: storyShown ? story : nil, target: { target($0, l) })
                     SourceDragView(feed: sourcing, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem,
-                                   running: showState == "RUNNING", transition: transition, list: { hands.list?.frame }, target: { target($0, l) })
+                                   running: showState == "RUNNING", transition: transition, list: { hands.list?.frame }, story: storyShown ? story : nil, target: { target($0, l) })
                 }
                 // What is in the hand may be for any scene, or go between any
                 // two: they are in sight.
@@ -106,7 +109,7 @@ struct OperateBoard: View {
         // Escape puts back what is in the hand, and only that; then the scenes
         // where breaking news is typed.
         if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() || sourcing.cancel() { return }
-        if key == .escape, breakingOpen { return breakingOpen = false }
+        if key == .escape, breakingOpen || storyOpen { return close() }
         switch KeyAction.of(key, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
         case .click(let item, let note):
@@ -116,7 +119,8 @@ struct OperateBoard: View {
             notice = nil
             model.run(command)
         case .disarm: armed.disarm()
-        case .breaking: breakingOpen.toggle()
+        case .breaking: (breakingOpen, storyOpen) = (!breakingOpen, false)
+        case .story: (breakingOpen, storyOpen) = (false, !storyOpen)
         case .mute:
             let mute = ShellCommand.audioBusMute(bus: "mic", muted: model.status.audioBuses?["mic"]?.muted != true)
             guard model.may(mute) else { return say("The microphone cannot be muted now") }
@@ -124,6 +128,11 @@ struct OperateBoard: View {
         case .nothing(let why): say(why)
         }
     }
+
+    private func close() { (breakingOpen, storyOpen) = (false, false) }
+
+    /// With a graphic in the hand the scenes are in sight: it may be for any.
+    private var storyShown: Bool { storyOpen && holding.drag == nil }
 
     // MARK: - The centre: the View, the Preview and the bar, the scenes
 
@@ -145,7 +154,8 @@ struct OperateBoard: View {
             .frame(width: l.viewWidth + 2 * OperateLayout.air, alignment: .leading)
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
             SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
-                       media: media, breaking: $breaking, breakingOpen: $breakingOpen, previewOn: previewOn, goBreaking: goBreaking,
+                       media: media, breaking: $breaking, breakingOpen: Binding { breakingOpen } set: { (breakingOpen, storyOpen) = ($0, false) }, previewOn: previewOn, goBreaking: goBreaking,
+                       story: $story, storyShown: storyShown, tell: tell, pick: pick, addStory: addStory, close: close,
                        bring: { atTheEnd($0, slideshow: $1) }, click: click) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
@@ -188,10 +198,18 @@ struct OperateBoard: View {
     /// Something of the show let go (v0.4.46 row 64).
     private func target(_ drag: SourceDrag, _ l: OperateLayout) -> SceneDrag.Target {
         if let list = hands.list, list.frame.contains(drag.at) { return .list(list.scene) }
-        return Loose.target(drag.at, in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+        let target = Loose.target(drag.at, in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+        return storyShown ? story.target(drag.at, in: l.tilesFrame, else: target) { story.with(drag.source, at: $0, show: model.show) != nil } : target
+    }
+
+    /// Files of the Mac over the board.
+    private func target(_ drag: FileDrag, _ l: OperateLayout) -> SceneDrag.Target {
+        let target = drag.target(in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+        return storyShown && drag.cannot == nil ? story.target(drag.at, in: l.tilesFrame, else: target) { story.takes(drag, at: $0) } : target
     }
 
     private func drop(_ drag: SourceDrag, on target: SceneDrag.Target) {
+        if case .part(let part) = target { return story = story.with(drag.source, at: part, show: model.show) ?? story }
         switch drag.drop(on: target, show: model.show, viewItem: viewItem, previewItem: previewItem, running: showState == "RUNNING") {
         case .send(let commands):
             guard commands.allSatisfy({ model.may($0) }) else { return say("That cannot be done now") }
@@ -213,6 +231,10 @@ struct OperateBoard: View {
         if case .missing(let i) = target {
             guard let items = model.show?.rundown?.items, items.indices.contains(i), let asset = items[i].media?.id else { return }
             Task { put(in: asset, await files()) }
+            return
+        }
+        if case .part(let part) = target {
+            Task { put(in: part, await files()) }
             return
         }
         // Into a scene that is there (row 64).
@@ -289,6 +311,62 @@ struct OperateBoard: View {
                 if let why { say(why) }
                 return
             }
+        }
+    }
+
+    // MARK: A whole story (v0.4.46 row 68)
+
+    private func tell(_ kind: Story.Kind) {
+        story.begin(kind)
+        (breakingOpen, storyOpen) = (false, true)
+    }
+
+    private func pick(_ part: Int) {
+        FileDropping.part(pictures: story.parts.indices.contains(part) && story.parts[part].shows.takesPictures) { put(in: part, $0) }
+    }
+
+    private func put(in part: Int, _ files: [URL]) {
+        guard let what = Slideshow.given(files).map(Story.Chosen.files).first(where: { story.takes($0, at: part) }) else {
+            return say(files.first.flatMap { MediaFiles.kind($0) == .picture ? "This part of the story has to be a video" : nil } ?? "That is no video or picture")
+        }
+        story.put(what, at: part)
+    }
+
+    /// Its files brought into the show, then every scene of it added at once.
+    /// Refused, it is back on the desk as it was.
+    private func addStory(next: Bool) {
+        if let missing = story.missing { return say(missing) }
+        let told = story
+        let fresh = Story(told.kind)
+        story = fresh
+        storyOpen = false
+        if let scene = told.scene { model.readingScene = scene }
+        let seconds = graphicsTimed ? GraphicsPane.time : nil
+        func back(_ why: String?) {
+            if let why { say(why) }
+            // Unless another has been begun since.
+            if story == fresh { (story, storyOpen, breakingOpen) = (told, true, false) }
+        }
+        Task {
+            var brought: [Int: ShellCommand.SceneContent] = [:]
+            for (part, given) in told.files.sorted(by: { $0.key < $1.key }) {
+                switch given {
+                case .one(let file):
+                    let (there, why) = await media.fetch(file, model: model)
+                    guard let there else { return back(why) }
+                    brought[part] = .file(there, name: MediaFiles.name(file), box: nil)
+                case .slideshow(let files):
+                    let (pictures, why) = await media.pictures(files, model: model)
+                    guard !pictures.isEmpty else { return back(why) }
+                    if let why { say(why) }
+                    brought[part] = .slideshow(pictures, box: nil)
+                }
+            }
+            // As the show is by now: they may have taken a while.
+            guard let add = told.add(show: model.show, last: model.readingScene, inputs: model.namedInputs,
+                                     before: next ? Story.next(show: model.show, viewItem: viewItem) : nil, brought: brought, seconds: seconds),
+                  model.may(add) else { return back("That cannot be done now") }
+            if await !model.addScene(add).ok { back(nil) }
         }
     }
 
@@ -981,6 +1059,12 @@ struct SceneStrip: View {
     @Binding var breakingOpen: Bool
     let previewOn: Bool
     let goBreaking: () -> Void
+    @Binding var story: Story
+    let storyShown: Bool
+    let tell: (Story.Kind) -> Void
+    let pick: (Int) -> Void
+    let addStory: (_ next: Bool) -> Void
+    let close: () -> Void
     let bring: ([URL], _ slideshow: Bool) -> Void
     let click: (ShowStateView.Item) -> Void
     let drop: (ShowStateView.Item, SceneDrag) -> Void
@@ -991,7 +1075,7 @@ struct SceneStrip: View {
         HStack(spacing: 0) {
             tiles
             VStack(spacing: 0) {
-                AddSceneKey(model: model, bring: bring)
+                AddSceneKey(model: model, bring: bring, tell: tell)
                 BreakingKey(not: Breaking.not(model.show), open: $breakingOpen)
             }
             .frame(width: SceneGrid.add)
@@ -1007,11 +1091,13 @@ struct SceneStrip: View {
             ZStack(alignment: .topLeading) {
                 if breakingOpen {
                     BreakingDesk(model: model, breaking: $breaking, viewItem: viewItem, previewOn: previewOn, go: goBreaking) { breakingOpen = false }
+                } else if storyShown {
+                    StoryDesk(model: model, story: $story, pick: pick, add: addStory, close: close)
                 } else if items.isEmpty {
                     Text(model.show?.rundown == nil ? "No scenes: open a show" : "No scenes yet: drop a video or a picture here").font(.system(size: 14)).foregroundStyle(Color.faint)
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(GlassTile())
                 }
-                ForEach(breakingOpen ? [] : Array(items.enumerated()), id: \.element.id) { i, item in
+                ForEach(breakingOpen || storyShown ? [] : Array(items.enumerated()), id: \.element.id) { i, item in
                     let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
                     let through = t.role == .onAir ? SceneTile.progress(item, startFrame: model.status.viewItemStartFrame, masterFrame: model.telemetry.masterClockFrame) : nil
                     let at = SceneGrid.frame(i, count: items.count, in: CGRect(origin: .zero, size: g.size))

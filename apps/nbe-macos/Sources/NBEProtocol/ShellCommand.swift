@@ -43,7 +43,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// scene (`scope`) or in every scene. It gets there `over` so many frames
     /// (row 65), or at once.
     case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil,
-                    crop: ShowStateView.Crop? = nil, wall: WallChange? = nil, entrance: EntranceChange? = nil, over: Int? = nil)
+                    crop: ShowStateView.Crop? = nil, wall: WallChange? = nil, effects: [ShowStateView.Effect: Double]? = nil,
+                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, over: Int? = nil)
     /// v0.4.46 row 62: a slideshow one picture on or back, or to one of them,
     /// in the scene `scope` where that is on a monitor.
     case slidesStep(elementId: String, scope: String? = nil, SlidesStep)
@@ -158,6 +159,8 @@ public enum ShellCommand: Equatable, Sendable {
         case file(String, name: String)
         /// v0.4.46 row 37: a scene made here, and what is in it, the lowest first.
         case made(name: String, [SceneContent])
+        /// v0.4.46 row 68: the scenes of a story, one after the other.
+        case story([StoryScene])
 
         var payload: [String: JSONValue] {
             switch self {
@@ -165,12 +168,28 @@ public enum ShellCommand: Equatable, Sendable {
             case .scene(let id): ["sceneId": .string(id)]
             case .file(let file, let name): ["file": .string(file), "name": .string(name)]
             case .made(let name, let elements): ["scene": .object(["name": .string(name), "elements": .array(elements.map(\.payload))])]
+            case .story(let scenes): ["scenes": .array(scenes.map(\.payload))]
             }
         }
     }
 
+    /// A scene of a story, and the graphic it comes with.
+    public enum StoryScene: Equatable, Sendable {
+        /// One the show has, shown again.
+        case has(String, graphic: ItemGraphic?)
+        case made(name: String, [SceneContent], graphic: ItemGraphic?)
+
+        var payload: JSONValue {
+            let (scene, graphic): ([String: JSONValue], ItemGraphic?) = switch self {
+            case .has(let id, let graphic): (["sceneId": .string(id)], graphic)
+            case .made(let name, let elements, let graphic): (["name": .string(name), "elements": .array(elements.map(\.payload))], graphic)
+            }
+            return .object(scene.merging(graphic.map { ["graphic": .object($0.payload)] } ?? [:]) { a, _ in a })
+        }
+    }
+
     /// Something in a scene (v0.4.46 row 37), as a command names it.
-    public enum SceneContent: Equatable, Sendable {
+    public indirect enum SceneContent: Equatable, Sendable {
         /// What is in the scene now, by its id.
         case has(String)
         /// A group that is in the scene now, with these in it from now on.
@@ -185,6 +204,8 @@ public enum ShellCommand: Equatable, Sendable {
         /// the scene now, going another way or with other pictures.
         case slideshow([Picture], box: ShowStateView.Box?)
         case slides(String, SlidesChange)
+        /// A video that comes with its sound off, to be talked over (row 68).
+        case quiet(SceneContent)
 
         var payload: JSONValue {
             switch self {
@@ -195,6 +216,8 @@ public enum ShellCommand: Equatable, Sendable {
             case .file(let file, let name, let box): .object(["file": .string(file), "name": .string(name)].with(box: box))
             case .slideshow(let pictures, let box): .object(["slides": SlidesChange(pictures: pictures).payload].with(box: box))
             case .slides(let id, let change): .object(["id": .string(id), "slides": change.payload])
+            case .quiet(let content):
+                if case .object(let fields) = content.payload { .object(fields.merging(["audio": .object(["muted": .bool(true)])]) { a, _ in a }) } else { content.payload }
             }
         }
     }
@@ -459,6 +482,33 @@ public enum ShellCommand: Equatable, Sendable {
         }
     }
 
+    /// `element.set`'s: what is named, and nothing else.
+    private static func changing(
+        _ id: String, _ scope: String?, _ visible: Bool?, _ opacity: Double?, _ box: ShowStateView.Box?, _ crop: ShowStateView.Crop?, _ wall: WallChange?,
+        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ over: Int?
+    ) -> [String: JSONValue] {
+        var patch: [String: JSONValue] = [:]
+        if let visible { patch["visible"] = .bool(visible) }
+        if let opacity { patch["opacity"] = .number(opacity) }
+        if box != nil || crop != nil {
+            var transform = box?.json ?? [:]
+            if let crop { transform["crop"] = .object(crop.json) }
+            patch["transform"] = .object(transform)
+        }
+        if let wall { patch["chromaKey"] = .object(wall.json) }
+        if let effects {
+            var much: [String: JSONValue] = [:]
+            for (effect, value) in effects { much[effect.rawValue] = .number(value) }
+            patch["effects"] = .object(much)
+        }
+        if let sound { patch["audio"] = .object(sound.json) }
+        if let entrance { patch["entrance"] = .object(entrance.json) }
+        var payload: [String: JSONValue] = ["elementId": .string(id), "patch": .object(patch)]
+        if let scope { payload["scope"] = .string(scope) }
+        if let over { payload["overFrames"] = .number(Double(over)) }
+        return payload
+    }
+
     public var payload: [String: JSONValue] {
         switch self {
         case .showLoad(let path, let reload):
@@ -543,16 +593,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
-        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let entrance, let over):
-            ["elementId": .string(id), "patch": .object(
-                (visible.map { ["visible": JSONValue.bool($0)] } ?? [:])
-                    .merging(opacity.map { ["opacity": .number($0)] } ?? [:]) { a, _ in a }
-                    .merging(box == nil && crop == nil ? [:] : ["transform": .object(
-                        (box?.json ?? [:]).merging(crop.map { ["crop": .object($0.json)] } ?? [:]) { a, _ in a })]) { a, _ in a }
-                    .merging(wall.map { ["chromaKey": .object($0.json)] } ?? [:]) { a, _ in a }
-                    .merging(entrance.map { ["entrance": .object($0.json)] } ?? [:]) { a, _ in a }
-            )].merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
-                .merging(over.map { ["overFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
+        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let over):
+            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, over)
         case .slidesStep(let id, let scope, let step):
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
@@ -596,6 +638,8 @@ public enum ShellCommand: Equatable, Sendable {
         .elementSet(elementId: "cam", scope: nil, visible: true, opacity: 1, box: .init(x: 0.65, y: 0.05, w: 0.3, h: 0.3)),
         .elementSet(elementId: "cam", scope: "SCN_HOST", crop: .init(u: 0.25, v: 0, w: 0.5, h: 1), wall: .init(enabled: true, color: "#000000", tolerance: 0.4)),
         .elementSet(elementId: "cam", scope: nil, box: .full, entrance: .init(kind: .slide, durationFrames: 15), over: 9),
+        .elementSet(elementId: "cam", scope: "SCN_HOST", effects: [.warmth: -0.2, .corners: 1]),
+        .elementSet(elementId: "clip", scope: "SCN_STORM", sound: .init(gainDb: -6, muted: false)),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
@@ -621,6 +665,11 @@ public enum ShellCommand: Equatable, Sendable {
         .rundownAdd(.item("B1"), before: nil), .rundownAdd(.scene("SCN_HOST"), before: "A2"), .rundownRemove(itemId: "B1-2"),
         .rundownAdd(.file("storm-1.mp4", name: "Storm"), before: "A2"),
         .rundownAdd(.made(name: "Two shot", [.source(.camera, "main", box: nil), .source(.guest, "g1", box: .init(x: 0.6, y: 0.1, w: 0.35, h: 0.35))]), before: nil),
+        .rundownAdd(.story([
+            .has("SCN_HOST", graphic: .init(templateId: "tpl_lower_third", fields: ["headline": "Fire"], seconds: 8)),
+            .made(name: "Video: Fire", [.quiet(.file("fire-1.mp4", name: "Fire", box: nil))], graphic: nil),
+            .made(name: "Ana: Fire", [.source(.media, "media-ana", box: nil)], graphic: .init(templateId: "tpl_name", fields: ["name": "Ana Ruiz"])),
+        ]), before: "A2"),
         .sceneSet(sceneId: "SCN_HOST", name: "Me"),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .source(.media, "media-storm", box: nil), .file("map-1.png", name: "Map", box: .full)]),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .has("logo"), .source(.scene, "SCN_TALK", box: nil), .group(["cam", "logo"]), .holds("duo", ["left"])]),
@@ -699,6 +748,21 @@ public struct EntranceChange: Equatable, Sendable {
     fileprivate var json: [String: JSONValue] {
         (kind.map { ["kind": JSONValue.string($0.rawValue)] } ?? [:])
             .merging(durationFrames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
+    }
+}
+
+/// What a press changes of a video's own sound (v0.4.46 row 67); what it does
+/// not name stays as it is.
+public struct SoundChange: Equatable, Sendable {
+    public var gainDb: Double?
+    public var muted: Bool?
+    public init(gainDb: Double? = nil, muted: Bool? = nil) {
+        self.gainDb = gainDb
+        self.muted = muted
+    }
+
+    fileprivate var json: [String: JSONValue] {
+        (gainDb.map { ["gainDb": JSONValue.number($0)] } ?? [:]).merging(muted.map { ["muted": .bool($0)] } ?? [:]) { a, _ in a }
     }
 }
 

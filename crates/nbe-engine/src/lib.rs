@@ -22,6 +22,7 @@ pub mod devices;
 /// without pulling in wgpu. Re-exported here so engine paths read the same.
 pub use nbe_decode as decode;
 pub mod directive;
+pub mod effects;
 /// Hardware H.264 encode lives in `nbe-decode` (the `unsafe` crate); the
 /// session surface is re-exported through `encode` (WU2).
 pub mod encode;

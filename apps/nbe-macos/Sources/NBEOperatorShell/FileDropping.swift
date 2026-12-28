@@ -89,6 +89,18 @@ struct FileDropping: DropDelegate {
         panel.begin { if $0 == .OK { picked(panel.urls) } }
     }
 
+    /// The same for a part of a story (v0.4.46 row 68): pictures only where
+    /// a picture can be.
+    @MainActor
+    static func part(pictures: Bool, _ picked: @escaping ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = pictures ? [.movie, .image] : [.movie]
+        panel.allowsMultipleSelection = pictures
+        panel.message = pictures ? "What shows while you go on talking. Several pictures are a slideshow" : "The video for this part of the story"
+        panel.prompt = "Use This"
+        panel.begin { if $0 == .OK { picked(panel.urls) } }
+    }
+
     /// The same for the pictures of a slideshow (v0.4.46 row 62).
     @MainActor
     static func pictures(_ what: String, _ picked: @escaping ([URL]) -> Void) {
@@ -144,19 +156,21 @@ struct FileDragView: View {
     let show: ShowStateView?
     let viewItem: String?
     let previewItem: String?
-    let previewOn: Bool
     let running: Bool
+    /// The story being put together, while its desk is open.
+    let story: Story?
+    let target: (FileDrag) -> SceneDrag.Target
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             if let drag = feed.drag {
-                let target = drag.target(in: layout, show: show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
+                let target = target(drag)
                 if let cannot = drag.cannot {
                     InHand(name: cannot, width: 380, lamp: .orange, at: drag.at)
                 } else {
                     let scene = Loose.scene(target, show: show, viewItem: viewItem, previewItem: previewItem)
                     LooseLight(target: target, name: drag.title, words: scene.map { Loose.words(target, into: $0) } ?? drag.words(target), scene: scene,
-                               layout: layout, count: show?.rundown?.items.count ?? 0, running: running, at: drag.at)
+                               layout: layout, count: show?.rundown?.items.count ?? 0, running: running, story: story, at: drag.at)
                 }
             }
         }

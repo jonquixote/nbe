@@ -122,6 +122,7 @@ const cue: Array<[string, boolean]> = [];
 let breakingItem = "";
 /** The one it made for a file dropped on the board, and what became of it. */
 let droppedItem = "";
+let storyItems: string[] = [];
 let droppedReady: unknown = null;
 /** The one it made for a scene made on the board. */
 let madeItem = "";
@@ -165,6 +166,19 @@ const px = (f: Buffer, x: number, y: number): [number, number, number] => {
   return [f[i]!, f[i + 1]!, f[i + 2]!];
 };
 
+/** How loud the recording is in the 0.2 s before a mark: RMS in dBFS, -200 for silence. */
+function loudBefore(name: string): number {
+  const ms = marks.get(name);
+  assert.ok(ms !== undefined, `no mark ${name}`);
+  const r = spawnSync(FFMPEG, ["-v", "error", "-ss", ((ms - 200) / 1000).toFixed(3), "-t", "0.2", "-i", recording, "-vn", "-ac", "1", "-f", "f32le", "-"], { maxBuffer: 1 << 20 });
+  assert.equal(r.status, 0, `ffmpeg decode of the sound at ${name}: ${r.stderr?.toString()}`);
+  const n = Math.floor(r.stdout.length / 4);
+  assert.ok(n > 0, `the recording has sound at ${name}`);
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += r.stdout.readFloatLE(i * 4) ** 2;
+  return sum === 0 ? -200 : 10 * Math.log10(sum / n);
+}
+
 /** The frame index of a mark, moved later to the same loop phase as `phaseOf`. */
 function at(name: string, phaseOf?: number): number {
   const ms = marks.get(name);
@@ -177,11 +191,12 @@ function at(name: string, phaseOf?: number): number {
  * Pixels whose channels differ by more than 40 in sum, over the picture less
  * the overlays that move on their own: the ticker band (bottom 7.5 %), the
  * clock (top left) and the logo (top right). 40 sees a dark backing on the
- * dark loop (#0b2a4a on #23395b sums 56) and not the encoder's noise.
+ * dark loop (#0b2a4a on #23395b sums 56) and not the encoder's noise. From row
+ * `from` down.
  */
-function changed(a: Buffer, b: Buffer): number {
+function changed(a: Buffer, b: Buffer, from = 0): number {
   let n = 0;
-  for (let y = 0; y < Math.floor(H * 0.92); y++) {
+  for (let y = from; y < Math.floor(H * 0.92); y++) {
     for (let x = 0; x < W; x++) {
       if (y < H * 0.12 && (x < W * 0.16 || x > W * 0.8)) continue;
       const i = (y * W + x) * 3;
@@ -350,10 +365,44 @@ before(async () => {
   while (media()?.media?.state !== "ready" && Date.now() < sent + 10_000) await sleep(20);
   droppedReady = media();
   console.log(`live show: the dropped clip was ready after ${Date.now() - sent} ms`);
+  // v0.4.46 row 67: it comes on with its sound off, and is turned on there.
+  const heard = (muted: boolean) => run("element.set", { elementId: "media-harbour", scope: "media-harbour", patch: { audio: { muted } } });
+  await heard(true);
   await take(droppedItem);
-  await sleep(700);
+  await sleep(400);
+  mark("hushed");
+  await heard(false);
+  await sleep(500);
   mark("dropped");
   await sleep(900);
+
+  // v0.4.46 row 68: a whole story in one step: the host with the headline, the
+  // clip talked over, and the clip heard, with a name under it for a second.
+  const clip = { kind: "media", id: "media-harbour" };
+  const story = await send("rundown.add", {
+    scenes: [
+      { sceneId: "SCN_HOST", graphic: { templateId: "tpl_lower_third", fields: { headline: "Quiet at the harbour" } } },
+      { name: "Video: Harbour", elements: [{ source: clip, audio: { muted: true } }] },
+      { name: "Ana Ruiz: Harbour", elements: [{ source: clip }], graphic: { templateId: "tpl_name", fields: { name: "Ana Ruiz", role: "harbour master" }, seconds: 1 } },
+    ],
+    beforeItemId: "C1",
+  });
+  assert.equal(story["status"], "ok", `rundown.add of a story: ${JSON.stringify(story)}`);
+  storyItems = (story["data"] as { itemIds: string[] }).itemIds;
+  await take(storyItems[0]!);
+  await sleep(500);
+  mark("readIn");
+  await sleep(200);
+  await take(storyItems[1]!);
+  await sleep(500);
+  mark("talkedOver");
+  await sleep(200);
+  await take(storyItems[2]!);
+  await sleep(500);
+  mark("speaks");
+  await sleep(1300);
+  mark("spoken");
+  await sleep(300);
 
   // v0.4.46 row 37: a scene made on the board, of the camera with that clip on
   // its right; then, on the air, the camera put in front of the clip.
@@ -401,6 +450,18 @@ before(async () => {
   await sleep(1500);
   mark("left");
   await sleep(500);
+
+  // v0.4.46 row 66: the clip in black and white, with round corners; then as
+  // it came.
+  const look = (effects: Report) => run("element.set", { elementId: "media-harbour", scope: cam.scope, patch: { effects } });
+  await look({ saturation: -1, corners: 1 });
+  await sleep(400);
+  mark("grey");
+  await sleep(400);
+  await look({ saturation: 0, corners: 0 });
+  await sleep(400);
+  mark("itself");
+  await sleep(400);
 
   // v0.4.46 row 62: three pictures dropped together, on the air by hand and
   // then by themselves, to the last one.
@@ -515,12 +576,12 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // transition switch its preset's length.
   // v0.4.46 row 23: and the elements the inspector lists, as they air: nothing
   // has been changed yet, so each is as the show declares it.
-  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
+  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; effects: unknown; sound: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
   const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null; elements: SceneElement[] }> }).scenes;
   const scene = (id: string) => {
     const s = scenes.find((s) => s.id === id);
-    for (const { visible, opacity, box, crop, wall, entrance, declared, ...e } of s?.elements ?? []) {
-      assert.deepEqual({ visible, opacity, box, crop, wall, entrance }, declared, `${id}'s ${e.id}`);
+    for (const { visible, opacity, box, crop, wall, effects, sound, entrance, declared, ...e } of s?.elements ?? []) {
+      assert.deepEqual({ visible, opacity, box, crop, wall, effects, sound, entrance }, declared, `${id}'s ${e.id}`);
       assert.deepEqual([e.changedHere, e.changedEverywhere], [[], []], `${id}'s ${e.id}`);
     }
     return s && { name: s.name, elements: s.elements.map((e) => `${e.kind} ${e.id}`) };
@@ -531,7 +592,7 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // loop or a live input) are the ones whose Preview switch does something.
   const items = (r["data"] as { rundown: { items: Array<{ id: string; clip: boolean }> } }).rundown.items;
   // The clip dropped into the show (row 36) is one of them.
-  assert.deepEqual(items.filter((i) => i.clip).map((i) => i.id), ["A1", "B2", droppedItem, madeItem, "C2"]);
+  assert.deepEqual(items.filter((i) => i.clip).map((i) => i.id), ["A1", "B2", droppedItem, ...storyItems.slice(1), madeItem, "C2"]);
   const transitions = (r["data"] as { transitions: Array<{ id: string; kind: string; durationFrames: number }> }).transitions;
   assert.deepEqual(transitions, [
     { id: "mix", kind: "mix", durationFrames: 15 },
@@ -552,7 +613,7 @@ test("a clip staged on the Preview waits until played, and the engine applies th
 
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.equal(takes.length, 12, `twelve takes: ${JSON.stringify(takes)}`);
+  assert.equal(takes.length, 15, `fifteen takes: ${JSON.stringify(takes)}`);
   assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
 });
 
@@ -599,7 +660,7 @@ for (const name of ["name", "headline", "breaking"]) {
 
 test("a scene added with a breaking banner airs next with the banner on it, and the banner goes by itself (v0.4.46 rows 34, 35)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.deepEqual(state.rundownPlan()?.order.slice(-6), [breakingItem, droppedItem, madeItem, slideshowItem, "C1", "C2"], "straight after the scene it broke into");
+  assert.deepEqual(state.rundownPlan()?.order.slice(-9), [breakingItem, droppedItem, ...storyItems, madeItem, slideshowItem, "C1", "C2"], "straight after the scene it broke into");
   // The same loop from its own start, so compared within the one airing.
   const alone = at("sceneAlone");
   const n = changed(frame(at("withScene", alone)), frame(alone));
@@ -621,6 +682,33 @@ test("a phone's clip dropped into the running show airs upright, whole, in the m
       assert.ok(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > 150, `four corners, four colours: ${JSON.stringify(corners)}`);
     }
   }
+});
+
+test("a video comes on the air unheard, and is turned on there (v0.4.46 row 67)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const [hushed, heard] = [loudBefore("hushed"), loudBefore("dropped")];
+  assert.ok(hushed < -70 && heard > -30, `off, then on: ${hushed.toFixed(1)} and ${heard.toFixed(1)} dBFS`);
+});
+
+test("a whole story airs: read in with its headline, talked over, then heard with a name under it (v0.4.46 row 68)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.equal(new Set(storyItems).size, 3);
+  const [over, heard] = [loudBefore("talkedOver"), loudBefore("speaks")];
+  assert.ok(over < -70 && heard > -30, `its sound is off while the host talks, then on: ${over.toFixed(1)} and ${heard.toFixed(1)} dBFS`);
+  // Under the square in its middle, whose grey is the clip's own time, the clip
+  // stands still: what differs there between two moments of it is the name,
+  // which goes after its second. The host's scene has the headline.
+  const [talked, named, alone] = [frame(at("talkedOver")), frame(at("speaks")), frame(at("spoken"))];
+  const [name, gone] = [changed(named, talked, 330), changed(alone, talked, 330)];
+  assert.ok(name > 4000 && gone < 2000, `${name} pixels are the name's, and ${gone} are left when it has gone`);
+  // The headline's letters, white in its box, above the camera's own bar.
+  const letters = (f: Buffer) => {
+    let n = 0;
+    for (let y = 380; y < 428; y++) for (let x = 58; x < 902; x++) if (Math.min(...px(f, x, y)) > 180) n++;
+    return n;
+  };
+  const [read, host] = [letters(frame(at("readIn"))), letters(frame(at("A2")))];
+  assert.ok(read > 300 && host < 20, `${read} white pixels where the headline is, and ${host} in the host's scene without one`);
 });
 
 test("a scene made on the board airs as it was made, and changes on the air (v0.4.46 row 37)", (t) => {
@@ -674,6 +762,18 @@ test("what is hidden on the air leaves the way it was told to (v0.4.46 row 65)",
     return [Math.max(...px(f, 20, 200)) > 24, Math.max(...px(f, 854, 120)) > 180];
   });
   assert.deepEqual(seen, [[true, false], [false, false], [false, true]], "the camera, then its left edge on its way over the clip, then the clip");
+});
+
+test("a clip on the air is black and white with round corners, and itself again (v0.4.46 row 66)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  // A colour in each corner of it: the first is outside its round corner.
+  const seen = (name: string) => [[585, 40], [854, 120], [585, 420], [854, 420]].map(([x, y]) => px(frame(at(name)), x!, y!));
+  const [left, grey, itself] = [seen("left"), seen("grey"), seen("itself")];
+  const spread = (c: [number, number, number]) => Math.max(...c) - Math.min(...c);
+  assert.ok(Math.max(...grey[0]!) < 24, `nothing is there: ${String(grey[0])}`);
+  for (const c of grey.slice(1)) assert.ok(spread(c) < 10 && Math.max(...c) > 24, `no colour: ${JSON.stringify(grey)}`);
+  assert.ok(left.filter((c) => spread(c) > 100).length >= 3, `coloured before: ${JSON.stringify(left)}`);
+  for (const [i, c] of itself.entries()) assert.ok(c.every((v, k) => Math.abs(v - left[i]![k]!) < 16), `as before: ${JSON.stringify([left, itself])}`);
 });
 
 test("a slideshow goes on by hand on the air, then by itself, and stays on its last picture (v0.4.46 row 62)", (t) => {

@@ -105,7 +105,7 @@ struct ScenePane: View {
                 switch item {
                 case .graphic(let row): GraphicRowView(model: model, row: row)
                 case .element(let row):
-                    ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, isOpen: open == row.id,
+                    ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, dial: $hands.dial, isOpen: open == row.id,
                                    low: ElementInspector.isLow(height: height, count: rows.count, slides: slides),
                                    rows: elements, sliding: hands.sliding, join: { join($0, scene, .into(row.id)) },
                                    takeOut: Layers.takeOut(row.id, rows: elements, in: scene),
@@ -128,6 +128,15 @@ struct ScenePane: View {
                         }
                         if row.slides != nil {
                             Button("Add Pictures…") { FileDropping.pictures("for \(row.name)") { join($0, scene, .into(row.id)) } }
+                            Divider()
+                        }
+                        if !row.canHave.isEmpty {
+                            Menu(row.sound == nil ? "Colors and Edges" : "Sound, Colors and Edges") {
+                                DialMenu(row: row, low: false, dial: Binding(get: { open == row.id ? hands.dial : nil }, set: { dial in
+                                    hands.picked = PickedElement(scene: scene.id, element: row.id)
+                                    hands.dial = dial ?? .solid
+                                }))
+                            }
                             Divider()
                         }
                         let ways = ElementInspector.entrance(row, in: scene, everyScene: everyScene, rate: boardRate)
@@ -306,6 +315,7 @@ struct ElementRowView: View {
     let row: ElementRow
     let scene: InspectedScene
     @Binding var everyScene: Bool
+    @Binding var dial: RowDial
     let isOpen: Bool
     /// A low window: how solid it is and what goes of it take turns on a line.
     let low: Bool
@@ -319,7 +329,6 @@ struct ElementRowView: View {
     /// The row's name picked up: over or under another.
     let lift: Draggable<RowDrag>
     let toggle: () -> Void
-    @State private var turned = false
     /// Files over a slideshow's row.
     @StateObject private var filing = FileDragFeed()
 
@@ -340,6 +349,9 @@ struct ElementRowView: View {
         let detail = row.slides.map { Slideshow.words(steps ?? .away, $0) } ?? row.detail
         // One that is on a monitor says where it is between its keys.
         let stepped = steps.map { $0 != .away } ?? false
+        let speaker = ElementInspector.speaker(row, in: scene, everyScene: everyScene)
+        // Its own keys stand between its name and the arrow.
+        let apart = stepped || speaker != nil
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Button { model.setElement(eye) } label: {
@@ -361,7 +373,7 @@ struct ElementRowView: View {
                             if row.changed {
                                 Text("changed").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.ink(.warning))
                             }
-                            arrow
+                            if !apart { arrow }
                         }
                     }
                     .frame(height: ElementInspector.rowHeight).contentShape(Rectangle())
@@ -369,8 +381,18 @@ struct ElementRowView: View {
                 .buttonStyle(.plain)
                 .modifier(lift)
                 .help(isOpen ? "Close \(row.name)" : "Change \(row.name). Drag it over or under another, or right-click for more")
-                if stepped {
-                    SlideStepper(model: model, row: row, words: detail, scene: scene)
+                if stepped { SlideStepper(model: model, row: row, words: detail, scene: scene) }
+                if let speaker {
+                    let heard = ElementInspector.loudness(row) > 0
+                    Button { model.setElement(speaker) } label: {
+                        Mark(heard ? "speaker.wave.2.fill" : "speaker.slash.fill", size: 11.5, strength: heard ? 0.9 : 0.6)
+                            .frame(width: 26, height: ElementInspector.rowHeight).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(!may)
+                    .help("Turn the sound of \(row.name) \(heard ? "off" : "on") \(everyScene ? "in every scene" : "in this scene")")
+                    .accessibilityLabel("Sound of \(row.name) \(heard ? "off" : "on")")
+                }
+                if apart {
                     Button(action: toggle) { arrow.frame(height: ElementInspector.rowHeight).contentShape(Rectangle()) }.buttonStyle(.plain)
                         .accessibilityLabel(isOpen ? "Close \(row.name)" : "Open \(row.name)")
                 }
@@ -389,8 +411,8 @@ struct ElementRowView: View {
             .foregroundStyle(Color.faint).frame(width: 14)
     }
 
-    /// Two lines that take turns in a low window.
-    private var takesTurns: Bool { low && (row.hasWall || row.slides != nil) }
+    /// Two lines that take turns in a low window: the other one is up.
+    private var turned: Bool { low && (dial == .background || dial == .slides) }
 
     private func controls(_ may: Bool, _ steps: Slideshow.Now?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -398,18 +420,16 @@ struct ElementRowView: View {
                 SlideStrip(model: model, feed: sliding, row: row, slides: slides, now: steps ?? .away, scene: scene, rows: rows,
                            add: { FileDropping.pictures("for \(row.name)", join) })
             }
-            if !takesTurns || !turned {
+            if !turned {
                 HStack(spacing: 8) {
-                    label("Solid", next: row.slides == nil ? "Remove" : "How it goes")
-                    RowFader(value: row.opacity, usual: 1, send: { model.setElement(ElementInspector.opacity($0, row, in: scene, everyScene: everyScene)) })
-                        .help("How solid \(row.name) is: at 0% it is not seen. Drag to change it; double-click for all the way")
-                        .disabled(!may).opacity(may ? 1 : 0.5)
+                    label(word)
+                    fader.help(word.help(row.name)).disabled(!may).opacity(may ? 1 : 0.5).id(word)
                 }
                 .frame(height: 16)
             }
             if row.slides != nil, !low || turned {
                 HStack(spacing: 8) {
-                    if low { label("Goes", next: "How solid it is") }
+                    if low { label(.slides) }
                     SlideSettings(model: model, settings: Slideshow.settings(row, rows: rows, in: scene), height: low ? 18 : 26)
                 }
             }
@@ -460,22 +480,44 @@ struct ElementRowView: View {
         .padding(.leading, 8)
     }
 
-    /// What the line is for; in a low window, also the key to the other one.
-    @ViewBuilder private func label(_ word: String, next: String) -> some View {
-        let word = Text(word).font(.system(size: 11)).foregroundStyle(Color.faint)
-        if takesTurns {
-            Button { turned.toggle() } label: {
-                HStack(spacing: 2) {
-                    word
-                    Mark("chevron.up.chevron.down", size: 7, strength: 0.6)
-                }
-                .frame(width: 54, alignment: .leading).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).help("\(next) instead")
+    /// What the fader is on: never what this row has none of.
+    private var word: RowDial {
+        if case .effect(let e) = dial, row.canHave.contains(e) { dial } else if dial == .sound, row.sound != nil { dial } else { .solid }
+    }
+
+    @ViewBuilder private var fader: some View {
+        if case .effect(let e) = word {
+            RowFader(value: row.effects[e] ?? 0, usual: 0, bothWays: e.bothWays,
+                     send: { model.setElement(ElementInspector.effect(e, $0, row, in: scene, everyScene: everyScene)) })
+        } else if word == .sound {
+            RowFader(value: ElementInspector.loudness(row), usual: 1, send: { model.setElement(ElementInspector.sound($0, row, in: scene, everyScene: everyScene)) })
         } else {
-            word.frame(width: 44, alignment: .leading)
+            RowFader(value: row.opacity, usual: 1, send: { model.setElement(ElementInspector.opacity($0, row, in: scene, everyScene: everyScene)) })
         }
     }
+
+    /// What the line is for, and the key to what else it can be for.
+    @ViewBuilder private func label(_ on: RowDial) -> some View {
+        let word = Text(on.word).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1).fixedSize()
+        if ElementInspector.dials(row, low: low).joined().contains(where: { $0 != on }) {
+            Menu {
+                DialMenu(row: row, low: low, dial: Binding(get: { on }, set: { dial = $0 ?? .solid }))
+            } label: {
+                HStack(spacing: 2) {
+                    word
+                    Mark("chevron.up.chevron.down", size: 7, strength: row.effects.isEmpty ? 0.6 : 1)
+                }
+                .frame(width: Self.words, alignment: .leading).contentShape(Rectangle())
+            }
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+            .help(row.canHave.isEmpty ? "Press for what else" : "\(row.sound == nil ? "Its" : "Its sound, its") light, its colors, its edges: press for what the fader is on")
+        } else {
+            word.frame(width: Self.words, alignment: .leading)
+        }
+    }
+
+    /// As wide as the longest of those words with its mark.
+    private static let words = 58.0
 
     /// What is taken out of the picture's background (row 57): a colour, and
     /// while one is, how much of it.
@@ -483,7 +525,9 @@ struct ElementRowView: View {
         let on = row.wall.map { w in WallColor.allCases.first { $0.rawValue == w.color.lowercased() } }
         let height: CGFloat = low ? 18 : 26
         return HStack(spacing: 8) {
-            label("Remove", next: "Solid")
+            if low { label(.background) } else {
+                Text(RowDial.background.word).font(.system(size: 11)).foregroundStyle(Color.faint).frame(width: Self.words, alignment: .leading)
+            }
             HStack(spacing: 0) {
                 ForEach(WallColor.allCases) { c in
                     Button { model.setElement(ElementInspector.wall(c, row, in: scene, everyScene: everyScene)) } label: {
@@ -516,11 +560,30 @@ struct ElementRowView: View {
     }
 }
 
-/// The board's fader in an element's row, from none to all: a drag moves the
-/// knob from where it is, a double click puts it where it usually is.
+/// What a row's fader can be on, the one it is on ticked (v0.4.46 row 66).
+private struct DialMenu: View {
+    let row: ElementRow
+    let low: Bool
+    @Binding var dial: RowDial?
+
+    var body: some View {
+        let dials = ElementInspector.dials(row, low: low)
+        ForEach(dials.indices, id: \.self) { i in
+            if i > 0 { Divider() }
+            ForEach(dials[i], id: \.self) { d in
+                Toggle(ElementInspector.title(d, row), isOn: Binding(get: { dial == d }, set: { _ in dial = d }))
+            }
+        }
+    }
+}
+
+/// The board's fader in an element's row, from none to all, or as far the one
+/// way as the other: a drag moves the knob from where it is, a double click
+/// puts it where it usually is.
 private struct RowFader: View {
     let value: Double
     let usual: Double
+    var bothWays = false
     let send: (Double) -> Void
     /// The value under the hand, until the control plane's state carries it back.
     @State private var held: Double?
@@ -530,9 +593,9 @@ private struct RowFader: View {
         let value = held ?? value
         HStack(spacing: 8) {
             GeometryReader { g in
-                let w = g.size.width, x = w * value
+                let w = g.size.width, least = bothWays ? -1.0 : 0, all = 1 - least, x = w * (min(1, value) - least) / all
                 ZStack(alignment: .leading) {
-                    FaderGroove(to: x)
+                    FaderGroove(from: bothWays ? w / 2 : 0, to: x)
                     Knob().frame(width: 9, height: 15).offset(x: x - 4.5)
                 }
                 .frame(width: w, height: g.size.height).contentShape(Rectangle())
@@ -541,7 +604,7 @@ private struct RowFader: View {
                         .onChanged { v in
                             let from = start ?? value
                             start = from
-                            set(min(1, max(0, from + v.translation.width / max(1, w))))
+                            set(min(1, max(least, from + v.translation.width / max(1, w) * all)))
                         }
                         .onEnded { _ in
                             start = nil
@@ -554,7 +617,7 @@ private struct RowFader: View {
                 })
             }
             .frame(height: 16)
-            Text("\(Int((value * 100).rounded()))%").font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 40, alignment: .trailing)
+            Text(ElementInspector.percent(value, bothWays: bothWays)).font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 40, alignment: .trailing)
         }
     }
 

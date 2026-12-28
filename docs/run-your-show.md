@@ -354,6 +354,38 @@ View's clock counts a scene down to its planned length, then up past it
   little less if they begin to go with it. Press the dot again to leave the
   wall in.
 
+  **Make a picture look right.** In the open row, the word beside the fader
+  is a key: **Solid**. Press it, and the fader is for something else instead.
+  **Light** and **Contrast** help a dark guest; **Color** at -100% is black
+  and white; **Warmth** makes two cameras match, warmer to the right and
+  colder to the left; **Sharpness** helps a soft picture; **Blur** hides what
+  a picture shows, at 100% whoever is in it; **Round Corners** makes a square
+  picture a circle. A right-click on the row, **Colors and Edges**, goes
+  straight to one of them. A double-click on the fader puts that one back as
+  it came. The menu says which ones do something, and how much.
+
+  **Read over a video.** A video in a scene has a speaker on its row. Press
+  it, and nobody hears the video while you read; press it again when they
+  should. For something in between, the word beside the fader of the open row
+  has **How Loud**: drag it down until your voice is well over it. It is for
+  this scene alone, so the same video can be heard in the next one.
+
+  **A whole story.** Press **S**, or right-click **+ SCENE** and choose
+  **A Whole Story**. The row of scenes becomes the story's desk; what is on
+  the air stays there. Choose what kind it is, for example **Video, They
+  Speak**: you read it, you talk over a video, then somebody in a video
+  speaks. Type the headline. Drop a video on each part that is still dark,
+  from **Media** or from the Finder, or click the part and choose one. The
+  field beside whoever speaks is for their name: **Ana Ruiz, harbour
+  master**. Then **NEXT** puts every scene of it straight after the one on
+  the air, and **AT END** (Return) at the end of the show.
+
+  The sound of the video you talk over is already off, and the headline and
+  the name come in by themselves. The kind is only a beginning: click a part
+  and **Then** adds another one after it, or take the part out. **You** is
+  the scene you read from, as you have it; click it to read from another.
+  **Esc** puts the desk away, and **⌘Z** takes the whole story back.
+
   A scene can come on air its own way, if the show says so: a wipe, a
   sting, or a particular way from one scene to another. Its tile says it
   (e.g. **WIPE 0.7 s**). The space bar, and a click with the Preview off,
@@ -370,6 +402,7 @@ View's clock counts a scene down to its planned length, then up past it
     the board says so.
     Nothing in the Preview means nothing happens.
   - **B**: breaking news (above).
+  - **S**: a whole story (above).
   - **M**: mutes your microphone, or opens it. Hold it to cough.
   - **Esc**: an armed button (STOP SHOW, END STREAM, STOP REC, TO BLACK)
     stands down; a scene, a picture, a graphic or a file in your hand goes

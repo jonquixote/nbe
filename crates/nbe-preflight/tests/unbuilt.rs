@@ -181,6 +181,45 @@ fn a_chroma_key_passes_on_a_picture_with_a_colour() {
     assert_eq!(code, 1, "{errors:?}");
 }
 
+/// v0.4.46 row 66: each effect in its range, on what has a picture.
+#[test]
+fn effects_are_read_and_do_nothing_to_words() {
+    let with = |element: usize, effects: serde_json::Value| {
+        let pkg = package(|m| {
+            m["scenes"][0]["elements"] = serde_json::json!([
+                { "id": "bg", "kind": "graphic", "z": 0, "templateId": "TPL", "fields": {} },
+                { "id": "cam", "kind": "camera", "z": 1, "cameraId": "main" }
+            ]);
+            m["scenes"][0]["elements"][element]["effects"] = effects;
+        });
+        run(pkg.path())
+    };
+    let all = serde_json::json!({
+        "brightness": -1, "contrast": 1, "saturation": -1, "warmth": 0.5,
+        "sharpness": 1, "blur": 0.25, "corners": 1
+    });
+    let (code, errors, warnings) = with(1, all);
+    assert_eq!(code, 0, "{errors:?}");
+    assert!(
+        !warnings.iter().any(|w| w.starts_with("effects")),
+        "{warnings:?}"
+    );
+    for bad in [
+        serde_json::json!({ "blur": -0.5 }),
+        serde_json::json!({ "warmth": 2 }),
+        serde_json::json!({ "glow": 1 }),
+    ] {
+        let (code, errors, _) = with(1, bad.clone());
+        assert_eq!(code, 2, "{bad}: {errors:?}");
+    }
+    let (code, errors, warnings) = with(0, serde_json::json!({ "blur": 0.5 }));
+    assert!(
+        has(&warnings, "effectsNoPicture", "element \"bg\""),
+        "{warnings:?}"
+    );
+    assert_eq!(code, 1, "{errors:?}");
+}
+
 #[test]
 fn a_scene_extending_another_is_refused() {
     let pkg = package(|m| {

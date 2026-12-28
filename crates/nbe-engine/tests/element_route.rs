@@ -646,6 +646,57 @@ async fn e7_what_an_item_plays_follows_what_it_shows() {
     );
 }
 
+/// v0.4.46 row 67: a video's own sound is set for a scene, or for every one:
+/// how loud, and whether it is on, each by itself.
+#[tokio::test]
+async fn e14_how_loud_a_video_is_in_a_scene_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    let e = loaded_engine(dir.path()).await;
+    let heard = |e: &Engine| -> Vec<f32> {
+        let map = e.state.item_audio.lock().unwrap();
+        let of = map.get("A1").into_iter().flatten();
+        of.map(|s| s.gain_db).collect()
+    };
+    let written = heard(&e);
+    assert_eq!(written.len(), 1, "precondition: A1 plays the bed");
+    let sound = |audio: serde_json::Value| serde_json::json!({ "audio": audio });
+    let here = |sv: u64, audio: serde_json::Value| {
+        let patch = serde_json::json!({ "patch": sound(audio) });
+        scoped(sv, "element.set", "SCN_A1", "voice", patch)
+    };
+    e.state.audio_commands.lock().unwrap().clear();
+    let quiet = here(3, serde_json::json!({ "gainDb": -18 }));
+    e.handler.apply(&quiet).await.unwrap();
+    assert_eq!(heard(&e), [-18.0]);
+    let audio = std::mem::take(&mut *e.state.audio_commands.lock().unwrap());
+    assert!(
+        matches!(audio.as_slice(), [AudioCommand::TakeItem { item_ref, sources, .. }]
+            if item_ref == "A1" && sources[0].gain_db == -18.0),
+        "heard now; got {audio:?}"
+    );
+    // Off for every scene, it is off here, and as loud as it was when it is on.
+    let off = set(4, "voice", sound(serde_json::json!({ "muted": true })));
+    e.handler.apply(&off).await.unwrap();
+    assert!(heard(&e).is_empty());
+    let on = here(5, serde_json::json!({ "muted": false }));
+    e.handler.apply(&on).await.unwrap();
+    assert_eq!(heard(&e), [-18.0]);
+    // A level for every scene takes this one's place, and leaves it on.
+    let all = set(6, "voice", sound(serde_json::json!({ "gainDb": -6 })));
+    e.handler.apply(&all).await.unwrap();
+    assert_eq!(heard(&e), [-6.0]);
+    for bad in [
+        serde_json::json!({ "gainDb": 13 }),
+        serde_json::json!({ "muted": 1 }),
+        serde_json::json!({ "bus": "sfx" }),
+        serde_json::json!(false),
+    ] {
+        assert!(e.handler.apply(&here(7, bad)).await.is_err());
+    }
+    assert_eq!(heard(&e), [-6.0]);
+}
+
 /// Two scenes declaring the same ids: SCN_A1 and SCN_B1 each a RED fill
 /// (`base`) under a GREEN picture (`top`), items A1 and B1.
 fn write_two_scene_package(dir: &std::path::Path) {
@@ -1042,4 +1093,195 @@ async fn e10_a_part_of_a_picture_is_shown_in_its_box() {
     let shown = across(&mut e).await;
     assert_eq!([shown[0], shown[2]], [RED, RED], "{shown:?}");
     assert!(near(shown[4], BANDS[2]), "{shown:?}");
+}
+
+/// v0.4.46 row 66, §7.18: its colours are what the sum in `effects.rs` says,
+/// nothing beside it changes, and the wall of row 57 is taken out of the
+/// picture as the camera has it.
+#[tokio::test]
+async fn e11_the_colours_of_a_picture_are_set() {
+    use nbe_engine::effects::Effects;
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    bands(dir.path());
+    let mut e = loaded_engine(dir.path()).await;
+    let ways = [
+        serde_json::json!({ "brightness": 0.5 }),
+        serde_json::json!({ "contrast": -0.4 }),
+        serde_json::json!({ "saturation": -1.0 }),
+        serde_json::json!({ "warmth": -0.6 }),
+        serde_json::json!({ "brightness": -0.3, "contrast": 0.3, "saturation": 0.4, "warmth": 0.5 }),
+    ];
+    // One that a change does not name stays as it is.
+    let none = serde_json::json!({ "brightness": 0, "contrast": 0, "saturation": 0, "warmth": 0 });
+    for (sv, way) in (3..).zip(ways) {
+        let sum = Effects::read(&way).unwrap();
+        let mut look = none.clone();
+        for (name, much) in way.as_object().unwrap() {
+            look[name] = much.clone();
+        }
+        e.handler
+            .apply(&set(sv, "top", serde_json::json!({ "effects": look })))
+            .await
+            .unwrap();
+        let shown = across(&mut e).await;
+        for (shown, band) in shown.iter().zip(BANDS) {
+            let of = sum.of(std::array::from_fn(|i| f32::from(band[i]) / 255.0));
+            let [r, g, b] = of.map(|c| (c * 255.0).round() as u8);
+            assert!(near(*shown, [r, g, b, 255]), "{way}: {shown:?} of {band:?}");
+        }
+    }
+
+    let mut grey = none.clone();
+    grey["saturation"] = serde_json::json!(-1.0);
+    let patch = serde_json::json!({ "effects": grey, "chromaKey": { "enabled": true } });
+    e.handler.apply(&set(8, "top", patch)).await.unwrap();
+    let shown = across(&mut e).await;
+    assert_eq!(
+        shown[..2],
+        [RED, RED],
+        "the green is told before it is grey"
+    );
+    let [r, g, b, _] = shown[2];
+    assert!(r == g && g == b, "{shown:?}");
+
+    // As it came again.
+    let patch = serde_json::json!({ "effects": none, "chromaKey": { "enabled": false } });
+    e.handler.apply(&set(9, "top", patch)).await.unwrap();
+    let shown = across(&mut e).await;
+    assert!(shown.iter().zip(BANDS).all(|(s, b)| near(*s, b)));
+
+    // A resync has the whole of it; so has the show itself.
+    let grey = serde_json::json!({ "saturation": -1.0 });
+    let patches = serde_json::json!({ "SCN_A1/top": { "effects": grey } });
+    e.handler
+        .apply(&resync(10, dir.path(), 1, Some(patches)))
+        .await
+        .unwrap();
+    let after = across(&mut e).await;
+    assert!(after.iter().all(|c| c[0] == c[1] && c[1] == c[2]));
+    let path = dir.path().join("manifest.json");
+    let mut m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    m["scenes"][0]["elements"][1]["effects"] = grey;
+    std::fs::write(&path, m.to_string()).unwrap();
+    let mut e = loaded_engine(dir.path()).await;
+    assert_eq!(across(&mut e).await, after);
+}
+
+/// Round corners are see-through, as round on the frame whatever the shape of
+/// the box; and what does not read changes nothing.
+#[tokio::test]
+async fn e12_the_corners_of_a_picture_are_round() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    let mut e = loaded_engine(dir.path()).await;
+    // Left of the middle, as high as the frame and half as wide: 960 to 1080.
+    let patch = serde_json::json!({ "transform": { "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0 }, "effects": { "corners": 1.0 } });
+    e.handler.apply(&set(3, "top", patch)).await.unwrap();
+    let f = frame(&mut e).await;
+    // Its round is of 480: the middle of the one at the top left is (480, 480).
+    let at = |far: f32| (480.0 - far * std::f32::consts::FRAC_1_SQRT_2) as u32;
+    let of = |far| px(&f, at(far), at(far));
+    assert_eq!([of(470.0), of(490.0)], [GREEN, RED]);
+    assert_eq!(
+        [px(&f, 2, 540), px(&f, 480, 2), px(&f, 957, 540)],
+        [GREEN; 3]
+    );
+    assert_eq!(
+        [px(&f, 957, 2), px(&f, 2, 1077), px(&f, 962, 540)],
+        [RED; 3]
+    );
+
+    let half = serde_json::json!({ "effects": { "corners": 0.5 } });
+    e.handler.apply(&set(4, "top", half)).await.unwrap();
+    let f = frame(&mut e).await;
+    let at = |far: f32| (240.0 - far * std::f32::consts::FRAC_1_SQRT_2) as u32;
+    assert_eq!(px(&f, at(230.0), at(230.0)), GREEN);
+    assert_eq!(px(&f, at(250.0), at(250.0)), RED);
+
+    for bad in [
+        serde_json::json!({ "corners": 1.5 }),
+        serde_json::json!({ "glow": 1 }),
+        serde_json::json!(1),
+    ] {
+        let patch = serde_json::json!({ "visible": false, "effects": bad });
+        refused_with(
+            e.handler.apply(&set(5, "top", patch)).await,
+            "E_BAD_PAYLOAD",
+        );
+    }
+    let f = frame(&mut e).await;
+    assert_eq!(px(&f, at(230.0), at(230.0)), GREEN);
+}
+
+/// A blur runs the colours of a picture into each other and never out of its
+/// box, nor what is behind it into it; a sharper one parts them.
+#[tokio::test]
+async fn e13_a_picture_is_blurred_in_its_box_and_sharpened() {
+    let dir = tempfile::tempdir().unwrap();
+    write_package(dir.path());
+    bands(dir.path());
+    let mut e = loaded_engine(dir.path()).await;
+    let patch = |v: serde_json::Value| serde_json::json!({ "transform": { "x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5 }, "effects": v });
+    // A band is 192 wide there, and the most of a blur 135 each way.
+    let (left, top, band) = (480, 270, 192);
+    let whole = serde_json::json!({ "blur": 1.0 });
+    e.handler.apply(&set(3, "top", patch(whole))).await.unwrap();
+    let f = frame(&mut e).await;
+    let half_way = |a: [u8; 4], b: [u8; 4]| std::array::from_fn(|i| a[i].midpoint(b[i]));
+    let between = px(&f, left + 3 * band, 540);
+    assert!(near(between, half_way(BANDS[2], BANDS[3])), "{between:?}");
+    let steps: Vec<u8> = (0..=4)
+        .map(|i| px(&f, left + 3 * band - 60 + 30 * i, 540)[0])
+        .collect();
+    assert!(steps.is_sorted_by(|a, b| a > b), "{steps:?}");
+    for y in [top - 3, 540] {
+        assert_eq!(px(&f, left - 3, y), RED, "outside it nothing changes");
+    }
+    for (x, y) in [(left + 3, 540), (left + 3, top + 3), (left + 10, 809 - 3)] {
+        assert!(near(px(&f, x, y), BANDS[0]), "{:?}", px(&f, x, y));
+    }
+
+    // With round corners those are as sharp as on any other.
+    let both = serde_json::json!({ "blur": 1.0, "corners": 1.0 });
+    e.handler.apply(&set(4, "top", patch(both))).await.unwrap();
+    let f = frame(&mut e).await;
+    assert_eq!(
+        [px(&f, left + 3, top + 3), px(&f, left + 75, top + 75)],
+        [RED; 2]
+    );
+    assert!(near(px(&f, left + 84, top + 84), BANDS[0]));
+
+    // A change to every scene is of what it names: this one's blur stays.
+    let sharp = serde_json::json!({ "effects": { "blur": 0, "corners": 0 } });
+    e.handler.apply(&set(5, "top", sharp)).await.unwrap();
+    let own = serde_json::json!({ "patch": { "effects": { "blur": 1, "saturation": -1 } } });
+    e.handler
+        .apply(&scoped(6, "element.set", "SCN_A1", "top", own))
+        .await
+        .unwrap();
+    let full = serde_json::json!({ "effects": { "saturation": 0 } });
+    e.handler.apply(&set(7, "top", full)).await.unwrap();
+    let f = frame(&mut e).await;
+    let still = px(&f, left + 3 * band, 540);
+    assert!(near(still, half_way(BANDS[2], BANDS[3])), "{still:?}");
+
+    // One point of the picture on each side of an edge stands out more; the
+    // middle of a band has nothing to stand out from.
+    let sharp = serde_json::json!({ "sharpness": 1.0, "blur": 0.0 });
+    e.handler.apply(&set(8, "top", patch(sharp))).await.unwrap();
+    let f = frame(&mut e).await;
+    let (light, dark) = (left + band - 5, left + band + 5);
+    let [light, dark] = [light, dark].map(|x| px(&f, x, 540));
+    assert!(
+        light[1] > BANDS[0][1] + 8 && dark[1] < BANDS[1][1] - 8,
+        "{light:?} {dark:?}"
+    );
+    let shown: [[u8; 4]; 5] =
+        std::array::from_fn(|i| px(&f, left + band * (2 * i as u32 + 1) / 2, 540));
+    assert!(
+        shown.iter().zip(BANDS).all(|(s, b)| near(*s, b)),
+        "{shown:?}"
+    );
 }

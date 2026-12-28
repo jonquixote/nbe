@@ -61,6 +61,14 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     /// A picture with a background of its own that a colour can be taken out
     /// of: what is in a group or in another scene has its own row for that.
     public internal(set) var hasWall = true
+    /// Its colours and its edges, those that are not as they came (row 66).
+    public internal(set) var effects: [ShowStateView.Effect: Double] = [:]
+    /// Those it can have: words have no picture, a slideshow shows its own as
+    /// they are, and a group is a picture as large as the frame, whose corners
+    /// are not those of what is in it.
+    public internal(set) var canHave: [ShowStateView.Effect] = []
+    /// Its own sound (row 67): a video has one; nil for what has none.
+    public internal(set) var sound: ShowStateView.Sound? = nil
     /// How it comes and goes (row 65); nil from a control plane that does not
     /// say. Words are not drawn again at every size: they do not grow.
     public internal(set) var entrance: ShowStateView.Entrance? = nil
@@ -194,6 +202,60 @@ public enum WallColor: String, CaseIterable, Sendable, Identifiable {
     public static let usual = 0.3
 }
 
+/// What the fader of an open row is on (v0.4.46 row 66): how solid the picture
+/// is, its colours, its edges; in a low window its line takes turns with
+/// another, which is one of them then.
+public enum RowDial: Hashable, Sendable {
+    case solid, sound, effect(ShowStateView.Effect), background, slides
+
+    public var word: String {
+        switch self {
+        case .solid: "Solid"
+        case .sound: "Sound"
+        case .background: "Remove"
+        case .slides: "Goes"
+        case .effect(.brightness): "Light"
+        case .effect(.contrast): "Contrast"
+        case .effect(.saturation): "Color"
+        case .effect(.warmth): "Warmth"
+        case .effect(.sharpness): "Sharp"
+        case .effect(.blur): "Blur"
+        case .effect(.corners): "Corners"
+        }
+    }
+
+    /// As its menu has it.
+    var title: String {
+        switch self {
+        case .solid: "How Solid"
+        case .sound: "How Loud"
+        case .background: "Remove a Color"
+        case .slides: "How It Goes"
+        case .effect(.corners): "Round Corners"
+        case .effect(.sharpness): "Sharpness"
+        case .effect: word
+        }
+    }
+
+    /// What it does to `name`, for the pointer.
+    public func help(_ name: String) -> String {
+        let back = "Drag to change it; double-click for as it came"
+        return switch self {
+        case .solid: "How solid \(name) is: at 0% it is not seen. Drag to change it; double-click for all the way"
+        case .sound: "How loud the sound of \(name) is: at 100% as it came. Drag to change it; double-click for as it came"
+        case .background: "What is taken out of the picture behind \(name)"
+        case .slides: "How \(name) goes from one picture to the next"
+        case .effect(.brightness): "How light \(name) is: a dark picture lighter, a bright one darker. \(back)"
+        case .effect(.contrast): "How far the light and the dark of \(name) are apart. \(back)"
+        case .effect(.saturation): "How full the colors of \(name) are: at -100% it is black and white. \(back)"
+        case .effect(.warmth): "Warmer to the right, colder to the left: this is how two cameras are made to match. \(back)"
+        case .effect(.sharpness): "How sharp the edges in \(name) are. \(back)"
+        case .effect(.blur): "How blurred \(name) is: at 100% nobody can be told in it. \(back)"
+        case .effect(.corners): "How round the corners of \(name) are: at 100% a square is a circle. \(back)"
+        }
+    }
+}
+
 public enum ElementInspector {
     // MARK: Which scene
 
@@ -272,12 +334,20 @@ public enum ElementInspector {
             shape: e.source?.kind == "asset" && plan.w > 0 && plan.h > 0 ? plan.h / planned.h / (plan.w / planned.w) : 1,
             movable: !e.boxFixed,
             changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box
-                || crop != planned || e.wall != e.declared.wall || e.entrance != e.declared.entrance,
+                || crop != planned || e.wall != e.declared.wall || effects(e.effects) != effects(e.declared.effects) || e.sound != e.declared.sound || e.entrance != e.declared.entrance,
             declared: e.declared)
         row.hasWall = row.movable && e.kind != "group" && e.kind != "sceneRef" && e.kind != "slideshow"
         row.slides = e.slides
+        row.canHave = e.boxFixed || e.kind == "slideshow" ? [] : ShowStateView.Effect.allCases.filter { e.kind != "group" || $0 != .corners }
+        row.effects = effects(e.effects)
+        row.sound = e.sound
         row.entrance = e.entrance
         return row
+    }
+
+    /// Those that do anything, of the ones this board knows.
+    private static func effects(_ told: [String: Double]?) -> [ShowStateView.Effect: Double] {
+        Dictionary(uniqueKeysWithValues: ShowStateView.Effect.allCases.compactMap { e in told?[e.rawValue].map { (e, $0) } }).filter { $0.value != 0 }
     }
 
     private static func words(_ e: ShowStateView.SceneElement, show: ShowStateView?, inputs: [InputRow]) -> (String, String, String) {
@@ -346,6 +416,60 @@ public enum ElementInspector {
         return .elementSet(elementId: row.id, scope: scope(scene, everyScene), wall: on ? .init(enabled: false) : .init(enabled: true, color: color.rawValue))
     }
 
+    /// One of its colours or edges (v0.4.46 row 66); the others stay.
+    public static func effect(_ effect: ShowStateView.Effect, _ value: Double, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
+        .elementSet(elementId: row.id, scope: scope(scene, everyScene), effects: [effect: (min(1, max(effect.bothWays ? -1 : 0, value)) * 100).rounded() / 100])
+    }
+
+    /// How loud a row's sound is, from none to as it came, or more where the
+    /// show has it so; none where it is off.
+    public static func loudness(_ row: ElementRow) -> Double {
+        guard let sound = row.sound, !sound.muted else { return 0 }
+        return sound.gainDb <= quietest ? 0 : pow(10, sound.gainDb / 20)
+    }
+
+    /// The least there is: the render node plays nothing at it.
+    private static let quietest = -60.0
+
+    /// The fader of a row's sound: at nothing it is off, and off it comes on
+    /// as soon as it is moved up.
+    public static func sound(_ value: Double, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand {
+        let v = min(1, max(0, value))
+        let change = v < 0.005 ? SoundChange(muted: true)
+            : SoundChange(gainDb: (200 * log10(v)).rounded() / 10, muted: row.sound?.muted == true ? false : nil)
+        return .elementSet(elementId: row.id, scope: scope(scene, everyScene), sound: change)
+    }
+
+    /// The speaker of a row: its sound off, or on again as loud as it was;
+    /// where that is next to nothing, as it came.
+    public static func speaker(_ row: ElementRow, in scene: InspectedScene, everyScene: Bool) -> ShellCommand? {
+        guard let sound = row.sound else { return nil }
+        let heard = loudness(row) > 0
+        let change = heard ? SoundChange(muted: true) : SoundChange(gainDb: sound.gainDb < -40 ? 0 : nil, muted: false)
+        return .elementSet(elementId: row.id, scope: scope(scene, everyScene), sound: change)
+    }
+
+    /// What the fader of a row can be on, as the menu of its word has it.
+    /// `low`: the line below has no room of its own.
+    public static func dials(_ row: ElementRow, low: Bool) -> [[RowDial]] {
+        let effects = [row.canHave.filter(\.bothWays), row.canHave.filter { !$0.bothWays }].map { $0.map(RowDial.effect) }
+        let below: [RowDial] = !low ? [] : row.slides != nil ? [.slides] : row.hasWall ? [.background] : []
+        return ([row.sound == nil ? [.solid] : [.solid, .sound]] + effects + [below]).filter { !$0.isEmpty }
+    }
+
+    /// The words of one in that menu: one that does something says how much.
+    public static func title(_ dial: RowDial, _ row: ElementRow) -> String {
+        if dial == .sound, loudness(row) != 1 { return "\(dial.title)  \(percent(loudness(row), bothWays: false))" }
+        guard case .effect(let e) = dial, let much = row.effects[e] else { return dial.title }
+        return "\(dial.title)  \(percent(much, bothWays: e.bothWays))"
+    }
+
+    /// "+20%", "-20%", and "20%" of what has no less than nothing.
+    public static func percent(_ value: Double, bothWays: Bool) -> String {
+        let n = Int((value * 100).rounded())
+        return bothWays && n > 0 ? "+\(n)%" : "\(n)%"
+    }
+
     /// How it comes and goes (v0.4.46 row 65), as a right-click on its row
     /// offers it: the ways, then how long. A cut takes no time.
     public static func entrance(_ row: ElementRow, in scene: InspectedScene, everyScene: Bool, rate: Int) -> [[TransitionMenu.Choice]] {
@@ -389,9 +513,12 @@ public enum ElementInspector {
     public static func asPlanned(_ row: ElementRow, in scene: InspectedScene) -> ShellCommand? {
         guard row.changed else { return nil }
         let crop = row.declared.crop ?? .all
+        let planned = effects(row.declared.effects)
+        let others = Dictionary(uniqueKeysWithValues: ShowStateView.Effect.allCases.filter { planned[$0] != row.effects[$0] }.map { ($0, planned[$0] ?? 0) })
         return .elementSet(elementId: row.id, scope: scene.id, visible: row.declared.visible, opacity: row.declared.opacity,
                            box: row.movable ? row.declared.box : nil, crop: crop == row.crop ? nil : crop,
-                           wall: row.declared.wall == row.wall ? nil : .init(row.declared.wall),
+                           wall: row.declared.wall == row.wall ? nil : .init(row.declared.wall), effects: others.isEmpty ? nil : others,
+                           sound: row.declared.sound == row.sound ? nil : row.declared.sound.map { .init(gainDb: $0.gainDb, muted: $0.muted) },
                            entrance: row.declared.entrance == row.entrance ? nil : row.declared.entrance.map { .init(kind: $0.kind, durationFrames: $0.durationFrames) },
                            over: glide)
     }
