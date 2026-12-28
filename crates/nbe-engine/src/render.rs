@@ -66,6 +66,12 @@ struct LayerUniform {
     /// Along one line of a small picture ([`SMALL`]) it is blurred: a step of
     /// it in the texture, and how many each way. All zero blurs nothing.
     blur: [f32; 4],
+    /// The box it is a part of (§7.19), and what of that is drawn: how round
+    /// its corners are, how wide the edge is when that is all of it, how soft
+    /// it ends, each in parts of the target's height, and 1. All zero is no
+    /// box.
+    within: [f32; 4],
+    cut: [f32; 4],
 }
 
 impl LayerUniform {
@@ -81,6 +87,8 @@ impl LayerUniform {
             mask: NO_MASK,
             effects: Effects::NONE.told(),
             blur: [0.0; 4],
+            within: [0.0; 4],
+            cut: [0.0; 4],
         }
     }
 }
@@ -119,8 +127,8 @@ const NO_CLIP: [f32; 4] = [-1.0e6, -1.0e6, 1.0e6, 1.0e6];
 
 /// Uniform stride, aligned for per-draw offsets.
 const UNIFORM_STRIDE: u64 = 256;
-/// Maximum layers composited in one frame.
-const MAX_LAYERS: u64 = 64;
+/// Maximum layers composited in one frame: a picture in a frame is up to seven.
+const MAX_LAYERS: u64 = 128;
 /// The most that is drawn first in one frame, 10 MiB each: two scenes and the
 /// overlays with as many scenes and groups in them as one may have
 /// ([`nbe_core::scene_graph::MOST`]), and as many blurred pictures in two.
@@ -158,7 +166,7 @@ impl Draw {
             color, rect, key, ..
         } = self.how;
         let no_alpha = crate::gpu::luma_size(&self.tex).is_some() || self.tex == *white;
-        let square = self.how.effects[1][3] == 0.0;
+        let square = self.how.effects[1][3] == 0.0 && self.how.cut == [0.0; 4];
         no_alpha && color[3] >= 1.0 && key == NO_KEY && square && rect == crate::scene::FULL_RECT
     }
 }
@@ -2189,6 +2197,7 @@ impl RenderLoop {
                     opacity: 1.0,
                     z: 0,
                     out_after: None,
+                    frame: None,
                 }],
             },
             alpha: 1.0,
@@ -2774,7 +2783,7 @@ impl RenderLoop {
         let layers = draws.len().min(MAX_LAYERS as usize);
         if layers > 0 {
             let t = Instant::now();
-            // On the stack: 16 KiB at MAX_LAYERS, no heap allocation per frame.
+            // On the stack: 32 KiB at MAX_LAYERS, no heap allocation per frame.
             let mut scratch = [0u8; UNIFORM_SCRATCH_BYTES];
             let stride = UNIFORM_STRIDE as usize;
             for (i, draw) in draws.iter().take(layers).enumerate() {
@@ -2947,6 +2956,134 @@ impl RenderLoop {
             }
             _ => alpha,
         };
+        match &layer.frame {
+            Some(f) => self.framed(bus, layer, f, alpha, clock, draws),
+            None => self.push_picture(bus, layer, alpha, None, clock, draws),
+        }
+    }
+
+    /// A picture in its frame (§7.19), the lowest first: its shadow, the
+    /// ground, the band, the words, the picture and the edge. Words that go from
+    /// under the picture to beside it go behind it. While it comes or goes they
+    /// do as one: nothing of it is seen through anything of it.
+    fn framed(
+        &self,
+        bus: Bus,
+        layer: &Layer,
+        f: &crate::frame::Framed,
+        alpha: f32,
+        clock: Clock,
+        draws: &mut Draws,
+    ) {
+        use crate::frame::part_of;
+        let (look, plan, rect) = (&f.shape.look, &f.shape.plan, layer.rect);
+        let radius = look.radius(rect);
+        let cut = |d: &mut Draw, edge: f32, soft: f32| {
+            d.how.within = rect;
+            d.how.cut = [radius, edge, soft, 1.0];
+        };
+        let fill = |color: [f32; 4], place: [f32; 4]| {
+            let there = color[3] > 0.0 && place[2] > 0.0 && place[3] > 0.0;
+            there.then(|| Draw::new(self.white.clone(), LayerUniform::plain(color, place)))
+        };
+        let before = std::mem::take(&mut draws.list);
+        if let Some((below, soft, dark)) = look.shade(rect) {
+            let [x, y, w, h] = below;
+            let (dx, dy) = (soft * VIEW_H as f32 / VIEW_W as f32, soft);
+            let round = [x - dx, y - dy, w + 2.0 * dx, h + 2.0 * dy];
+            if let Some(mut d) = fill([0.0, 0.0, 0.0, dark], round) {
+                cut(&mut d, 0.0, 2.0 * soft);
+                d.how.within = below;
+                draws.list.push(d);
+            }
+        }
+        if let Some(mut d) = fill(look.ground, rect) {
+            cut(&mut d, 0.0, 0.0);
+            draws.list.push(d);
+        }
+        if let Some(mut d) = fill(look.band, part_of(rect, plan.band)) {
+            cut(&mut d, 0.0, 0.0);
+            draws.list.push(d);
+        }
+        for line in &f.lines {
+            let size = plan.size(line.part) * rect[3];
+            draws
+                .list
+                .extend(self.framed_words(line, part_of(rect, plan.place(line.part)), size));
+        }
+        let place = part_of(rect, plan.picture);
+        if place[2] > 0.0 && place[3] > 0.0 {
+            let picture = Layer {
+                rect: place,
+                opacity: 1.0,
+                frame: None,
+                ..layer.clone()
+            };
+            let first = draws.list.len();
+            self.push_picture(bus, &picture, 1.0, Some(look.whole), clock, draws);
+            for d in &mut draws.list[first..] {
+                cut(d, 0.0, 0.0);
+            }
+        }
+        let edge = look.edge_wide(rect);
+        let [r, g, b, _] = look.edge;
+        if edge > 0.0 {
+            if let Some(mut d) = fill([r, g, b, 1.0], rect) {
+                cut(&mut d, edge, 0.0);
+                draws.list.push(d);
+            }
+        }
+        let mut parts = std::mem::replace(&mut draws.list, before);
+        let opacity = layer.opacity * alpha;
+        if opacity < 1.0 && parts.len() > 1 {
+            if let Some(canvas) = self.on_canvas(bus, &mut parts, draws) {
+                let how = LayerUniform {
+                    luma: COMPOSED,
+                    ..LayerUniform::plain([1.0, 1.0, 1.0, opacity], crate::scene::FULL_RECT)
+                };
+                draws.list.push(Draw::new(canvas, how));
+                return;
+            }
+        }
+        for mut d in parts {
+            d.how.color[3] *= opacity;
+            draws.list.push(d);
+        }
+    }
+
+    /// The words of a frame at the top left of `place`, their letters `size`
+    /// high: smaller or larger than they were shaped while their box is on its
+    /// way. Those that are not shaped yet are the ones before them for so long.
+    fn framed_words(&self, line: &crate::frame::Line, place: [f32; 4], size: f32) -> Option<Draw> {
+        let words = self.text_prep.line(line)?;
+        let (vw, vh) = self.text_prep.view_size();
+        let (vw, vh) = (vw.max(1) as f32, vh.max(1) as f32);
+        let by = size * vh / words.size_px;
+        let [x, y, ..] = place;
+        // As it was shaped, pixel for pixel, where it stands.
+        let still = (by - 1.0).abs() < 0.002;
+        let (by, x, y) = if still {
+            (1.0, (x * vw).round() / vw, (y * vh).round() / vh)
+        } else {
+            (by, x, y)
+        };
+        let (w, h) = (words.tex.width() as f32, words.tex.height() as f32);
+        let rect = [x, y, w * by / vw, h * by / vh];
+        let how = LayerUniform::plain([1.0, 1.0, 1.0, line.alpha], rect);
+        Some(Draw::new(words.tex, how))
+    }
+
+    /// A layer without its frame. `whole`: it is in one, and is as large there
+    /// as it goes: all of it is seen (1), or it fills its place (0).
+    fn push_picture(
+        &self,
+        bus: Bus,
+        layer: &Layer,
+        alpha: f32,
+        whole: Option<f32>,
+        clock: Clock,
+        draws: &mut Draws,
+    ) {
         let Some(d) = (match &layer.source {
             LayerSource::Slides {
                 scene,
@@ -2962,10 +3099,12 @@ impl RenderLoop {
             }
             LayerSource::Together { layers, .. } => self
                 .together(bus, layer, layers, alpha, clock, draws)
+                .map(|d| fitted(d, whole))
                 .and_then(|d| self.blurred(bus, d, layer.effects, draws)),
             LayerSource::Text(_) | LayerSource::Solid(_) => self.draw_for(bus, layer, alpha, clock),
             _ => self
                 .draw_for(bus, layer, alpha, clock)
+                .map(|d| fitted(d, whole))
                 .and_then(|d| self.blurred(bus, d, layer.effects, draws)),
         }) else {
             return;
@@ -3592,6 +3731,25 @@ fn overlay_alpha(rt: crate::state::OverlayRuntime, frame: u64) -> f32 {
     }
 }
 
+/// A picture in its place in a frame, in its own shape: `whole` is how far it
+/// is from filling the place to being seen all of.
+fn fitted(mut d: Draw, whole: Option<f32>) -> Draw {
+    let Some(whole) = whole else { return d };
+    let (w, h) = crate::gpu::luma_size(&d.tex).unwrap_or((d.tex.width(), d.tex.height()));
+    // The part of it that is shown is a picture of its own.
+    let [_, _, u, v] = d.how.uv;
+    let size = |n: u32, part: f32| ((n as f32 * part).round() as u32).max(1);
+    let placed = |fill| {
+        let (size, frame) = ((size(w, u), size(h, v)), (VIEW_W, VIEW_H));
+        crate::slides::placed(d.how.rect, size, frame, fill)
+    };
+    let ((over, part), (inside, all)) = (placed(true), placed(false));
+    let mix = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * whole);
+    d.how.uv = crate::frame::part_of(d.how.uv, mix(part, all));
+    d.how.rect = mix(over, inside);
+    d
+}
+
 /// A rasterized text texture and what the compositor needs to sample it.
 struct TextTexture {
     tex: wgpu::Texture,
@@ -3960,6 +4118,10 @@ struct Params {
   edges: vec4<f32>,
   // A step of a blur along its line, and how many each way.
   blur: vec4<f32>,
+  // The box it is a part of; then how round that is, how wide its edge when
+  // there is only that, how soft it ends, and 1 for one that there is.
+  within: vec4<f32>,
+  cut: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -4147,6 +4309,22 @@ fn rounded(at: vec2<f32>, pixel: f32) -> f32 {
   return clamp(0.5 - out / pixel, 0.0, 1.0);
 }
 
+// How much of the box it is a part of is there (SPEC 7.19), or of its edge.
+fn boxed(at: vec2<f32>, pixel: f32) -> f32 {
+  let shape = vec2<f32>(16.0 / 9.0, 1.0);
+  let half = p.within.zw * shape * 0.5;
+  let round = min(p.cut.x, min(half.x, half.y));
+  let q = abs((at - p.within.xy) * shape - half) - half + round;
+  let out = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - round;
+  let soft = max(p.cut.z, pixel);
+  let inside = clamp(0.5 - out / soft, 0.0, 1.0);
+  if (p.cut.y > 0.0) {
+    return inside * clamp(0.5 + (out + p.cut.y) / pixel, 0.0, 1.0);
+  }
+  // A shadow has no line where it begins or ends.
+  return select(inside, inside * inside * (3.0 - 2.0 * inside), p.cut.z > 0.0);
+}
+
 // When the opening comes to a place on the frame: 0 at its start, 1 at its end.
 fn comes(at: vec2<f32>) -> f32 {
   let along = dot(at, p.run.xy) + p.run.z;
@@ -4210,6 +4388,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
   if (p.edges.w > 0.0) {
     c.a = c.a * rounded(in.at, pixel);
+  }
+  if (p.cut.w > 0.0) {
+    c.a = c.a * boxed(in.at, pixel);
   }
   c = c * p.color;
   if (p.shape.x == 7.0) {

@@ -93,6 +93,7 @@ export type Element = {
     | "sceneRef"
     | "group"
     | "slideshow"
+    | "card"
     | "plugin";
   z: number;
   visible?: boolean;
@@ -111,6 +112,7 @@ export type Element = {
   opacity?: number;
   chromaKey?: ChromaKey;
   effects?: Effects;
+  frame?: Frame;
   audio?: LayerAudio;
   clock?: ClockConfig;
   sceneRef?: Id;
@@ -361,6 +363,19 @@ export interface Effects {
   sharpness?: number;
   blur?: number;
   corners?: number;
+}
+export interface Frame {
+  color?: string;
+  width?: number;
+  corners?: number;
+  panel?: string;
+  opacity?: number;
+  accent?: string | null;
+  shadow?: number;
+  heading?: string;
+  text?: string;
+  whole?: boolean;
+  font?: "house" | "show";
 }
 export interface LayerAudio {
   bus?: "clip" | "guest" | "sfx" | "music" | "mic";

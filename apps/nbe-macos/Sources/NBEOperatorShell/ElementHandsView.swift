@@ -20,6 +20,8 @@ final class ElementHands: ObservableObject {
     /// row 37).
     let lifting = RowDragFeed()
     let filing = FileDragFeed()
+    /// What is being put in frames, and their words (row 69).
+    let frames = FrameHands()
     /// A picture of a slideshow in the hand, along the others (row 62).
     let sliding = SlideDragFeed()
     /// The Scene list while it is open: where it is, in the board's own
@@ -42,7 +44,8 @@ final class ElementHands: ObservableObject {
         place = UserDefaults.standard.string(forKey: "fixture.place").flatMap(InspectedScene.Place.init) ?? .next
         let open = UserDefaults.standard.string(forKey: "fixture.open")?.split(separator: "/").map(String.init) ?? []
         if open.count == 2 { picked = PickedElement(scene: open[0], element: open[1]) }
-        dial = UserDefaults.standard.string(forKey: "fixture.dial").flatMap(ShowStateView.Effect.init).map(RowDial.effect) ?? .solid
+        let on = UserDefaults.standard.string(forKey: "fixture.dial")
+        dial = on.flatMap(ShowStateView.Effect.init).map(RowDial.effect) ?? on.flatMap(FramePart.init).map(RowDial.frame) ?? .solid
     }
 
     /// Escape: the picture in the hand goes back to where it was. True when
@@ -133,7 +136,7 @@ struct ElementHandsView: View {
             hands.drag = drag
             hands.put = nil
             // On a monitor it is this scene's picture that moves, and no other's.
-            let crops = ElementGrip.Part.edges.contains(grip.part)
+            let crops = ElementGrip.Part.edges.contains(grip.part) && row.wears == nil
             hands.send = { model.setElement(ElementInspector.put($0, crop: crops ? $1 : nil, row, in: scene, everyScene: false)) }
         }
         // A press that has not gone anywhere is a click.

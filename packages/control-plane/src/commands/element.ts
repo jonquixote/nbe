@@ -98,8 +98,13 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       };
       const { crop, ...transform } = moved ?? {};
       const ofItsPicture = chromaKey !== undefined || crop !== undefined || effects !== undefined;
-      if (ofItsPicture && ctx.state.isSlideshow(elementId, scope)) {
-        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is a slideshow, which shows its pictures as they are. Nothing changed`);
+      const kind = ctx.state.kindOf(elementId, scope);
+      if (ofItsPicture && (kind === "slideshow" || kind === "card")) {
+        const what = kind === "card" ? "is words in a frame, and has no picture" : "is a slideshow, which shows its pictures as they are";
+        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} ${what}. Nothing changed`);
+      }
+      if (rest.frame !== undefined && kind === "group") {
+        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is a group: what is in it has a frame, each its own. Nothing changed`);
       }
       if (rest.audio !== undefined && !ctx.state.playsSound(elementId, scope)) {
         throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is no video with sound of its own${scope === undefined ? " in every scene that has it" : ""}. Nothing changed`);
@@ -116,6 +121,9 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
             "E_UNSUPPORTED_FEATURE",
             `element ${elementId} is a ${el.kind}: it is no picture to take a background out of, to show a part of, or to colour. Nothing changed`,
           );
+        }
+        if (rest.frame !== undefined) {
+          throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is a ${el.kind}: it is no picture to put in a frame. Nothing changed`);
         }
         if (moved !== undefined) {
           throw new CpError(

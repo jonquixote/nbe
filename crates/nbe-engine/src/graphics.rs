@@ -156,6 +156,7 @@ impl RuntimeGraphic {
             opacity: 1.0,
             z: self.z,
             out_after: self.out_after,
+            frame: None,
         })
     }
 }

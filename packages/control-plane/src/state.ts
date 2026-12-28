@@ -42,6 +42,9 @@ import {
   type Entrance,
   type Effects,
   IN_PARTS,
+  NO_FRAME,
+  type Frame,
+  type FramePart,
   type Crop,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
@@ -166,6 +169,8 @@ export interface PackageElement {
   effects?: Effects | undefined;
   /** v0.4.46 row 67: its own sound. */
   audio?: { gainDb?: number | undefined; muted?: boolean | undefined } | undefined;
+  /** v0.4.46 row 69: the frame it wears; of a `card`, words in one are all it is. */
+  frame?: FramePart | undefined;
   assetId?: string | undefined;
   templateId?: string | undefined;
   /** v0.4.46 row 36: a `clip` element whose file is a picture: nothing of it plays. */
@@ -250,6 +255,19 @@ const hasSound = (e: PackageElement, assets: ReadonlyMap<string, string>): boole
 export function whatIsSet(effects: Effects | undefined): Effects {
   return Object.fromEntries(Object.entries(effects ?? {}).filter(([, much]) => much !== 0));
 }
+/** An element that a frame can go round (SPEC §7.19): a picture, or words in one. */
+const wearsFrame = (e: PackageElement): boolean => !(e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind)) && e.kind !== "group";
+/** The frame it has, each part as the last of `said` that names it; null when nothing was ever said of one. */
+function frameOf(e: PackageElement, ...said: Array<FramePart | undefined>): Frame | null {
+  // As JSON has it: a part that is named says something.
+  const all: Partial<Frame> = Object.assign({}, e.frame, ...said);
+  return wearsFrame(e) && Object.keys(all).length > 0 ? { ...NO_FRAME, ...all } : null;
+}
+/** Whether its box is all of a frame, which the picture fills as the frame has it, rather than a place its picture is shown whole in: there is something to see of the frame it was made with (the render node's `Frame::is_there`). */
+function boxIsFrames(e: PackageElement): boolean {
+  const f = frameOf(e);
+  return f !== null && (f.width > 0 || f.opacity > 0 || f.shadow > 0 || f.heading !== "" || f.text !== "");
+}
 /** How an element comes and goes as the show has it: a fade of 0.3 s when it says nothing (the render node's `Entrance::usual`). */
 export function entranceAs(e: PackageElement | undefined, houseRate: number): Entrance {
   const frames = e?.entrance?.durationFrames ?? e?.enterAnimation?.durationFrames ?? e?.exitAnimation?.durationFrames;
@@ -285,13 +303,15 @@ export interface SceneElementView {
   effects: Effects;
   /** Its own sound in the scene: how loud, and whether it is on (row 67); null for what has none. */
   sound: { gainDb: number; muted: boolean } | null;
+  /** The frame round it (row 69); null for one that never had any. */
+  frame: Frame | null;
   /** How it comes into the scene, and leaves it (row 65). */
   entrance: Entrance;
   /** Its box cannot move on air in this build (a graphic, a ticker, a clock). */
   boxFixed: boolean;
   /** How a slideshow goes, and its pictures in their order, each with where it is on this Mac (row 62); null for what is none. */
   slides: (Omit<Slides, "assetIds"> & { pictures: Array<{ id: string; name: string; state: MissingFile["state"]; path: string }> }) | null;
-  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "effects" | "sound" | "entrance">;
+  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "effects" | "sound" | "frame" | "entrance">;
   /** The fields this scene's own change holds, and those the change to every element with the id holds. */
   changedHere: string[];
   changedEverywhere: string[];
@@ -446,7 +466,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
+  did: "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "frame" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -1196,6 +1216,7 @@ export class ControlPlaneState {
           wall: wallOf(e.chromaKey),
           effects: whatIsSet(e.effects),
           sound: plays ? { gainDb: e.audio?.gainDb ?? 0, muted: e.audio?.muted ?? false } : null,
+          frame: frameOf(e),
           entrance: entranceAs(e, this.pkg!.houseRate),
         };
         const transform = own.transform ?? all.transform;
@@ -1227,6 +1248,7 @@ export class ControlPlaneState {
             gainDb: own.audio?.gainDb ?? all.audio?.gainDb ?? declared.sound.gainDb,
             muted: own.audio?.muted ?? all.audio?.muted ?? declared.sound.muted,
           },
+          frame: frameOf(e, all.frame, own.frame),
           entrance: own.entrance ?? all.entrance ?? declared.entrance,
           boxFixed: e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind),
           slides: this.slidesView(e),
@@ -1268,11 +1290,11 @@ export class ControlPlaneState {
     return named.some((e) => hasSound(e, pkg.assets)) && !named.some((e) => ["camera", "guest", "browser"].includes(e.kind));
   }
 
-  /** Whether an element of the show, or the one scene `scope` has, is a slideshow. */
-  isSlideshow(elementId: string, scope?: string): boolean {
+  /** What an element of the show is, or the one scene `scope` has. */
+  kindOf(elementId: string, scope?: string): string | undefined {
     const pkg = this.requirePackage();
     const e = scope === undefined ? pkg.elements.get(elementId) : pkg.scenes.get(scope)?.elements.find((e) => e.id === elementId);
-    return e?.kind === "slideshow";
+    return e?.kind;
   }
 
   /**
@@ -1281,7 +1303,7 @@ export class ControlPlaneState {
    * other is refused: it begins anew when it comes on.
    */
   slidesShown(elementId: string, scope?: string): string[] {
-    if (!this.isSlideshow(elementId, scope)) throw new CpError("E_BAD_PAYLOAD", `element ${elementId} is not a slideshow`);
+    if (this.kindOf(elementId, scope) !== "slideshow") throw new CpError("E_BAD_PAYLOAD", `element ${elementId} is not a slideshow`);
     const inPreview = this.previewItem === null ? undefined : this.pkg!.items.get(this.previewItem)?.sceneRef;
     const scenes = [...this.scenesOnAir(this.look), ...(inPreview ? scenesIn(this.look, inPreview) : [])].filter((id) => scope === undefined || id === scope);
     const seen = scenes.flatMap((id) => this.look(id) ?? []);
@@ -1816,9 +1838,10 @@ export class ControlPlaneState {
       chromaKey: () => all !== undefined && patch.chromaKey?.enabled === false && declared.every((e) => e.chromaKey?.enabled !== true),
       entrance: () => all !== undefined && declared.every((e) => isDeepStrictEqual(entranceAs(e, this.pkg!.houseRate), patch.entrance)),
     };
-    // One that was not written is 0, and of a sound, on.
+    // One that was not written is 0, of a sound, on, and of a frame, not there.
+    const plain: Record<(typeof IN_PARTS)[number], Record<string, unknown>> = { effects: {}, audio: { muted: false }, frame: NO_FRAME };
     const part = (field: (typeof IN_PARTS)[number], name: string, of: Partial<Record<string, unknown>> | undefined) =>
-      of?.[name] ?? (field === "audio" && name === "muted" ? false : 0);
+      of?.[name] ?? (name in plain[field] ? plain[field][name] : 0);
     return leftOf(patch, (field, name) => {
       if (name === undefined) return !(all !== undefined && field in all) && same[field as keyof typeof same]();
       const f = field as (typeof IN_PARTS)[number];
@@ -1876,7 +1899,7 @@ export class ControlPlaneState {
     // A file's picture is shown whole in its place, once its shape is known.
     const whole = (e: PackageElement): PackageElement => {
       const m = e.assetId === undefined ? undefined : files.get(e.assetId);
-      const shape = m && report(m)?.transform;
+      const shape = m && !boxIsFrames(e) ? report(m)?.transform : undefined;
       return m ? { ...e, still: m.kind === "image", transform: shape && e.transform ? fittedIn(boxOf(e.transform), shape) : (shape ?? e.transform) } : this.inPlace(e);
     };
     const was = this.writtenScenes();
@@ -1936,7 +1959,7 @@ export class ControlPlaneState {
 
   /** A picture of the package's that was put into a scene on the board, whole in its place; anything else as it is. A found file is shaped as the files put into the show are. */
   private inPlace(e: PackageElement): PackageElement {
-    const shape = e.whole && !this.rundownPlan()?.found.some((f) => f.id === e.assetId) ? this.pkg?.media?.get(e.assetId!)?.shape : undefined;
+    const shape = e.whole && !boxIsFrames(e) && !this.rundownPlan()?.found.some((f) => f.id === e.assetId) ? this.pkg?.media?.get(e.assetId!)?.shape : undefined;
     return shape ? { ...e, transform: fittedIn(boxOf(e.transform), shape) } : e;
   }
 
@@ -2128,15 +2151,16 @@ export class ControlPlaneState {
     if (gone) this.refuse(gone);
   }
 
-  /** Every video and picture the show has, its own first (v0.4.46 row 64): what each is, where it is on this Mac, how far it has come, and how long a clip is. `name` is null for one of the package's own: it goes by its id. */
-  mediaView(): Array<{ id: string; name: string | null; kind: "video" | "image"; state: string; path: string; durationFrames: number | null }> {
+  /** Every video and picture the show has, its own first (v0.4.46 row 64): what each is, where it is on this Mac, how far it has come, how long a clip is, and how high its picture is by its width, 1 for one shaped as the View (null until it is measured). `name` is null for one of the package's own: it goes by its id. */
+  mediaView(): Array<{ id: string; name: string | null; kind: "video" | "image"; state: string; path: string; durationFrames: number | null; shape: number | null }> {
+    const shape = (box: { w?: number | undefined; h?: number | undefined } | undefined) => (box?.w && box.h ? box.h / box.w : null);
     const [folder, found, away] = [this.mediaFolder() ?? "", this.rundownPlan()?.found ?? [], this.away()];
     const own = [...(this.pkg?.media ?? [])].map(([id, m]) => {
       const f = found.find((f) => f.id === id);
       const kind = f ? (f.kind === "image" ? ("image" as const) : ("video" as const)) : m.is === "still" ? ("image" as const) : ("video" as const);
-      return { id, name: f?.name ?? null, kind, state: away.find((f) => f.id === id)?.state ?? "ready", path: f ? join(folder, f.file) : join(this.pkg!.packagePath, this.pkg!.assets.get(id) ?? id), durationFrames: (f ? this.mediaReports.get(id)?.durationFrames : m.frames) ?? null };
+      return { id, name: f?.name ?? null, kind, state: away.find((f) => f.id === id)?.state ?? "ready", path: f ? join(folder, f.file) : join(this.pkg!.packagePath, this.pkg!.assets.get(id) ?? id), durationFrames: (f ? this.mediaReports.get(id)?.durationFrames : m.frames) ?? null, shape: f ? shape(this.mediaReports.get(id)?.transform) : m.is === "still" ? shape(m.shape) : 1 };
     });
-    return [...own, ...this.files().map(({ id, name, kind, state, file }) => ({ id, name, kind, state, path: join(folder, file), durationFrames: this.mediaReports.get(id)?.durationFrames ?? null }))];
+    return [...own, ...this.files().map(({ id, name, kind, state, file }) => ({ id, name, kind, state, path: join(folder, file), durationFrames: this.mediaReports.get(id)?.durationFrames ?? null, shape: shape(this.mediaReports.get(id)?.transform) }))];
   }
 
   /** Whether the show was loaded without this clip and has none ready in its place. */
@@ -2196,6 +2220,7 @@ export class ControlPlaneState {
       : patch.chromaKey ? "wall"
       : patch.effects ? "effects"
       : patch.audio ? "sound"
+      : patch.frame ? "frame"
       : patch.entrance ? "entrance"
       : patch.opacity !== undefined ? "opacity"
       : patch.visible ? "show" : "hide";

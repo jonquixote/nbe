@@ -17,7 +17,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, soundSchema, type AskedElement, type Slides } from "./protocol.js";
+import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, frameSchema, soundSchema, type AskedElement, type FramePart, type Slides } from "./protocol.js";
 import type { ElementBox, PackageElement } from "./state.js";
 
 /** As the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
@@ -33,12 +33,16 @@ export type Media = (id: string) => Source | null;
 /** What is in a group, when that is not what the package has in it. */
 const children = z.array(id).min(1).max(1_000);
 
-/** An element as scene `of` has it, one made here, a slideshow or a group made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole); `audio`, how a video made part of a story is heard in it (row 68). */
+/** The frame of an element made here (row 69), as it was said. */
+const frame = frameSchema.partial();
+
+/** An element as scene `of` has it, one made here, a slideshow, a group or words in a frame made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole); `audio`, how a video made part of a story is heard in it (row 68). */
 const SceneElementSchema = z.union([
   z.object({ id, of: id, box: ElementBoxSchema.optional(), children: children.optional(), slides: SlidesSchema.optional() }).strict(),
-  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional() }).strict(),
-  z.object({ id, slides: SlidesSchema, box: ElementBoxSchema.optional() }).strict(),
+  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: frame.optional() }).strict(),
+  z.object({ id, slides: SlidesSchema, box: ElementBoxSchema.optional(), frame: frame.optional() }).strict(),
   z.object({ id, children }).strict(),
+  z.object({ id, frame, box: ElementBoxSchema.optional() }).strict(),
 ]);
 export type SceneElement = z.infer<typeof SceneElementSchema>;
 
@@ -175,9 +179,10 @@ export function elementsOf(scene: ShowScene, scenes: WrittenScenes): PackageElem
       const was = written(scenes, e.of, e.id);
       return was ? [{ ...was, z, ...(e.box && { transform: e.box }), ...(e.children && { children: e.children }), ...(e.slides && { slides: e.slides }) }] : [];
     }
-    if ("source" in e) return [{ id: e.id, z, ...(e.box && { transform: e.box }), ...(e.audio && { audio: e.audio }), ...declared(e.source) }];
-    if ("slides" in e) return [{ id: e.id, z, ...(e.box && { transform: e.box }), kind: "slideshow", slides: e.slides }];
-    return [{ id: e.id, z, kind: "group", children: e.children }];
+    if ("children" in e) return [{ id: e.id, z, kind: "group", children: e.children }];
+    const own = { id: e.id, z, ...(e.box && { transform: e.box }), ...(e.frame && { frame: e.frame }) };
+    if ("source" in e) return [{ ...own, ...(e.audio && { audio: e.audio }), ...declared(e.source) }];
+    return [{ ...own, ...("slides" in e ? { kind: "slideshow", slides: e.slides } : { kind: "card" }) }];
   });
   // What was taken out of the scene is in no group of it, and a group with
   // nothing in it is none.
@@ -234,7 +239,10 @@ export type SlidesChange = Partial<Slides>;
 export type Wanted =
   | Exclude<AskedElement, { file: string } | { slides?: unknown }>
   | { id: string; children?: string[] | undefined; slides?: SlidesChange | undefined }
-  | { slides: SlidesChange & Pick<Slides, "assetIds">; box?: ElementBox | undefined };
+  | { slides: SlidesChange & Pick<Slides, "assetIds">; box?: ElementBox | undefined; frame?: FramePart | undefined };
+
+/** Where something new is, and the frame it comes in, when either is said. */
+const placed = (w: { box?: ElementBox | undefined; frame?: FramePart | undefined }) => ({ ...(w.box && { box: w.box }), ...(w.frame && { frame: w.frame }) });
 
 /**
  * The elements a command asks for, in its order. A new one takes the id the
@@ -265,7 +273,7 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
       const stem = w.source.kind === "media" ? w.source.id.slice(0, 120) : `${w.source.kind}-${w.source.id}`.slice(0, 120);
       const elementId = byIt?.[0] ?? free(stem);
       taken.add(elementId);
-      out.push({ id: elementId, source, ...(w.box === undefined ? {} : { box: w.box }), ...(w.audio === undefined ? {} : { audio: w.audio }) });
+      out.push({ id: elementId, source, ...(w.audio === undefined ? {} : { audio: w.audio }), ...placed(w) });
       continue;
     }
     if ("group" in w) {
@@ -275,9 +283,9 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
       continue;
     }
     if (!("id" in w)) {
-      const elementId = free("slideshow");
+      const elementId = free("slides" in w ? "slideshow" : "words");
       taken.add(elementId);
-      out.push({ id: elementId, slides: { ...PLAIN_SLIDES, ...w.slides }, ...(w.box === undefined ? {} : { box: w.box }) });
+      out.push("slides" in w ? { id: elementId, slides: { ...PLAIN_SLIDES, ...w.slides }, ...placed(w) } : { id: elementId, frame: w.frame, ...placed(w) });
       continue;
     }
     const from = "of" in w ? sceneNow(changed, scenes, w.of) : now;
@@ -311,7 +319,7 @@ function going(e: SceneElement, change: SlidesChange, scenes: WrittenScenes): Sc
   const now = slidesIn(e, scenes);
   if (!now) throw new CpError("E_BAD_PAYLOAD", `element ${e.id} is not a slideshow`);
   const slides: Slides = { ...now, ...change };
-  if (!("of" in e)) return { ...("box" in e && e.box ? { box: e.box } : {}), id: e.id, slides };
+  if (!("of" in e)) return "slides" in e ? { ...e, slides } : e;
   const { slides: _, ...rest } = e;
   return isDeepStrictEqual(slidesIn(rest, scenes), slides) ? rest : { ...rest, slides };
 }

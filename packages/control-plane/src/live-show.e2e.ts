@@ -128,6 +128,7 @@ let droppedReady: unknown = null;
 let madeItem = "";
 /** The item of the scene that is a slideshow (row 62). */
 let slideshowItem = "";
+let shoulderItem = "";
 /** Without two of its files: what START says, what a press of each gets, and what the show has once they are found. */
 const without: Record<string, unknown> = {};
 /** The inputs' devices during the show, and what a choice of none there is got. */
@@ -371,6 +372,8 @@ before(async () => {
   await take(droppedItem);
   await sleep(400);
   mark("hushed");
+  // The recording may be a little behind the marks: room before it sounds.
+  await sleep(200);
   await heard(false);
   await sleep(500);
   mark("dropped");
@@ -495,6 +498,40 @@ before(async () => {
   await slideIs("media-blue");
   await sleep(700);
   mark("slideThree");
+  await sleep(400);
+
+  // v0.4.46 row 69: a picture over the host's shoulder, in a frame with a
+  // headline; then the headline another one, on the air; then all of it over
+  // the whole screen.
+  const shoulder = await send("rundown.add", {
+    scene: {
+      name: "Harbour",
+      elements: [
+        { source: { kind: "camera", id: "main" } },
+        {
+          source: { kind: "media", id: "media-lime" },
+          box: { x: 0.5, y: 0.2, w: 0.4, h: 0.5 },
+          frame: { color: "#ff0000", width: 0.3, panel: "#000000", opacity: 1, accent: "#0000ff", heading: "Harbour reopens" },
+        },
+      ],
+    },
+    beforeItemId: "C1",
+  });
+  assert.equal(shoulder["status"], "ok", `rundown.add of a framed picture: ${JSON.stringify(shoulder)}`);
+  shoulderItem = String((shoulder["data"] as { itemId: string }).itemId);
+  await take(shoulderItem);
+  await sleep(500);
+  mark("shoulder");
+  await sleep(400);
+  const framed = { elementId: "media-lime", scope: "scene-harbour" };
+  await run("element.set", { ...framed, patch: { frame: { heading: "All ships are in" } } });
+  await sleep(500);
+  mark("newWords");
+  await sleep(400);
+  await run("element.set", { ...framed, patch: { transform: { x: 0, y: 0, w: 1, h: 1 } }, overFrames: 15 });
+  await sleep(1100);
+  mark("allOfIt");
+  await sleep(500);
 
   // v0.4.46 row 44: found in the middle of the show, both by one press, under
   // names of their own.
@@ -576,12 +613,12 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // transition switch its preset's length.
   // v0.4.46 row 23: and the elements the inspector lists, as they air: nothing
   // has been changed yet, so each is as the show declares it.
-  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; effects: unknown; sound: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
+  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; effects: unknown; sound: unknown; frame: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
   const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null; elements: SceneElement[] }> }).scenes;
   const scene = (id: string) => {
     const s = scenes.find((s) => s.id === id);
-    for (const { visible, opacity, box, crop, wall, effects, sound, entrance, declared, ...e } of s?.elements ?? []) {
-      assert.deepEqual({ visible, opacity, box, crop, wall, effects, sound, entrance }, declared, `${id}'s ${e.id}`);
+    for (const { visible, opacity, box, crop, wall, effects, sound, frame, entrance, declared, ...e } of s?.elements ?? []) {
+      assert.deepEqual({ visible, opacity, box, crop, wall, effects, sound, frame, entrance }, declared, `${id}'s ${e.id}`);
       assert.deepEqual([e.changedHere, e.changedEverywhere], [[], []], `${id}'s ${e.id}`);
     }
     return s && { name: s.name, elements: s.elements.map((e) => `${e.kind} ${e.id}`) };
@@ -613,7 +650,7 @@ test("a clip staged on the Preview waits until played, and the engine applies th
 
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.equal(takes.length, 15, `fifteen takes: ${JSON.stringify(takes)}`);
+  assert.equal(takes.length, 16, `sixteen takes: ${JSON.stringify(takes)}`);
   assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
 });
 
@@ -660,7 +697,7 @@ for (const name of ["name", "headline", "breaking"]) {
 
 test("a scene added with a breaking banner airs next with the banner on it, and the banner goes by itself (v0.4.46 rows 34, 35)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.deepEqual(state.rundownPlan()?.order.slice(-9), [breakingItem, droppedItem, ...storyItems, madeItem, slideshowItem, "C1", "C2"], "straight after the scene it broke into");
+  assert.deepEqual(state.rundownPlan()?.order.slice(-10), [breakingItem, droppedItem, ...storyItems, madeItem, slideshowItem, shoulderItem, "C1", "C2"], "straight after the scene it broke into");
   // The same loop from its own start, so compared within the one airing.
   const alone = at("sceneAlone");
   const n = changed(frame(at("withScene", alone)), frame(alone));
@@ -784,6 +821,30 @@ test("a slideshow goes on by hand on the air, then by itself, and stays on its l
     return ["red", "green", "blue"][seen.indexOf(Math.max(...seen))];
   });
   assert.deepEqual(strongest, ["red", "green", "blue"]);
+});
+
+test("a picture is over the host's shoulder in a frame, its headline changes there, and it goes full screen (v0.4.46 row 69)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const seen = ["shoulder", "newWords", "allOfIt"].map((name) => frame(at(name)));
+  /** How much of a part of the recording is of one colour: the picture is lime, its band blue, its edge red. */
+  type Part = [number, number, number, number];
+  const part = ([x, y, w, h]: Part, is: (x: number, y: number) => boolean) => {
+    const [across, down] = [Math.round(w * W), Math.round(h * H)];
+    let n = 0;
+    for (let j = 0; j < down; j++) {
+      for (let i = 0; i < across; i++) if (is(Math.round(x * W) + i, Math.round(y * H) + j)) n++;
+    }
+    return n / (across * down);
+  };
+  const much = (f: Buffer, colour: 0 | 1 | 2, of: Part = [0, 0, 1, 1]) => part(of, (x, y) => px(f, x, y).every((v, k) => (k === colour ? v > 170 : v < 90)));
+  const box: Part = [0.5, 0.2, 0.4, 0.5];
+  for (const f of seen.slice(0, 2)) {
+    assert.ok(much(f, 1, box) > 0.4 && much(f, 2, box) > 0.05 && much(f, 0, box) > 0.01, `its picture, its band and its edge: ${([1, 2, 0] as const).map((c) => much(f, c, box)).join()}`);
+    assert.equal(much(f, 1, [0, 0.15, 0.48, 0.7]), 0, "the host beside it");
+  }
+  const words = part(box, (x, y) => px(seen[0]!, x, y).reduce((sum, v, k) => sum + Math.abs(v - px(seen[1]!, x, y)[k]!), 0) > 120);
+  assert.ok(words > 0.003 && words < 0.2, `its words are others and no more than they: ${words}`);
+  assert.ok(much(seen[2]!, 1) > 0.5 && much(seen[2]!, 1, [0.05, 0.3, 0.4, 0.2]) > 0.9, `all of the screen: ${much(seen[2]!, 1)}`);
 });
 
 test("a show without two of its files is started all the same, and airs them once they are found (v0.4.46 row 44)", (t) => {

@@ -77,6 +77,7 @@ public enum RunningOrder {
         case "entrance": "Entrance of"
         case "wall": "Background of"
         case "effects": "Look of"
+        case "frame": "Frame of"
         case "sound": "Sound of"
         case "opacity": "Fade"
         case "show": "Show"

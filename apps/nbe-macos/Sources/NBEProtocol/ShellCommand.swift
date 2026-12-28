@@ -44,7 +44,7 @@ public enum ShellCommand: Equatable, Sendable {
     /// (row 65), or at once.
     case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil,
                     crop: ShowStateView.Crop? = nil, wall: WallChange? = nil, effects: [ShowStateView.Effect: Double]? = nil,
-                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, over: Int? = nil)
+                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, frame: FrameChange? = nil, over: Int? = nil)
     /// v0.4.46 row 62: a slideshow one picture on or back, or to one of them,
     /// in the scene `scope` where that is on a monitor.
     case slidesStep(elementId: String, scope: String? = nil, SlidesStep)
@@ -206,6 +206,9 @@ public enum ShellCommand: Equatable, Sendable {
         case slides(String, SlidesChange)
         /// A video that comes with its sound off, to be talked over (row 68).
         case quiet(SceneContent)
+        /// Something new in a frame (v0.4.46 row 69), and words alone in one.
+        case framed(SceneContent, FrameChange)
+        case card(FrameChange, box: ShowStateView.Box?)
 
         var payload: JSONValue {
             switch self {
@@ -216,10 +219,26 @@ public enum ShellCommand: Equatable, Sendable {
             case .file(let file, let name, let box): .object(["file": .string(file), "name": .string(name)].with(box: box))
             case .slideshow(let pictures, let box): .object(["slides": SlidesChange(pictures: pictures).payload].with(box: box))
             case .slides(let id, let change): .object(["id": .string(id), "slides": change.payload])
-            case .quiet(let content):
-                if case .object(let fields) = content.payload { .object(fields.merging(["audio": .object(["muted": .bool(true)])]) { a, _ in a }) } else { content.payload }
+            case .quiet(let content): content.payload(with: ["audio": .object(["muted": .bool(true)])])
+            case .framed(let content, let frame): content.payload(with: ["frame": .object(frame.json)])
+            case .card(let frame, let box): .object(["frame": .object(frame.json)].with(box: box))
             }
         }
+
+        private func payload(with more: [String: JSONValue]) -> JSONValue {
+            guard case .object(let fields) = payload else { return payload }
+            return .object(fields.merging(more) { a, _ in a })
+        }
+    }
+
+    /// What an `element.set` changes, by the parts of its patch: two that
+    /// change different things of an element both count.
+    public var changes: String {
+        guard case .elementSet = self, case .object(let patch)? = payload["patch"] else { return "" }
+        return patch.keys.sorted().map { key in
+            guard key != "transform", case .object(let parts)? = patch[key] else { return key }
+            return key + parts.keys.sorted().map { ".\($0)" }.joined()
+        }.joined(separator: " ")
     }
 
     /// A picture of a slideshow: one the show has, or a file the board put in
@@ -485,7 +504,7 @@ public enum ShellCommand: Equatable, Sendable {
     /// `element.set`'s: what is named, and nothing else.
     private static func changing(
         _ id: String, _ scope: String?, _ visible: Bool?, _ opacity: Double?, _ box: ShowStateView.Box?, _ crop: ShowStateView.Crop?, _ wall: WallChange?,
-        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ over: Int?
+        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ frame: FrameChange?, _ over: Int?
     ) -> [String: JSONValue] {
         var patch: [String: JSONValue] = [:]
         if let visible { patch["visible"] = .bool(visible) }
@@ -503,6 +522,7 @@ public enum ShellCommand: Equatable, Sendable {
         }
         if let sound { patch["audio"] = .object(sound.json) }
         if let entrance { patch["entrance"] = .object(entrance.json) }
+        if let frame { patch["frame"] = .object(frame.json) }
         var payload: [String: JSONValue] = ["elementId": .string(id), "patch": .object(patch)]
         if let scope { payload["scope"] = .string(scope) }
         if let over { payload["overFrames"] = .number(Double(over)) }
@@ -593,8 +613,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
-        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let over):
-            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, over)
+        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let frame, let over):
+            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, frame, over)
         case .slidesStep(let id, let scope, let step):
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
@@ -640,6 +660,8 @@ public enum ShellCommand: Equatable, Sendable {
         .elementSet(elementId: "cam", scope: nil, box: .full, entrance: .init(kind: .slide, durationFrames: 15), over: 9),
         .elementSet(elementId: "cam", scope: "SCN_HOST", effects: [.warmth: -0.2, .corners: 1]),
         .elementSet(elementId: "clip", scope: "SCN_STORM", sound: .init(gainDb: -6, muted: false)),
+        .elementSet(elementId: "clip", scope: "SCN_STORM", frame: .init(width: 0.2, band: .color("#c8102e"), heading: "The harbour reopens")),
+        .elementSet(elementId: "clip", scope: nil, frame: .init(.none)),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
@@ -673,6 +695,10 @@ public enum ShellCommand: Equatable, Sendable {
         .sceneSet(sceneId: "SCN_HOST", name: "Me"),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .source(.media, "media-storm", box: nil), .file("map-1.png", name: "Map", box: .full)]),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .has("logo"), .source(.scene, "SCN_TALK", box: nil), .group(["cam", "logo"]), .holds("duo", ["left"])]),
+        .sceneSet(sceneId: "SCN_HOST", elements: [
+            .has("cam"), .framed(.source(.media, "media-storm", box: nil), .init(corners: 0.1, panel: "#0b1a2e", opacity: 0.9, whole: true)),
+            .card(.init(heading: "Storm", text: "Nine days", font: .show), box: .init(x: 0.66, y: 0.08, w: 0.3, h: 0.56)),
+        ]),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .slideshow([.file("map-1.png", name: "Map"), .has("photo")], box: .full)]),
         .sceneSet(sceneId: "SCN_HOST", elements: [
             .slides("trip", .init(pictures: [.has("photo")], seconds: 8, change: "mix", loop: false, hideWhenDone: true, byHand: false, fill: true)), .slides("more", .init(byHand: true)),
@@ -748,6 +774,63 @@ public struct EntranceChange: Equatable, Sendable {
     fileprivate var json: [String: JSONValue] {
         (kind.map { ["kind": JSONValue.string($0.rawValue)] } ?? [:])
             .merging(durationFrames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
+    }
+}
+
+/// What a press changes of what is round a picture, and of its words (v0.4.46
+/// row 69); what it does not name stays as it is.
+public struct FrameChange: Equatable, Sendable {
+    /// The band a heading is on: none is a change too.
+    public enum Band: Equatable, Sendable {
+        case none, color(String)
+        public init(_ accent: String?) { self = accent.map(Band.color) ?? .none }
+        var accent: String? { if case .color(let c) = self { c } else { nil } }
+    }
+
+    public var color: String?
+    public var width: Double?
+    public var corners: Double?
+    public var panel: String?
+    public var opacity: Double?
+    public var band: Band?
+    public var shadow: Double?
+    public var heading: String?
+    public var text: String?
+    public var whole: Bool?
+    public var font: ShowStateView.Frame.Font?
+
+    public init(color: String? = nil, width: Double? = nil, corners: Double? = nil, panel: String? = nil, opacity: Double? = nil, band: Band? = nil,
+                shadow: Double? = nil, heading: String? = nil, text: String? = nil, whole: Bool? = nil, font: ShowStateView.Frame.Font? = nil) {
+        (self.color, self.width, self.corners, self.panel, self.opacity, self.band) = (color, width, corners, panel, opacity, band)
+        (self.shadow, self.heading, self.text, self.whole, self.font) = (shadow, heading, text, whole, font)
+    }
+
+    /// All of it as `f` has it.
+    public init(_ f: ShowStateView.Frame) {
+        self.init(look: f)
+        (heading, text) = (f.heading, f.text)
+    }
+
+    /// As `f` looks, whatever its words are.
+    public init(look f: ShowStateView.Frame) {
+        self.init(color: f.color, width: f.width, corners: f.corners, panel: f.panel, opacity: f.opacity, band: Band(f.accent), shadow: f.shadow, whole: f.whole, font: f.font)
+    }
+
+    fileprivate var json: [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        for (key, value) in [("color", color), ("panel", panel), ("heading", heading), ("text", text), ("font", font?.rawValue)] { if let value { out[key] = .string(value) } }
+        for (key, value) in [("width", width), ("corners", corners), ("opacity", opacity), ("shadow", shadow)] { if let value { out[key] = .number(value) } }
+        if let band { out["accent"] = band.accent.map(JSONValue.string) ?? .null }
+        if let whole { out["whole"] = .bool(whole) }
+        return out
+    }
+}
+
+extension ShowStateView.Frame {
+    /// The same after `c`.
+    public func after(_ c: FrameChange) -> Self {
+        .init(color: c.color ?? color, width: c.width ?? width, corners: c.corners ?? corners, panel: c.panel ?? panel, opacity: c.opacity ?? opacity,
+              accent: c.band.map(\.accent) ?? accent, shadow: c.shadow ?? shadow, heading: c.heading ?? heading, text: c.text ?? text, whole: c.whole ?? whole, font: c.font ?? font)
     }
 }
 

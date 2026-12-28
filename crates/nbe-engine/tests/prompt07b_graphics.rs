@@ -34,6 +34,7 @@ fn spec(text: &str, grow: bool) -> TextSpec {
         width_px: 1280,
         height_px: 64,
         grow_to_text: grow,
+        face: nbe_engine::text::Face::Show,
     }
 }
 

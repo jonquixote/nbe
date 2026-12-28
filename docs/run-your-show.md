@@ -370,6 +370,23 @@ View's clock counts a scene down to its planned length, then up past it
   has **How Loud**: drag it down until your voice is well over it. It is for
   this scene alone, so the same video can be heard in the next one.
 
+  **A picture over your shoulder.** In the Scene list press **+ ADD**, then
+  **Over the Shoulder**: words alone, or any video or picture. It stands
+  beside you in a frame, on the side where nothing else is, and its headline
+  is ready to be typed in its open row. Press **Return** to put the words in;
+  on the air, words you have not finished stay on the board until then. The
+  small pictures of places take it to the other side, or to the **whole
+  screen** and back: it glides there, and is the same box. Drag it on the
+  monitor to put it anywhere, and its edges to give it any shape.
+
+  Its look is on the fader, like everything else: press the word beside the
+  fader for **Panel**, **Band**, **Edge**, **Corners** and **Shadow**, each
+  with its color beside it. Right-click the row, **Frame**, **Make Every
+  Frame Look Like This** gives the show's other frames that look; a new one
+  has it from the start. The first of the small keys takes any picture out of
+  its frame or puts it in one: your camera, a guest, a web page. Two guests in
+  frames with their names under them are two boxes side by side.
+
   **A whole story.** Press **S**, or right-click **+ SCENE** and choose
   **A Whole Story**. The row of scenes becomes the story's desk; what is on
   the air stays there. Choose what kind it is, for example **Video, They

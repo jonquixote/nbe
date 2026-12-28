@@ -122,7 +122,7 @@ public enum AddMenu {
         .rundownAdd(.made(name: Slideshow.name(in: show), [.slideshow(files, box: nil)]), before: before)
     }
 
-    private static func put(_ content: ShellCommand.SceneContent, in scene: InspectedScene, rows: [ElementRow]) -> ShellCommand {
+    static func put(_ content: ShellCommand.SceneContent, in scene: InspectedScene, rows: [ElementRow]) -> ShellCommand {
         .sceneSet(sceneId: scene.id, elements: Layers.contents(rows) + [content])
     }
 
@@ -136,7 +136,7 @@ public enum AddMenu {
         return corners.first { c in !there.contains { !ElementGrip.isFull($0.box) && meets($0.box, c) } } ?? corners[0]
     }
 
-    private static func meets(_ a: ShowStateView.Box, _ b: ShowStateView.Box) -> Bool {
+    static func meets(_ a: ShowStateView.Box, _ b: ShowStateView.Box) -> Bool {
         a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
     }
 }

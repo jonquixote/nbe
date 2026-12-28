@@ -786,6 +786,73 @@
         }
       }
     },
+    "Frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": "#ffffff"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0
+        },
+        "corners": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0
+        },
+        "panel": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": "#0b0e13"
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0
+        },
+        "accent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "default": null
+        },
+        "shadow": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0
+        },
+        "heading": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "whole": {
+          "type": "boolean",
+          "default": false
+        },
+        "font": {
+          "enum": [
+            "house",
+            "show"
+          ],
+          "default": "house"
+        }
+      }
+    },
     "Effects": {
       "type": "object",
       "additionalProperties": false,
@@ -1003,6 +1070,7 @@
             "sceneRef",
             "group",
             "slideshow",
+            "card",
             "plugin"
           ]
         },
@@ -1059,6 +1127,9 @@
         },
         "effects": {
           "$ref": "#/$defs/Effects"
+        },
+        "frame": {
+          "$ref": "#/$defs/Frame"
         },
         "audio": {
           "$ref": "#/$defs/LayerAudio"
@@ -1223,6 +1294,20 @@
                 "slides"
               ]
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "card"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "frame"
+            ]
           }
         },
         {
