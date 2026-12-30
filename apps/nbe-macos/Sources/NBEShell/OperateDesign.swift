@@ -773,6 +773,15 @@ public enum InputNames {
         }
         return out
     }
+
+    /// What the show is to know when names change here (v0.4.46 row 90): the
+    /// viewers read a guest's name where a picture of them would be.
+    public static func told(was: [String: String], now: [String: String], guests: [StatusSnapshot.Guest]) -> [ShellCommand] {
+        guests.compactMap { g in
+            let name = now["guest:\(g.guestId)"]
+            return name == was["guest:\(g.guestId)"] ? nil : .guestName(guestId: g.guestId, name: name ?? "")
+        }
+    }
 }
 
 public enum Inputs {
@@ -809,7 +818,9 @@ public enum Inputs {
             let input = t.liveInputs?.first { $0.source == source }
             let fresh = input?.isFresh == true
             let muted = state?.muted == true
-            let plain = state?.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Guest \(n + 1)"
+            // The show may have their name from here: it is not the plain one.
+            let given = state?.displayName.flatMap { $0.isEmpty || $0 == names[source] ? nil : $0 }
+            let plain = given ?? "Guest \(n + 1)"
             let name = names[source] ?? plain
             // Only where the engine says so: one it says nothing of may be
             // heard, and keeps its MUTE.

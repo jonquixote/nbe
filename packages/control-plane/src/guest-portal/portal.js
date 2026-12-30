@@ -53,6 +53,8 @@
   let retryMs = 2000;
   let micOn = true;
   let wasIn = false;
+  // The choice of no camera: the guest joins by their voice alone.
+  const NONE = "none";
 
   class Refused extends Error {}
 
@@ -222,12 +224,17 @@
         sel.append(o);
       }
     }
+    const none = document.createElement("option");
+    none.value = NONE;
+    none.textContent = "No camera, only my voice";
+    none.selected = stream !== null && stream.getVideoTracks().length === 0;
+    $("camera").append(none);
   }
 
   async function open(cameraId, micId) {
     if (stream) for (const t of stream.getTracks()) t.stop();
     stream = await navigator.mediaDevices.getUserMedia({
-      video: {
+      video: cameraId !== NONE && {
         width: { ideal: 1280 },
         height: { ideal: 720 },
         frameRate: { ideal: 30 },
@@ -241,6 +248,9 @@
       },
     });
     $("self").srcObject = stream;
+    const seen = stream.getVideoTracks().length > 0;
+    $("self").hidden = !seen;
+    $("unseen").hidden = seen;
     meter();
   }
 
@@ -292,17 +302,22 @@
       status("The show cannot be reached. Check your connection and reload this page.", "bad");
       return;
     }
+    let ready = "Check your picture and your sound, then press JOIN.";
     try {
-      await open();
+      await open().catch(async () => {
+        // No camera, or not for this page: a voice is a guest too.
+        await open(NONE);
+        ready = "No camera could be opened, so you join by your voice. For your picture, allow the camera for this page and reload. Or press JOIN.";
+      });
       await devices();
     } catch {
-      status("Your camera or microphone could not be opened. Allow them for this page, then reload.", "bad");
+      status("Your microphone could not be opened. Allow it for this page, then reload.", "bad");
       return;
     }
     $("camera").addEventListener("change", () => open($("camera").value, $("microphone").value).catch(() => {}));
     $("microphone").addEventListener("change", () => open($("camera").value, $("microphone").value).catch(() => {}));
     $("ready").hidden = false;
-    status("Check your picture and your sound, then press JOIN.");
+    status(ready);
   }
 
   $("join").addEventListener("click", async () => {

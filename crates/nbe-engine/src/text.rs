@@ -19,7 +19,7 @@
 //! are in it unless they are in the show's. It is in the program, so it too is
 //! the same on every machine.
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
 
 /// Inter, every weight of it (SIL Open Font License, `fonts/Inter-OFL.txt`).
 static HOUSE: &[u8] = include_bytes!("../fonts/Inter.ttf");
@@ -216,10 +216,24 @@ impl TextRaster {
         Self::rasterize_checked(book, spec).ok()
     }
 
+    /// [`rasterize`](Self::rasterize) with every line in the middle of its box.
+    pub fn centred(book: &mut FontBook, spec: &TextSpec) -> Option<Self> {
+        Self::laid(book, spec, Some(Align::Center)).ok()
+    }
+
     /// [`rasterize`](Self::rasterize), with the reason when there is no
     /// raster. A text too large for a texture is refused after shaping and
     /// before its pixels are allocated.
     pub fn rasterize_checked(book: &mut FontBook, spec: &TextSpec) -> Result<Self, TextRefusal> {
+        Self::laid(book, spec, None)
+    }
+
+    /// Without `align` a line begins where its script does.
+    fn laid(
+        book: &mut FontBook,
+        spec: &TextSpec,
+        align: Option<Align>,
+    ) -> Result<Self, TextRefusal> {
         if spec.width_px == 0 || spec.height_px == 0 {
             return Err(TextRefusal::Nothing);
         }
@@ -244,7 +258,7 @@ impl TextRaster {
         // `Shaping::Advanced` is what makes RTL and joined scripts correct
         // rather than a left-to-right run of isolated forms (AC-15). It is the
         // whole reason a shaping engine is here instead of a glyph table.
-        buffer.set_text(&spec.text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(&spec.text, &attrs, Shaping::Advanced, align);
         buffer.shape_until_scroll(&mut book.system, false);
         if !spec.grow_to_text {
             fit(&mut buffer, &mut book.system, spec);

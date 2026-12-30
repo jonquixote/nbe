@@ -87,6 +87,8 @@ let childrenAfterLeaves: Array<{ pid: number; stat: string; command: string }> |
 let killed: { children: number[]; survivors: number[]; goneMs: number } | null = null;
 /** Row 81: a dropped guest who goes on sending, and the name waited for again: the frames that came in then. */
 let framesOfTheDropped: { before: number; first: number; last: number; ticks: number; stillSending: boolean } | null = null;
+/** Row 90: what the engine says of a guest who sends no picture. */
+let heardAlone: { ageMs: number; level: number | null; said: boolean; name: string | undefined } | null = null;
 let dropsAtStart = 0;
 let dropsAtEnd = 0;
 /** The take's window on the wall clock (ms), for the engine's dropped-frame lines in it. */
@@ -171,16 +173,16 @@ function guestLine(d: Record<string, unknown>): Record<string, unknown> | undefi
   return (d["liveInputs"] as Array<Record<string, unknown>> | undefined)?.find((l) => l["source"] === "guest:g1");
 }
 
-/** A WHIP publisher, as the guest's browser would be: a test pattern and a 1 kHz tone. */
-function publisher(): ChildProcess {
+/** A WHIP publisher, as the guest's browser would be: a test pattern and a 1 kHz tone, or the tone alone. */
+function publisher(seen = true): ChildProcess {
   const p = spawn(
     FFMPEG,
     [
       "-v", "error", "-re",
-      "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+      ...(seen ? ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30"] : []),
       "-f", "lavfi", "-i", "aevalsrc=0.1*sin(2*PI*1000*t):s=48000:c=stereo",
       "-t", "60",
-      "-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-bf", "0", "-g", "30", "-pix_fmt", "yuv420p", "-b:v", "2500k",
+      ...(seen ? ["-c:v", "libx264", "-profile:v", "baseline", "-tune", "zerolatency", "-bf", "0", "-g", "30", "-pix_fmt", "yuv420p", "-b:v", "2500k"] : []),
       "-c:a", "libopus", "-ar", "48000", "-ac", "2", "-b:a", "128k",
       "-authorization", guestToken,
       "-f", "whip", WHIP_URL,
@@ -195,11 +197,11 @@ function publisher(): ChildProcess {
 const callsIn = (): number => mtxLog.join("").split("is publishing to path 'g1'").length - 1;
 
 /** The guest on a fresh invite, their call at the media server; the last one's page is closed. */
-async function newCaller(): Promise<void> {
+async function newCaller(seen = true): Promise<void> {
   guest?.kill("SIGKILL");
   guestToken = ((await send("guest.link", { guestId: "g1", maxUses: 1 }))["data"] as { token: string }).token;
   const before = callsIn();
-  guest = publisher();
+  guest = publisher(seen);
   const by = Date.now() + 20_000;
   while (callsIn() === before) {
     if (Date.now() > by) {
@@ -596,6 +598,22 @@ before(async () => {
   console.log(`guest e2e: a dropped guest who goes on sending: ${JSON.stringify(framesOfTheDropped)}`);
   await applied("guest.disconnect", { guestId: "g1" });
 
+  // Row 90: a guest with no camera sends their sound alone, and is here all
+  // the same, by their name, which may change meanwhile.
+  await newCaller(false);
+  await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL, displayName: "Ana" });
+  await until("a guest who sends sound alone", 30_000, (d) => ((guestLine(d)?.["framesIn"] as number) ?? 0) > 20);
+  await applied("guest.placeholder", { guestId: "g1", name: "Ana Ruiz" });
+  const line = guestLine(ticks.at(-1)!.data)!;
+  heardAlone = {
+    ageMs: line["ageMs"] as number,
+    level: ((ticks.at(-1)!.data["busPeakDbfs"] as Record<string, number | null> | undefined) ?? {})["guest:g1"] ?? null,
+    said: engineLog.join("").includes("guest sends sound alone"),
+    name: state.guests.get("g1")?.displayName,
+  };
+  console.log(`guest e2e: a guest with no camera: ${JSON.stringify(heardAlone)}`);
+  await applied("guest.disconnect", { guestId: "g1" });
+
   // Item 7a (the user's ruling of 2026-11-14 22:20): the guest joins and
   // leaves again and again; then the engine has no ffmpeg child left, running
   // or defunct. Each time on a new invite and sending before they are waited
@@ -793,6 +811,15 @@ test("[81] a dropped guest's call is over: they go on sending, and are not in th
   assert.equal(framesOfTheDropped.stillSending, true, "their own side did not hang up: the media server ended the call");
   assert.ok(framesOfTheDropped.ticks >= 8, `the engine reported meanwhile: ${JSON.stringify(framesOfTheDropped)}`);
   assert.deepEqual([framesOfTheDropped.first, framesOfTheDropped.last], [0, 0], "not one frame of theirs came in");
+});
+
+test("[90] a guest with no camera is here by their voice, and the viewers see their name", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.ok(heardAlone !== null, "they were waited for");
+  assert.equal(heardAlone.said, true, "the engine knows that no picture is to come");
+  assert.ok(heardAlone.ageMs < 1000, `what stands for them goes on: ${JSON.stringify(heardAlone)}`);
+  assert.ok(heardAlone.level !== null && Math.abs(heardAlone.level + 20) < 3, `and they are heard: ${JSON.stringify(heardAlone)}`);
+  assert.equal(heardAlone.name, "Ana Ruiz");
 });
 
 test("[7a] a guest that joins and leaves again and again leaves the engine no ffmpeg child, running or defunct", (t) => {

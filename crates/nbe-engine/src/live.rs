@@ -804,6 +804,9 @@ pub struct LiveInputs {
     /// Connected guests' audio inputs, keyed by source id (`guest:<id>`),
     /// for the telemetry line (PR D).
     pub guest_audio: Mutex<HashMap<String, Arc<LiveAudio>>>,
+    /// What the viewers read of each of them who sends no picture (v0.4.46
+    /// row 90), keyed as their sound is.
+    pub guest_names: Mutex<HashMap<String, Arc<Mutex<String>>>>,
     /// Open web pages, keyed by `browserId` (v0.4.46 row 28): what a command
     /// reaches and what the telemetry line says. The session is the source's
     /// handle in `sources`.

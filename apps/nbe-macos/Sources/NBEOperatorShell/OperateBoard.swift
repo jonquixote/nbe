@@ -139,6 +139,7 @@ struct OperateBoard: View {
         .background(KeyCatcher(handle: { press($0) }, letGo: { model.muteKey(MuteHold.mic, down: false) }, typing: { typing = $0 },
                                typed: { say("That was typing: the keys did nothing. Click a field first to type in it") }))
         .modifier(FirstClick())
+        .modifier(NamesTold(model: model))
         .task {
             while !Task.isCancelled {
                 if !slate.on { shots.look(.view, item: viewItem, picture: viewFeed.picture) }
@@ -1967,6 +1968,19 @@ struct KeyCatcher: NSViewRepresentable {
         override func removeFromSuperview() {
             forget()
             super.removeFromSuperview()
+        }
+    }
+}
+
+/// A guest renamed anywhere on the board (v0.4.46 row 90) is renamed for the
+/// viewers too.
+private struct NamesTold: ViewModifier {
+    let model: ShellModel
+    @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
+
+    func body(content: Content) -> some View {
+        content.onChange(of: namesJSON) { was, now in
+            for told in InputNames.told(was: InputNames.decode(was), now: InputNames.decode(now), guests: model.status.guests ?? []) { model.run(told) }
         }
     }
 }

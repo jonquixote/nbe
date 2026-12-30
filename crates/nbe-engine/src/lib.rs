@@ -60,6 +60,7 @@ pub mod tick;
 pub mod under_voice;
 pub mod video;
 pub mod voice;
+pub mod voice_card;
 pub mod voice_sound;
 pub mod watchdog;
 pub mod webcam;

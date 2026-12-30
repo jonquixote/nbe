@@ -77,16 +77,22 @@ export function guestHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.46 row 90: a guest who sends no picture is seen by their name, which
+  // `name` changes at once. A picture of the show's in its place is not built.
   reg.set("guest.placeholder", {
-    forward: false,
+    forward: true,
     handler: (ctx, payload): HandlerOutput => {
       const guestId = String(payload.guestId);
-      mustGuest(ctxStateOf(ctx), guestId);
+      const guest = mustGuest(ctxStateOf(ctx), guestId);
       const assetId = payload.assetId as string | undefined;
       if (assetId && !ctx.state.requirePackage().assets.has(assetId)) {
         throw new CpError("E_NOT_FOUND", `no such asset: ${assetId}`);
       }
-      throw notBuilt("guest.placeholder", `guest ${guestId}'s placeholder cannot be set`);
+      if (assetId !== undefined || payload.name === undefined) {
+        throw notBuilt("guest.placeholder", `guest ${guestId}'s placeholder cannot be set`);
+      }
+      guest.displayName = String(payload.name).trim() || undefined;
+      return {};
     },
   });
 

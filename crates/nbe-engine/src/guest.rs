@@ -22,13 +22,15 @@
 //! A child that exits (the guest has not published yet, or left, or the
 //! server restarted) is restarted after [`RESPAWN_DELAY`], except a video
 //! reader that ended without a picture: it waits for the guest's audio
-//! reader to restart ([`wait_for_audio_reader_restart`]). A guest with no
-//! frames on the View is a lost live source: the fallback
+//! reader to restart ([`wait_for_audio_reader_restart`]). One who sends sound
+//! and no picture is shown by their name (v0.4.46 row 90; `voice_card.rs`). A
+//! guest with no frames on the View is a lost live source: the fallback
 //! slate, as for a camera. Nothing here runs on the render thread or the
 //! audio thread.
 
 use crate::audio_ring::{RingConsumer, RingProducer};
-use crate::live::{FrameMailbox, FramePixels, LiveAudio, LiveFrame};
+use crate::live::{Feed, FrameMailbox, FramePixels, LiveAudio, LiveFrame};
+use crate::voice_card::{Heard, Showing};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,6 +41,8 @@ use std::time::{Duration, Instant};
 pub const RESPAWN_DELAY: Duration = Duration::from_millis(500);
 /// A reader's RTSP socket timeout, in microseconds (ffmpeg's `-timeout`).
 const READER_TIMEOUT_US: &str = "5000000";
+/// How often a guest who sends sound alone is looked at for a picture.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How long a killed child gets to exit before it is given up on.
 const REAP_DEADLINE: Duration = Duration::from_secs(2);
 /// The guest picture the engine works with.
@@ -98,6 +102,13 @@ pub struct GuestStats {
     /// 10 ms blocks the audio reader has read (pushed to the graph or not):
     /// for the log and the tests.
     pub audio_blocks_in: AtomicU64,
+    /// Sound is coming in from them: an audio reader has read some, and has
+    /// not ended.
+    pub sounding: AtomicBool,
+    /// They send no picture, only sound (v0.4.46 row 90): the viewers see
+    /// their name instead ([`crate::voice_card`]).
+    pub voice_alone: AtomicBool,
+    pub heard: Heard,
     pub return_spawns: AtomicU64,
     pub frames_in: AtomicU64,
     pub return_frames_out: AtomicU64,
@@ -124,8 +135,11 @@ impl std::fmt::Debug for GuestSession {
 }
 
 impl GuestSession {
+    /// `name` is what the viewers read of a guest who sends no picture; it
+    /// may be changed while they are here.
     pub fn start(
         guest_id: &str,
+        name: Arc<Mutex<String>>,
         routes: GuestRoutes,
         mailbox: Arc<FrameMailbox>,
         audio_in: (Arc<LiveAudio>, RingProducer),
@@ -135,6 +149,10 @@ impl GuestSession {
         let stats = Arc::new(GuestStats::default());
         let mut children = Vec::new();
         let mut threads = Vec::new();
+        // Their camera's pictures and the card that stands for one go into one
+        // mailbox, and only one of the two is let in.
+        let (camera, card) = (Feed::new(mailbox.clone()), Feed::new(mailbox));
+        camera.let_in();
 
         // 1. Video in.
         {
@@ -172,6 +190,9 @@ impl GuestSession {
                         "rawvideo",
                         "pipe:1",
                     ];
+                    // Asked for before their sound was here it may have been
+                    // too early for a picture as well.
+                    let was_sounding = stats.sounding.load(Ordering::SeqCst);
                     let Some(mut out) = start_child(&slot, &stop, &args, true, false) else {
                         if stop.load(Ordering::SeqCst) {
                             break;
@@ -183,10 +204,14 @@ impl GuestSession {
                     let mut buf = vec![0u8; frame_bytes];
                     let mut pictured = false;
                     while out.read_exact(&mut buf).is_ok() {
+                        if !pictured {
+                            stats.voice_alone.store(false, Ordering::SeqCst);
+                            camera.let_in();
+                        }
                         pictured = true;
                         seq += 1;
                         stats.frames_in.fetch_add(1, Ordering::Relaxed);
-                        mailbox.publish(LiveFrame {
+                        camera.publish(LiveFrame {
                             width: GUEST_W,
                             height: GUEST_H,
                             pixels: FramePixels::Packed(std::mem::replace(
@@ -203,8 +228,12 @@ impl GuestSession {
                     if pictured {
                         tracing::info!(guest = %gid, "guest video ended; restarting");
                         std::thread::sleep(RESPAWN_DELAY);
+                    } else if was_sounding && stats.sounding.load(Ordering::SeqCst) {
+                        tracing::info!(guest = %gid, "guest sends sound alone: the viewers see their name");
+                        stats.voice_alone.store(true, Ordering::SeqCst);
+                        wait_for_audio_reader_restart(&gid, &stop, &stats, true);
                     } else {
-                        wait_for_audio_reader_restart(&gid, &stop, &stats);
+                        wait_for_audio_reader_restart(&gid, &stop, &stats, false);
                     }
                 }
             }));
@@ -258,6 +287,7 @@ impl GuestSession {
                     stats.audio_spawns.fetch_add(1, Ordering::Relaxed);
                     while out.read_exact(&mut bytes).is_ok() {
                         stats.audio_blocks_in.fetch_add(1, Ordering::Relaxed);
+                        stats.sounding.store(true, Ordering::SeqCst);
                         for (s, b) in samples.iter_mut().zip(bytes.as_chunks::<4>().0) {
                             *s = f32::from_le_bytes(*b);
                         }
@@ -265,12 +295,27 @@ impl GuestSession {
                         input
                             .frames_in
                             .fetch_add((pushed / 2) as u64, Ordering::Relaxed);
+                        stats.heard.block(&samples);
                     }
+                    stats.sounding.store(false, Ordering::SeqCst);
+                    stats.voice_alone.store(false, Ordering::SeqCst);
                     reap(&slot);
                     if !stop.load(Ordering::SeqCst) {
                         tracing::info!(guest = %gid, "guest audio ended; restarting");
                         std::thread::sleep(RESPAWN_DELAY);
                     }
+                }
+            }));
+        }
+
+        // Who sends no picture is seen by their name.
+        {
+            let (stop, stats) = (stop.clone(), stats.clone());
+            let mut showing = Showing::new(name, card);
+            threads.push(spawn(&format!("nbe-guest-card-{guest_id}"), move || {
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(crate::voice_card::EVERY);
+                    showing.look(stats.voice_alone.load(Ordering::SeqCst), &stats.heard);
                 }
             }));
         }
@@ -535,14 +580,25 @@ fn reap<C: Reap>(slot: &Mutex<Option<C>>) {
 /// waits for the guest's audio reader to restart: that reader ends when no
 /// packet has come on its track for 5 s (the same timeout), when the guest
 /// leaves, or when it publishes again (perhaps with video). While the
-/// guest's audio arrives, the video reader stays down. The audio reader's
-/// first start is not a restart.
-fn wait_for_audio_reader_restart(gid: &str, stop: &AtomicBool, stats: &GuestStats) {
+/// guest's audio arrives, the video reader stays down but for one look every
+/// [`LOOK_AGAIN`]: a camera that was only late is not lost for the whole call.
+/// The audio reader's first start is not a restart.
+///
+/// Unless `sounds` already, it ends when their sound comes as well: a reader
+/// that has begun and was waiting for them does not begin again then.
+fn wait_for_audio_reader_restart(gid: &str, stop: &AtomicBool, stats: &GuestStats, sounds: bool) {
     tracing::info!(guest = %gid, "guest video: no picture; waiting for the guest's audio reader to restart");
     let mut started = stats.audio_spawns.load(Ordering::Relaxed);
+    let since = Instant::now();
     loop {
         std::thread::sleep(RESPAWN_DELAY);
         if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if !sounds && stats.sounding.load(Ordering::SeqCst) {
+            return;
+        }
+        if sounds && since.elapsed() >= LOOK_AGAIN {
             return;
         }
         let now = stats.audio_spawns.load(Ordering::Relaxed);
@@ -636,6 +692,23 @@ mod tests {
         assert!(slot.is_poisoned());
     }
 
+    /// The reader that looked before the guest was there looks again when
+    /// their sound comes: they may have a camera.
+    #[test]
+    fn the_video_wait_ends_when_their_sound_comes() {
+        let stats = Arc::new(GuestStats::default());
+        stats.audio_spawns.store(1, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let st = stats.clone();
+        std::thread::spawn(move || {
+            wait_for_audio_reader_restart("g", &AtomicBool::new(false), &st, false);
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(RESPAWN_DELAY * 2).is_err());
+        stats.sounding.store(true, Ordering::SeqCst);
+        assert!(rx.recv_timeout(RESPAWN_DELAY * 4).is_ok());
+    }
+
     /// Item 4c: a video reader that ended without a picture waits for the
     /// guest's audio reader to restart, not for its first start (the audio
     /// reader may start after the video reader has already ended), and a
@@ -647,7 +720,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (st, sp) = (stats.clone(), stop.clone());
         std::thread::spawn(move || {
-            wait_for_audio_reader_restart("g", &sp, &st);
+            wait_for_audio_reader_restart("g", &sp, &st, true);
             let _ = tx.send(());
         });
         std::thread::sleep(RESPAWN_DELAY * 2);
@@ -665,7 +738,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (st, sp) = (stats.clone(), stop.clone());
         std::thread::spawn(move || {
-            wait_for_audio_reader_restart("g", &sp, &st);
+            wait_for_audio_reader_restart("g", &sp, &st, true);
             let _ = tx.send(());
         });
         assert!(rx.recv_timeout(RESPAWN_DELAY * 3).is_err(), "it waits");

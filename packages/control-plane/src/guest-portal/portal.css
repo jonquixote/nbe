@@ -9,6 +9,7 @@ h1 { margin: 0; font-size: 22px; }
 .status.good { color: #5fd47a; }
 section { display: flex; flex-direction: column; gap: 12px; }
 .self { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; transform: scaleX(-1); }
+.unseen { margin: 0; padding: 28px 16px; text-align: center; font-size: 17px; background: #000; border-radius: 6px; }
 .meter { height: 8px; background: #2a2d33; border-radius: 4px; overflow: hidden; }
 .level { height: 100%; width: 0; background: #5fd47a; }
 label { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 15px; }

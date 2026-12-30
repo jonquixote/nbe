@@ -301,6 +301,7 @@ impl DirectiveHandler {
             "view.tbar" => self.on_tbar(d)?,
             "guest.connect" => self.on_guest_connect(d)?,
             "guest.disconnect" => self.on_guest_disconnect(d),
+            "guest.placeholder" => self.on_guest_placeholder(d)?,
             "input.set" => self.on_input_set(d)?,
             "webcam.set" => {
                 let on = d.payload.get("on").and_then(|v| v.as_bool());
@@ -4403,8 +4404,11 @@ impl DirectiveHandler {
         let mailbox = Arc::new(crate::live::FrameMailbox::default());
         let (input, producer) = crate::live::LiveAudio::new();
         let (return_producer, return_consumer) = crate::audio_ring::ring(48_000);
+        let name = d.payload.get("displayName").and_then(|v| v.as_str());
+        let name = Arc::new(Mutex::new(name.unwrap_or_default().to_string()));
         let session = crate::guest::GuestSession::start(
             guest_id,
+            name.clone(),
             routes,
             mailbox.clone(),
             (input.clone(), producer),
@@ -4415,6 +4419,8 @@ impl DirectiveHandler {
             .guest_audio
             .locked()
             .insert(source.clone(), input.clone());
+        let names = &self.state.live.guest_names;
+        names.locked().insert(source.clone(), name);
         self.state
             .live
             .add_video_source(source, mailbox, Box::new(session));
@@ -4426,6 +4432,27 @@ impl DirectiveHandler {
                     return_producer,
                 )))),
             });
+        Ok(())
+    }
+
+    /// `guest.placeholder` with a `name` (v0.4.46 row 90): what the viewers
+    /// read of this guest from now on, where their picture would be.
+    fn on_guest_placeholder(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let word = |key| d.payload.get(key).and_then(|v| v.as_str());
+        let (Some(guest_id), Some(name)) = (word("guestId"), word("name")) else {
+            return Err(DirectiveError::Invalid(
+                "E_BAD_PAYLOAD: guest.placeholder: `guestId` and `name` are needed".into(),
+            ));
+        };
+        let source = crate::live::guest_source_id(guest_id);
+        match self.state.live.guest_names.locked().get(&source) {
+            Some(theirs) => *theirs.locked() = name.to_string(),
+            None => {
+                return Err(DirectiveError::Invalid(format!(
+                    "guest.placeholder: {guest_id} is not connected"
+                )))
+            }
+        }
         Ok(())
     }
 
@@ -4605,6 +4632,7 @@ impl DirectiveHandler {
         let source = crate::live::guest_source_id(guest_id);
         self.state.live.remove_video_source(&source);
         self.state.live.guest_audio.locked().remove(&source);
+        self.state.live.guest_names.locked().remove(&source);
         self.state
             .push_audio_command(crate::audio_control::AudioCommand::RemoveGuest {
                 guest_id: guest_id.to_string(),

@@ -216,11 +216,16 @@ fn an_audio_only_guest_s_video_reader_is_not_restarted_while_its_audio_arrives()
     }
     let sessions: Vec<_> = [false, true]
         .into_iter()
-        .map(|declare_video| (declare_video, session(&audio_only_server(declare_video))))
+        .map(|declare_video| {
+            let mailbox = Arc::new(FrameMailbox::default());
+            let s = session_into(&audio_only_server(declare_video), mailbox.clone());
+            (declare_video, s, mailbox)
+        })
         .collect();
     std::thread::sleep(Duration::from_secs(20));
     let ord = std::sync::atomic::Ordering::Relaxed;
-    for (declare_video, s) in sessions {
+    for (declare_video, s, mailbox) in sessions {
+        let alone = s.stats.voice_alone.load(ord);
         let (video, audio, blocks) = (
             s.stats.video_spawns.load(ord),
             s.stats.audio_spawns.load(ord),
@@ -238,20 +243,34 @@ fn an_audio_only_guest_s_video_reader_is_not_restarted_while_its_audio_arrives()
             "{shape}: the audio must flow for at least 10 of the 20 s ({blocks} blocks of 10 ms)"
         );
         assert_eq!(audio, 1, "{shape}: the audio reader runs throughout");
-        assert_eq!(
-            video, 1,
-            "{shape}: the video reader starts once and is not restarted while the audio arrives"
+        // The first may have looked before there was anything; the second
+        // looks once their sound is there, and that is the last.
+        assert!(
+            (1..=2).contains(&video),
+            "{shape}: the video reader is not restarted while the audio arrives: {video}"
+        );
+        // v0.4.46 row 90: they are here all the same, by their name.
+        assert!(alone, "{shape}: known to send no picture");
+        let age = mailbox.age().expect("the viewers see their name");
+        assert!(
+            age < Duration::from_secs(1),
+            "{shape}: as long as they are heard: {age:?}"
         );
     }
 }
 
 fn session(routes: &GuestRoutes) -> GuestSession {
+    session_into(routes, Arc::new(FrameMailbox::default()))
+}
+
+fn session_into(routes: &GuestRoutes, mailbox: Arc<FrameMailbox>) -> GuestSession {
     let (audio, producer) = LiveAudio::new();
     let (_return_in, return_out) = ring(9_600);
     GuestSession::start(
         "g1",
+        Arc::new(std::sync::Mutex::new("Ana".to_string())),
         routes.clone(),
-        Arc::new(FrameMailbox::default()),
+        mailbox,
         (audio, producer),
         return_out,
     )
