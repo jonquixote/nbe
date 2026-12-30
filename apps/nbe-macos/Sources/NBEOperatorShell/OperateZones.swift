@@ -734,6 +734,11 @@ struct LibraryPanel: View {
     let viewItem: String?
     let previewOn: Bool
     let goBreaking: () -> Void
+    /// Something is looked for by its name (row 82), in the same place.
+    @Binding var search: Search?
+    let found: () -> [Found]
+    let shots: [String: CGImage]
+    let take: (Found) -> Void
     @AppStorage("operate.library") private var stored = LibraryTab.sounds.rawValue
     @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
     /// The routine that is open to be made.
@@ -749,17 +754,20 @@ struct LibraryPanel: View {
                 ForEach(LibraryTab.rows(width), id: \.self) { row in
                     HStack(spacing: 0) {
                         ForEach(row, id: \.self) { t in
-                            Button { (stored, breakingOpen) = (t.rawValue, false) } label: {
+                            Button { (stored, breakingOpen, search) = (t.rawValue, false, nil) } label: {
                                 Text(t.title).font(.system(size: LibraryTab.letters(width), weight: .semibold)).lineLimit(1).fixedSize()
                                     .frame(minHeight: LibraryTab.rows(width).count > 1 ? 26 : 32).contentShape(Rectangle())
                             }
-                            .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t && !breakingOpen, acts: true, inset: LibraryTab.inset(row, width)))
+                            .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t && !breakingOpen && search == nil, acts: true, inset: LibraryTab.inset(row, width)))
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity).frame(height: OutPlan.libraryKeys(width) - LibraryTab.edge).padding(.top, LibraryTab.edge)
-            if breakingOpen {
+            if let looking = search {
+                FindDesk(model: model, search: Binding { search ?? looking } set: { if search != nil { search = $0 } }, all: found(), shots: shots,
+                         sourcing: sourcing, put: put, take: take) { search = nil }
+            } else if breakingOpen {
                 BreakingDesk(model: model, breaking: $breaking, viewItem: viewItem, previewOn: previewOn, go: goBreaking) { breakingOpen = false }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
@@ -780,14 +788,14 @@ struct LibraryPanel: View {
             // Whatever the library shows: what goes by itself, and the press that stops it.
             if let foot {
                 RoutineFoot(model: model, foot: foot) { made in
-                    (stored, breakingOpen) = (LibraryTab.routines.rawValue, false)
+                    (stored, breakingOpen, search) = (LibraryTab.routines.rawValue, false, nil)
                     routine = made
                 }
             }
         }
         .background(GlassTile(light: breakingOpen ? .within(.red) : .dark))
         // Asked for from elsewhere, as the chat is by the top bar.
-        .onChange(of: stored) { breakingOpen = false }
+        .onChange(of: stored) { (breakingOpen, search) = (false, nil) }
     }
 }
 

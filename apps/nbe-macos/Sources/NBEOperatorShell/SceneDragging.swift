@@ -578,6 +578,9 @@ struct EditCommands: Commands {
             Button(RunningOrder.title("Redo", rundown?.redo, show: model.show, inputs: inputs, names: names, package: model.status.package?.path)) { step("redo:", .editRedo, rundown?.redo != nil) }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
+        CommandGroup(after: .pasteboard) {
+            Button("Find in the Show") { model.findInShow() }.keyboardShortcut("f").disabled(model.show == nil)
+        }
     }
 
     private func step(_ typing: String, _ command: ShellCommand, _ any: Bool) {

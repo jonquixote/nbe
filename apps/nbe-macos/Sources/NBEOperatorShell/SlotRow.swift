@@ -23,6 +23,8 @@ struct IntoSlots {
     let feed: SlotDragFeed
     let drop: @MainActor (SlotDrag) -> Void
     let put: @MainActor (Kept?, Int) -> Void
+    /// By its name (v0.4.46 row 82).
+    let find: @MainActor (Int) -> Void
 }
 
 extension EnvironmentValues {
@@ -136,7 +138,10 @@ struct SlotRow: View {
 
     @ViewBuilder private func choices(_ slot: Int) -> some View {
         let groups = RecallSlot.choices(show: model.show, pages: model.graphicPages, rate: boardRate)
-        if groups.isEmpty { Text("Open a show first") }
+        if groups.isEmpty { Text("Open a show first") } else {
+            Button("Find by Name\u{2026}") { into?.find(slot) }
+            Divider()
+        }
         ForEach(groups) { g in
             Menu {
                 ForEach(g.choices) { c in Button(c.name) { into?.put(c.holds, slot) } }

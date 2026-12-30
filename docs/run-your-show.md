@@ -609,6 +609,15 @@ you see:
   in the Preview. It is dark when its file is missing; press it and the board
   helps you find the file.
 
+  To fill them quickly, press **/** (or **Command-F**) and type a few letters
+  of a name, or the number of a scene. Each line says where it goes, and
+  **Return** does it: scenes, videos and pictures go to the Preview; graphics,
+  sounds, routines and overlays go on the first empty key, and then you type the
+  next. **Tab** goes down the list, **Escape** puts the library back, and a line
+  can be carried onto any key. **Find by Name…** in a slot's own menu looks for
+  what goes on that key. Nothing goes on the air from here: looking for things
+  is for before the show, or while a clip plays.
+
   Nothing moves the slots but you: carry one onto another and they change
   places, right-click one to change or to empty it. They are kept on this Mac,
   each show its own; a new show starts with eight empty ones. A fast double

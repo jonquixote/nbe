@@ -375,6 +375,10 @@ public final class ShellModel: ObservableObject {
         SlotStore.save(slots, packagePath: status.package?.path, to: pageDefaults)
     }
 
+    /// Asked for by the menu (v0.4.46 row 82): counted, for the board to see.
+    @Published public private(set) var finds = 0
+    public func findInShow() { finds += 1 }
+
     /// G or C was pressed: what G knows from now on.
     public func remember(_ memory: SceneGraphic.Memory) { graphicKey = memory.without(takenAway) }
 

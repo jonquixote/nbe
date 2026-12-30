@@ -41,6 +41,8 @@ struct OperateBoard: View {
     /// A whole story as it is put together (row 68); it stays until it goes.
     @State private var story = Story(boardFixture ? UserDefaults.standard.string(forKey: "fixture.story").flatMap(Story.Kind.init) ?? .reading : .reading)
     @State private var storyOpen = boardFixture && UserDefaults.standard.string(forKey: "fixture.story") != nil
+    /// Something is looked for by its name (row 82).
+    @State private var search = boardFixture ? UserDefaults.standard.string(forKey: "fixture.find").map { Search(typed: $0) } : nil
     @State private var second = SecondPress()
     @State private var slateKey = OnePress()
     /// The recall strip (v0.4.46 row 77): a double press of a key is one.
@@ -86,7 +88,8 @@ struct OperateBoard: View {
                                 .frame(height: l.out, alignment: .top)
                             LibraryPanel(model: model, width: l.side, holding: holding, drop: { drop($0, l) }, sourcing: sourcing, put: { drop($0, l) },
                                          cue: { drop(SourceDrag(source: $0, at: .zero), on: previewOn ? .preview : .view) }, bring: { atTheEnd($0) },
-                                         breaking: $breaking, breakingOpen: $breakingOpen, viewItem: viewItem, previewOn: previewOn, goBreaking: goBreaking)
+                                         breaking: $breaking, breakingOpen: $breakingOpen, viewItem: viewItem, previewOn: previewOn, goBreaking: goBreaking,
+                                         search: $search, found: { found }, shots: shots.shots, take: { take($0) })
                                 .frame(height: l.library, alignment: .top)
                         }
                         .frame(width: l.side, height: l.body, alignment: .top)
@@ -97,7 +100,7 @@ struct OperateBoard: View {
                         .frame(width: l.width, height: l.scenes)
                     slotRow.frame(width: l.width, height: l.slotsHeight)
                 }
-                .environment(\.intoSlots, IntoSlots(feed: slotting, drop: { drop($0, l) }, put: { model.putInSlot($0, $1) }))
+                .environment(\.intoSlots, IntoSlots(feed: slotting, drop: { drop($0, l) }, put: { model.putInSlot($0, $1) }, find: { look(for: $0) }))
                 .coordinateSpace(name: BoardSpace.name)
                 .onDrop(of: FileDropping.types, delegate: FileDropping(
                     feed: filing, may: { model.may(.rundownAdd(.scene(""), before: nil)) },
@@ -146,7 +149,9 @@ struct OperateBoard: View {
         .onChange(of: model.status.package?.path) { shots.forget() }
         .onChange(of: viewItem) { hands.lock.onAir(viewItem) }
         // What a story is made of is in the library: it is there to be taken.
-        .onChange(of: storyOpen) { if storyOpen { (library, breakingOpen) = (LibraryTab.media.rawValue, false) } }
+        .onChange(of: storyOpen) { if storyOpen { (library, breakingOpen, search) = (LibraryTab.media.rawValue, false, nil) } }
+        .onChange(of: breakingOpen) { if breakingOpen { search = nil } }
+        .onChange(of: model.finds) { press(.find) }
     }
 
     /// A key does what a click does (`BoardKey`, `KeyAction`).
@@ -155,6 +160,7 @@ struct OperateBoard: View {
         // where a story or breaking news is typed.
         if key == .escape, model.chat.letGo() { return }
         if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() || sourcing.cancel() || slotting.cancel() { return }
+        if key == .escape, search != nil { return search = nil }
         if key == .escape, breakingOpen || storyOpen { return close() }
         switch KeyAction.of(key, show: model.show, viewItem: airing, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
@@ -164,7 +170,7 @@ struct OperateBoard: View {
         case .send(let command): send([command])
         case .slate: pressSlate()
         case .disarm: armed.disarm()
-        case .breaking: breakingOpen.toggle()
+        case .breaking: if breakingOpen, search != nil { search = nil } else { breakingOpen.toggle() }
         case .story: storyOpen.toggle()
         case .mute:
             let mute = ShellCommand.audioBusMute(bus: "mic", muted: model.status.audioBuses?["mic"]?.muted != true)
@@ -173,7 +179,45 @@ struct OperateBoard: View {
         case .slot(let i): recall(key) { pressSlot(slots[i]) }
         case .graphic: recall(key) { pressGraphic() }
         case .clear: recall(key) { pressClear() }
+        case .find: look(for: nil)
         case .nothing(let why): say(why)
+        }
+    }
+
+    // MARK: By its name (v0.4.46 row 82)
+
+    /// Open where a name is typed, or give it the keyboard back.
+    private func look(for slot: Int?) {
+        var now = search ?? Search()
+        if slot != nil, slot != now.slot { now = Search(slot: slot) }
+        now.asked += 1
+        search = now
+    }
+
+    private var found: [Found] {
+        Found.all(show: model.show, pages: model.graphicPages, slots: model.slots, slot: search?.slot, viewItem: viewItem, previewItem: previewItem,
+                  previewOn: previewOn, rate: boardRate)
+    }
+
+    /// Into the Preview or onto a key; nothing is found onto the air.
+    private func take(_ found: Found) {
+        switch found.to {
+        case .preview:
+            guard previewOn else { return say(Found.previewOff) }
+            switch found.holds {
+            case .scene(let id):
+                guard let item = model.show?.rundown?.items.first(where: { $0.id == id }) else { return }
+                click(item)
+            case .media(let id):
+                guard let tile = MediaLibrary.tiles(model.show, rate: boardRate).first(where: { $0.id == id }) else { return }
+                drop(SourceDrag(source: tile.source, at: .zero), on: .preview)
+            default: return
+            }
+            search = nil
+        case .slot(let i):
+            model.putInSlot(found.holds, i)
+            search = search.flatMap { $0.slot == nil ? $0.after("\(found.name) is on the \(RecallSlot.keys[i]) key. Another?") : nil }
+        case .nowhere(let why): say("\(found.name): \(why)")
         }
     }
 
@@ -243,7 +287,7 @@ struct OperateBoard: View {
         model.putInSlot(drag.kept, slot)
     }
 
-    private func close() { (breakingOpen, storyOpen) = (false, false) }
+    private func close() { (breakingOpen, storyOpen, search) = (false, false, nil) }
 
     // MARK: - The centre: the View, the Preview and the bar
 
