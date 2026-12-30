@@ -867,8 +867,8 @@ public enum InputFold {
         case .guest where row.waits: return (narrow ? 82 : line) + (link ? 21 : 0)
         // Counted with the keys under the name, where a long name puts them.
         case .guest: return line + (row.fader == nil ? 0 : 56)
-        // Nothing open has no sound.
-        case .page: return line + 33 + (row.role == .done ? 0 : 33)
+        // Nothing open has no sound, and one key.
+        case .page: return line + 33 + (row.role == .done ? 0 : narrow ? 64 : 33)
         case .screen: return line + (row.role == .done ? 0 : 33)
         case .sound: return line
         }

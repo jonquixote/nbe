@@ -3,7 +3,7 @@ import NBEShell
 import SwiftUI
 
 /// A web page's keys, while one is open: its window, its clip over the whole
-/// picture, and closing it.
+/// picture, its background, and closing it.
 struct WebPageKeys: View {
     @ObservedObject var model: ShellModel
     let line: BrowserLine
@@ -17,6 +17,9 @@ struct WebPageKeys: View {
                           tip: "Scroll, click and type in the page, in its own window")
                 RowButton(model: model, title: "Fill the picture", symbol: "arrow.up.left.and.arrow.down.right", command: WebPages.fill(line), lit: line.filled == true,
                           tip: line.filled == true ? "Back to the whole page" : "The page's clip fills the picture")
+                // An alert box, what a DJ plays, a chat: pages made to lie over the picture.
+                RowButton(model: model, title: "See through it", symbol: "square.dashed", command: WebPages.seeThrough(line), lit: line.seeThrough == true,
+                          tip: line.seeThrough == true ? "Give the page its background back" : "Take the page's background away: what is behind it in the scene shows. NBE keeps that for this address")
             }
             RowButton(model: model, title: "Close the page", symbol: "xmark", command: .browserClose(browserId: line.browserId), role: .live,
                       tip: "Close the page; its scene is empty until another opens")

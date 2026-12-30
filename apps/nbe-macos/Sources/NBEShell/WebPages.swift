@@ -118,6 +118,11 @@ public enum WebPages {
         .browserControl(browserId: line.browserId, action: line.controlsShown == true ? .hideControls : .showControls)
     }
 
+    /// The page without its background, and with it.
+    public static func seeThrough(_ line: BrowserLine) -> ShellCommand {
+        .browserControl(browserId: line.browserId, action: line.seeThrough == true ? .solid : .seeThrough)
+    }
+
     /// The page's clip over the whole picture, and back.
     public static func fill(_ line: BrowserLine) -> ShellCommand {
         .browserControl(browserId: line.browserId, action: line.filled == true ? .unfill : .fill)

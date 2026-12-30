@@ -48,6 +48,9 @@ final class PageWireTests: XCTestCase {
         XCTAssertEqual(PageOrder(line: #"{"do":"open","url":"https://example.com/a"}"#), .open(URL(string: "https://example.com/a")!))
         XCTAssertEqual(PageOrder(line: #"{"do":"fill","on":false}"#), .fill(false))
         XCTAssertEqual(PageOrder(line: #"{"do":"fill"}"#), .fill(true))
+        XCTAssertEqual(PageOrder(line: #"{"do":"open","seeThrough":true,"url":"https://example.com/a"}"#), .open(URL(string: "https://example.com/a")!, seeThrough: true))
+        XCTAssertEqual(PageOrder(line: #"{"do":"seeThrough","on":true}"#), .seeThrough(true))
+        XCTAssertEqual(PageOrder(line: #"{"do":"seeThrough","on":false}"#), .seeThrough(false))
         XCTAssertEqual(PageOrder(line: #"{"do":"controls","on":true}"#), .controls(true))
         XCTAssertEqual(PageOrder(line: #"{"do":"watched","on":false}"#), .watched(false))
         XCTAssertEqual(PageOrder(line: #"{"do":"air","on":false}"#), .air(false))
@@ -198,6 +201,13 @@ final class WebPageSoundTests: XCTestCase {
         // Muted here and not let by macOS: that comes first.
         XCTAssertEqual(WebPages.sound(try line(#","sound":"ask""#), status: try status(muted: true)).press,
                        .browserControl(browserId: "web", action: .hear))
+    }
+
+    /// SPEC v0.4.46 row 88: the same key takes the page's background away and gives it back.
+    func testOneKeyTakesAPagesBackgroundAwayAndGivesItBack() throws {
+        for (now, press) in [("", ShellCommand.PageAction.seeThrough), (#","seeThrough":false"#, .seeThrough), (#","seeThrough":true"#, .solid)] {
+            XCTAssertEqual(WebPages.seeThrough(try line(now)), .browserControl(browserId: "web", action: press), now)
+        }
     }
 
     /// Its line is its sound while viewers have it, and its tally otherwise.
@@ -424,6 +434,7 @@ final class ScreenHostTests: XCTestCase {
 @MainActor
 final class PageHandTests: XCTestCase {
     private var host: PageHost!
+    private var frames: SharedFrames!
     private var siteKey: URL!
     private let said = Said()
 
@@ -433,6 +444,7 @@ final class PageHandTests: XCTestCase {
         func add(_ s: PageSays) { lock.lock(); lines.append(s); lock.unlock() }
         var alive: Int { lock.lock(); defer { lock.unlock() }; return lines.filter { $0 == .alive }.count }
         var sounds: [PageSays] { lock.lock(); defer { lock.unlock() }; return lines.filter { if case .sound = $0 { true } else { false } } }
+        var slot: Int? { lock.lock(); defer { lock.unlock() }; return lines.compactMap { if case let .frame(slot, _) = $0 { slot } else { nil } }.last }
         var frames: Int { lock.lock(); defer { lock.unlock() }; return lines.filter { if case .frame = $0 { true } else { false } }.count }
         var report: PageReport? {
             lock.lock()
@@ -445,7 +457,7 @@ final class PageHandTests: XCTestCase {
         try XCTSkipIf(NSScreen.screens.isEmpty, "no screen")
         _ = NSApplication.shared
         siteKey = FileManager.default.temporaryDirectory.appending(path: "nbe-page-\(UUID().uuidString)/page.key")
-        let frames = try XCTUnwrap(SharedFrames.given(to: nil))
+        frames = try XCTUnwrap(SharedFrames.given(to: nil))
         host = PageHost(rate: 30, frames: frames, siteKey: PageKey(file: siteKey), say: { [said] in said.add($0) })
         host.start()
     }
@@ -542,6 +554,41 @@ final class PageHandTests: XCTestCase {
         await until("the page back") { said.report?.filled == false }
         let style = await js("big.getAttribute('style') + '|' + big.getAttribute('popover')") as? String
         XCTAssertEqual(style, "border:3px solid red|null", "the page is left as it was")
+    }
+
+    /// The newest picture's colour at a place: blue, green, red, and how much of it is there.
+    private func colour(_ x: Int, _ y: Int) -> [UInt8] {
+        guard let slot = said.slot, let s = IOSurfaceLookup(frames.ids[slot]) else { return [] }
+        IOSurfaceLock(s, .readOnly, nil)
+        defer { IOSurfaceUnlock(s, .readOnly, nil) }
+        let at = IOSurfaceGetBaseAddress(s) + y * IOSurfaceGetBytesPerRow(s) + x * 4
+        return (0..<4).map { at.load(fromByteOffset: $0, as: UInt8.self) }
+    }
+
+    /// SPEC v0.4.46 row 88. An alert box, a DJ's player, a chat: what is on
+    /// the page is drawn, with its own transparency, and nothing is behind it.
+    func testAPageWithoutItsBackgroundIsWhatIsOnItAlone() async throws {
+        let red = "<div style='position:absolute;left:0;top:0;width:200px;height:200px;background:rgba(255,0,0,.5)'></div>"
+        await until("a picture of nothing, before there is a page") { colour(960, 540) == [0, 0, 0, 0] }
+        await show("<body id=here style='margin:0;background:#fff'>\(red)</body>")
+        await until("the page on its own white") { colour(960, 540) == [255, 255, 255, 255] }
+        XCTAssertEqual(host.web.pageZoom, PageZoom.start)
+
+        host.order(.seeThrough(true))
+        XCTAssertEqual(said.report?.seeThrough, true)
+        await until("nothing where the page has nothing") { colour(960, 540) == [0, 0, 0, 0] }
+        let half = colour(50, 50)
+        XCTAssertEqual(half[3], 128, accuracy: 1, "half of the red is there")
+        XCTAssertEqual(half[2], half[3], accuracy: 1, "macOS has the transparency in the colour")
+        XCTAssertEqual(host.web.pageZoom, 1, "at the picture's own size")
+
+        // The next page has no colour of its own; the sheet a browser lays under it does not come back.
+        await show("<html style='color-scheme:light dark'><body id=here style='margin:0'><p>\(red)</p></body></html>")
+        await until("the next page is so too") { colour(960, 540) == [0, 0, 0, 0] && colour(50, 50)[3] > 100 }
+        host.order(.seeThrough(false))
+        await until("its sheet is back") { colour(960, 540)[3] == 255 }
+        XCTAssertEqual(said.report?.seeThrough, false)
+        XCTAssertEqual(host.web.pageZoom, PageZoom.start)
     }
 
     /// A site may make a key and keep it (apnews.com does at once). WebKit

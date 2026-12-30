@@ -7,8 +7,8 @@ import NBEProtocol
 /// its standard output (SPEC v0.4.46 row 28). `crates/nbe-engine/src/page.rs`
 /// is the other end.
 public enum PageOrder: Equatable, Sendable {
-    /// Open an http or https address.
-    case open(URL)
+    /// Open an http or https address: with the page's background, or without.
+    case open(URL, seeThrough: Bool = false)
     /// Show what the operator chooses of this Mac's windows and screens
     /// (v0.4.46 row 50).
     case screen
@@ -17,6 +17,8 @@ public enum PageOrder: Equatable, Sendable {
     case back, forward, reload
     /// The page's biggest clip fills the frame, or goes back in its place.
     case fill(Bool)
+    /// The page's background is taken away, or put back (v0.4.46 row 88).
+    case seeThrough(Bool)
     /// The page is drawn larger or smaller.
     case bigger, smaller
     /// The window the operator drives the page from is on their screen, or not.
@@ -41,11 +43,12 @@ public enum PageOrder: Equatable, Sendable {
             guard let text = o["url"] as? String else { return nil }
             if text == WebAddress.screen { self = .screen; return }
             guard let url = WebAddress.web(text) else { return nil }
-            self = .open(url)
+            self = .open(url, seeThrough: o["seeThrough"] as? Bool ?? false)
         case "back": self = .back
         case "forward": self = .forward
         case "reload": self = .reload
         case "fill": self = .fill(on)
+        case "seeThrough": self = .seeThrough(on)
         case "bigger": self = .bigger
         case "smaller": self = .smaller
         case "controls": self = .controls(on)
@@ -66,6 +69,8 @@ public struct PageReport: Equatable, Sendable, Codable {
     public var back = false
     public var forward = false
     public var filled = false
+    /// It is shown without its background.
+    public var seeThrough = false
     public var controls = false
     /// Whether the viewers can hear the page: `heard`, `ask` (macOS has not
     /// been asked) or `refused`; nil where this Mac does not say.
@@ -116,6 +121,8 @@ public enum PageSays: Equatable, Sendable {
 public enum PageZoom {
     public static let steps: [Double] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
     public static let start = 1.5
+    /// One that is laid over the picture is made to the picture's own size.
+    public static let over = 1.0
 
     public static func bigger(than z: Double) -> Double { steps.first { $0 > z + 0.001 } ?? steps[steps.count - 1] }
     public static func smaller(than z: Double) -> Double { steps.last { $0 < z - 0.001 } ?? steps[0] }

@@ -768,17 +768,25 @@ whole picture.
    address are searched for. You can drop a link on it too. Nothing is on the
    air yet: the row turns green when the page is up.
 2. Click **Web page** (B4): it goes to the Preview. Take it like any scene.
-3. The three keys on its row, as on a browser's window:
+3. The keys on its row, as on a browser's window:
    - **The window** opens the page on this Mac, where you scroll, click and
      type in it. Viewers see the page move, never your pointer or the window
      itself. The two letters in its bar make the page's words smaller or
      bigger.
    - **The arrows** put the page's clip over the whole picture; press again
      for the whole page.
+   - **The dashed square** takes the page's background away: see below.
    - **The cross** closes the page. Its scene is empty until you open another.
 
 While the page is on the air, **GO** is red: the viewers would see the page
 change.
+
+**An alert box, a player, a chat over the picture.** Many sites for streamers
+give you a private address for these: a page with only the thing itself on it.
+Open it as any page, press **the dashed square**, and only what is on the page
+shows, over the scene. Put the page in a scene with your camera, over the whole
+picture: it is as large as its maker meant. NBE remembers the key for that
+address, so the next time it comes up right by itself, in any show.
 
 **Its sound.** Viewers hear what the page plays while it is on the air. The
 first time, macOS has to be told that they may: the speaker on the page's row

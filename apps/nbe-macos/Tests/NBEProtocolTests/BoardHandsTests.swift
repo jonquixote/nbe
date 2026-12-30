@@ -1773,6 +1773,17 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.last, .guestDisconnect(guestId: "g4"), "it need not be waited for")
     }
 
+    /// Row 88: a page's background goes by a press on its row, and comes back.
+    func testAPagesBackgroundIsTakenAwayByOnePress() throws {
+        click(CGPoint(x: layout.side - 20, y: try input("browser:web").y))
+        turn(0.4)
+        picture("page-keys")
+        let y = try input("browser:web").y
+        click(CGPoint(x: layout.side - 100, y: y))
+        XCTAssertEqual(model.fixtureSent, [.browserControl(browserId: "web", action: .seeThrough)])
+        picture("page-clear")
+    }
+
     /// Row 79: a fader that is not where it usually stands goes back by a press
     /// on what it says.
     func testAFaderGoesBackToNothingAddedByAPressOnItsNumber() throws {

@@ -281,6 +281,7 @@ fn render_channel_frames_round_trip() {
                 can_go_back: true,
                 can_go_forward: false,
                 filled: true,
+                see_through: true,
                 controls_shown: true,
                 error: Some("No site has that address.".into()),
                 sound: Some("heard".into()),

@@ -774,7 +774,7 @@ export const CommandPayloadSchemas = {
   "browser.control": z
     .object({
       browserId: id,
-      action: z.enum(["back", "forward", "reload", "fill", "unfill", "bigger", "smaller", "showControls", "hideControls", "hear", "choose"]),
+      action: z.enum(["back", "forward", "reload", "fill", "unfill", "seeThrough", "solid", "bigger", "smaller", "showControls", "hideControls", "hear", "choose"]),
     })
     .strict(),
   "browser.close": z.object({ browserId: id }).strict(),
@@ -1041,6 +1041,8 @@ export const BrowserLineSchema = z
     canGoBack: z.boolean(),
     canGoForward: z.boolean(),
     filled: z.boolean(),
+    /** v0.4.46 row 88: it is shown without its background. */
+    seeThrough: z.boolean().optional(),
     controlsShown: z.boolean(),
     error: z.string().optional(),
     /** v0.4.46 row 45: whether viewers hear what the page plays: "heard", "ask" (macOS has not been asked) or "refused". */

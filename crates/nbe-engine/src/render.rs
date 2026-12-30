@@ -98,7 +98,8 @@ const NO_LUMA: [f32; 4] = [0.0; 4];
 /// A picture drawn here first, on nothing (v0.4.46 row 60), or one of a file
 /// (row 87), which is so on the card for its edges: half way from a colour to
 /// nothing there is half of the colour, and not half way to the black that a
-/// file has where nothing is seen.
+/// file has where nothing is seen. And one of a web page or a window (row 88),
+/// which macOS draws so; a camera's or a guest's has nothing see-through in it.
 const COMPOSED: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
 
 /// A line of a chart (§7.20): its texture is its numbers
@@ -3823,8 +3824,8 @@ impl RenderLoop {
             _ => layer.crop,
         };
         let luma = match &layer.source {
-            LayerSource::Image(_) | LayerSource::Video { .. } => COMPOSED,
-            _ => NO_LUMA,
+            LayerSource::Solid(_) | LayerSource::Text(_) => NO_LUMA,
+            _ => COMPOSED,
         };
         // Words and a colour have no picture to do anything to.
         let (key, effects) = match (&layer.source, &layer.key) {

@@ -27,8 +27,14 @@ use std::time::{Duration, Instant};
 const NEWS: &str = "https://news.example/story?id=4";
 
 fn open(state: &EngineState, helper: &Helper, id: &str, url: &str) {
-    let level = PageLevel::default();
-    state.live.open_page(id, url, helper.program(), 30, level);
+    open_as(state, helper, id, url, false);
+}
+
+fn open_as(state: &EngineState, helper: &Helper, id: &str, url: &str, see_through: bool) {
+    let (program, level) = (helper.program(), PageLevel::default());
+    state
+        .live
+        .open_page(id, url, program, 30, level, see_through);
 }
 
 fn line(state: &EngineState, id: &str) -> Option<BrowserLine> {
@@ -79,7 +85,7 @@ echo end >> "$LOG""#,
 
     let page = state.live.page("WEB").expect("the page");
     page.act(PageAct::Fill(true));
-    page.open("https://example.com/next");
+    page.open("https://example.com/next", false);
     helper.wait_for(r#"{"do":"open","url":"https://example.com/next"}"#);
     assert_eq!(
         helper.log(),
@@ -99,6 +105,41 @@ echo end >> "$LOG""#,
     helper.wait_for("end");
     assert!(state.live.page_lines().is_empty());
     assert!(state.live.mailbox(&browser_source_id("WEB")).is_none());
+}
+
+/// SPEC v0.4.46 row 88: a page without its background is so from its first
+/// picture, and with every helper it has after that: one that is started again
+/// must not put a white sheet over the scene.
+#[test]
+fn a_page_without_its_background_stays_so_when_its_helper_ends() {
+    let helper = Helper::new(
+        r#"ready
+n=$(grep -c '^start' "$LOG")
+say '{"on":"page","page":{"url":"https://alerts.example/","seeThrough":true}}'
+while read -r line; do
+  echo "$line" >> "$LOG"
+  case "$line$n" in *'"air"'*1) exit 0 ;; esac
+  say '{"on":"alive"}'
+done"#,
+    );
+    let state = EngineState::new(30);
+    open_as(&state, &helper, "WEB", "https://alerts.example/", true);
+    let opened = r#"{"do":"open","seeThrough":true,"url":"https://alerts.example/"}"#;
+    until("the second helper", || {
+        let opens = helper.log().iter().filter(|l| *l == opened).count();
+        (opens == 2).then_some(())
+    });
+    until("its word on it", || {
+        line(&state, "WEB").filter(|l| l.state == "open" && l.see_through)
+    });
+
+    // Put back by hand, and the next address with its own.
+    let page = state.live.page("WEB").expect("the page");
+    page.act(PageAct::SeeThrough(false));
+    helper.wait_for(r#"{"do":"seeThrough","on":false}"#);
+    assert!(!page.is_seen_through());
+    page.open(NEWS, false);
+    helper.wait_for(&format!(r#"{{"do":"open","url":"{NEWS}"}}"#));
 }
 
 /// SPEC v0.4.46 row 50: a window or a screen of this Mac. macOS's list of them
@@ -572,6 +613,7 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
         if let Some(p) = pages {
             s["browserPages"] = p;
             s["browserLevels"] = serde_json::json!({ "CHAT": { "gainDb": -9, "muted": true } });
+            s["browserSeeThrough"] = serde_json::json!(["CHAT"]);
         }
         s
     };
@@ -593,6 +635,8 @@ async fn the_commands_open_steer_and_close_the_shows_pages() {
         (0.0, false, 100.0),
         "as the set has it"
     );
+    let clear = |id: &str| show.state.live.page(id).expect(id).is_seen_through();
+    assert_eq!((clear("CHAT"), clear("WEB")), (true, false), "row 88");
     until("CHAT's helper", || {
         (starts(&helper) == before + 1).then_some(())
     });

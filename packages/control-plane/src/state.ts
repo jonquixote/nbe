@@ -9,6 +9,7 @@
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
 import { asWrittenTicker, tickerJournal, tickerOf, tickerView, tickerWhole, type TickerItem, type TickerLook, type TickerNews, type TickerSource, type TickerState } from "./ticker.js";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename, join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
@@ -608,6 +609,12 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   soundboardPings: { get: (s) => s.soundboardPings, set: (s, v: ControlPlaneState["soundboardPings"]) => void (s.soundboardPings = v) },
   guests: { keyed: true, get: (s) => [...s.guests], set: (s, v: Array<[string, GuestState]>) => void (s.guests = new Map(v)) },
   pages: { keyed: true, get: (s) => [...s.pages], set: (s, v: Array<[string, string]>) => void (s.pages = new Map(v)) },
+  seeThroughPages: {
+    keyed: true,
+    get: (s) => [...s.seeThroughPages].map((id) => [id, true]),
+    set: (s, v: Array<[string, true]>) => void (s.seeThroughPages = new Set(v.map(([id]) => id))),
+  },
+  seeThroughAddresses: { get: (s) => [...s.seeThroughAddresses], set: (s, v: string[]) => void (s.seeThroughAddresses = new Set(v)) },
   inputSettings: {
     keyed: true,
     get: (s) => [...s.inputSettings],
@@ -631,6 +638,13 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
 
 /** A web page's own level is kept beside the buses' (v0.4.46 row 45), as a guest's is, by this and the page's id. */
 const PAGE_LEVEL = "browser:";
+/** The most addresses kept as without their background; the oldest goes first. */
+const ADDRESSES_KEPT = 200;
+
+/** A web address as it is kept: a digest, since one may hold a private link. The place on the page is no part of it. */
+function addressMark(url: string): string {
+  return createHash("sha256").update(url.replace(/#.*$/s, "")).digest("hex").slice(0, 32);
+}
 /** How far music goes down while somebody speaks, unless the operator chooses otherwise: the render node's own (`under_voice::DEPTH_DB`). */
 export const UNDER_VOICE_DB = -14;
 
@@ -1003,6 +1017,16 @@ export class ControlPlaneState {
    * stays open across a load of a show that has it, as the engine keeps it.
    */
   pages = new Map<string, string>();
+  /** The address each was opened at, for `seePageThrough`: a site may have sent it on. */
+  private asked = new Map<string, string>();
+  /** v0.4.46 row 88: the open pages shown without their background. */
+  seeThroughPages = new Set<string>();
+  /**
+   * The addresses the operator wants shown so whenever they are opened, in any
+   * show (`addressMark`), the last one pressed last. This Mac's, as its
+   * cameras are: another show keeps them, and so does a restart.
+   */
+  seeThroughAddresses = new Set<string>();
   /**
    * v0.4.46 row 39: the device the operator gave each input (`mic`,
    * `camera:<id>`), and whether its picture is mirrored. This Mac's, not the
@@ -1277,6 +1301,29 @@ export class ControlPlaneState {
     return changed;
   }
 
+  /** Open an address in a page: whether it is without its background, as the operator last had that address. */
+  openPage(browserId: string, url: string): boolean {
+    this.pages.set(browserId, url);
+    this.asked.set(browserId, url);
+    const clear = url !== SCREEN && this.seeThroughAddresses.has(addressMark(url));
+    if (clear) this.seeThroughPages.add(browserId);
+    else this.seeThroughPages.delete(browserId);
+    return clear;
+  }
+
+  /** The open page is shown without its background, or with it; and so the next time, when the operator says so. */
+  seePageThrough(browserId: string, clear: boolean, byHand: boolean): void {
+    if (clear) this.seeThroughPages.add(browserId);
+    else this.seeThroughPages.delete(browserId);
+    if (!byHand) return;
+    for (const url of [this.asked.get(browserId), this.pages.get(browserId)]) {
+      if (url === undefined) continue;
+      this.seeThroughAddresses.delete(addressMark(url));
+      if (clear) this.seeThroughAddresses.add(addressMark(url));
+    }
+    this.seeThroughAddresses = new Set([...this.seeThroughAddresses].slice(-ADDRESSES_KEPT));
+  }
+
   /** Whether the show has the web page, or it is open: it stays open when it is taken out of its scene. */
   hasPage(browserId: string): boolean {
     return this.pages.has(browserId) || this.pkg?.browsers?.has(browserId) === true;
@@ -1302,6 +1349,8 @@ export class ControlPlaneState {
   /** Close every page `keep` does not want. A page's own level (v0.4.46 row 45) goes with it. */
   closePages(keep: (browserId: string) => boolean): void {
     for (const id of [...this.pages.keys()]) if (!keep(id)) this.pages.delete(id);
+    for (const id of [...this.seeThroughPages]) if (!this.pages.has(id)) this.seeThroughPages.delete(id);
+    for (const id of [...this.asked.keys()]) if (!this.pages.has(id)) this.asked.delete(id);
     for (const key of [...this.audioBuses.keys()]) {
       if (key.startsWith(PAGE_LEVEL) && !this.pages.has(key.slice(PAGE_LEVEL.length))) this.audioBuses.delete(key);
     }
@@ -2025,6 +2074,8 @@ export class ControlPlaneState {
       // Row 45: and how loud each is.
       browserPages: Object.fromEntries(this.pages),
       browserLevels: this.pageLevels(),
+      // Row 88: and which are without their background.
+      browserSeeThrough: [...this.seeThroughPages],
       // v0.4.46 row 39: the devices the operator chose, the whole set.
       inputs: Object.fromEntries(this.inputSettings),
       webcam: this.webcam,
@@ -2983,6 +3034,7 @@ export class ControlPlaneState {
     for (const [id, url] of Object.entries((j.pages ?? {}) as Record<string, unknown>)) {
       if (typeof url === "string" && isPageAddress(url)) this.pages.set(id, url);
     }
+    for (const id of Array.isArray(j.seeThroughPages) ? j.seeThroughPages : []) if (this.pages.has(id)) this.seeThroughPages.add(id);
     this.keepPagesInShow();
     this.automationHold = j.automationHold === true;
     for (const [id, on] of Object.entries((j.automationRules ?? {}) as Record<string, boolean>)) {
