@@ -43,17 +43,43 @@ struct StreamPlaceKeys: View {
     }
 }
 
+/// Whether the captions go out in the stream (v0.4.46 row 83), and, once they
+/// do, whether they stand at the foot of the picture or clear of what is there.
+struct CaptionKeys: View {
+    @ObservedObject var model: ShellModel
+    let captions: StatusSnapshot.Captions
+
+    var body: some View {
+        if captions.on {
+            let top = captions.at == "top"
+            key(top ? "TOP" : "FOOT", .captionsSet(at: top ? "foot" : "top"), .neutral, lit: false)
+                .help(top ? "The captions stand at the top of the picture. Press to put them at its foot" : "The captions stand at the foot of the picture. Press to put them at its top, clear of a lower third and the ticker")
+        }
+        key("CC", .captionsSet(on: !captions.on), captions.on ? .onAir : .neutral, lit: captions.on)
+            .help(StreamPlaces.captionsHelp(captions))
+            .accessibilityLabel("Captions in the stream, \(captions.on ? "on" : "off")")
+    }
+
+    private func key(_ title: String, _ command: ShellCommand, _ role: BoardRole, lit: Bool) -> some View {
+        Button { model.run(command) } label: {
+            Text(title).font(.system(size: 10.5, weight: .semibold)).tracking(0.3).padding(.horizontal, 2).padding(.vertical, 5).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: role, lit: lit)).disabled(!model.may(command))
+    }
+}
+
 /// The keys themselves, beside the panel. What is typed goes to the control
 /// plane and is kept nowhere here; what was given before is never shown.
 struct StreamKeyFields: View {
     @ObservedObject var model: ShellModel
     let lines: [StreamPlaces.Line]
     let streaming: Bool
+    var captions: StatusSnapshot.Captions?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Plate("STREAM KEYS")
-            ForEach(lines) { Row(model: model, line: $0, streaming: streaming) }
+            ForEach(lines) { Row(model: model, line: $0, streaming: streaming, note: StreamPlaces.captionsNote($0.id, captions)) }
         }
         .padding(14).frame(width: 340, alignment: .leading)
     }
@@ -62,6 +88,7 @@ struct StreamKeyFields: View {
         @ObservedObject var model: ShellModel
         let line: StreamPlaces.Line
         let streaming: Bool
+        let note: String?
         @State private var address = ""
         @State private var key = ""
 
@@ -90,6 +117,7 @@ struct StreamKeyFields: View {
                         .buttonStyle(BoardButtonStyle(role: .next, lit: false)).disabled(command.map { !model.may($0) } ?? true)
                 }
                 Text(StreamPlaces.whereToFind(line.id)).font(.system(size: 10)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
+                if let note { Text(note).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Color.core(.gold)).fixedSize(horizontal: false, vertical: true) }
             }
         }
 

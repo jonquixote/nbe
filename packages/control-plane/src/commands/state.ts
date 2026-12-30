@@ -3,6 +3,7 @@
 
 import { CpError } from "../protocol.js";
 import { streamActive } from "../state.js";
+import type { CaptionsOut, LiveCue } from "../captions.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 import { resolveTransition, takePayload } from "./view.js";
 
@@ -171,13 +172,26 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
         );
       }
       if (streaming) {
+        const words = payload.words as LiveCue["words"];
         ctx.state.addLiveCaption({
-          frame: ctx.state.estimatedMasterFrame(),
+          frame: words?.[0]?.frame ?? ctx.state.estimatedMasterFrame(),
           text: String(payload.text),
           durationMs: Number(payload.durationMs),
+          ...(words !== undefined && { words }),
         });
       }
       return {};
+    },
+  });
+
+  // v0.4.46 row 83: whether they go out in the stream's own pictures, and
+  // where they stand in them. Before the stream, or while it runs.
+  reg.set("captions.set", {
+    forward: false,
+    sends: true,
+    handler: (ctx, payload): HandlerOutput => {
+      ctx.state.captionsOut = { ...ctx.state.captionsOut, ...(payload as Partial<CaptionsOut>) };
+      return { extraDirectives: [{ command: "captions.set", payload: { ...ctx.state.captionsOut } }] };
     },
   });
 

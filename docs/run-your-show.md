@@ -897,6 +897,27 @@ is in `~/.nbe/stream-places.json`, which only your account can read.
 The View on a phone or a browser in the house keeps playing while the stream
 goes out. DUMP and END STREAM are for all of them.
 
+### Captions for your viewers
+
+Press **CC** on the STREAM panel. It turns gold, and the show's captions go out
+inside the stream, for each viewer on YouTube or Twitch to turn on. Beside it,
+**FOOT** or **TOP** says where they stand in the picture; put them at the top
+when a lower third or the ticker is at the foot.
+
+- **YouTube** has to be told before each broadcast, in Studio's stream
+  settings: Closed captions on, **Embedded 608/708**, normal latency. Leave
+  that off, and CC too, for a show with no captions: with it on, YouTube does
+  not make its own.
+- **Twitch** needs nothing. Its replay keeps them.
+- **Try it once** on an unlisted broadcast before you rely on it on YouTube.
+- **DUMP takes the captions too**: no word of what you dumped is in one, not
+  even in one that was written after it.
+- With a **delay**, a caption is on the picture it belongs to. With none, one
+  that is written while you speak comes late.
+- What is said has to be written by someone: today that is the captions a show
+  brings with its items. Your recording has the same ones beside it, in a
+  `.vtt` file.
+
 A `~/.nbe/stream-url` file from before still works: it is the Custom key until
 you give Custom an address on the board.
 

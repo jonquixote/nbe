@@ -128,6 +128,9 @@ public enum RoutineDesk {
         case "ticker.override": return "Ticker: \(p["items"]?.array?.first?["text"]?.string ?? "no lines of mine")"
         case "ticker.clearOverride": return "Ticker: my lines off"
         case "ticker.set": return on("paused").map { $0 ? "Ticker stands" : "Ticker goes on" } ?? "Ticker: how it goes"
+        case "captions.set":
+            let at = text("at").map { $0 == "top" ? "at the top" : "at the foot" }
+            return "Captions " + [on("on").map { $0 ? "on" : "off" }, at].compactMap { $0 }.joined(separator: ", ")
         case "soundboard.play": return "Sound: \(SoundName.of(text("assetId") ?? ""))"
         case "soundboard.stop": return "Stop \(text("assetId").map(SoundName.of) ?? "a sound")"
         case "soundboard.stopAll": return "Every sound stops"
@@ -213,6 +216,7 @@ public enum RoutineDesk {
                 + guests.flatMap { [.guestMute(guestId: $0.0, muted: true), .guestMute(guestId: $0.0, muted: false)] }
                 + [.audioBusMute(bus: "music", muted: true), .audioBusMute(bus: "music", muted: false)]),
             group("Ticker", show?.ticker == nil ? [] : [.tickerSource(.manual), .tickerSource(.rss), .tickerSource(.mixed), .tickerSet(.paused(true)), .tickerSet(.paused(false))]),
+            group("Captions", [.captionsSet(on: true), .captionsSet(on: false), .captionsSet(at: "top"), .captionsSet(at: "foot")]),
             group("The Show", [.viewFtb(on: true), .viewFtb(on: false), .recordStart(outputId: nil)]),
         ].filter { !$0.choices.isEmpty }
     }

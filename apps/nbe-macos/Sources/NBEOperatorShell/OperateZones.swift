@@ -1220,6 +1220,7 @@ struct OutColumn: View {
                                                 on ? nil : StreamDelay.finishing(t.streamDrainLeftMs) ?? StreamPlaces.nowhere(places, own: model.show?.streamOwn)].compactMap { $0 }.joined(separator: " · "),
                             trouble: failure == nil ? nil : .fault)
                 }
+                if let captions = s.captions { CaptionKeys(model: model, captions: captions) }
                 if places != nil {
                     Button { streamKeys = true } label: {
                         Text("KEYS").font(.system(size: 10.5, weight: .semibold)).tracking(0.3).padding(.horizontal, 2).padding(.vertical, 5).contentShape(Rectangle())
@@ -1233,7 +1234,7 @@ struct OutColumn: View {
                 if let places {
                     StreamPlaceKeys(model: model, armed: $armed, lines: places) { streamKeys = true }
                         .popover(isPresented: $streamKeys, arrowEdge: .leading) {
-                            StreamKeyFields(model: model, lines: places, streaming: on)
+                            StreamKeyFields(model: model, lines: places, streaming: on, captions: s.captions)
                         }
                 } else {
                     Text(model.show == nil ? "" : "To the show's own address").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint)

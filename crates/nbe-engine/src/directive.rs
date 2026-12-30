@@ -283,6 +283,7 @@ impl DirectiveHandler {
             "stream.place.set" => self.on_stream_places(d)?,
             "marker.add" => self.on_marker_add(d)?,
             "caption.cue" => self.on_caption_cue(d)?,
+            "captions.set" => crate::record::captions::set_in_stream(read(d)?),
             "snapshot.recall" => self.on_recall(d)?,
             "graphic.show" => self.on_graphic_show(d).await?,
             "graphic.update" => self.on_graphic_update(d).await?,
@@ -2607,7 +2608,8 @@ impl DirectiveHandler {
         )
         .with_output(output.as_ref())
         .with_most_video_kbps(most_video_kbps(&d.payload))
-        .with_delay_ms(delay_ms);
+        .with_delay_ms(delay_ms)
+        .with_captions();
         // Spawns the publisher (it dials in the background) and the stream
         // thread (it opens the encoders on itself) — nothing here waits on
         // either.
@@ -2792,13 +2794,21 @@ impl DirectiveHandler {
             .get("durationMs")
             .and_then(|v| v.as_u64())
             .unwrap_or(4000);
+        let words: Vec<crate::record::captions::Word> = read_given(d, "words")?.unwrap_or_default();
+        let next = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
+        let cue = crate::record::captions::Cue {
+            text: text.to_string(),
+            // Said when its first word was, where that is known.
+            frame: words.first().map_or(next, |w| w.frame),
+            duration_ms,
+            until_frame: None,
+            words,
+        };
+        if streaming {
+            crate::record::captions::say_in_stream(cue.clone());
+        }
         if recording {
-            crate::record::captions::add(crate::record::captions::Cue {
-                text: text.to_string(),
-                frame: self.state.master_frame().map(|f| f + 1).unwrap_or(0),
-                duration_ms,
-                until_frame: None,
-            });
+            crate::record::captions::add(cue);
         }
         Ok(())
     }
@@ -2996,6 +3006,10 @@ impl DirectiveHandler {
         let held_graphics = read_given::<Vec<HeldGraphic>>(d, "graphics")?;
         // v0.4.46 row 71: and what the ticker has on.
         let ticker = read_given::<GivenTicker>(d, "ticker")?;
+        // v0.4.46 row 83: and whether the captions go out in the stream.
+        if let Some(how) = read_given(d, "captions")? {
+            crate::record::captions::set_in_stream(how);
+        }
         let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
         // v0.4.46 row 38: the faders and the mutes, and the library's level in
         // each item that has its own.

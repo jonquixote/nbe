@@ -82,6 +82,7 @@ use super::places::{Place, Places, StreamPlace, OF_THE_COMMAND};
 use super::rtmp::{
     PublisherHandle, PublisherState, AUDIO_BITRATE_BPS, PREVIEW_BITRATE_BPS, VIDEO_BITRATE_BPS,
 };
+use crate::record::cea608::{self, Captioner};
 use crate::record::delay::{DelayLine, Dumped, Kind as DelayKind};
 use crate::record::tap_path::Selection;
 use crate::record::{encode_after_draw, AudioTap, AwaitDraw, CountSkip, DrawDone, SkipPath};
@@ -308,6 +309,9 @@ pub struct StreamParams {
     /// Every payload waits this long in the stream's [`DelayLine`] before it
     /// goes to the publisher; the recording is never delayed.
     pub delay_ms: u32,
+    /// It carries the show's captions, when the operator has them on (v0.4.46
+    /// row 83). The Preview publish does not.
+    pub captions: bool,
 }
 
 impl StreamParams {
@@ -323,7 +327,14 @@ impl StreamParams {
             audio_bitrate_bps: AUDIO_BITRATE_BPS as u32,
             video_only: false,
             delay_ms: 0,
+            captions: false,
         }
+    }
+
+    /// With the show's captions in its pictures.
+    pub fn with_captions(mut self) -> Self {
+        self.captions = true;
+        self
     }
 
     /// The audience `delay_ms` behind (at most [`crate::record::delay::MAX_DELAY`]).
@@ -1154,15 +1165,63 @@ struct StreamThread {
     /// (spec v0.4.46 row 14); with no delay it goes straight through. One for
     /// each (row 42): a place with no room holds up nobody else.
     places: Arc<[Arc<Place>]>,
-    lines: Vec<DelayLine>,
+    lanes: Vec<Lane>,
     /// The codecs' own headers, for a place that comes later.
     headers: Vec<(DelayKind, Arc<Vec<u8>>)>,
     last_ts: u32,
+    /// The timestamp of the last picture made.
+    last_picture: Option<u32>,
     /// One silent AAC frame as an FLV tag, what a dump puts in place of the
     /// held audio; built only for a delayed stream with audio.
     silent_audio: Option<Vec<u8>>,
     /// A dump asked for the next frame to be a keyframe.
     want_keyframe: bool,
+}
+
+/// What one place has yet to be sent, and the captions it has been given.
+struct Lane {
+    line: DelayLine,
+    captions: Captions,
+}
+
+impl Lane {
+    fn of(line: DelayLine) -> Self {
+        Self {
+            line,
+            captions: Captions::default(),
+        }
+    }
+}
+
+/// The captions on their way to one place.
+#[derive(Clone, Default)]
+struct Captions {
+    said: Captioner,
+    on: bool,
+    pictures: u32,
+}
+
+impl Captions {
+    /// The picture of master frame `at` with its share of them; as it was
+    /// while they are off, but for the erase that ends them.
+    fn on(&mut self, tag: Arc<Vec<u8>>, at: u64, fps: u32) -> Arc<Vec<u8>> {
+        let how = crate::record::captions::in_stream();
+        if self.on && !how.on {
+            self.said.clear();
+        }
+        self.on = how.on;
+        let cues = match how.on {
+            true => crate::record::captions::near(at, fps),
+            false if self.said.is_quiet() => return tag,
+            false => Vec::new(),
+        };
+        let first_field = self
+            .pictures
+            .is_multiple_of(cea608::pictures_to_a_pair(fps));
+        self.pictures = self.pictures.wrapping_add(1);
+        let pair = first_field.then(|| self.said.pair(at, fps, &cues, how.at));
+        Arc::new(cea608::with_sei(&tag, &cea608::sei(pair, fps)))
+    }
 }
 
 impl StreamThread {
@@ -1218,13 +1277,14 @@ impl StreamThread {
             seq_sent: false,
             priming_to_skip: AAC_PRIMING_TRIM_PACKETS,
             audio_packets: 0,
-            lines: places
+            lanes: places
                 .iter()
-                .map(|_| DelayLine::new(Duration::from_millis(p.delay_ms as u64)))
+                .map(|_| Lane::of(DelayLine::new(Duration::from_millis(p.delay_ms as u64))))
                 .collect(),
             places,
             headers,
             last_ts: 0,
+            last_picture: None,
             silent_audio,
             want_keyframe: false,
         }
@@ -1242,8 +1302,8 @@ impl StreamThread {
         let payload: Arc<Vec<u8>> = payload.into();
         self.last_ts = self.last_ts.max(ts_ms);
         let mut taken = false;
-        for line in &mut self.lines {
-            taken |= line.push(kind, payload.clone(), ts_ms, made);
+        for lane in &mut self.lanes {
+            taken |= lane.line.push(kind, payload.clone(), ts_ms, made);
         }
         taken
     }
@@ -1278,22 +1338,24 @@ impl StreamThread {
             }
             None => {}
         }
-        let mut lines: Vec<_> = before.iter().zip(self.lines.drain(..)).collect();
+        let mut lanes: Vec<_> = before.iter().zip(self.lanes.drain(..)).collect();
         for place in self.places.iter() {
-            let had = lines.iter().position(|(p, _)| Arc::ptr_eq(p, place));
-            self.lines.push(match had {
-                Some(i) => lines.swap_remove(i).1,
+            let had = lanes.iter().position(|(p, _)| Arc::ptr_eq(p, place));
+            self.lanes.push(match had {
+                Some(i) => lanes.swap_remove(i).1,
                 None => {
                     Self::introduce(place, &self.headers, self.last_ts);
-                    DelayLine::from_a_keyframe(Duration::from_millis(a.params.delay_ms as u64))
+                    let delay = Duration::from_millis(a.params.delay_ms as u64);
+                    Lane::of(DelayLine::from_a_keyframe(delay))
                 }
             });
         }
     }
 
     fn flush(&mut self, a: &StreamThreadArgs) {
-        for (line, place) in self.lines.iter_mut().zip(self.places.iter()) {
-            Self::flush_to(line, place, a);
+        let base = self.base_frame.unwrap_or(0);
+        for (lane, place) in self.lanes.iter_mut().zip(self.places.iter()) {
+            Self::flush_to(lane, place, a, base);
         }
     }
 
@@ -1301,7 +1363,11 @@ impl StreamThread {
     /// direct publish was: a unit out, or a shed. A delayed stream's payload
     /// waits in the line while the publisher is live and has no room, until
     /// it is [`CATCH_UP`] past its time.
-    fn flush_to(line: &mut DelayLine, place: &Place, a: &StreamThreadArgs) {
+    ///
+    /// The captions go into the pictures here, as they leave (v0.4.46 row
+    /// 83): what was said while one waited is known by now.
+    fn flush_to(lane: &mut Lane, place: &Place, a: &StreamThreadArgs, base: u64) {
+        let Lane { line, captions } = lane;
         let publisher = place.publisher();
         let now = Instant::now();
         while let Some(due) = line.next_due(now) {
@@ -1319,11 +1385,22 @@ impl StreamThread {
                 DelayKind::Video => {
                     let header =
                         h.payload.len() >= 2 && h.payload[0] == 0x17 && h.payload[1] == 0x00;
-                    if publisher.try_publish_video(h.payload, h.ts_ms) {
+                    let was = (a.params.captions && !header).then(|| captions.clone());
+                    let payload = if was.is_some() {
+                        let fps = a.params.fps;
+                        captions.on(h.payload, base + picture_of(h.ts_ms, fps), fps)
+                    } else {
+                        h.payload
+                    };
+                    if publisher.try_publish_video(payload, h.ts_ms) {
                         if !header {
                             a.stats.video_units_published.fetch_add(1, Ordering::SeqCst);
                         }
                     } else {
+                        // What it had to say goes with the next.
+                        if let Some(was) = was {
+                            *captions = was;
+                        }
                         if place.is_live() {
                             place.missed_one();
                         }
@@ -1345,7 +1422,11 @@ impl StreamThread {
     /// place, and the next picture made is a keyframe.
     fn dump(&mut self, a: &StreamThreadArgs) {
         let mut d = Dumped::default();
-        for line in &mut self.lines {
+        let made = self.last_ts;
+        let mut held_from = made;
+        for Lane { line, captions } in &mut self.lanes {
+            held_from = held_from.min(line.first_ts().unwrap_or(made));
+            captions.said.clear();
             let of = line.dump(self.silent_audio.as_deref());
             // The same was held for each, but for what a slow one has yet to take.
             d.video_dropped = d.video_dropped.max(of.video_dropped);
@@ -1353,6 +1434,11 @@ impl StreamThread {
             d.audio_dropped = d.audio_dropped.max(of.audio_dropped);
         }
         self.want_keyframe = true;
+        if let (true, Some(base)) = (a.params.captions, self.base_frame) {
+            let fps = a.params.fps;
+            let (from, until) = (picture_of(held_from, fps), picture_of(made, fps) + 1);
+            crate::record::captions::dump(base + from, base + until, fps);
+        }
         a.stats.dumps.fetch_add(1, Ordering::SeqCst);
         a.stats
             .dumped_video_units
@@ -1477,13 +1563,21 @@ impl StreamThread {
             }
         }
         self.drain_audio(a, Some(pressed));
+        // Nothing is left on the audience's last picture.
+        if let (Some(base), Some(ts)) = (self.base_frame, self.last_picture) {
+            let last = base + picture_of(ts, a.params.fps);
+            self.lanes
+                .iter_mut()
+                .for_each(|l| l.captions.said.ends(last));
+        }
         loop {
             self.flush(a);
             // A publisher that lost its peer drops what it queued when it
             // comes back, so there is nothing to wait for.
-            let mut each = self.lines.iter().zip(self.places.iter());
-            if each.all(|(line, place)| {
-                line.held() == 0 && (place.publisher().buffered_bytes() == 0 || !place.is_live())
+            let mut each = self.lanes.iter().zip(self.places.iter());
+            if each.all(|(lane, place)| {
+                lane.line.held() == 0
+                    && (place.publisher().buffered_bytes() == 0 || !place.is_live())
             }) {
                 return;
             }
@@ -1585,6 +1679,7 @@ impl StreamThread {
             self.seq_sent = true;
         }
         for u in units {
+            self.last_picture = Some(media_ts_ms(u.pts_seconds));
             if !self.push(
                 DelayKind::Video,
                 flv_video_tag(u),
@@ -1655,6 +1750,11 @@ pub fn silent_aac_tag(bitrate_bps: u32) -> Option<Vec<u8>> {
 /// A video unit's RTMP timestamp: its PTS in whole milliseconds.
 pub fn media_ts_ms(pts_seconds: f64) -> u32 {
     (pts_seconds * 1000.0).round().max(0.0) as u32
+}
+
+/// Which picture of the stream has the timestamp: the other way round.
+fn picture_of(ts_ms: u32, fps: u32) -> u64 {
+    (u64::from(ts_ms) * u64::from(fps) + 500) / 1000
 }
 
 /// The `n`th retained AAC packet's RTMP timestamp: `n × 1024` samples at

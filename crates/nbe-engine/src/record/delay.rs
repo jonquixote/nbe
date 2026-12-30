@@ -132,6 +132,11 @@ impl DelayLine {
         true
     }
 
+    /// The timestamp of the first payload held.
+    pub fn first_ts(&self) -> Option<u32> {
+        self.held.front().map(|h| h.ts_ms)
+    }
+
     /// When the next payload came due, if it has.
     pub fn next_due(&self, now: Instant) -> Option<Instant> {
         self.held.front().map(|h| h.due).filter(|due| *due <= now)

@@ -639,6 +639,83 @@
               "min": 500,
               "max": 15000
             }
+          },
+          "words": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "keys": {
+                  "word": {
+                    "required": true,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "frame": {
+                    "required": true,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "number",
+                      "integer": true,
+                      "min": 0
+                    }
+                  },
+                  "frames": {
+                    "required": false,
+                    "hasDefault": true,
+                    "nullable": false,
+                    "value": {
+                      "type": "number",
+                      "integer": true,
+                      "min": 0,
+                      "max": 3600
+                    }
+                  }
+                },
+                "strict": true
+              }
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "captions.set",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "on": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "at": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "foot",
+                "top"
+              ]
+            }
           }
         },
         "strict": true

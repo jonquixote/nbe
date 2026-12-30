@@ -1248,6 +1248,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["snapshot.save", { name: "plain" }],
     ["marker.add", { name: "m" }],
     ["caption.cue", { text: "c" }],
+    ["captions.set", { on: true }],
     ["plugin.reload", { pluginId: "p" }],
     ["system.status", {}],
     ["system.telemetry.subscribe", {}],

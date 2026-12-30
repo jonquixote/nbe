@@ -17,10 +17,11 @@ import assert from "node:assert/strict";
 import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
-import { packageCues, pushAiring, renderVtt, vttTimestamp, type Airing, type ItemCaptions } from "./captions.js";
+import { captionsOutOf, packageCues, pushAiring, renderVtt, vttTimestamp, type Airing, type ItemCaptions } from "./captions.js";
 import type { EngineHelloFrame } from "./protocol.js";
 import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
 import { ControlPlaneState, type PackageInfo } from "./state.js";
+import { journalOf } from "./persistence.js";
 import { MockRenderBridge } from "./render-bridge.js";
 import { createControlPlaneServer } from "./server.js";
 import { indexPackage } from "./package.js";
@@ -63,11 +64,11 @@ function makeDeps(): { deps: DispatchDeps; state: ControlPlaneState; bridge: Moc
   return { deps: { state, bridge, persistence: noPersist }, state, bridge };
 }
 
-async function run(d: DispatchDeps, payload: Record<string, unknown>, role = "operator") {
+async function run(d: DispatchDeps, payload: Record<string, unknown>, role = "operator", command = "caption.cue") {
   return dispatch(d, buildRegistry(d), {
     connectionId: "c1",
     role: role as never,
-    envelope: { v: "0.3", id: "00000000-0000-0000-0000-000000000000", command: "caption.cue", payload },
+    envelope: { v: "0.3", id: "00000000-0000-0000-0000-000000000000", command, payload },
   });
 }
 
@@ -124,6 +125,56 @@ test("a cue while a stream is live is kept for the live sidecar on the estimated
   assert.equal(bridge.drain().filter((d) => d.command === "caption.cue").length, 3, "each goes to the engine");
   state.loadPackage(pkgInfo());
   assert.deepEqual(state.liveCaptions, [], "a load starts the show with no cue");
+});
+
+/** v0.4.46 row 83: DUMP takes the words too, and speech is in words only after it was said. */
+test("what was dumped is in no caption, not in one that comes later either; what was said around it is", async () => {
+  const { deps, state } = makeDeps();
+  state.showState = "RUNNING";
+  state.streamState = "live";
+  state.streamDelaySeconds = 10;
+  state.noteMasterFrame(1000, Date.now());
+  const fps = state.pkg!.houseRate;
+  const now = 1000;
+  const say = (text: string, ...frames: number[]) =>
+    run(deps, { text, durationMs: 500, words: frames.map((frame) => ({ word: "word", frame, frames: 5 })) });
+  await say("long before", now - 14 * fps);
+  await say("held, and heard already", now - 3 * fps);
+  await run(deps, { text: "typed at the press" });
+  assert.equal(state.liveCaptions.length, 3);
+  await run(deps, {}, "operator", "stream.dump");
+  await say("the bad word, heard late", now - fps);
+  await say("begun before it, ended in it", now - 12 * fps, now - 5 * fps);
+  await say("after it", now + 2 * fps);
+  assert.deepEqual(state.liveCaptions.map((c) => c.text), ["long before", "after it"]);
+  state.loadPackage(pkgInfo());
+  await say("of another show", now - fps).catch(() => undefined);
+  state.showState = "RUNNING";
+  state.streamState = "live";
+  await say("of another show", now - fps);
+  assert.deepEqual(state.liveCaptions.map((c) => c.text), ["of another show"], "it was the last one's dump");
+});
+
+test("the captions go out in the stream when the operator says so, and it is kept: over a show, in the status, and in what a render node is told", async () => {
+  const { deps, state, bridge } = makeDeps();
+  const set = (payload: Record<string, unknown>) => run(deps, payload, "operator", "captions.set");
+  assert.deepEqual(state.statusSnapshot()["captions"], { on: false, at: "foot" });
+  await set({ on: true });
+  await set({ at: "top" });
+  assert.deepEqual(
+    bridge.drain().filter((d) => d.command === "captions.set").map((d) => d.payload),
+    [
+      { on: true, at: "foot" },
+      { on: true, at: "top" },
+    ],
+  );
+  state.loadPackage(pkgInfo());
+  for (const said of [state.statusSnapshot()["captions"], state.resyncSnapshot()["captions"], captionsOutOf(journalOf(state)["captionsOut"])]) {
+    assert.deepEqual(said, { on: true, at: "top" });
+  }
+  assert.deepEqual([null, "on", { on: 1, at: "left" }].map(captionsOutOf), Array(3).fill({ on: false, at: "foot" }), "a journal that does not read");
+  await assert.rejects(set({}), /captions.set needs on or at/);
+  await assert.rejects(run(deps, { on: false }, "viewer", "captions.set"), (e: Error) => (e as { code?: string }).code === "E_AUTH");
 });
 
 test("the live sidecar's document: timed from the stream's base, cut at the next cue, escaped, early cues left out", () => {

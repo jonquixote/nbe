@@ -25,6 +25,7 @@
 //! telemetry tick) for that long on every take; now only the take's own
 //! response waits for it.
 
+import { captionsOutOf } from "./captions.js";
 import { tickerJournal, tickerOf } from "./ticker.js";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -71,7 +72,7 @@ export interface PersistenceHooks {
 }
 
 /** Commands whose effect is on air: written before their response. */
-const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input.", "webcam.", "asset.", "transition.", "slides.", "routine."];
+const ON_AIR_PREFIXES = ["view.", "show.", "record.", "stream.", "guest.", "rundown.", "scene.", "edit.", "input.", "webcam.", "asset.", "transition.", "slides.", "routine.", "captions."];
 
 export function changesOnAirIntent(command: string): boolean {
   return ON_AIR_PREFIXES.some((p) => command.startsWith(p));
@@ -118,6 +119,8 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     inputSettings: obj(state.inputSettings),
     // v0.4.46 row 51: whether the show is a camera in other programs.
     webcam: state.webcam,
+    // Row 83: and whether the captions go out in the stream.
+    captionsOut: state.captionsOut,
     // v0.4.46 row 55: how far music goes down under a voice.
     underVoiceDb: state.ducking.underVoiceDb,
     // v0.4.46 row 30: each show's running order as the operator left it.
@@ -329,6 +332,7 @@ export class StatePersistence implements PersistenceHooks {
         if (setting.success) this.state.inputSettings.set(input, setting.data);
       }
       this.state.webcam = this.restored?.journal.webcam === true;
+      this.state.captionsOut = captionsOutOf(this.restored?.journal.captionsOut);
       const { tickerShow, ...journal } = this.restored?.journal ?? {};
       if (typeof tickerShow === "string") this.state.setTicker(tickerOf(journal), tickerShow);
       const under = this.restored?.journal.underVoiceDb;

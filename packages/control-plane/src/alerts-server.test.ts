@@ -397,6 +397,8 @@ test("additive: the snapshot keeps every field it had, with the same meaning; la
       // on each bus, the View's start frame.
       "audioBuses",
       "automationHold",
+      // v0.4.46 row 83: whether the captions go out in the stream.
+      "captions",
       // 2026-12-01: the commanded belief beside the operator's output view.
       "commandedRecordState",
       "commandedStreamState",

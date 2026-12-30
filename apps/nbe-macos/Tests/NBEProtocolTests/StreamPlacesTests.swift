@@ -77,6 +77,21 @@ final class StreamPlacesTests: XCTestCase {
         XCTAssertTrue(ShellModel.sent(.streamStart(outputId: nil, delaySeconds: 7)).contains("delaySeconds"))
     }
 
+    /// v0.4.46 row 83: YouTube takes captions only when it was told before the
+    /// broadcast, and nobody but the operator can tell it.
+    func testYouTubesOwnSwitchIsSaidWhereItsKeyIs() throws {
+        let on = StatusSnapshot.Captions(on: true, at: "foot"), off = StatusSnapshot.Captions(on: false, at: "foot")
+        XCTAssertTrue(try XCTUnwrap(StreamPlaces.captionsNote("youtube", on)).contains("Embedded 608/708"))
+        XCTAssertNil(StreamPlaces.captionsNote("twitch", on), "it needs nothing")
+        for none in [off, nil] { XCTAssertNil(StreamPlaces.captionsNote("youtube", none)) }
+        XCTAssertEqual(ShellCommand.captionsSet(at: "top").payload, ["at": .string("top")], "whether they are on stays as it is")
+        // From an older control plane there is no such key at all.
+        XCTAssertNil(try JSONDecoder().decode(StatusSnapshot.self, from: Data(#"{"showState":"READY"}"#.utf8)).captions)
+        var status = Fixture.status
+        status.apply(try JSONDecoder().decode(StateChange.self, from: Data(#"{"v":"0.3","stateVersion":414,"changed":["captionsOut"],"state":{"captions":{"on":true,"at":"top"}}}"#.utf8)))
+        XCTAssertEqual(status.captions, .init(on: true, at: "top"))
+    }
+
     func testWithNoPlaceOnItSaysWhereTheStreamWouldGo() {
         let off = StreamPlaces.lines([Kept("youtube", ready: true), Kept("twitch")], [], stream: "idle")
         XCTAssertEqual(StreamPlaces.nowhere(off, own: .init(host: "127.0.0.1", thisMac: true)), "stays on this Mac")

@@ -348,6 +348,14 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     /// v0.4.46 row 14: how far behind the audience is, seconds (0: live, or
     /// no stream).
     public var streamDelaySeconds: Int?
+    /// v0.4.46 row 83: whether the captions go out in the stream, and where
+    /// they stand in it ("foot", "top").
+    public struct Captions: Codable, Equatable, Sendable {
+        public var on: Bool
+        public var at: String
+        public init(on: Bool, at: String) { self.on = on; self.at = at }
+    }
+    public var captions: Captions?
     /// The live sources each bus's item puts on air (`camera:<id>`, `guest:<id>`).
     public var viewSources: [String]?
     public var previewSources: [String]?
@@ -394,7 +402,7 @@ private struct EncodableSnapshot: Encodable {
     init(_ s: StatusSnapshot) { self.s = s }
     enum K: String, CodingKey {
         case showState, package, preflightPassed, masterClockState, stateVersion, viewItem, viewItemStartFrame, previewItem, tbar, talkback,
-             streamDelaySeconds, viewSources, previewSources, audioBuses, libraryLevels, guests,
+             streamDelaySeconds, captions, viewSources, previewSources, audioBuses, libraryLevels, guests,
              visibleOverlays, fallbackActive, recordState, streamState, recordFailure, streamFailure, engineRefusal, automationHold, qualityProfile, lastError, alerts
     }
     func encode(to encoder: Encoder) throws {
@@ -410,6 +418,7 @@ private struct EncodableSnapshot: Encodable {
         try c.encodeIfPresent(s.tbar, forKey: .tbar)
         try c.encodeIfPresent(s.talkback, forKey: .talkback)
         try c.encodeIfPresent(s.streamDelaySeconds, forKey: .streamDelaySeconds)
+        try c.encodeIfPresent(s.captions, forKey: .captions)
         try c.encodeIfPresent(s.viewSources, forKey: .viewSources)
         try c.encodeIfPresent(s.previewSources, forKey: .previewSources)
         try c.encodeIfPresent(s.audioBuses, forKey: .audioBuses)

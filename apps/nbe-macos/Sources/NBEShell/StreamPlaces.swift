@@ -122,6 +122,20 @@ public enum StreamPlaces {
         }
     }
 
+    // MARK: Captions (v0.4.46 row 83)
+
+    /// Beside a place's key while the captions go out: what it needs of the
+    /// operator before the broadcast, for nobody else can see to it.
+    public static func captionsNote(_ id: String, _ captions: StatusSnapshot.Captions?) -> String? {
+        guard captions?.on == true, id == "youtube" else { return nil }
+        return "For captions, before each broadcast: YouTube Studio, Stream settings, Closed captions on, Embedded 608/708, normal latency"
+    }
+
+    public static func captionsHelp(_ captions: StatusSnapshot.Captions) -> String {
+        captions.on ? "Viewers can turn the show's captions on. Press to leave them out of the stream"
+            : "Send the show's captions in the stream, for viewers to turn on. YouTube has to be told before the broadcast: see KEYS"
+    }
+
     // MARK: Trouble
 
     /// Each place that is not taking the stream, in the notices; the others
