@@ -64,7 +64,8 @@ struct LeftColumn: View {
         let typing = NSApp.keyWindow?.firstResponder is NSText
         let line = InputFold.lines(rows, links: linked, open: open, width: layout.side, height: layout.inputs)
         return VStack(spacing: 0) {
-            HStack { Plate("INPUTS", size: 9.5); Spacer() }
+            // What the presenter reads, by what they say.
+            HStack { Plate("INPUTS", size: 9.5); Spacer(); PrompterKey(model: model).padding(.trailing, -4) }
                 .padding(.horizontal, 14).padding(.top, 5).frame(height: 24)
             if rows.isEmpty {
                 Text("No inputs yet").font(.system(size: 13)).foregroundStyle(Color.faint)

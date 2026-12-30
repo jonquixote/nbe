@@ -724,6 +724,36 @@ Dock icon to bring the window back. Off the air, closing the window quits.
 `scripts/nbe down` still turns everything off by hand; what it did on quit
 is in `~/.nbe/run/down-on-quit.log`.
 
+## What you read
+
+**PROMPTER**, over the microphone, or **⇧⌘P**, lets a small window down under
+the built-in camera with what you want to read. Drag it by its foot to
+another camera, and pull its edges to make it larger.
+
+- **The script is one text file.** **NEW SCRIPT** makes one with the name of
+  every scene of the show in it; **OPEN…** takes one you have (`.txt`,
+  `.md`). NBE remembers it for the show.
+- **A line with `#` and a scene's name begins that scene's words:**
+
+      # Host camera
+      Good evening. The coast road is closed tonight.
+
+      # Field report
+      Our reporter is at the harbour.
+
+  When the scene goes on air, the text is there. A scene that comes twice in
+  the show takes the next words of its name.
+- **It goes on while you talk and waits while you don't.** There is nothing
+  to press. **−** and **+** set how many words a minute. With **WITH MY
+  VOICE** off it goes on by itself, and **HOLD** stops it either way. Two
+  fingers on the trackpad move it by hand.
+- **EDIT**, or a double click on the words, lets you type; **DONE** or
+  **Escape** goes back to reading. It is saved as you type. If you change the
+  file in another program, the new words are there within a second.
+
+Your viewers never see it: it is not in the picture. It is a window on this
+Mac's screen, though, so it can be in the picture of a screen you show.
+
 ## A guest
 
 A guest joins from a web browser with one link: no app, no password. They

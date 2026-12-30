@@ -63,6 +63,9 @@ struct OperatorShellApp: App {
                     .disabled(!model.mayOpenShow)
             }
             EditCommands(model: model)
+            CommandGroup(before: .windowList) {
+                Button("Prompter") { Prompter.toggle(model) }.keyboardShortcut("p", modifiers: [.command, .shift])
+            }
         }
         // v0.4.46 row 12 (sheet 2 A10): the soundboard, a window of its own
         // over the board; the Sounds tab's SOUNDBOARD and Shift-Command-S open it.
