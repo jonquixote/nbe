@@ -840,23 +840,28 @@ final class QuitTests: XCTestCase {
     }
 
     /// The script is run with `down`, detached (it is still running after
-    /// `run` returns), its output to the log; a path with a space and a
-    /// quote stays one argument.
+    /// `run` returns: here it waits for a word that comes later), its output
+    /// to the log; a path with a space and a quote stays one argument.
     func testItRunsTheSessionsDownDetachedWithItsOutputLogged() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nbe quit \"\(UUID().uuidString)\"")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("nbe")
-        let marker = dir.appendingPathComponent("ran")
+        let marker = dir.appendingPathComponent("ran"), word = dir.appendingPathComponent("go")
         let log = dir.appendingPathComponent("down-on-quit.log")
-        try "#!/bin/sh\nsleep 0.3\necho \"stopped engine\"\nprintf '%s' \"$*\" > \"$(dirname \"$0\")/ran\"\n"
-            .write(to: script, atomically: true, encoding: .utf8)
+        try """
+        #!/bin/sh
+        cd "$(dirname "$0")" || exit 1
+        n=0; while [ ! -e go ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+        echo "stopped engine"
+        printf '%s' "$*" > ran.new && mv ran.new ran
+
+        """.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let started = Date()
         XCTAssertEqual(DownOnQuit.run(environment: ["NBE_DOWN_ON_QUIT": script.path, "NBE_DOWN_ON_QUIT_LOG": log.path]), .started)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.25, "detached: the board does not wait for the session to go down")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "still running after the board moved on")
-        let deadline = Date().addingTimeInterval(5)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "detached: the board does not wait for the session to go down")
+        try Data().write(to: word)
+        let deadline = Date().addingTimeInterval(20)
         while !FileManager.default.fileExists(atPath: marker.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "down")
         XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("stopped engine"), "its output in the log")

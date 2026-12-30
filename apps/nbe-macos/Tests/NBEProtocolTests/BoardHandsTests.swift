@@ -125,12 +125,24 @@ final class BoardHandsTests: XCTestCase {
     private func event(_ characters: String, _ type: NSEvent.EventType = .keyDown, again: Bool = false) -> NSEvent {
         NSEvent.keyEvent(
             with: type, location: .zero, modifierFlags: [], timestamp: clock, windowNumber: window.windowNumber,
-            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: again, keyCode: 0)!
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: again, keyCode: Self.codes[characters] ?? 0)!
     }
+
+    /// The keys a field knows by their place, not by their letter.
+    private static let codes: [String: UInt16] = ["\r": 36, "\t": 48, "\u{1b}": 53]
 
     private func key(_ characters: String, after seconds: Double = 1) {
         clock += seconds
-        NSApp.sendEvent(event(characters))
+        press(characters)
+    }
+
+    /// As on a Mac: the board hears a key first, and one it leaves alone goes
+    /// to the field that has the keyboard. The app hands it on only to a window
+    /// that is in front, which this one never is.
+    private func press(_ characters: String) {
+        let e = event(characters), typing = window.firstResponder is NSText
+        NSApp.sendEvent(e)
+        if typing { window.sendEvent(e) }
         turn(0.02)
     }
 
@@ -949,10 +961,8 @@ final class BoardHandsTests: XCTestCase {
     /// front, and this one never is.
     private func type(_ words: String) {
         for c in words {
-            NSApp.sendEvent(event(String(c)))
             XCTAssertTrue(window.firstResponder is NSText, "typed into a field")
-            window.firstResponder?.keyDown(with: event(String(c)))
-            turn(0.02)
+            press(String(c))
         }
     }
 
@@ -2282,6 +2292,7 @@ final class BoardHandsTests: XCTestCase {
         picture("find-open")
         type("\t")
         picture("find-tab")
+        XCTAssertTrue(window.firstResponder is NSText, "Tab goes on in the list, and leaves the field alone")
         key("\u{1b}")
         turn(0.3)
         XCTAssertFalse(window.firstResponder is NSText)

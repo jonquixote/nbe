@@ -52,7 +52,7 @@ export function mediaApi(env: Record<string, string | undefined>, warn: (m: stri
 export class GuestCalls {
   private readonly secret = randomBytes(32).toString("base64url");
   private readonly again = new Map<string, ReturnType<typeof setTimeout>>();
-  private closed = false;
+  private readonly over = new AbortController();
 
   constructor(private readonly opts: GuestCallsOptions) {}
 
@@ -97,7 +97,7 @@ export class GuestCalls {
     clearTimeout(this.again.get(guestId));
     this.again.delete(guestId);
     this.clear(guestId).catch((e: unknown) => {
-      if (this.closed) return;
+      if (this.over.signal.aborted) return;
       if (tries === 0) this.opts.warn?.(`the call of ${guestId} is not ended yet, and is tried again: ${reason(e)}`);
       const t = setTimeout(() => this.end(guestId, tries + 1), Math.min(1000 * 2 ** tries, RETRY_MAX_MS));
       t.unref();
@@ -105,8 +105,9 @@ export class GuestCalls {
     });
   }
 
+  /** Nothing is asked from here on, and what was is not waited for. */
   close(): void {
-    this.closed = true;
+    this.over.abort();
     for (const t of this.again.values()) clearTimeout(t);
     this.again.clear();
   }
@@ -129,12 +130,13 @@ export class GuestCalls {
 
   /** Null when nothing listens there: a media server that is not running. */
   private async ask(path: string, method: "GET" | "POST"): Promise<Response | null> {
+    if (this.over.signal.aborted) throw new Error("this control plane is closed");
     try {
       return await (this.opts.fetch ?? fetch)(`${this.opts.api}${path}`, {
         method,
         headers: { authorization: `Bearer ${this.secret}` },
         redirect: "error",
-        signal: AbortSignal.timeout(MEDIA_API_TIMEOUT_MS),
+        signal: AbortSignal.any([this.over.signal, AbortSignal.timeout(MEDIA_API_TIMEOUT_MS)]),
       });
     } catch (e) {
       const cause = (e as { cause?: { code?: unknown } } | null)?.cause;
