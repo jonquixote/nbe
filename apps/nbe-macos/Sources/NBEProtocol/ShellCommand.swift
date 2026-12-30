@@ -93,7 +93,9 @@ public enum ShellCommand: Equatable, Sendable {
     // 16.9 guest: a guest's media in (`guest.connect`, from the media
     // server's path in `whipUrl`), out, muted; and a link that admits the
     // guest's WHIP publish (§9.6.1).
-    case guestConnect(guestId: String, whipUrl: String)
+    case guestConnect(guestId: String, whipUrl: String, name: String? = nil)
+    /// What the viewers read of a guest who sends no picture; "" is nothing.
+    case guestName(guestId: String, name: String)
     case guestDisconnect(guestId: String)
     case guestMute(guestId: String, muted: Bool)
     /// Opened for as long as a hand is on the key (v0.4.46 row 52): the
@@ -491,6 +493,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .routineWatch: "routine.watch"
         case .automationHold: "automation.hold"
         case .guestConnect: "guest.connect"
+        case .guestName: "guest.placeholder"
         case .guestDisconnect: "guest.disconnect"
         case .guestMute, .guestHoldOpen: "guest.mute"
         case .audioTalkback: "audio.talkback"
@@ -604,7 +607,9 @@ public enum ShellCommand: Equatable, Sendable {
         case .routineStop(let id): id.map { ["routineId": .string($0)] } ?? [:]
         case .routineWatch(let on, let id): ["on": .bool(on)].merging(id.map { ["routineId": .string($0)] } ?? [:]) { a, _ in a }
         case .automationHold(let hold): ["hold": .bool(hold)]
-        case .guestConnect(let id, let url): ["guestId": .string(id), "whipUrl": .string(url)]
+        case .guestConnect(let id, let url, let name):
+            ["guestId": .string(id), "whipUrl": .string(url), "displayName": name.map(JSONValue.string)].compactMapValues { $0 }
+        case .guestName(let id, let name): ["guestId": .string(id), "name": .string(name)]
         case .guestDisconnect(let id): ["guestId": .string(id)]
         case .browserOpen(let id, let url): ["browserId": .string(id), "url": .string(url)]
         case .browserControl(let id, let action): ["browserId": .string(id), "action": .string(action.rawValue)]
@@ -768,6 +773,7 @@ public enum ShellCommand: Equatable, Sendable {
         .routineRemove(id: "3"), .routineRun(id: "3"), .routineStop(id: "3"), .routineStop(), .routineWatch(on: true), .routineWatch(on: true, id: "3"), .routineWatch(on: false),
         .automationHold(true), .automationHold(false),
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
+        .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip", name: "Ana"), .guestName(guestId: "g1", name: "Ana"),
         .guestMute(guestId: "g1", muted: true), .guestHoldOpen(guestId: "g1"), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
         .micSound(.hissOff(true)), .micSound(.tone(.warm)), .micSound(.even(.gentle)),

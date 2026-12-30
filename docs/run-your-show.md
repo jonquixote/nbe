@@ -770,6 +770,11 @@ itself through them).
      never does that.
 2. The guest opens the invite, allows the camera, checks their picture and
    level, and presses **JOIN**.
+   - **No camera?** They join all the same, by their voice: the page does it by
+     itself when there is none, or they pick **No camera, only my voice**. The
+     viewers see their name, and bars that move as they speak. Double-click
+     **Guest 1** in **INPUTS** and type who they are: the viewers read that,
+     at once, also on the air.
 3. The guest's row says **here**. Put **Guest** (B1, full frame) or **Host and
    guest** (A3, the two-shot) on air. If their picture stops, the row says that
    they are gone and keeps all of its keys while it waits for them.

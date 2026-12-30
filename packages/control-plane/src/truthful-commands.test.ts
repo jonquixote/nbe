@@ -390,6 +390,24 @@ test("guest.placeholder naming an undeclared asset is E_NOT_FOUND before the ref
   });
 });
 
+test("v0.4.46 row 90: a guest's name goes to the viewers at once, and an empty one is none", async () => {
+  const { deps, bridge, state } = makeShowDeps();
+  await run(deps, "guest.placeholder", { guestId: "G1", name: " Ana Ruiz " });
+  assert.equal(state.guests.get("G1")!.displayName, "Ana Ruiz");
+  assert.deepEqual(bridge.drain().map((d) => [d.command, d.payload]), [["guest.placeholder", { guestId: "G1", name: " Ana Ruiz " }]]);
+  await run(deps, "guest.placeholder", { guestId: "G1", name: "" });
+  assert.equal(state.guests.get("G1")!.displayName, undefined);
+  bridge.drain();
+  for (const [payload, code] of [
+    [{ guestId: "NOPE", name: "Ana" }, "E_NOT_FOUND"],
+    [{ guestId: "G1", name: "Ana", assetId: "IMG" }, "E_UNSUPPORTED_FEATURE"],
+    [{ guestId: "G1" }, "E_UNSUPPORTED_FEATURE"],
+  ] as const) {
+    await assert.rejects(run(deps, "guest.placeholder", payload), (e: unknown) => (e as { code?: string }).code === code);
+  }
+  assert.deepEqual([state.guests.get("G1")!.displayName, bridge.drain()], [undefined, []], "nothing of a refused one");
+});
+
 test("the item and automation commands change the control plane's state and forward nothing", async () => {
   const { deps, bridge, state } = makeShowDeps();
   const steps: Array<[string, Record<string, unknown>, () => void]> = [

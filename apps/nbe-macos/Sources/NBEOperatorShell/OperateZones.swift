@@ -95,7 +95,8 @@ struct LeftColumn: View {
         links[guest] = nil
         Task {
             if model.status.guests?.contains(where: { $0.guestId == guest }) != true {
-                model.run(.guestConnect(guestId: guest, whipUrl: GuestJoin.whipURL(guestId: guest, port: GuestJoin.port())))
+                model.run(.guestConnect(guestId: guest, whipUrl: GuestJoin.whipURL(guestId: guest, port: GuestJoin.port()),
+                                        name: InputNames.decode(namesJSON)["guest:\(guest)"]))
             }
             if let r = await model.request(.guestLink(guestId: guest, trusted: trusted)), r.ok,
                let info = try? r.data?.decode(GuestLinkInfo.self) {

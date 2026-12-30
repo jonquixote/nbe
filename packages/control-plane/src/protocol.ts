@@ -744,7 +744,9 @@ export const CommandPayloadSchemas = {
   "guest.connect": z.object({ guestId: guestName, whipUrl: z.string().url(), displayName: z.string().optional() }).strict(),
   "guest.disconnect": z.object({ guestId: id }).strict(),
   "guest.setLayout": z.object({ guestId: id, layout: z.enum(["pip", "full"]) }).strict(),
-  "guest.placeholder": z.object({ guestId: id, assetId: id.optional() }).strict(),
+  // v0.4.46 row 90: `name` is what the viewers read of a guest who sends no
+  // picture; "" is nothing.
+  "guest.placeholder": z.object({ guestId: id, assetId: id.optional(), name: z.string().max(80).optional() }).strict(),
   "guest.configureReturn": z
     .object({
       guestId: id,

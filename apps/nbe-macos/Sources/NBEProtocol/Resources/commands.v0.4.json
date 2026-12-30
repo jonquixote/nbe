@@ -1926,6 +1926,14 @@
             "value": {
               "type": "string"
             }
+          },
+          "name": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
           }
         },
         "strict": true

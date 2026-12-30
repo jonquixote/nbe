@@ -650,6 +650,25 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(InputNames.decode("not json"), [:], "a damaged store reads as no names")
     }
 
+    /// Row 90: the viewers read a guest's name where there is no picture of
+    /// them, so a name given here goes to the show, and is not its plain one.
+    func testAGuestRenamedHereIsRenamedForTheViewers() throws {
+        var status: StatusSnapshot = try decode(#"{"guests": [{"guestId": "g1", "muted": false}, {"guestId": "g2", "muted": false}]}"#)
+        let ana = ["guest:g1": "Ana", "camera:main": "Wide shot"]
+        XCTAssertEqual(InputNames.told(was: [:], now: ana, guests: status.guests ?? []), [.guestName(guestId: "g1", name: "Ana")])
+        XCTAssertEqual(InputNames.told(was: ana, now: [:], guests: status.guests ?? []), [.guestName(guestId: "g1", name: "")])
+        XCTAssertEqual(InputNames.told(was: ana, now: ana, guests: status.guests ?? []), [])
+        XCTAssertEqual(InputNames.told(was: [:], now: ana, guests: []), [], "who is not waited for gets it with the invite")
+        // The show says it back: typed once more it stays, taken away it is
+        // the plain one again.
+        status = try decode(#"{"guests": [{"guestId": "g1", "displayName": "Ana", "muted": false}]}"#)
+        var show = ShowStateView()
+        show.guestIds = ["g1"]
+        let row = try XCTUnwrap(Inputs.rows(status: status, telemetry: try decode("{}"), show: show, names: ana).first)
+        XCTAssertEqual([row.name, row.defaultName], ["Ana", "Guest 1"])
+        XCTAssertEqual(InputNames.renamed(ana, id: "guest:g1", to: "Ana", defaultName: row.defaultName), ana)
+    }
+
     /// An arming button looks different only while it counts: at rest it has
     /// no moments to come, armed it has them until its time has run out.
     func testAnArmingButtonCountsOnlyWhileItIsArmed() throws {

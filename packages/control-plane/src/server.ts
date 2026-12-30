@@ -831,7 +831,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       if (guest === undefined) continue;
       const before = state.stateVersion;
       const sent: string[] = [];
-      const directives: Array<[string, Record<string, unknown>]> = [["guest.connect", payload]];
+      // v0.4.46 row 90: by the name they have now.
+      const { displayName: _then, ...rest } = payload;
+      const now = guest.displayName === undefined ? rest : { ...rest, displayName: guest.displayName };
+      const directives: Array<[string, Record<string, unknown>]> = [["guest.connect", now]];
       if (guest.muted) directives.push(["guest.mute", { guestId, muted: true }]);
       // v0.4.46 row 38: and their levels, in the program and in their ears.
       for (const bus of ["guest", "guestReturn"]) {
