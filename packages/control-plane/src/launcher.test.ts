@@ -14,7 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync, statSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync, statSync, existsSync, readFileSync, readdirSync, realpathSync, symlinkSync, utimesSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -83,6 +83,80 @@ test("check reads the machine and names what is missing, changing nothing", asyn
   assert.match(r.out, /FAIL {2}engine binary not found: \/nonexistent\/nbe-engine/);
   assert.match(r.out, /check: 1 fail/);
   assert.ok(!existsSync(env.NBE_HOME), "check creates nothing");
+});
+
+/** A checkout with the launcher in it and programs of these ages, in seconds; none: it was not built. */
+function checkout(ages: { engine?: number; checker?: number; sources: number }) {
+  const repo = mkdtempSync(path.join(tmpdir(), "nbe-checkout-"));
+  const put = (file: string, words: string, age: number, mode = 0o644) => {
+    const at = path.join(repo, file);
+    mkdirSync(path.dirname(at), { recursive: true });
+    writeFileSync(at, words, { mode });
+    const then = Date.now() / 1000 - age;
+    utimesSync(at, then, then);
+  };
+  put("crates/a/src/lib.rs", "", ages.sources);
+  if (ages.engine !== undefined) put("target/release/nbe-engine", "#!/bin/bash\n", ages.engine, 0o755);
+  if (ages.checker !== undefined) put("target/release/nbe-preflight", "#!/bin/bash\n", ages.checker, 0o755);
+  put("packages/control-plane/node_modules/there", "", 0);
+  put("shows/live_show/manifest.json", "{}", 0);
+  cpSync(NBE, path.join(repo, "scripts/nbe"));
+  return repo;
+}
+
+test("the show checker is built with the engine: up does not open a show with an old one or with none", async () => {
+  const { env } = await sandbox();
+  const run = (ages: Parameters<typeof checkout>[0], ...args: string[]) => {
+    const r = spawnSync("/bin/bash", [path.join(checkout(ages), "scripts/nbe"), ...args, "--no-mediamtx", "--no-deck", "--no-board"], {
+      env: { ...process.env, ...env, NBE_ENGINE_BIN: "", NBE_PREFLIGHT_BIN: "", NBE_DRY_RUN: "1" }, encoding: "utf8", timeout: 60_000,
+    });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const both = /would build: cargo build --release -p nbe-engine -p nbe-preflight/;
+  assert.doesNotMatch(run({ engine: 5, checker: 5, sources: 50 }, "up").out, both, "both are newer than their sources");
+  assert.match(run({ engine: 5, checker: 90, sources: 50 }, "up").out, both, "an old checker");
+  assert.match(run({ engine: 90, checker: 5, sources: 50 }, "up").out, both, "an old engine");
+  assert.match(run({ engine: 5, sources: 50 }, "up").out, both, "no checker");
+  const never = run({ engine: 5, sources: 50 }, "check", "--no-build");
+  assert.equal(never.code, 1, never.out);
+  assert.match(never.out, /FAIL {2}the show checker is not built/);
+});
+
+test("nbe-stable and nbe-latest say which build they are and run that one, building nothing", async () => {
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "nbe-builds-")));
+  const build = path.join(home, "builds/stable-0123abcd");
+  mkdirSync(path.join(build, "scripts"), { recursive: true });
+  mkdirSync(path.join(home, "bin"));
+  // A subject is anybody's words: it is said, never run.
+  writeFileSync(path.join(build, "BUILD"), `stable 0123abcd\n2026-12-27 20:58, "A box $(touch ${home}/ran) \`touch ${home}/ran\`"\n${"0".repeat(40)}\n2026-12-28 00:10\n${home}\n`);
+  writeFileSync(path.join(build, "scripts/nbe"), '#!/bin/bash\necho "ran $0 $*"\necho "name $NBE_BUILD_NAME, checker $NBE_PREFLIGHT_BIN, home $NBE_HOME, as $NBE_SAID_AS"\n');
+  symlinkSync("stable-0123abcd", path.join(home, "builds/stable"));
+  for (const name of ["stable", "latest"]) cpSync(path.join(path.dirname(NBE), "nbe-run"), path.join(home, "bin", `nbe-${name}`));
+  const run = (name: string, ...args: string[]) => {
+    const r = spawnSync("/bin/bash", [path.join(home, "bin", `nbe-${name}`), ...args], { encoding: "utf8", cwd: "/" });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const up = run("stable", "--audio", "null");
+  assert.match(up.out, /^NBE STABLE, main as merged\n {2}build 0123abcd of 2026-12-27 20:58, "A box/, "it says so before anything else");
+  assert.ok(up.out.includes(`ran ${build}/scripts/nbe up --no-build --audio null`), up.out);
+  assert.ok(up.out.includes(`name stable 0123abcd, checker ${build}/target/release/nbe-preflight, home ${home}, as ${home}/bin/nbe-stable\n`), up.out);
+  // The board's work is one for both: it is put aside when the build changes, and only then.
+  const state = path.join(home, "run/state");
+  mkdirSync(state, { recursive: true });
+  writeFileSync(path.join(state, "control-plane-state.json"), "the work");
+  const aside = () => (existsSync(path.join(state, "aside")) ? readdirSync(path.join(state, "aside")) : []);
+  run("stable");
+  assert.deepEqual(aside(), [], "the same build again");
+  writeFileSync(path.join(home, "run/last-build"), "latest 4567cdef\n");
+  run("stable");
+  assert.equal(aside().length, 1);
+  assert.match(aside()[0]!, /-latest-4567cdef\.json$/);
+  assert.equal(readFileSync(path.join(state, "aside", aside()[0]!), "utf8"), "the work");
+  assert.ok(run("stable", "down").out.includes(`ran ${build}/scripts/nbe down\n`));
+  assert.ok(!existsSync(path.join(home, "ran")));
+  const none = run("latest");
+  assert.equal(none.code, 1);
+  assert.match(none.out, /there is no build called latest/);
 });
 
 test("a port already in use FAILs the check, and up refuses without --force", async () => {

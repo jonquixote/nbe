@@ -1,0 +1,44 @@
+#!/bin/bash
+# nbe-stable and nbe-latest: the show on a build that is ready (scripts/nbe-build
+# makes them, and this is what both are). It says which build it is, first.
+#
+#   nbe-stable [up options]      start the show on main, as merged
+#   nbe-latest [up options]      start it on the newest work
+#   either of them check | status | down
+#
+# Runs under macOS's bash 3.2.
+set -u
+name=$(basename "$0"); name=${name#nbe-}
+home=$(cd "$(dirname "$0")/.." && pwd -P)
+export NBE_HOME=$home
+build=$(cd "$home/builds/$name" 2>/dev/null && pwd -P) || { echo "nbe-$name: there is no build called $name. Make it with scripts/nbe-build $name" >&2; exit 1; }
+{ read -r title; read -r of; read -r commit; read -r made; read -r repo; } < "$build/BUILD"
+cmd=up
+case ${1:-} in up|check|status|down) cmd=$1; shift ;; esac
+case $name in stable) what="STABLE, main as merged" ;; *) what="LATEST, work in progress" ;; esac
+echo "NBE $what"
+echo "  build ${title#* } of $of"
+echo "  made $made; nothing to build"
+if [ "$name" = stable ]; then
+  more=$(git -C "$repo" rev-list --count "$commit..origin/main" 2>/dev/null)
+  [ "${more:-0}" = 0 ] || echo "  main is $more further by now"
+fi
+export NBE_BUILD_NAME=$title NBE_SAID_AS=$0
+export NBE_BOARD_BIN=$build/apps/nbe-macos/.build/debug/nbe-operator-shell NBE_PREFLIGHT_BIN=$build/target/release/nbe-preflight
+# What was done on the board is kept for every build in one place. An older one
+# may not know all of it, so it is put aside whenever the build changes.
+aside() {
+  local state=$home/run/state was
+  [ -s "$state/control-plane-state.json" ] || return 0
+  was=$(head -1 "$home/run/last-build" 2>/dev/null | tr -c 'A-Za-z0-9\n' '-')
+  [ "$was" = "$(printf '%s' "$title" | tr -c 'A-Za-z0-9' '-')" ] && return 0
+  mkdir -p "$state/aside" && cp -p "$state/control-plane-state.json" "$state/aside/$(date +%Y-%m-%d-%H%M%S)-${was:-before}.json" &&
+    ls -t "$state/aside"/*.json | tail -n +21 | while IFS= read -r old; do rm -f "$old"; done
+}
+case $cmd in
+  up) aside; mkdir -p "$home/run" && printf '%s\n' "$title" > "$home/run/last-build"
+    takes=$(cd "$build/shows/live_show/recordings" 2>/dev/null && pwd -P); echo "  takes go to ${takes:-a folder that is gone: $(readlink "$build/shows/live_show/recordings")}"
+    exec /bin/bash "$build/scripts/nbe" up --no-build "$@" ;;
+  check) exec /bin/bash "$build/scripts/nbe" check --no-build "$@" ;;
+  *) exec /bin/bash "$build/scripts/nbe" "$cmd" "$@" ;;
+esac

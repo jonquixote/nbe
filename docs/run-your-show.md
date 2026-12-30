@@ -41,13 +41,41 @@ scripts/nbe app
 It puts **nbe** in the Applications folder of your home folder. Open it from
 there, then right-click its icon in the Dock: Options, Keep in Dock.
 
-### From Terminal instead
+### From Terminal instead: two commands
+
+```
+~/.nbe/bin/nbe-stable
+~/.nbe/bin/nbe-latest
+```
+
+`nbe-stable` runs the main version, as merged. `nbe-latest` runs the newest
+work in progress. They work from any folder, start in seconds and build
+nothing. The first thing each says is which build it is:
+
+```
+NBE STABLE, main as merged
+  build 59f83216 of 2026-12-27 20:54, "A picture over your shoulder, …"
+  made 2026-12-27 23:57; nothing to build
+```
+
+The board's window has the same name on it. `nbe-stable status` says what is
+running, and `nbe-stable down` turns it off; either command turns off what the
+other started. What you change on the board, the files you put in and your
+stream keys are the same in both. Recordings go to `~/Movies/nbe`.
+
+A build is made with `scripts/nbe-build stable` or `scripts/nbe-build latest`.
+It gets its name only after it has opened the show on this Mac, so a build that
+cannot open it never takes the place of one that can.
+
+### From this folder
 
 ```
 scripts/nbe up
 ```
 
-This does the same: it rebuilds the engine if its sources are newer, starts
+This runs what is checked out in this folder, which may be older than either;
+it says so when it is. It rebuilds the engine and the show checker if their
+sources are newer, starts
 MediaMTX, the control plane, the engine and the Companion bridge, loads the
 show and opens the board. macOS then asks for the camera and the microphone in
 your terminal app's name. If the View shows the fallback slate where your

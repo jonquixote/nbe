@@ -29,7 +29,8 @@ struct OperatorShellApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("nbe") {
+        // Which build it is, where it was started with one (scripts/nbe).
+        WindowGroup(ProcessInfo.processInfo.environment["NBE_BUILD_NAME"].map { "nbe, \($0)" } ?? "nbe") {
             Group {
                 if started {
                     OperateBoard(model: model)

@@ -44,12 +44,16 @@ Run a show on this Mac with one command:
 
 ```bash
 scripts/nbe check   # read-only: disk, power, lid, sleep, ports, binaries; changes nothing
-scripts/nbe up      # check, build the engine if stale, start MediaMTX, the control
+scripts/nbe up      # check, build the engine and the show checker if stale, start MediaMTX, the control
                     # plane, the engine, the Companion bridge and the board, load
                     # shows/first_show
 scripts/nbe status  # what is running, and the show's state
 scripts/nbe down    # stop everything and delete this session's tokens
 ```
+
+That runs this checkout. `scripts/nbe-build stable` (main) and `scripts/nbe-build
+latest` (what is checked out) make builds that are ready to run from any folder as
+`~/.nbe/bin/nbe-stable` and `~/.nbe/bin/nbe-latest`; each says which build it is.
 
 `scripts/nbe` with no command prints every option (`--show DIR`, `--audio
 null`, `--no-deck`, `--no-board`, `--force`, …; `NBE_DRY_RUN=1 scripts/nbe up`
