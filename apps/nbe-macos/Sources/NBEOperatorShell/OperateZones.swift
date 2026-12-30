@@ -608,7 +608,7 @@ struct LibraryPanel: View {
                 case .media: MediaPane(model: model, sourcing: sourcing, put: put, cue: cue, bring: bring).layoutPriority(1)
                 case .sounds: SoundsPane(model: model).layoutPriority(1)
                 case .graphics: GraphicsPane(model: model, holding: holding, drop: drop)
-                case .overlays: OverlaysPane(model: model)
+                case .overlays: OverlaysPane(model: model).layoutPriority(1)
                 case .chat: ChatPane(model: model, chat: model.chat, holding: holding, drop: drop).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
@@ -882,16 +882,14 @@ struct KeptGraphics: View {
     }
 }
 
-/// The overlays, each on or off; the ticker's items typed.
+/// The overlays, each on or off, and the ticker's lines (`TickerPane`).
 struct OverlaysPane: View {
     @ObservedObject var model: ShellModel
-    @State private var items = ""
 
     var body: some View {
         let visible = Set(model.status.visibleOverlays ?? model.show?.visibleOverlays ?? [])
         let overlays = model.show?.overlays ?? []
-        let lines = TickerItems.of(items)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             if overlays.isEmpty {
                 Text("No overlays in this show").font(.system(size: 13)).foregroundStyle(Color.faint)
             } else {
@@ -903,15 +901,7 @@ struct OverlaysPane: View {
                     }
                 }
             }
-            Text("Ticker, one item per line").font(.system(size: 10)).foregroundStyle(Color.faint)
-            TextEditor(text: $items)
-                .font(.system(size: 12)).scrollContentBackground(.hidden).padding(5)
-                .frame(height: 54)
-                .background(Slot())
-            HStack(spacing: 6) {
-                RowButton(model: model, title: "SET TICKER", command: .tickerOverride(items: lines), role: .next, enabled: !lines.isEmpty)
-                RowButton(model: model, title: "SHOW'S OWN", command: .tickerClearOverride)
-            }
+            if let ticker = model.show?.ticker { TickerPane(model: model, ticker: ticker, visible: visible) }
         }
     }
 }

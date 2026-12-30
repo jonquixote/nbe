@@ -9,13 +9,13 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { AuditLog } from "./audit.js";
-import { expireTickerItems } from "./commands/ticker.js";
 import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
 import { CpError } from "./protocol.js";
 import { MockRenderBridge } from "./render-bridge.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState, type PackageInfo } from "./state.js";
 import { tempDir } from "./test-tmp.js";
+import { expireTickerItems } from "./ticker.js";
 
 const noPersist = { onDirty: () => {}, flushNow: () => {} };
 
@@ -103,10 +103,7 @@ test("an item's TTL counts from acceptance; it expires on the control plane's cl
   const sent = bridge.drain().find((d) => d.command === "ticker.override")!;
   assert.deepEqual(
     (sent.payload as { items: unknown[] }).items,
-    [
-      { text: "SOON", priority: 0 },
-      { text: "STAYS", priority: 0 },
-    ],
+    [{ text: "SOON" }, { text: "STAYS" }],
     "no ttlSec, no expiry on the wire",
   );
   assert.equal(expireTickerItems(state, at - 1), 0, "not before");
@@ -144,7 +141,7 @@ test("the server's 1 s timer expires an item and sends the engine the resolved q
   assert.equal(state.stateVersion, v0 + 1, "one detection transaction");
   const sent = bridge.drain().filter((d) => d.command === "ticker.override");
   assert.equal(sent.length, 1);
-  assert.deepEqual(sent[0]!.payload, { items: [{ text: "STAYS", priority: 0 }], mode: "replace" });
+  assert.deepEqual(sent[0]!.payload, { items: [{ text: "STAYS" }], source: "manual", atOnce: false });
   assert.equal(sent[0]!.stateVersion, v0 + 1);
 });
 

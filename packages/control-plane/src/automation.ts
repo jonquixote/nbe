@@ -218,10 +218,9 @@ function parseTrigger(rule: AutomationRule, ctx: RuleContext): ParsedTrigger | s
       return { kind, bindingId: id };
     }
     case "rssKeyword":
-      // §13.4.1's ticker.refreshRss row: the handler fetches nothing, so no
-      // RSS item ever arrives to match. Accepting the rule would leave it
-      // silently inert, which §9 forbids.
-      return "has no source in this build: no RSS feed is ever fetched (ticker.refreshRss mutates nothing; SPEC §13.4.1)";
+      // Nothing compares the ticker's news with a rule's words. Accepting the
+      // rule would leave it silently inert, which §9 forbids.
+      return "has no source in this build: no headline starts a rule (SPEC §13.2)";
     case "streamHealth": {
       const bad = onlyKeys(params, ["state"]);
       if (bad) return bad;

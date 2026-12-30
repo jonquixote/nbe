@@ -19,6 +19,7 @@
 //! the server's). The held alert's clearing follows §10.1.2's rule for
 //! `outputs.held`: a real acknowledgement, or the show's lifecycle.
 
+import { tickerLine } from "./ticker.js";
 import { unreachable, type ControlPlaneState, type StreamState } from "./state.js";
 import type { EngineReport } from "./telemetry.js";
 
@@ -736,7 +737,7 @@ export class OperatorSignals {
     if (fresh === null || onAir === undefined) return;
     const settledAt = Math.max(this.tickerChangedAt ?? 0, this.lastRegisteredAt ?? 0) + TICKER_SETTLE_MS;
     if (fresh.receivedAt < settledAt) return;
-    const commanded = this.i.state.tickerItems.length;
+    const commanded = tickerLine(this.i.state).length;
     if (onAir !== commanded) {
       this.i.lane.raise(
         ALERT.tickerNotOnAir,

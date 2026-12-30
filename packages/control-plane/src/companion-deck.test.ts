@@ -323,6 +323,7 @@ test("a show's own key does not choose a microphone or a chat, say where the str
     key("wave", "input.set", { input: "mic", device: "auto" }),
     key("call", "webcam.set", { on: true }),
     key("talk", "chat.set", { place: "twitch", channel: "somebody" }),
+    key("news", "ticker.feed.set", { url: "https://elsewhere.example/rss" }),
     key("go", "stream.start", { delaySeconds: 5 }),
     key("live", "stream.start"),
     key("listen", "browser.control", { browserId: "w", action: "hear" }),

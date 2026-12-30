@@ -1,17 +1,19 @@
 //! Review4 step 1 (the user's ruling of 2026-11-16 23:45, work order 2): a
 //! text raster cannot kill the text worker.
 //!
-//! On main 98d4bab a ticker's raster is as wide as its text, twice (the
-//! wrap). Past about 170 characters at a 1080p band that is wider than the
+//! On main 98d4bab a ticker's raster was as wide as its text, twice (the
+//! wrap). Past about 170 characters at a 1080p band that was wider than the
 //! device's 8192 px texture limit. Nothing capped it, and wgpu's validation
-//! error for the oversized texture panics the thread that made it: the text
-//! worker, after which no command's text is ever prepared again.
+//! error for the oversized texture panicked the thread that made it: the text
+//! worker, after which no command's text was ever prepared again. A ticker's
+//! words are several pictures now (`belt.rs`, v0.4.46 row 71), and a text of
+//! any length is drawn.
 //!
 //! What this proves:
-//! - a ticker too wide to draw is refused (counted, reason given), and the
+//! - a line too wide to draw is refused (counted, reason given), and the
 //!   next text is prepared as usual;
-//! - a `ticker.override` whose text cannot be drawn is refused by the engine
-//!   and changes nothing on air;
+//! - a `ticker.override` far longer than one picture is drawn, every part of
+//!   it in a picture of its own;
 //! - a texture the device refuses is an error, not a panic;
 //! - a job that panics fails alone; the worker rebuilds and goes on.
 //!
@@ -79,7 +81,7 @@ fn the_limit_is_the_devices_default_2d_texture_limit() {
 /// What `words` look like in `rect` of a 1080p picture.
 fn drawn(words: &str, rect: [f32; 4]) -> TextRaster {
     let mut book = FontBook::from_packaged(vec![font_bytes()]);
-    let spec = spec_for(words, WHITE, false, 1920, 1080, rect);
+    let spec = spec_for(words, WHITE, 1920, 1080, rect);
     TextRaster::rasterize_checked(&mut book, &spec).expect("words are drawn")
 }
 
@@ -148,7 +150,7 @@ fn a_graphic_that_fits_is_as_it_was() {
     let as_asked = TextSpec {
         grow_to_text: true,
         face: nbe_engine::text::Face::Show,
-        ..spec_for("HEADLINE", WHITE, false, 1920, 1080, LOWER_THIRD)
+        ..spec_for("HEADLINE", WHITE, 1920, 1080, LOWER_THIRD)
     };
     let asked = TextRaster::rasterize_checked(&mut book, &as_asked).expect("words are drawn");
     let row = |t: &TextRaster, y: usize| {
@@ -168,46 +170,45 @@ fn a_graphic_that_fits_is_as_it_was() {
 }
 
 #[tokio::test]
-async fn a_ticker_too_wide_to_draw_is_refused_and_the_worker_goes_on() {
+async fn a_line_too_wide_to_draw_is_refused_and_the_worker_goes_on() {
     let Some(gpu) = gpu_or_skip().await else {
         return;
     };
     let prep = worker(&gpu);
-    let long = long_ticker_text();
-    let refused = prep.prepare_checked("tick", &long, WHITE, true, boxed(BAND), WAIT);
-    println!("400-character ticker: {refused:?}");
+    // All of it in one picture, which no ticker asks for any more.
+    let too_wide = TextSpec {
+        size_px: 62.0,
+        grow_to_text: true,
+        ..spec_for(&long_ticker_text(), WHITE, 1920, 1080, BAND)
+    };
+    let refused = prep.prepare_strip("tick", too_wide.clone(), WAIT);
+    println!("400 characters in one line: {refused:?}");
     match &refused {
         PrepOutcome::Refused(why) => {
             assert!(why.contains("8192"), "the refusal names the limit: {why}")
         }
-        other => panic!("a ticker too wide to draw must be refused, got {other:?}"),
+        other => panic!("a line too wide to draw must be refused, got {other:?}"),
     }
     assert_eq!(prep.refused_total.load(Ordering::SeqCst), 1);
     assert_eq!(prep.restarts_total.load(Ordering::SeqCst), 0);
 
     // The worker is alive: the next text is prepared.
-    let next = prep.prepare_checked(
-        "lt",
-        "FIRST HEADLINE TEXT",
-        WHITE,
-        false,
-        boxed(LOWER_THIRD),
-        WAIT,
-    );
+    let next = prep.prepare_checked("lt", "FIRST HEADLINE TEXT", WHITE, boxed(LOWER_THIRD), WAIT);
     assert_eq!(next, PrepOutcome::Ready, "a lower third after the refusal");
 
     // A refused key is not queued again (the render loop asks every frame).
     let shaped = prep.shaped_total.load(Ordering::SeqCst);
-    let (key, spec) = prep.key_and_spec("tick", &long, WHITE, true, BAND, 0.0);
+    let key = nbe_engine::text_prep::key_for("tick", &too_wide);
     for _ in 0..5 {
-        prep.request(key.clone(), "tick", spec.clone(), true);
+        prep.request_strip(key.clone(), "tick", too_wide.clone());
     }
-    let settle = prep.prepare_checked("lt2", "SECOND", WHITE, false, boxed(LOWER_THIRD), WAIT);
+    assert!(prep.refuses(&key), "whoever asks is told");
+    let settle = prep.prepare_checked("lt2", "SECOND", WHITE, boxed(LOWER_THIRD), WAIT);
     assert_eq!(settle, PrepOutcome::Ready);
     assert_eq!(
         prep.shaped_total.load(Ordering::SeqCst),
         shaped + 1,
-        "only the new lower third was shaped; the refused ticker was not requeued"
+        "only the new lower third was shaped; the refused line was not requeued"
     );
     assert_eq!(prep.refused_total.load(Ordering::SeqCst), 1);
 }
@@ -236,14 +237,14 @@ async fn a_job_that_panics_fails_alone_and_the_worker_goes_on() {
     };
     let prep = worker(&gpu);
     prep.injected_panic_next_job.store(true, Ordering::SeqCst);
-    let failed = prep.prepare_checked("lt", "ONE", WHITE, false, boxed(LOWER_THIRD), WAIT);
+    let failed = prep.prepare_checked("lt", "ONE", WHITE, boxed(LOWER_THIRD), WAIT);
     println!("the panicking job: {failed:?}");
     assert!(
         matches!(failed, PrepOutcome::Refused(_)),
         "the panicking job is refused, not left waiting: {failed:?}"
     );
     assert_eq!(prep.restarts_total.load(Ordering::SeqCst), 1);
-    let next = prep.prepare_checked("lt", "TWO", WHITE, false, boxed(LOWER_THIRD), WAIT);
+    let next = prep.prepare_checked("lt", "TWO", WHITE, boxed(LOWER_THIRD), WAIT);
     assert_eq!(
         next,
         PrepOutcome::Ready,
@@ -307,7 +308,7 @@ fn write_package(dir: &Path) {
 }
 
 #[tokio::test]
-async fn a_ticker_override_that_cannot_be_drawn_is_refused_and_changes_nothing() {
+async fn a_ticker_override_of_any_length_is_drawn() {
     if gpu_or_skip().await.is_none() {
         return;
     }
@@ -329,36 +330,20 @@ async fn a_ticker_override_that_cannot_be_drawn_is_refused_and_changes_nothing()
         .unwrap();
     render.sync_package();
 
-    let long = long_ticker_text();
-    let refused = handler
+    let prep = state.text_prep().expect("the worker is up");
+    let list: Vec<_> = (0..40)
+        .map(|n| serde_json::json!({ "text": format!("{n} {}", long_ticker_text()) }))
+        .collect();
+    handler
         .apply(&directive(
             "ticker.override",
             2,
-            serde_json::json!({ "mode": "replace", "items": [{ "text": long }] }),
+            serde_json::json!({ "items": list, "source": "manual" }),
         ))
-        .await;
-    println!("ticker.override of 400 characters: {refused:?}");
-    let err = refused.expect_err("a ticker that cannot be drawn is refused");
-    assert!(
-        err.to_string().contains("nothing changed on air"),
-        "the refusal says so: {err}"
-    );
-    assert!(
-        state.graphics.lock().unwrap().ticker_override.is_empty(),
-        "nothing was published"
-    );
-
-    let ok = handler
-        .apply(&directive(
-            "ticker.override",
-            3,
-            serde_json::json!({ "mode": "replace", "items": [{ "text": "A SHORT ITEM" }] }),
-        ))
-        .await;
-    assert!(ok.is_ok(), "the next override is accepted: {ok:?}");
-    assert_eq!(
-        state.graphics.lock().unwrap().ticker_override,
-        vec!["A SHORT ITEM".to_string()],
-        "and it is on air"
-    );
+        .await
+        .expect("its length is no reason to refuse it");
+    assert_eq!(state.graphics.lock().unwrap().ticker.items.len(), 40);
+    // What fills the box is made before the answer, and none was refused.
+    assert!(prep.shaped_total.load(Ordering::SeqCst) >= 1);
+    assert_eq!(prep.refused_total.load(Ordering::SeqCst), 0);
 }

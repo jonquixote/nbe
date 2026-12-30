@@ -180,9 +180,9 @@ final class OperateLiveTests: XCTestCase {
         try await wait("the ticker gone", ticks) { !self.overlays($0).contains("ol_ticker") }
 
         // The manual ticker: typed lines, then the show's own text again.
-        try await ok(c, .tickerOverride(items: TickerItems.of("First story\nSecond story")), "SET TICKER")
+        try await ok(c, .tickerOverride(items: [.init("First story"), .init("Second story")], mode: .append), "two lines on the ticker")
         try await wait("the engine's ticker override", ticks) { $0.engineOverlayState?.tickerOverrideItems == 2 }
-        try await ok(c, .tickerClearOverride, "SHOW'S OWN")
+        try await ok(c, .tickerOverride(items: []), "no line of one's own")
         try await wait("the override cleared", ticks) { ($0.engineOverlayState?.tickerOverrideItems ?? 0) == 0 }
 
         // A graphic's fields, SHOW and HIDE; the banner through breaking.*.

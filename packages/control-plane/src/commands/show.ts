@@ -24,10 +24,12 @@ export function showHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     forward: false,
     // v0.4.46 row 39: the devices' names are for who may choose one.
     // Row 42: and where the stream goes, for who may say so; never a key.
+    // Row 71: and the ticker's feeds, whose addresses may have one in them.
     handler: (ctx): HandlerOutput => ({
       data: {
         ...ctx.state.showStateView(),
         ...(ctx.may?.("input.set") ? { devices: ctx.state.devicesView() } : {}),
+        ...(deps.news !== undefined && ctx.may?.("ticker.feed.set") ? { feeds: deps.news.view() } : {}),
         ...(deps.streamPlaces !== undefined && ctx.may?.("stream.place.set") ? { streamPlaces: deps.streamPlaces.view(), streamOwn: ctx.state.pkg?.streamOwn ?? null } : {}),
       },
     }),

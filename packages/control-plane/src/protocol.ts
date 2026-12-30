@@ -429,6 +429,8 @@ export const IN_PARTS = ["effects", "audio", "frame", "chart"] as const satisfie
  * 2026-11-16 23:45). */
 export const TICKER_MAX_ITEMS = 30;
 export const TICKER_MAX_CHARS = 120;
+/** Pixels a frame: faster than this nobody reads it. */
+export const TICKER_MOST_SPEED = 24;
 
 /** An overlay's entry or exit animation (SPEC §16.6). The render node reads
  *  `durationFrames`; overlays animate linearly (SPEC §7.10), so `easing`
@@ -595,6 +597,8 @@ export const CommandPayloadSchemas = {
               language: z.string().optional(),
               priority: z.number().int().min(0).max(100000).default(0),
               ttlSec: z.number().int().min(1).optional(),
+              // v0.4.46 row 71: it goes alone, with a red BREAKING before it.
+              breaking: z.boolean().optional(),
             })
             .strict(),
         )
@@ -602,8 +606,19 @@ export const CommandPayloadSchemas = {
       mode: z.enum(["replace", "prepend", "append"]).default("replace"),
     })
     .strict(),
-  "ticker.clearOverride": z.object({}).strict(),
+  "ticker.clearOverride": z.object({ only: z.literal("breaking").optional() }).strict(),
   "ticker.refreshRss": z.object({ feedId: z.string().optional() }).strict(),
+  // 16.7a (v0.4.46 row 71): how the ticker goes, a headline left out, and the
+  // feeds it follows.
+  "ticker.set": z
+    .object({ speed: z.number().int().min(1).max(TICKER_MOST_SPEED).nullable().optional(), paused: z.boolean().optional(), way: z.enum(["scroll", "flip"]).optional() })
+    .strict()
+    .refine((p) => p.speed !== undefined || p.paused !== undefined || p.way !== undefined, { message: "ticker.set needs a speed, paused or a way" }),
+  "ticker.skip": z.object({ id: z.string().min(1).max(400), skipped: z.boolean().default(true) }).strict(),
+  "ticker.feed.set": z
+    .object({ url: z.string().min(1).max(2048), on: z.boolean().optional(), remove: z.literal(true).optional() })
+    .strict()
+    .refine((p) => p.on === undefined || p.remove === undefined, { message: "a feed is taken out, or it is on or off" }),
 
   // 16.8 soundboard/audio
   "soundboard.play": z.object({ assetId: id, gainDb: gainDb.optional() }).strict(),

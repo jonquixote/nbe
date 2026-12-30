@@ -7,7 +7,7 @@
 //!   resolves as itself, with its direction; the sting since row 2, with its
 //!   clip and cut point; the move since v0.4.46 row 18, with its length.)
 //! - `plugin.reload` is refused: there is no plugin runtime.
-//! - `ticker.refreshRss` answers `refreshed: false`: no feed is fetched.
+//! - `ticker.refreshRss` answers `refreshed: false` when it follows no feed.
 //!
 //! Through the same dispatch pipeline every command uses (no binary needed).
 
@@ -320,12 +320,12 @@ test("plugin.reload is refused as unbuilt for a declared plugin, and sends nothi
   assert.deepEqual(bridge.drain(), []);
 });
 
-test("ticker.refreshRss answers that nothing was fetched", async () => {
+test("ticker.refreshRss answers that no feed was asked", async () => {
   const { deps } = makeDeps();
   const res = await run(deps, "ticker.refreshRss", {});
   const data = res.data as Record<string, unknown>;
   assert.equal(data.refreshed, false);
-  assert.match(String(data.reason), /no RSS feed is fetched/);
+  assert.match(String(data.reason), /follows no feed/);
 });
 
 // ---------------------------------------------------------------------------

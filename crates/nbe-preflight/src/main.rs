@@ -248,6 +248,9 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "ticker.override",
     "ticker.clearOverride",
     "ticker.refreshRss",
+    "ticker.set",
+    "ticker.skip",
+    "ticker.feed.set",
     "soundboard.play",
     "soundboard.stop",
     "soundboard.stopAll",
@@ -320,6 +323,8 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "breaking.show" => &["headline"],
         "overlay.show" | "overlay.hide" => &["overlayId"],
         "ticker.setSource" => &["source"],
+        "ticker.skip" => &["id"],
+        "ticker.feed.set" => &["url"],
         "soundboard.play" => &["assetId"],
         "audio.bus.set" | "audio.duck" => &["bus"],
         "audio.sceneLevel.set" => &["itemId", "bus", "gainDb"],
@@ -355,9 +360,15 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
 /// Commands that are the operator's alone. A show can come from anyone and
 /// brings its rules and its deck keys with it, each under any label: none may
 /// open a camera or a microphone (v0.4.46 row 39), say where the operator's
-/// stream goes (row 42), whose chat their Mac reads (row 48), or whether their
-/// Zoom call is shown the show (row 51).
-const NOT_FOR_A_SHOW: &[&str] = &["input.set", "webcam.set", "stream.place.set", "chat.set"];
+/// stream goes (row 42), whose chat their Mac reads (row 48), whether their
+/// Zoom call is shown the show (row 51), or which feeds it reads (row 71).
+const NOT_FOR_A_SHOW: &[&str] = &[
+    "input.set",
+    "webcam.set",
+    "stream.place.set",
+    "chat.set",
+    "ticker.feed.set",
+];
 
 /// Asking macOS to let a web page be heard (v0.4.46 row 45), or which window
 /// of this Mac the show has (row 50), puts its question on the operator's

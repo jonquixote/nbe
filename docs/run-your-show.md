@@ -223,8 +223,22 @@ View's clock counts a scene down to its planned length, then up past it
       means it is on the air.
     - A tile with a graphic carries a small **Aa**. The **Scene** list names
       what comes with a scene; the ✕ beside a name takes it off.
-  - **Overlays**: turn the logo, ticker and clock on or off, and type the
-    ticker's items.
+  - **Overlays**: turn the logo, ticker and clock on or off. Under them is
+    what the ticker says:
+    - **MY LINES**, **NEWS** or **BOTH**: whose words go by. The list below
+      shows them in order, gold for what goes by.
+    - Type a line and press **Return** (or **+**): it joins the end of the
+      ticker. The **bolt** sends it as **BREAKING** instead: it goes by alone,
+      in red, until you take it out.
+    - The **✕** on a line takes it out. One of your own goes back into the
+      field, so you can change it. A headline stays out until you press its
+      **+**.
+    - **FEEDS**: paste the address of an RSS or Atom feed and press **ADD**.
+      Its headlines are read again by themselves every few minutes. Each feed
+      has a switch, and says here when it can't be reached; the headlines it
+      last gave stay on.
+    - The fader is the speed. **Pause** holds the ticker still. **←** and
+      **↑** choose whether the words run past or change one at a time.
 
 **The View (middle).**
 - **VIEW** is on air: the engine's own picture, shown as soon as the engine
@@ -512,7 +526,7 @@ same. While a show runs, it can't be swapped: stop it first.
 2. Press **START STREAM** if you want the stream running, and **START REC**
    if you want a take to watch back.
 3. In the library's **Overlays**, turn on **LOGO**, **CLOCK** and
-   **TICKER**. Type two ticker lines and press **SET TICKER**.
+   **TICKER**. Type a line for the ticker and press **Return**.
 4. Click **Host camera** (A2): it goes to the Preview. Press **MIX**.
 5. In **Graphics**, fill in the name, press **SHOW**, wait, then press
    **HIDE**. Then click **Host and guest** (A3), press **WITH HOST AND

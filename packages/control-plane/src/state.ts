@@ -8,6 +8,7 @@
 //! - No mutate-then-throw: every precondition check runs before any write.
 //! - Persistance lives in `persistence.ts` (async, dirty-flag + debounce).
 
+import { asWrittenTicker, tickerJournal, tickerOf, tickerView, tickerWhole, type TickerItem, type TickerLook, type TickerNews, type TickerSource, type TickerState } from "./ticker.js";
 import { isDeepStrictEqual } from "node:util";
 import { basename, join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
@@ -161,6 +162,8 @@ export interface PackageElement {
   /** A web page element's live source (`browser:<id>`; v0.4.46 row 28), and the address the show gives it to start from. */
   browserId?: string | undefined;
   url?: string | undefined;
+  /** What the show gives a graphic or a ticker to say, and how. */
+  fields?: Record<string, unknown> | undefined;
   /**
    * As a scene declares it (the manifest's own element, which a scene's
    * entry is; v0.4.46 row 23, the inspector): its z, opacity, box and source.
@@ -556,6 +559,8 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   overlayAnimation: { keyed: true, get: (s) => [...s.overlayAnimation], set: (s, v: Array<[string, string]>) => void (s.overlayAnimation = new Map(v)) },
   tickerSource: { get: (s) => s.tickerSource, set: (s, v: ControlPlaneState["tickerSource"]) => void (s.tickerSource = v) },
   tickerItems: { get: (s) => s.tickerItems, set: (s, v: ControlPlaneState["tickerItems"]) => void (s.tickerItems = v) },
+  tickerSkipped: { get: (s) => s.tickerSkipped, set: (s, v: string[]) => void (s.tickerSkipped = v) },
+  tickerLook: { get: (s) => s.tickerLook, set: (s, v: TickerLook) => void (s.tickerLook = v) },
   audioBuses: {
     keyed: true,
     get: (s) => [...s.audioBuses],
@@ -932,10 +937,18 @@ export class ControlPlaneState {
    *  `overlays[]` (which derives from `visibleOverlays`). */
   overlayAnimation = new Map<string, string>();
 
-  tickerSource: "manual" | "rss" | "mixed" = "manual";
-  /** The ticker queue, resolved. `expiresAtMs` is the control plane's own
-   * (acceptance + ttlSec): the engine never sees a TTL (review4 step 2). */
-  tickerItems: Array<{ text: string; language?: string; priority: number; ttlSec?: number; expiresAtMs?: number }> = [];
+  tickerSource: TickerSource = "manual";
+  /** The operator's lines, in their order. `expiresAtMs` is the control
+   * plane's own (acceptance + ttlSec): the engine never sees a TTL (review4
+   * step 2). */
+  tickerItems: TickerItem[] = [];
+  /** v0.4.46 row 71: what the feeds say, what of it the operator left out, and
+   * how the ticker goes. Of the show it was set for (`tickerShow`): another
+   * one starts as it is written. */
+  tickerNews: TickerNews[] = [];
+  tickerSkipped: string[] = [];
+  tickerLook: TickerLook = { paused: false, way: "scroll" };
+  tickerShow: string | null = null;
 
   audioBuses = new Map<string, { gainDb?: number; muted: boolean }>();
   /** v0.4.46 row 17: the library's own level in each item that sets one
@@ -1422,6 +1435,8 @@ export class ControlPlaneState {
       breakingVisible: this.breakingVisible,
       breakingFields: this.breakingFields && { headline: this.breakingFields.headline, ...(this.breakingFields.subhead === undefined ? {} : { subhead: this.breakingFields.subhead }) },
       ftbActive: this.ftbActive,
+      // v0.4.46 row 71: what the ticker says and how it goes.
+      ticker: pkg?.tickerExists ? { ...tickerView(this), ...this.tickerInShow() } : null,
       overlays: pkg ? [...pkg.overlays] : null,
       visibleOverlays: Array.from(this.visibleOverlays),
       // An operator surface's sound pads and guest controls (the goal of
@@ -1731,6 +1746,8 @@ export class ControlPlaneState {
       libraryLevels: Object.fromEntries(this.libraryLevels),
       // Row 55: what music does under a voice, or by the operator's hand.
       ducking: { ...this.ducking },
+      // Row 71: what the ticker has on, and how it goes.
+      ticker: tickerWhole(this),
       // Row 52: but a render node that stayed has the guest, and hears of
       // their mute and their levels here.
       guestLevels: this.guestLevels(),
@@ -1941,7 +1958,11 @@ export class ControlPlaneState {
 
   /** What the render node is told with a load: the inputs' devices, and of a show that is not as written what a resync says of the same. */
   changesForLoad(): Record<string, unknown> {
-    const always = { ...(this.inputSettings.size > 0 ? { inputs: Object.fromEntries(this.inputSettings) } : {}), ...this.missingAssets() };
+    const always = {
+      ...(this.inputSettings.size > 0 ? { inputs: Object.fromEntries(this.inputSettings) } : {}),
+      ...(this.pkg?.tickerExists ? { ticker: tickerWhole(this) } : {}),
+      ...this.missingAssets(),
+    };
     if (!this.showChanged()) return always;
     return {
       ...always,
@@ -2554,6 +2575,7 @@ export class ControlPlaneState {
     this.elementPatches = new Map(Object.entries(this.rundownPlan()!.patches).filter(([key]) => this.hasPatched(key)));
     this.keepByHand([]);
     this.takeGraphicsDown();
+    if (this.tickerShow !== pkg.showId) this.setTicker({ ...asWrittenTicker(), tickerNews: this.tickerNews }, pkg.showId);
     this.libraryLevels.clear();
     this.showLength = null;
     this.fallbackActive = false;
@@ -2645,8 +2667,7 @@ export class ControlPlaneState {
     this.breakingVisible = j.breakingVisible === true;
     this.ftbActive = j.ftbActive === true;
     this.breakingFields = (j.breakingFields ?? null) as typeof this.breakingFields;
-    if (j.tickerSource === "manual" || j.tickerSource === "rss" || j.tickerSource === "mixed") this.tickerSource = j.tickerSource;
-    if (Array.isArray(j.tickerItems)) this.tickerItems = j.tickerItems as typeof this.tickerItems;
+    this.setTicker(tickerOf(j), pkg.showId);
     this.audioBuses = map(j.audioBuses);
     // v0.4.46 row 17: kept by the adopted engine; one naming no item of this
     // package, or no level, is dropped.
@@ -2675,6 +2696,21 @@ export class ControlPlaneState {
     if (j.streamState === "idle" || j.streamState === "live" || j.streamState === "held") this.streamState = j.streamState as StreamState;
     this.stateVersion = Math.max(journalVersion, hello.lastAppliedStateVersion) + 1;
     return { correctedToDone, recordMismatch: journalRecording !== hello.recording };
+  }
+
+  /** Where the show has its ticker: the overlays it is in, and the speed it
+   * gives it (§6.5: 4 pixels a frame where it says none). */
+  private tickerInShow(): { overlays: string[]; showSpeed: number } {
+    const at = [...(this.pkg?.overlayElements ?? [])].filter(([, els]) => els.some((e) => e.kind === "ticker"));
+    const all = [...at.flatMap(([, els]) => els), ...[...(this.pkg?.scenes.values() ?? [])].flatMap((s) => s.elements ?? [])].filter((e) => e.kind === "ticker");
+    const speed = all.map((e) => e.fields?.speedPxPerFrame).find((v): v is number => typeof v === "number" && v > 0);
+    return { overlays: at.map(([id]) => id), showSpeed: speed ?? 4 };
+  }
+
+  /** The ticker as it was left, or as a show is written, for the show it is of. */
+  setTicker(t: TickerState, showId: string | null): void {
+    Object.assign(this, tickerJournal(t));
+    this.tickerShow = showId;
   }
 
   /** A load and an unload leave the render node with no graphic up. */

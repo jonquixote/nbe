@@ -508,8 +508,8 @@ fn overlay_state(state: &EngineState) -> nbe_protocol::OverlayStateLine {
         overlays,
         graphics: g.on_air_ids(frame),
         breaking: g.breaking_at(frame),
-        ticker_override_items: g.ticker_override.len() as u32,
-        ticker_source: g.ticker_source.clone(),
+        ticker_override_items: g.ticker.items.len() as u32,
+        ticker_source: g.ticker.source.clone(),
         clocks_configured: g.clock_overrides.keys().cloned().collect(),
         preview_item: state.preview_item.locked().clone(),
         text_prep_misses_total: state

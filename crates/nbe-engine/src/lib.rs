@@ -14,6 +14,7 @@ pub mod audio_driver;
 pub mod audio_ring;
 pub mod autolevel;
 pub mod awake;
+pub mod belt;
 pub mod channel;
 pub mod chart;
 pub mod clock;

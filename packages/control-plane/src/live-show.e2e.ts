@@ -27,13 +27,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
+import { News } from "./news.js";
 import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
 import { tempDir } from "./test-tmp.js";
+import { tickerLine } from "./ticker.js";
 
 const ADMIN = "admin-token";
 const RENDER = "render-token";
@@ -67,6 +71,10 @@ let recordAt = 0;
 const refused: string[] = [];
 /** Each take: the item, and whether the control plane reported it on air. */
 const takes: { item: string; onAir: boolean }[] = [];
+/** A news feed on this Mac (v0.4.46 row 71), and what the ticker said of it. */
+let headlines = ["Storm closes the coast road until Friday", "New ferry makes its first crossing"];
+const feed = createServer((_, res) => res.end(`<rss><channel><title>The Post</title>${headlines.map((h) => `<item><title>${h}</title></item>`).join("")}</channel></rss>`));
+const tickerSaid: string[] = [];
 /** What the render node said of the slideshow, at each of its pictures. */
 const slidesSeen: string[] = [];
 /** Moments of the run, ms after the take began recording. */
@@ -222,6 +230,7 @@ before(async () => {
   for (const file of ["close_clip.mp4", "whoosh.m4a"]) rmSync(join(pkg, "media", file));
   const recordDir = join(pkg, (JSON.parse(readFileSync(join(pkg, "manifest.json"), "utf8")) as { show: { outputs: { record: { directory: string } } } }).show.outputs.record.directory);
 
+  await new Promise<void>((up) => feed.listen(0, "127.0.0.1", up));
   state = new ControlPlaneState();
   server = await createControlPlaneServer({
     port: 0,
@@ -231,6 +240,7 @@ before(async () => {
     persistence: { onDirty: () => {}, flushNow: () => {} },
     warn: () => {},
     mediaDir: tempDir("nbe-live-show-media-"),
+    news: new News(null, undefined, { everyMs: 300, mostMs: 300, againMs: 100, patienceMs: 2_000 }),
     showRecordDir,
     showRecordLog: (l) => console.log(`live show: record: ${l}`),
   });
@@ -341,6 +351,29 @@ before(async () => {
   await sleep(1000);
   mark("clean2");
   await sleep(1200);
+
+  // v0.4.46 row 71: a feed by its address. Its headlines go by; what it says
+  // next goes on by itself, behind what is on; what is breaking goes alone.
+  const followed = await send("ticker.feed.set", { url: `http://127.0.0.1:${(feed.address() as AddressInfo).port}/rss` });
+  assert.equal(followed["status"], "ok", `ticker.feed.set: ${JSON.stringify(followed)}`);
+  const news = async (lines: number) => {
+    for (const end = Date.now() + 5_000; state.tickerNews.length < lines && Date.now() < end; ) await sleep(20);
+    await server.awaitApplied(state.stateVersion, APPLY_MS);
+  };
+  await news(2);
+  await run("ticker.setSource", { source: "rss" });
+  await sleep(1500);
+  headlines = ["Lighthouse open again", ...headlines];
+  mark("news");
+  await news(3);
+  await sleep(1000);
+  tickerSaid.push(...tickerLine(state).map((l) => l.text));
+  await run("ticker.override", { items: [{ text: "The harbour is shut", breaking: true }], mode: "prepend" });
+  await sleep(700);
+  mark("tickerBreaking");
+  await sleep(300);
+  await run("ticker.clearOverride", { only: "breaking" });
+  await run("ticker.setSource", { source: "manual" });
 
   // v0.4.46 rows 34 and 35: breaking news. The holding loop again, next, with
   // the banner its own for two seconds: it comes in with the scene and goes.
@@ -615,6 +648,8 @@ after(async () => {
   if (EVIDENCE) writeFileSync(join(EVIDENCE, "engine.log"), engineLog.join(""));
   ws?.close();
   if (server) await server.close();
+  feed.close();
+  feed.closeAllConnections();
 });
 
 test("every command of the show is accepted and applied by the engine", (t) => {
@@ -946,6 +981,34 @@ test("the ticker scrolls", (t) => {
     }
   }
   assert.ok(moved > 300, `the ticker band changed in ${moved} pixels over 10 frames`);
+});
+
+test("the ticker reads a feed: what it says next comes on behind what is on, and what is breaking goes alone (v0.4.46 row 71)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(tickerSaid, ["Lighthouse open again", "Storm closes the coast road until Friday", "New ferry makes its first crossing"]);
+  const top = Math.ceil(H * 0.94), end = Math.floor(H * 0.985);
+  /** How far the band has gone to the left from `a` to `b`: where the one lies best over the other. */
+  const gone = (a: Buffer, b: Buffer): number => {
+    let best = { by: -1, off: Infinity };
+    for (let by = 0; by <= 40; by++) {
+      let off = 0;
+      for (let y = top; y < end; y += 2) for (let x = 0; x < W - 40; x++) off += Math.abs(a[(y * W + x + by) * 3 + 1]! - b[(y * W + x) * 3 + 1]!);
+      if (off < best.off) best = { by, off };
+    }
+    return best.by;
+  };
+  // Ten frames are 40 pixels, 20 of these, over the second in which the
+  // headline came; a frame that did not get out in time is the one before it.
+  const n = at("news");
+  const went = Array.from({ length: 6 }, (_, i) => gone(frame(n + i * 5), frame(n + i * 5 + 10)));
+  assert.ok(went.every((px) => Math.abs(px - 20) <= 4), `the words go on evenly as the news comes in: ${went.join(" ")}`);
+  const red = (f: Buffer) => {
+    let is = 0;
+    for (let y = top; y < end; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 3; if (f[i]! > 170 && f[i + 1]! < 36) is++; }
+    return is;
+  };
+  const [before, breaking] = [red(frame(n)), red(frame(at("tickerBreaking")))];
+  assert.ok(before < 100 && breaking > 1000, `the red word is there with what is breaking: ${before}, then ${breaking} pixels`);
 });
 
 test("the show's dropped-frame record (AC-5): closed at show.stop, one engine, and the frozen engine's drops are in it", (t) => {

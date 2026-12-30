@@ -349,9 +349,7 @@ fn trigger_reason(rule: &AutomationRule, refs: &RuleRefs) -> Result<(), String> 
             }
         }
         AutomationTriggerKind::RssKeyword => {
-            Err("has no source in this build: no RSS feed is ever fetched \
-             (ticker.refreshRss mutates nothing; SPEC §13.4.1)"
-                .into())
+            Err("has no source in this build: no headline starts a rule (SPEC §13.2)".into())
         }
         AutomationTriggerKind::StreamHealth => {
             only_keys(params, &["state"])?;

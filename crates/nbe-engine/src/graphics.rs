@@ -45,9 +45,6 @@ pub const BREAKING_ID: &str = "breaking";
 /// Where a graphic given to an item is drawn: over every element of its scene.
 pub const GIVEN_Z: i64 = 1_000_000;
 
-/// Between ticker override items: wide enough to read as a break at 120 px/s.
-pub const TICKER_ITEM_SEPARATOR: &str = "   \u{2022}   ";
-
 /// A graphic that goes by itself fades over its last this many frames.
 pub const OUT_FADE_FRAMES: u64 = 8;
 
@@ -167,46 +164,14 @@ impl RuntimeGraphic {
 pub struct GraphicsRuntime {
     /// element id → on-air graphic, the breaking banner under [`BREAKING_ID`].
     pub graphics: BTreeMap<String, RuntimeGraphic>,
-    /// `ticker.override`'s items, already ordered by the control plane
-    /// (priority, then insertion: §16.7), as their texts.
-    pub ticker_override: Vec<String>,
-    /// `ticker.setSource`: `manual` (the default), `rss` or `mixed`.
-    pub ticker_source: String,
+    /// What the declared tickers have on, as the control plane says it.
+    pub ticker: crate::belt::Told,
     /// element id → the clock configuration `clock.configure` set, merged over
     /// the declared one.
     pub clock_overrides: BTreeMap<String, ClockSpec>,
 }
 
 impl GraphicsRuntime {
-    pub fn new() -> Self {
-        Self {
-            ticker_source: "manual".into(),
-            ..Default::default()
-        }
-    }
-
-    /// What a declared ticker shows, given its own declared text.
-    ///
-    /// - `manual`: the override items when there are any, else the declared text;
-    /// - `mixed`: the override items, then the declared text;
-    /// - `rss`: the declared text. RSS fetching is not built (the control
-    ///   plane's `ticker.refreshRss` fetches nothing), so there is no feed text
-    ///   to show and the override is set aside, as the source says.
-    ///
-    /// Returns the text and whether it came from a command (and so was shaped
-    /// off the render thread).
-    pub fn ticker_text(&self, declared: &str) -> (String, bool) {
-        let items = self.ticker_override.join(TICKER_ITEM_SEPARATOR);
-        match self.ticker_source.as_str() {
-            "rss" => (declared.to_string(), false),
-            "mixed" if !items.is_empty() => {
-                (format!("{items}{TICKER_ITEM_SEPARATOR}{declared}"), true)
-            }
-            _ if !items.is_empty() => (items, true),
-            _ => (declared.to_string(), false),
-        }
-    }
-
     /// The runtime graphics' layers, low z to high z (ties by element id).
     pub fn layers(&self) -> Vec<Layer> {
         let mut out: Vec<Layer> = self
@@ -506,24 +471,6 @@ mod tests {
             Some([0.0, 1.0, 0.0, 0.0]),
             "and to 0"
         );
-    }
-
-    #[test]
-    fn manual_override_replaces_the_declared_text_and_clears_back() {
-        let mut g = GraphicsRuntime::new();
-        assert_eq!(g.ticker_text("DECLARED"), ("DECLARED".into(), false));
-        g.ticker_override = vec!["ONE".into(), "TWO".into()];
-        assert_eq!(
-            g.ticker_text("DECLARED"),
-            (format!("ONE{TICKER_ITEM_SEPARATOR}TWO"), true)
-        );
-        g.ticker_source = "mixed".into();
-        assert_eq!(
-            g.ticker_text("DECLARED").0,
-            format!("ONE{TICKER_ITEM_SEPARATOR}TWO{TICKER_ITEM_SEPARATOR}DECLARED")
-        );
-        g.ticker_source = "rss".into();
-        assert_eq!(g.ticker_text("DECLARED"), ("DECLARED".into(), false));
     }
 
     #[test]
