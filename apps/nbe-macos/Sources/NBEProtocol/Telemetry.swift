@@ -474,8 +474,16 @@ public struct EngineRefusal: Codable, Equatable, Sendable {
 }
 
 public struct RecordTake: Codable, Equatable, Sendable {
+    /// A guest's own file beside the take (SPEC v0.4.46 row 94).
+    public struct Guest: Codable, Equatable, Sendable {
+        public var guestId: String
+        /// Why it ended before the take; none while it is being written.
+        public var ended: String?
+    }
+
     public var state: String
     public var reason: String?
+    public var guests: [Guest]?
 }
 
 /// The engine's GPU line (SPEC v0.4.27 row 1): the setting and what it got.

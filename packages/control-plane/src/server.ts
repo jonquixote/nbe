@@ -2175,6 +2175,8 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         if (frame.kind === "engineTelemetry") {
           const at = Date.now();
           ingestEngineFrame(world, frame, at);
+          // Whose recording runs is the engine's to say.
+          stands.changed();
           syncShowRecord();
           showRecords?.report({
             at,

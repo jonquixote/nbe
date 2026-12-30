@@ -1018,8 +1018,8 @@ you give Custom an address on the board.
 
 ## Your recording
 
-**REC** makes one file, in the show's `recordings` folder. It plays and uploads
-like any other video. Inside it, beside the show's sound, is **each voice on a
+**REC** makes a file of your show, in its `recordings` folder. It plays and
+uploads like any other video. Inside it, beside the show's sound, is **each voice on a
 track of its own**: your microphone, videos and web pages, music, sounds, and
 each guest by name. A player leaves them alone. An editor such as DaVinci
 Resolve or Final Cut finds them, so a guest who was too quiet, or a cough, can
@@ -1029,6 +1029,15 @@ be mended afterwards.
   in none of them.
 - A guest who joins after you pressed REC, and whom the show has no place for,
   is on **Other guests**.
+- **Each guest has a file of their own beside it**, named after them: their
+  whole picture and their voice as they came in, whatever the show had on, what
+  you muted and what they said backstage included. It is exactly as long as the
+  show's file: lay it over the show in an editor and the two are in step.
+  - They read before they join that the show may record them, and see a red dot
+    for as long as it does.
+  - It is about 2 GB an hour for each guest. With less than 4 GB free on the
+    disk they are left out, so that the show itself has the room, and a notice
+    says so.
 - Some editors show the tracks' names and some only their numbers: 1 is the
   whole show, 2 your microphone, 3 videos and web pages, 4 music, 5 sounds,
   then the guests.

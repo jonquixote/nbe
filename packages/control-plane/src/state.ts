@@ -60,6 +60,7 @@ import {
   type Frame,
   type FramePart,
   type Crop,
+  type RecordTakeLine,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
 import { Captioner, type SaidCue } from "./heard.js";
@@ -744,7 +745,7 @@ export class ControlPlaneState {
         /** The engine's latest report while fresh (null when stale or absent): its own view of the outputs. */
         outputs?: {
           streamTransportState: string;
-          recordTake: { state: string; reason: string | null };
+          recordTake: RecordTakeLine;
           /** v0.4.42 row 3: the master frame the stream's video PTS count from, once it has one. */
           streamBaseFrame?: number | null;
         } | null;
@@ -2024,8 +2025,21 @@ export class ControlPlaneState {
       heard: g?.letIn === true && !muted,
       muted,
       talk: this.talkback !== null && (this.talkback.guestId === null || this.talkback.guestId === guestId),
+      recorded: g !== undefined && this.isRecorded(guestId, g.letIn),
       message: g?.message ?? null,
     };
+  }
+
+  /**
+   * Whether a recording has the guest (v0.4.46 row 94): the show's has who is
+   * in the show, and their own file has them backstage too. What the engine
+   * has not said yet counts as yes: they are not told "no" while it may be so.
+   */
+  private isRecorded(guestId: string, inShow: boolean): boolean {
+    const take = this.engineStatus?.().outputs?.recordTake;
+    if (this.recordState !== "recording" || take?.state === "failed") return false;
+    const own = take?.guests?.find((g) => g.guestId === guestId);
+    return inShow || (own?.ended ?? null) === null;
   }
 
   /** Whether the viewers see the guest now. */

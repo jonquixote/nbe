@@ -19,6 +19,7 @@
 //! the server's). The held alert's clearing follows §10.1.2's rule for
 //! `outputs.held`: a real acknowledgement, or the show's lifecycle.
 
+import type { RecordTakeLine } from "./protocol.js";
 import { tickerLine } from "./ticker.js";
 import { unreachable, type ControlPlaneState, type StreamState } from "./state.js";
 import type { EngineReport } from "./telemetry.js";
@@ -68,6 +69,9 @@ export const ALERT = {
   // finalises the take itself under RECORD_STOP_FREE_MIB (record.failed then
   // carries why).
   recordLowSpace: { id: "record.lowSpace", auditEvent: "record.lowSpace" },
+  // v0.4.46 row 94: a guest has no file of their own beside the take, or
+  // theirs ended before it. The show's recording goes on, with them in it.
+  recordGuest: { id: "record.guest", auditEvent: "record.guest" },
   // The operator's ruling of 2026-12-06 (D2, "Measure, warn and auto-level"):
   // the program sits well over the show's loudness target, which the
   // auto-level could not bring down (at its limit, or turned off).
@@ -101,16 +105,28 @@ export const ALERT = {
 
 /** The record volume's two low-space lines and the take's rate, mirrored from
  * the engine (`record/thread.rs` RECORD_WARN_FREE_MIB / RECORD_STOP_FREE_MIB,
- * RECORD_BITRATE plus nbe-decode's AAC ENCODE_BIT_RATE); a test reads those. */
+ * RECORD_BITRATE plus nbe-decode's AAC ENCODE_BIT_RATE for each track: the
+ * whole show, its four sorts of sound and "Other guests"); a test reads those. */
 export const RECORD_WARN_FREE_MIB = 1024;
 export const RECORD_STOP_FREE_MIB = 256;
-export const RECORD_TAKE_BITS_PER_SECOND = 8_000_000 + 192_000;
+export const RECORD_TAKE_BITS_PER_SECOND = 8_000_000 + 6 * 192_000;
+/** v0.4.46 row 94, `record/own.rs`: where the guests' own files end, for the
+ * take's sake, and what each of them writes until then. */
+export const RECORD_GUEST_STOP_FREE_MIB = 2048;
+export const RECORD_GUEST_BITS_PER_SECOND = 4_000_000 + 192_000;
 
-/** Rough minutes of take that fit in `freeMib`, before the engine's stop floor. */
-export function recordMinutesLeft(freeMib: number): number {
-  const usable = Math.max(0, freeMib - RECORD_STOP_FREE_MIB);
-  const mibPerMinute = (RECORD_TAKE_BITS_PER_SECOND / 8 / (1024 * 1024)) * 60;
-  return Math.floor(usable / mibPerMinute);
+/** Rough minutes of take that fit in `freeMib`, before the engine's stop
+ * floor, with `guests` in files of their own for as long as those go on. */
+export function recordMinutesLeft(freeMib: number, guests = 0): number {
+  const minutes = (mib: number, bitsPerSecond: number): number => Math.max(0, mib) / ((bitsPerSecond / 8 / (1024 * 1024)) * 60);
+  const shared = guests === 0 ? 0 : Math.max(0, freeMib - RECORD_GUEST_STOP_FREE_MIB);
+  const alone = freeMib - shared - RECORD_STOP_FREE_MIB;
+  return Math.floor(minutes(shared, RECORD_TAKE_BITS_PER_SECOND + guests * RECORD_GUEST_BITS_PER_SECOND) + minutes(alone, RECORD_TAKE_BITS_PER_SECOND));
+}
+
+/** The guests whose own files are being written now. */
+export function guestFiles(take: RecordTakeLine | undefined): number {
+  return take?.state === "recording" ? (take.guests ?? []).filter((g) => g.ended === null).length : 0;
 }
 
 /** How long a ticker change has to land before the engine's count is read
@@ -719,6 +735,7 @@ export class OperatorSignals {
     this.tickerOnAir();
     this.recordTake();
     this.recordSpace();
+    this.recordGuests();
   }
 
   /**
@@ -817,6 +834,26 @@ export class OperatorSignals {
     } else if (free >= RECORD_WARN_FREE_MIB + 64) {
       lane.clear(ALERT.recordLowSpace.id, `${Math.round(free)} MiB free again`);
     }
+  }
+
+  /** v0.4.46 row 94: while recording, whose own file is not being written, and why. */
+  private recordGuests(): void {
+    const { state, lane } = this.i;
+    if (state.recordState !== "recording") {
+      lane.clear(ALERT.recordGuest.id, "the take was stopped");
+      return;
+    }
+    const fresh = this.freshReport();
+    if (fresh === null) return;
+    const take = fresh.frame.recordTake;
+    // With the take itself, theirs are over too: `record.failed` says it.
+    const lost = take?.state === "recording" ? (take.guests ?? []).filter((g) => g.ended !== null) : [];
+    if (lost.length === 0) {
+      lane.clear(ALERT.recordGuest.id, "every guest here has a file of their own");
+      return;
+    }
+    const each = lost.map((g) => `${state.guests.get(g.guestId)?.displayName || g.guestId}: ${g.ended}`);
+    lane.raise(ALERT.recordGuest, "warning", `not recorded in a file of their own: ${each.join("; ")}. The show's recording goes on`);
   }
 
   /** The last report the audio evaluation counted, and its underrun total. */

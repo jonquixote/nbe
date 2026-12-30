@@ -659,6 +659,10 @@ pub struct AudioGraph {
     /// counts the rest in `ended_overflow`, so it never allocates.
     ended: Vec<EndedVoice>,
     ended_overflow: u64,
+    /// Where a guest's voice goes as it comes in, whatever the show makes of
+    /// it: their own file, while there is a take (v0.4.46 row 94). By their
+    /// id, so that one who calls again goes on in the same.
+    guest_taps: BTreeMap<String, std::sync::Arc<crate::record::AudioTap>>,
     /// Master-bus record tap (WU34, SPSC rewrite): `None` until `set_record_tap`. When
     /// present, `render` pushes a copy of the post-master mix into it via the
     /// tap's lock-free `push` (atomic head publish, preallocated ring, no
@@ -727,6 +731,7 @@ impl AudioGraph {
             talk: Ramp::new(0.0),
             talk_trace: Vec::new(),
             talk_trace_len: 0,
+            guest_taps: BTreeMap::new(),
             record_tap: None,
             stream_tap: None,
             voice_tap: None,
@@ -837,6 +842,17 @@ impl AudioGraph {
     }
 
     /// Detach the record tap.
+    /// The take is over: no guest's file takes any more. See
+    /// [`Self::tap_guest`].
+    pub fn clear_guest_taps(&mut self) {
+        self.guest_taps.clear();
+    }
+
+    /// Guest G's voice, before the show's fader, mute and door, goes here too.
+    pub fn tap_guest(&mut self, guest_id: &str, tap: std::sync::Arc<crate::record::AudioTap>) {
+        self.guest_taps.insert(guest_id.to_string(), tap);
+    }
+
     pub fn clear_record_tap(&mut self) {
         self.record_tap = None;
     }
@@ -1427,6 +1443,7 @@ impl AudioGraph {
             others_scratch,
             house_frame_rate,
             rendered_samples,
+            guest_taps,
             record_tap,
             stream_tap,
             voice_tap,
@@ -1661,6 +1678,9 @@ impl AudioGraph {
             let buf = &mut buf[..out.len()];
             buf.fill(0.0);
             render_sources(guest_sources, buf, base, block, *house_frame_rate);
+            if let Some(own) = guest_taps.get(gid) {
+                own.push_at(buf, base);
+            }
             if let (true, Some(talker)) = (listening, &mut bus.talker) {
                 talker.hear(buf);
             }

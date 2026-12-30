@@ -114,6 +114,8 @@ pub struct FrameMailbox {
     mirrored: AtomicBool,
     /// The devices that have had a way in ([`Feed`]).
     feeds: AtomicU64,
+    /// A guest's own file, while there is a take (v0.4.46 row 94).
+    copies: Mutex<Option<Arc<crate::record::own::Pictures>>>,
 }
 
 #[derive(Debug, Default)]
@@ -190,6 +192,7 @@ impl Default for FrameMailbox {
             given_up: AtomicBool::new(false),
             mirrored: AtomicBool::new(false),
             feeds: AtomicU64::new(0),
+            copies: Mutex::default(),
         }
     }
 }
@@ -216,12 +219,20 @@ impl FrameMailbox {
         self.mirrored.store(on, Ordering::SeqCst);
     }
 
+    /// Each picture from now on goes into this file too, or no longer.
+    pub fn copy_to(&self, file: Option<Arc<crate::record::own::Pictures>>) {
+        *self.copies.locked() = file;
+    }
+
     /// The capture side: replace the newest frame.
     pub fn publish(&self, frame: LiveFrame) {
         self.put(self.slot.locked(), frame);
     }
 
     fn put(&self, mut slot: std::sync::MutexGuard<'_, Slot>, frame: LiveFrame) {
+        if let Some(file) = &*self.copies.locked() {
+            file.put(&frame);
+        }
         // Counted in before the uploader can see it, so a telemetry read
         // (uploaded, then overwritten, then in) never finds a frame uploaded
         // or overwritten that is not yet counted in.
@@ -889,6 +900,13 @@ impl LiveInputs {
     /// The mailbox for a source, if it is running.
     pub fn mailbox(&self, source_id: &str) -> Option<Arc<FrameMailbox>> {
         self.sources.locked().get(source_id).map(|(m, _)| m.clone())
+    }
+
+    /// The take is over: no picture goes into a guest's own file any more.
+    pub fn end_copies(&self) {
+        for (mailbox, _) in self.sources.locked().values() {
+            mailbox.copy_to(None);
+        }
     }
 
     /// Whether these cameras run, or are being opened, and no other.

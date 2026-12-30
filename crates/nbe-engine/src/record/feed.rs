@@ -596,14 +596,14 @@ pub fn clear_ended_take(state: &crate::state::EngineState) -> Option<String> {
     if let Some(mut session) = session_guard.take() {
         session.abandon();
     }
-    *state.record_tap.locked() = None;
+    state.detach_take();
     *state.record_state.locked() = crate::state::RecordState::Idle;
     tracing::info!(%reason, "record.start: cleared a take that ended on its own (fresh start)");
     Some(reason)
 }
 
 pub fn end_take_on_chain_loss(state: &crate::state::EngineState, cause: &str) -> String {
-    *state.record_tap.locked() = None;
+    state.detach_take();
     if let Some(mut session) = state.record_session.locked().take() {
         session.abandon();
     }

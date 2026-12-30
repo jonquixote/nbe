@@ -37,6 +37,20 @@ impl PartialEq for GuestReturnFeed {
     }
 }
 
+/// Where a guest's voice is written down as it comes in (v0.4.46 row 94).
+#[derive(Clone)]
+pub struct GuestTap(pub std::sync::Arc<crate::record::AudioTap>);
+impl std::fmt::Debug for GuestTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GuestTap")
+    }
+}
+impl PartialEq for GuestTap {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One audio intent, parsed from a Section 16.8 directive.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioCommand {
@@ -161,6 +175,13 @@ pub enum AudioCommand {
         /// a cut and for everything else.
         over_frames: u64,
     },
+    /// A guest's voice goes into their own file from now on (v0.4.46 row 94).
+    TapGuest {
+        guest_id: String,
+        tap: GuestTap,
+    },
+    /// The take is over, and the guests' files with it.
+    UntapGuests,
     /// A guest left: its bus and its return feed go.
     RemoveGuest {
         guest_id: String,
@@ -690,6 +711,8 @@ pub fn apply(
                 );
                 tracing::info!(guest = %guest_id, in_show, "a guest is heard, or backstage");
             }
+            AudioCommand::TapGuest { guest_id, tap } => graph.tap_guest(&guest_id, tap.0),
+            AudioCommand::UntapGuests => graph.clear_guest_taps(),
             AudioCommand::RemoveGuest { guest_id } => {
                 graph.remove_guest(&guest_id);
                 tracing::info!(guest = %guest_id, "guest bus removed");

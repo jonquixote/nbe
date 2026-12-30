@@ -1031,8 +1031,12 @@ export const RecordTakeLineSchema = z
   .object({
     state: z.string(),
     reason: z.string().nullable(),
+    // The guests with a file of their own beside the take (v0.4.46 row 94):
+    // `ended` says why one's ended before the take, or was never begun.
+    guests: z.array(z.object({ guestId: z.string(), ended: z.string().nullable() }).strict()).optional(),
   })
   .strict();
+export type RecordTakeLine = z.infer<typeof RecordTakeLineSchema>;
 
 // The board's "sound playing" state (the user's ruling of 2026-12-04, GUI
 // PR 4): one soundboard voice playing now.

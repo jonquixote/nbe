@@ -92,6 +92,11 @@ let framesOfTheDropped: { before: number; first: number; last: number; ticks: nu
 let heardAlone: { ageMs: number; level: number | null; said: boolean; name: string | undefined } | null = null;
 /** Row 92: what the operator is told of a guest who joined while the host was on the View: the sound that arrives, and the sound the viewers have. */
 let backstage: { arriving: number | null; heard: number | null } | null = null;
+/** Row 94: the guest's own file beside the take, and what the engine said of it meanwhile. */
+let ownFile = "";
+let ownFileSaid: unknown = null;
+/** Row 94: a take, and the guest's own file, of a time that they were backstage all through. */
+let unheard: { take: string; own: string } | null = null;
 let dropsAtStart = 0;
 let dropsAtEnd = 0;
 /** The take's window on the wall clock (ms), for the engine's dropped-frame lines in it. */
@@ -288,10 +293,10 @@ function writePackage(): string {
   return dir;
 }
 
-function framesFrom(t: number, n: number): Buffer[] {
+function framesFrom(t: number, n: number, file = recording): Buffer[] {
   const r = spawnSync(
     FFMPEG,
-    ["-v", "error", "-ss", t.toFixed(3), "-i", recording, "-frames:v", String(n), "-vf", `scale=${W}:${H}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+    ["-v", "error", "-ss", t.toFixed(3), "-i", file, "-frames:v", String(n), "-vf", `fps=30,scale=${W}:${H}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
     { maxBuffer: W * H * 3 * (n + 2) },
   );
   assert.equal(r.status, 0, `ffmpeg decode: ${r.stderr?.toString()}`);
@@ -299,6 +304,21 @@ function framesFrom(t: number, n: number): Buffer[] {
   const out: Buffer[] = [];
   for (let i = 0; i + size <= r.stdout.length; i += size) out.push(r.stdout.subarray(i, i + size));
   return out;
+}
+
+/** The take that has come since `before`, and the file of the one guest who was there, called `name`. */
+function newFiles(before: string[], name: string): { take: string; own: string } {
+  const mp4s = readdirSync(recordDir).filter((f) => f.endsWith(".mp4") && !before.includes(f)).sort();
+  const take = mp4s[0]?.replace(/\.mp4$/, "");
+  assert.deepEqual(mp4s, [`${take}.mp4`, `${take}_${name}.mp4`], "one recording, and one of the guest");
+  return { take: join(recordDir, mp4s[0]!), own: join(recordDir, mp4s[1]!) };
+}
+
+/** What ffprobe reads of a file's tracks. */
+function streamsOf(file: string): Array<Record<string, unknown>> {
+  const r = spawnSync(join(dirname(FFMPEG), "ffprobe"), ["-v", "error", "-show_streams", "-of", "json", file], { encoding: "utf8" });
+  assert.equal(r.status, 0, `ffprobe: ${r.stderr}`);
+  return (JSON.parse(r.stdout) as { streams: Array<Record<string, unknown>> }).streams;
 }
 
 /** Left-channel PCM, 48 kHz float, from a file or URL with extra input args: of a take the whole show's sound, or another of its tracks. */
@@ -549,6 +569,7 @@ before(async () => {
     console.log(`guest e2e: the return could not be read: ${String(e).slice(0, 300)}`);
   }
   await sleep(1000);
+  ownFileSaid = ticks.at(-1)!.data["recordTake"];
   dropsAtEnd = droppedNow();
   dropsToMs = Date.now();
 
@@ -576,9 +597,9 @@ before(async () => {
   assert.equal(stop.status, "ok");
   assert.ok(await server.awaitApplied((stop["stateVersion"] ?? 0) as number, 60_000), "record.stop applied");
   await applied("guest.disconnect", { guestId: "g1" });
-  const mp4s = readdirSync(recordDir).filter((f) => f.endsWith(".mp4"));
-  assert.equal(mp4s.length, 1, `one recording: ${JSON.stringify(mp4s)}`);
-  recording = join(recordDir, mp4s[0]!);
+  const { take, own } = newFiles([], "Guest");
+  recording = take;
+  ownFile = own;
   const keep = process.env.NBE_GUEST_E2E_KEEP;
   if (keep) copyFileSync(recording, keep);
   console.log(`guest e2e: View drops during the take ${dropsAtStart} -> ${dropsAtEnd}; guest line ${JSON.stringify(guestLine(ticks.at(-1)?.data ?? {}))}`);
@@ -606,6 +627,8 @@ before(async () => {
   // the same, by their name, which may change meanwhile.
   const level = (d: Record<string, unknown>, bus: string) => ((d["busPeakDbfs"] as Record<string, number | null> | undefined) ?? {})[bus] ?? null;
   await applied("view.cut", { itemRef: "HOST" });
+  const filesBefore = readdirSync(recordDir);
+  await applied("record.start", {});
   await newCaller(false);
   await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL, displayName: "Ana" });
   await until("a guest who sends sound alone", 30_000, (d) => ((guestLine(d)?.["framesIn"] as number) ?? 0) > 20);
@@ -614,6 +637,9 @@ before(async () => {
   await until("a guest backstage, whose voice arrives", 10_000, (d) => (level(d, "guestIn:g1") ?? -120) > -40);
   backstage = { arriving: level(ticks.at(-1)!.data, "guestIn:g1"), heard: level(ticks.at(-1)!.data, "guest:g1") };
   console.log(`guest e2e: a guest backstage: ${JSON.stringify(backstage)}`);
+  await sleep(2000);
+  await applied("record.stop", {});
+  unheard = newFiles(filesBefore, "Ana");
   await applied("view.cut", { itemRef: "G1" });
   await until("a guest who is on the View and heard", 10_000, (d) => (level(d, "guest:g1") ?? -120) > -40 && level(d, "guestIn:g1") === null);
   await applied("guest.placeholder", { guestId: "g1", name: "Ana Ruiz" });
@@ -774,10 +800,7 @@ test("[D] the guest's 1 kHz is in the program next to the program's own 440 Hz",
 
 test("[91] the take has the guest and the microphone each on a track of its own, by name", (t) => {
   if (skipReason) return t.skip(skipReason);
-  const r = spawnSync(join(dirname(FFMPEG), "ffprobe"), ["-v", "error", "-show_streams", "-of", "json", recording], { encoding: "utf8" });
-  assert.equal(r.status, 0, `ffprobe: ${r.stderr}`);
-  const streams = (JSON.parse(r.stdout) as { streams: Array<Record<string, unknown>> }).streams;
-  assertTakeTracks(streams, ["Guest g1", "Other guests"]);
+  assertTakeTracks(streamsOf(recording), ["Guest g1", "Other guests"]);
   const at = ["-ss", "1.0", "-t", "2", "-i", recording];
   const [mic, guestsOwn, others] = [1, 5, 6].map((track) => pcm(at, [], track));
   const tones = (x: Float32Array) => ({ guest: toneDbfs(x, 1000), program: toneDbfs(x, 440) });
@@ -785,6 +808,36 @@ test("[91] the take has the guest and the microphone each on a track of its own,
   assert.ok(tones(mic!).program > -60 && tones(mic!).guest < -80, "the microphone alone");
   assert.ok(tones(guestsOwn!).guest > -60 && tones(guestsOwn!).program < -80, "the guest alone");
   assert.ok(tones(others!).guest < -80 && tones(others!).program < -80, "and nobody on the others'");
+});
+
+test("[94] a guest has a file of their own beside the take: as long, their picture and their voice alone, and backstage too", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(ownFileSaid, { state: "recording", reason: null, guests: [{ guestId: "g1", ended: null }] });
+  assert.ok(unheard !== null, "the second take ran");
+  const seconds = (file: string) => streamsOf(file).map((s) => Number(s["duration"]));
+  for (const [take, own] of [[recording, ownFile], [unheard.take, unheard.own]] as const) {
+    const [whole, theirs] = [seconds(take)[0]!, seconds(own)];
+    console.log(`the take ${whole} s, the guest's own file ${JSON.stringify(theirs)}`);
+    assert.equal(theirs.length, 2, "a picture and a voice");
+    for (const s of theirs) assert.ok(Math.abs(s - whole) < 0.1, `as long as the take: ${s} of ${whole}`);
+  }
+  const at = ["-ss", "1.0", "-t", "2", "-i"];
+  const own = pcm([...at, ownFile]);
+  assert.ok(toneDbfs(own, 1000) > -60 && toneDbfs(own, 440) < -80, "their voice, and nothing of the show");
+  const [a, b] = [framesFrom(1.0, 1, ownFile)[0]!, framesFrom(1.5, 1, ownFile)[0]!];
+  assert.ok(changedInGuest(a, b) > 2000, "their picture moves");
+  // The same moment is at the same time in both, but for the few frames that
+  // a guest's picture takes from its arrival to the View.
+  const seen = framesFrom(1.5, 1)[0]!;
+  const unlike = framesFrom(1.5 - 6 / 30, 13, ownFile).map((f) => changedInGuest(f, seen));
+  const late = 6 - unlike.indexOf(Math.min(...unlike));
+  console.log(`the View shows the guest ${late} frames after their own file: ${JSON.stringify(unlike)}`);
+  normativeOnly("the View is at most 4 frames behind the guest's own file", () => assert.ok(late >= 0 && late <= 4, `${late} frames`));
+  // They came while the second was made; its last two seconds have them.
+  const last = ["-sseof", "-1.5", "-t", "1", "-i"];
+  const [show, them] = [pcm([...last, unheard.take]), pcm([...last, unheard.own])];
+  assert.ok(toneDbfs(show, 1000) < -80, "the viewers' recording has nobody who was backstage");
+  assert.ok(toneDbfs(them, 1000) > -60, "their own has them");
 });
 
 test("[D] AC-18: the guest's return carries the program and not the guest (1 kHz at most -80 dBFS)", (t) => {

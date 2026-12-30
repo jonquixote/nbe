@@ -803,6 +803,18 @@ impl AudioDeviceLine {
 pub struct RecordTakeLine {
     pub state: String,
     pub reason: Option<String>,
+    /// The guests with a file of their own beside the take (v0.4.46 row 94).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guests: Vec<RecordGuestLine>,
+}
+
+/// One guest's own file (v0.4.46 row 94).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordGuestLine {
+    pub guest_id: String,
+    /// Why it ended before the take; none while it is being written.
+    pub ended: Option<String>,
 }
 
 impl RecordTakeLine {
@@ -811,6 +823,7 @@ impl RecordTakeLine {
         Self {
             state: "none".into(),
             reason: None,
+            guests: Vec::new(),
         }
     }
 
@@ -818,6 +831,7 @@ impl RecordTakeLine {
         Self {
             state: "recording".into(),
             reason: None,
+            guests: Vec::new(),
         }
     }
 
@@ -825,6 +839,7 @@ impl RecordTakeLine {
         Self {
             state: "failed".into(),
             reason: Some(reason.to_string()),
+            guests: Vec::new(),
         }
     }
 }

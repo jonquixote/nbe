@@ -1509,7 +1509,7 @@ impl DirectiveHandler {
                 }
                 (_, true) => {
                     if record_active {
-                        *self.state.record_tap.locked() = None;
+                        self.state.detach_take();
                         if let Some(mut s) = self.state.record_session.locked().take() {
                             s.abandon();
                         }
@@ -1650,7 +1650,7 @@ impl DirectiveHandler {
                 Ok(())
             }
         };
-        *self.state.record_tap.locked() = None;
+        self.state.detach_take();
         *self.state.record_state.locked() = RecordState::Idle;
         match &result {
             Ok(()) => {
@@ -2345,7 +2345,50 @@ impl DirectiveHandler {
         *self.state.record_tap.locked() = Some(tap);
         *self.state.record_session.locked() = Some(session);
         *self.state.record_state.locked() = RecordState::Recording;
+        let here: Vec<String> = self
+            .state
+            .live
+            .guest_names
+            .locked()
+            .keys()
+            .cloned()
+            .collect();
+        for source in here {
+            if let Some(guest_id) = crate::live::guest_of_source(&source) {
+                self.record_guest(guest_id);
+            }
+        }
         Ok(())
+    }
+
+    /// While there is a take, a guest who is here has a file of their own
+    /// beside it (v0.4.46 row 94). Without one the show's goes on as it is.
+    fn record_guest(&self, guest_id: &str) {
+        let source = crate::live::guest_source_id(guest_id);
+        let Some(mailbox) = self.state.live.mailbox(&source) else {
+            return;
+        };
+        let name = self.state.live.guest_names.locked().get(&source).cloned();
+        let name = name.map(|n| n.locked().clone()).unwrap_or_default();
+        let state = Arc::downgrade(&self.state);
+        let clock = Arc::new(move || state.upgrade()?.master_frame());
+        let way = match self.state.record_session.locked().as_mut() {
+            Some(take) => take.guests.of(guest_id, &name, clock),
+            None => return,
+        };
+        match way {
+            Ok((pictures, tap)) => {
+                mailbox.copy_to(Some(pictures));
+                self.state
+                    .push_audio_command(crate::audio_control::AudioCommand::TapGuest {
+                        guest_id: guest_id.to_string(),
+                        tap: crate::audio_control::GuestTap(tap),
+                    });
+            }
+            Err(e) => {
+                tracing::warn!(guest = %guest_id, err = %e, "record: a guest has no file of their own");
+            }
+        }
     }
 
     /// `record.stop` ends the take gracefully: signal + bounded wait for the
@@ -2421,7 +2464,7 @@ impl DirectiveHandler {
             // successful stop below); the next start/load clears anyway.
             None => Ok(()),
         };
-        *self.state.record_tap.locked() = None;
+        self.state.detach_take();
         *self.state.record_state.locked() = RecordState::Idle;
         match &result {
             Ok(()) if owned => {
@@ -4474,6 +4517,7 @@ impl DirectiveHandler {
                     return_producer,
                 )))),
             });
+        self.record_guest(guest_id);
         Ok(())
     }
 

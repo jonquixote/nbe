@@ -16,6 +16,8 @@ section { display: flex; flex-direction: column; gap: 12px; }
 .stand.next strong { color: var(--green); }
 .stand.air { background: var(--gold); border-color: var(--gold); color: #1a1206; box-shadow: 0 0 36px #f2b54466; }
 .stand .talk { margin-top: 6px; font-weight: 700; }
+.kept { margin: 0; font-size: 16px; font-weight: 600; }
+.kept::before { content: ""; display: inline-block; width: 11px; height: 11px; margin-right: 9px; border-radius: 50%; background: var(--red); }
 .message { border-color: var(--ink); }
 .message span { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: var(--dim); }
 .message strong { font-size: 21px; overflow-wrap: anywhere; }

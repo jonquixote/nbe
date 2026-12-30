@@ -1308,7 +1308,7 @@ struct OutColumn: View {
             let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
             let left = t.recordMinutesLeft.map { "\($0) min left" }
             OutRow(role: o.role, word: on ? o.word : "Recording \(o.word.lowercased())",
-                   detail: failure ?? [on ? time : nil, on ? left ?? free : free].compactMap { $0 }.joined(separator: " · "), trouble: failure == nil ? nil : .fault) {
+                   detail: failure ?? [on ? time : nil, on ? left ?? free : free, on ? RecordRoom.guests(t.recordTake) : nil].compactMap { $0 }.joined(separator: " · "), trouble: failure == nil ? nil : .fault) {
                 ArmedButton(model: model, armed: $armed, title: on ? "STOP REC" : "START REC",
                             command: on ? .recordStop : .recordStart(outputId: nil), role: on ? .live : .onAir,
                             enabled: on || mayStart, acts: true)

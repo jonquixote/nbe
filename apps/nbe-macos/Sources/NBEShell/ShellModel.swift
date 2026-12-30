@@ -938,7 +938,7 @@ public enum Fixture {
         {"ts":1768000000000,"showState":"RUNNING","masterClockFrame":54000,"viewItem":"B2","previewItem":"B3",
          "droppedFramesTotal":0,"renderGpuTimeMs":4.7,"engineCpuPercent":41,"frameWorkMsMax":14.2,"frameWorkMsMean":6.3,
          "gpu":{"setting":"discrete","source":"default","adapter":"AMD Radeon Pro 555X","kind":"discrete"},"decodeSessions":4,"streamState":"live","streamBufferMs":210,
-         "streamTransportState":"live","streamPlaces":[{"id":"youtube","state":"live","dropped":0},{"id":"twitch","state":"live","dropped":0},{"id":"show","state":"live","dropped":0}],"recordState":"recording","recordSpaceMib":512000,"masterClockDriftMs":0.2,
+         "streamTransportState":"live","streamPlaces":[{"id":"youtube","state":"live","dropped":0},{"id":"twitch","state":"live","dropped":0},{"id":"show","state":"live","dropped":0}],"recordState":"recording","recordSpaceMib":512000,"recordTake":{"state":"recording","reason":null,"guests":[{"guestId":"ana","ended":null},{"guestId":"ben","ended":null}]},"masterClockDriftMs":0.2,
          "fallbackActive":false,"qualityProfile":"consumer","degradationRung":0,"watchdogTripsTotal":0,
          "watchdogClearsTotal":0,"readAheadMissesTotal":0,"automationHold":false,"audioUnderrunsTotal":0,
          "audioDriftMs":0.4,"busPeakDbfs":{"master":-12.3,"mic":-18.0,"sfx":-24.0,"clip":-120},

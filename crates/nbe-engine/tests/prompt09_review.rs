@@ -151,7 +151,8 @@ fn writer_window_accumulation_is_bounded_and_sheds_counted() {
     );
 
     // Audio side: packets with no video window to join accumulate too.
-    let mut w2 = RecordingWriter::create(&test_params(dir.path())).expect("create must succeed");
+    let other = tempfile::tempdir().expect("tempdir must succeed");
+    let mut w2 = RecordingWriter::create(&test_params(other.path())).expect("create must succeed");
     let tone: Vec<f32> = (0..48_000 * 8)
         .flat_map(|n| {
             let v = 0.5 * (2.0 * std::f32::consts::PI * 440.0 * n as f32 / 48_000.0).sin();
@@ -168,6 +169,20 @@ fn writer_window_accumulation_is_bounded_and_sheds_counted() {
         w2.dropped_audio_packets() > 0,
         "shed audio must be counted (drop-oldest-counted)"
     );
+}
+
+// v0.4.46 row 94: a recording cannot be made again, so none is written over.
+#[test]
+fn a_second_recording_of_one_name_is_refused_and_the_first_is_untouched() {
+    if !aac_or_skip() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir must succeed");
+    let p = test_params(dir.path());
+    let first = dir.path().join(nbe_engine::record::recording_filename(&p));
+    std::fs::write(&first, b"last week's show").expect("a file of that name");
+    assert!(RecordingWriter::create(&p).is_err());
+    assert_eq!(std::fs::read(&first).expect("there"), b"last week's show");
 }
 
 // Item 3: stop -> restart in the same second must not truncate.

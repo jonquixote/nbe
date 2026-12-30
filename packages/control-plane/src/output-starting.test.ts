@@ -28,7 +28,7 @@ import { ControlPlaneState } from "./state.js";
 import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
 import { NO_PREFLIGHT } from "./test-preflight.js";
 import { readFileSync } from "node:fs";
-import { RECORD_STOP_FREE_MIB, RECORD_TAKE_BITS_PER_SECOND, RECORD_WARN_FREE_MIB, recordMinutesLeft } from "./alerts.js";
+import { RECORD_GUEST_BITS_PER_SECOND, RECORD_GUEST_STOP_FREE_MIB, RECORD_STOP_FREE_MIB, RECORD_TAKE_BITS_PER_SECOND, RECORD_WARN_FREE_MIB, recordMinutesLeft } from "./alerts.js";
 import { tempDir } from "./test-tmp.js";
 
 const ADMIN = "admin-token";
@@ -322,16 +322,23 @@ test("no engine connected: a start is refused at once, naming why, and changes n
 test("the low-space lines and the take's rate are the engine's", () => {
   const thread = readFileSync(join(import.meta.dirname, "../../../crates/nbe-engine/src/record/thread.rs"), "utf8");
   const aac = readFileSync(join(import.meta.dirname, "../../../crates/nbe-decode/src/aac.rs"), "utf8");
+  const own = readFileSync(join(import.meta.dirname, "../../../crates/nbe-engine/src/record/own.rs"), "utf8");
   const num = (src: string, re: RegExp): number => Number((re.exec(src)?.[1] ?? "NaN").replace(/_/g, ""));
   assert.equal(num(thread, /pub const RECORD_WARN_FREE_MIB: f64 = ([\d_.]+);/), RECORD_WARN_FREE_MIB);
   assert.equal(num(thread, /pub const RECORD_STOP_FREE_MIB: f64 = ([\d_.]+);/), RECORD_STOP_FREE_MIB);
   const video = num(thread, /const RECORD_BITRATE: u32 = ([\d_]+);/);
   const audio = num(aac, /const ENCODE_BIT_RATE: u32 = ([\d_]+);/);
-  assert.equal(RECORD_TAKE_BITS_PER_SECOND, video + audio);
-  // ~58.6 MiB a minute: 1 GiB is 13 minutes before the stop floor, 2 GiB 30.
-  assert.equal(recordMinutesLeft(1024), 13);
-  assert.equal(recordMinutesLeft(2048), 30);
+  assert.equal(RECORD_TAKE_BITS_PER_SECOND, video + 6 * audio);
+  assert.equal(num(own, /pub const STOP_FREE_MIB: f64 = ([\d_.]+);/), RECORD_GUEST_STOP_FREE_MIB);
+  assert.equal(RECORD_GUEST_BITS_PER_SECOND, num(own, /const BITRATE: u32 = ([\d_]+);/) + audio);
+  // ~65.5 MiB a minute: 1 GiB is 11 minutes before the stop floor, 2 GiB 27.
+  assert.equal(recordMinutesLeft(1024), 11);
+  assert.equal(recordMinutesLeft(2048), 27);
   assert.equal(recordMinutesLeft(200), 0);
+  // Two guests' own files take 60 MiB a minute more, and end at 2 GiB.
+  assert.equal(recordMinutesLeft(1024, 2), 11);
+  assert.equal(recordMinutesLeft(12_288), 183);
+  assert.equal(recordMinutesLeft(12_288, 2), 109);
 });
 
 test("recording with under 1 GiB free raises record.lowSpace with the minutes left; it clears with space back or the take stopped", { skip: NO_PREFLIGHT }, async () => {
@@ -347,7 +354,7 @@ test("recording with under 1 GiB free raises record.lowSpace with the minutes le
   assert.ok(await eventually(async () => (await low()) !== undefined), "under 1 GiB: the alert");
   const a = (await low())!;
   assert.equal(a.severity, "warning");
-  assert.equal(a.reason, "800 MiB free on the record volume, about 9 min at the take's rate; the engine stops and finalises the take itself under 256 MiB");
+  assert.equal(a.reason, "800 MiB free on the record volume, about 8 min at the take's rate; the engine stops and finalises the take itself under 256 MiB");
   e.set({ spaceMib: 2000 });
   assert.ok(await eventually(async () => (await low()) === undefined), "space back: cleared");
   e.set({ spaceMib: 700 });

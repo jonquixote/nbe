@@ -13,11 +13,12 @@ import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
 import { StandWatch, type Stand } from "./guest-stand.js";
+import type { RecordTakeLine } from "./protocol.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState, type PackageInfo } from "./state.js";
 import { tempDir } from "./test-tmp.js";
 
-const NOWHERE: Stand = { air: false, next: false, heard: false, muted: false, talk: false, message: null };
+const NOWHERE: Stand = { air: false, next: false, heard: false, muted: false, talk: false, recorded: false, message: null };
 
 /** HOST has nobody but the host; TWO has g1 beside them. */
 function show(): PackageInfo {
@@ -161,6 +162,32 @@ test("the slate and black hide a guest, whose voice goes on", async (t) => {
   assert.deepEqual(state.guestStand("nobody"), NOWHERE);
 });
 
+test("a guest is told while a recording has them, backstage too", async (t) => {
+  const { state, run, ask, invited, calls } = await desk(t);
+  await run("view.cut", { itemRef: "HOST" });
+  const token = await invited();
+  calls(token);
+  const recorded = () => state.guestStand("g1").recorded;
+  assert.equal(recorded(), false);
+  const answer = (await ask(token)).json() as Promise<Told>;
+  const waits = ask(token, (await answer).tag);
+  state.recordState = "recording";
+  assert.equal(recorded(), true, "before the engine has said whose files it writes");
+  assert.equal(state.guestStand("nobody").recorded, false);
+  let take: RecordTakeLine = { state: "recording", reason: null, guests: [{ guestId: "g1", ended: null }] };
+  state.engineStatus = () => ({ connected: true, applied: 1, outputs: { streamTransportState: "none", recordTake: take } });
+  assert.equal(recorded(), true);
+  // The change of anything wakes the page that waits.
+  await run("preview.set", { itemRef: "TWO" });
+  assert.equal(((await (await waits).json()) as Told).recorded, true);
+  take = { ...take, guests: [{ guestId: "g1", ended: "the disk is short" }] };
+  assert.equal(recorded(), false, "backstage, and no file of their own");
+  await run("guest.backstage", { guestId: "g1", backstage: false });
+  assert.equal(recorded(), true, "in the show, whose recording goes on");
+  take = { state: "failed", reason: "gone", guests: take.guests! };
+  assert.equal(recorded(), false);
+});
+
 test("it is told to who is in the show by their own invite, and a dropped guest is told that it is over", async (t) => {
   const { run, ask, invited, calls } = await desk(t);
   const token = await invited();
@@ -293,8 +320,10 @@ function pageOf(answers: (path: string) => Promise<{ status: number; body?: unkn
       return { status, ok: status < 300, headers: new Headers(), json: async () => body, text: async () => "v=0" };
     },
   }));
+  const kept = /id="kept"[^>]*>([^<]+)</.exec(html)![1]!;
+  els.get("kept")!.textContent = kept;
   /** What the guest can read: every line with words that is not hidden. */
-  const reads = () => ["title", "status", ...(els.get("stand")!.hidden ? [] : ["where", "why"]), ...(els.get("message")!.hidden ? [] : ["words"])]
+  const reads = () => ["title", "status", ...(els.get("stand")!.hidden ? [] : ["where", "why"]), "kept", ...(els.get("message")!.hidden ? [] : ["words"])]
     .map((id) => els.get(id)!).filter((e) => !e.hidden && e.textContent !== "").map((e) => e.textContent);
   return { document, els, track, reads };
 }
@@ -307,9 +336,9 @@ test("the page of a guest who is dropped says so, and shuts their camera", async
   page.els.get("join")!.press();
   await sleep(20);
   assert.deepEqual(page.reads(), ["You are connected."]);
-  stands.shift()!({ status: 200, body: { ...NOWHERE, air: true, heard: true, message: "Wrap up, please", tag: "a" } });
+  stands.shift()!({ status: 200, body: { ...NOWHERE, air: true, heard: true, recorded: true, message: "Wrap up, please", tag: "a" } });
   await sleep(20);
-  assert.deepEqual(page.reads(), ["YOU ARE ON THE AIR", "The viewers see and hear you.", "Wrap up, please"], "their stand in place of the call's own line");
+  assert.deepEqual(page.reads(), ["YOU ARE ON THE AIR", "The viewers see and hear you.", "You are being recorded.", "Wrap up, please"], "their stand in place of the call's own line");
   assert.deepEqual([page.document.title, page.track.stopped], ["YOU ARE ON THE AIR", false]);
   stands.shift()!({ status: 410 });
   await sleep(20);

@@ -372,6 +372,13 @@ public enum RecordRoom {
         if m >= hours * 60 { return "over \(hours) hours of room left" }
         return m >= 60 ? "\(m / 60) h \(m % 60) min of room left" : "\(m) min of room left"
     }
+
+    /// The guests in files of their own beside the recording (v0.4.46 row 94).
+    public static func guests(_ take: RecordTake?) -> String? {
+        guard take?.state == "recording" else { return nil }
+        let n = (take?.guests ?? []).filter { $0.ended == nil }.count
+        return n == 0 ? nil : n == 1 ? "1 guest file" : "\(n) guest files"
+    }
 }
 
 /// The rundown as one line of light: a segment for each scene, as long as

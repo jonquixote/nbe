@@ -22,6 +22,8 @@ export interface Stand {
   muted: boolean;
   /** The operator talks to them, and the viewers do not hear that. */
   talk: boolean;
+  /** They are being recorded (v0.4.46 row 94). */
+  recorded: boolean;
   /** What the operator wrote to them. */
   message: string | null;
 }

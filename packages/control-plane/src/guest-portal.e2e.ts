@@ -299,7 +299,7 @@ test("[93] the guest is told where they stand once their call is in, and the str
   const mine = await stand(guestTunnel);
   assert.equal(mine.status, 200);
   const { tag, ...says } = (await mine.json()) as Record<string, unknown>;
-  assert.deepEqual(says, { air: false, next: false, heard: false, muted: false, talk: false, message: null });
+  assert.deepEqual(says, { air: false, next: false, heard: false, muted: false, talk: false, recorded: false, message: null });
   assert.match(String(tag), /^[\w-]{12}$/);
   assert.equal((await stand(strangerTunnel)).status, 401);
 });

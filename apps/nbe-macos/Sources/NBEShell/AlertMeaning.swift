@@ -81,6 +81,10 @@ public enum AlertMeaning {
             title: "RECORD VOLUME LOW",
             meaning: "Under 1 GiB is free where the take is written; the engine stops and finalises the take itself under 256 MiB.",
             action: "Free space on the record volume, or plan to stop the take; the file is kept either way."),
+        "record.guest": Entry(
+            title: "A GUEST HAS NO FILE OF THEIR OWN",
+            meaning: "The show's recording goes on, with the guest's voice on a track of its own; the extra file with their picture is not being written.",
+            action: "Nothing now. For the next recording, free space on the record disk."),
         "record.failed": Entry(
             title: "RECORDING STOPPED",
             meaning: "The take stopped recording on its own; the file keeps what was written before it stopped.",

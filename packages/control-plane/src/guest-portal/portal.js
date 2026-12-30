@@ -14,7 +14,8 @@
 //
 // Once they are in, the page asks where they stand (v0.4.46 row 93) and says
 // it large: whether the viewers see and hear them, whether they may be next,
-// and what the operator writes to them.
+// whether they are being recorded (row 94), and what the operator writes to
+// them.
 "use strict";
 
 // What a guest is told of where they stand; `mic`: they have not muted
@@ -93,7 +94,7 @@ function standWords(stand, mic, camera) {
     stop();
     if (stream) for (const t of stream.getTracks()) t.stop();
     if (awake) awake.release().catch(() => {});
-    for (const id of ["ready", "live", "me", "stand", "message"]) $(id).hidden = true;
+    for (const id of ["ready", "live", "me", "stand", "kept", "message"]) $(id).hidden = true;
     $("title").hidden = wasIn;
     $("status").hidden = false;
     document.title = wasIn ? "Your call is over" : "Join the show";
@@ -110,6 +111,7 @@ function standWords(stand, mic, camera) {
     if (leaving) return;
     const on = stand !== null && pub !== null && pub.connectionState === "connected";
     $("stand").hidden = !on;
+    $("kept").hidden = !on || !stand.recorded;
     $("status").hidden = on;
     if (!on) {
       document.title = "Join the show";

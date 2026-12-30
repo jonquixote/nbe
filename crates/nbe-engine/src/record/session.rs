@@ -155,6 +155,8 @@ pub struct RecordSession {
     /// Why the record thread ended without a stop, once it has (written by
     /// the thread, read by telemetry while the take is still believed on).
     ended_on_its_own: Arc<std::sync::Mutex<Option<String>>>,
+    /// The guests' own files, which begin and end with the take (row 94).
+    pub guests: crate::record::own::OwnFiles,
 }
 
 impl RecordSession {
@@ -253,6 +255,8 @@ impl RecordSession {
         let (control_tx, control_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let ended_on_its_own = Arc::new(std::sync::Mutex::new(None));
+        let span = Arc::new(crate::record::own::Span::default());
+        let guests = crate::record::own::OwnFiles::new(&params, span.clone());
         let handle = spawn_record_thread(ThreadArgs {
             params,
             initial_sets,
@@ -262,6 +266,7 @@ impl RecordSession {
             done_tx,
             skipped,
             ended_on_its_own: ended_on_its_own.clone(),
+            span,
         });
         Ok(Self {
             output_path,
@@ -273,6 +278,7 @@ impl RecordSession {
             finished: false,
             surface_pool: None,
             ended_on_its_own,
+            guests,
         })
     }
 
@@ -347,8 +353,15 @@ impl RecordSession {
         let rx = self.done_rx.take().expect("stop_and_finish called twice");
         // Unbounded control: the signal is never shed. If the thread is
         // already gone the send fails and the wait below reports it.
+        self.guests.hold();
         let _ = self.control_tx.send(ControlMsg::Stop);
-        match await_done(&rx, timeout) {
+        let result = self.ended(await_done(&rx, timeout));
+        self.guests.finish();
+        result
+    }
+
+    fn ended(&mut self, report: SessionResult) -> SessionResult {
+        match report {
             Ok(path) => {
                 self.finished = true;
                 self.join_thread();
