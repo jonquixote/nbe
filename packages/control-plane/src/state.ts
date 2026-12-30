@@ -521,6 +521,18 @@ interface OnAirField {
   /** A map or a set, read as `[key, value]` entries: undone key by key. */
   keyed?: true;
 }
+/** What was on the monitors before the T-bar's first move (v0.4.46 row 80). */
+export interface BeforeTbar {
+  view: { item: string; state: ItemState } | null;
+  viewItemStartFrame: number | null;
+  viewItemTakenAtMs: number | null;
+  previewWas: string | null;
+  /** What went into the Preview with it. */
+  next: { item: string; state: ItemState } | null;
+  /** How long its switch takes. */
+  frames: number;
+}
+
 const ON_AIR_FIELDS: Record<string, OnAirField> = {
   showState: { get: (s) => s.showState, set: (s, v: ShowState) => void (s.showState = v) },
   viewItem: { get: (s) => s.viewItem, set: (s, v: string | null) => void (s.viewItem = v) },
@@ -895,6 +907,8 @@ export class ControlPlaneState {
    * a resync (the engine then shows the View's item whole).
    */
   tbar: { item: string; position: number } | null = null;
+  /** v0.4.46 row 80: what the bar's first move changed, for a bar that is let go early. */
+  private beforeTbar: BeforeTbar | null = null;
   /** The items takes have taken off the View, and when no transition can show each any more: a take may come in on the one before. */
   private leaving = new Map<string, number>();
   /**
@@ -1624,10 +1638,72 @@ export class ControlPlaneState {
     return next;
   }
 
-  /** The take in the hand goes on, or (null) is through: what it took off is seen a moment longer. */
-  moveTbar(to: ControlPlaneState["tbar"]): void {
+  /** The take in the hand goes on, or (null) is through, `overFrames` from now: what it took off is seen a moment longer. */
+  moveTbar(to: ControlPlaneState["tbar"], overFrames = 0): void {
     this.tbar = to;
-    if (to === null) for (const item of this.leaving.keys()) this.leaving.set(item, Date.now() + 1_000);
+    if (to === null) for (const item of this.leaving.keys()) this.leaving.set(item, this.seenUntil(overFrames));
+  }
+
+  /** When a picture that goes over `overFrames` is certainly gone. */
+  private seenUntil(overFrames: number): number {
+    return Date.now() + 1_000 + (overFrames * 1_000) / (this.pkg?.houseRate ?? 30);
+  }
+
+  /** What the T-bar's first move is about to change: `next` goes into the Preview with it. */
+  noteBeforeTbar(next: string | null, frames: number): BeforeTbar {
+    const { viewItem, viewItemStartFrame, viewItemTakenAtMs, previewWas } = this;
+    const stateOf = (item: string | null) => (item === null ? null : { item, state: this.itemStateOf(item) });
+    return { view: stateOf(viewItem), viewItemStartFrame, viewItemTakenAtMs, previewWas, next: stateOf(next), frames };
+  }
+
+  /** The T-bar has begun its take, and holds it at `position`. */
+  holdTbar(item: string, position: number, before: BeforeTbar): void {
+    this.tbar = { item, position };
+    this.beforeTbar = before;
+  }
+
+  /** How long the take in the hand goes on by itself when it is let go: as long as its switch takes for the way that is left, a second at most. */
+  tbarFrames(way: number): number {
+    return Math.max(1, Math.min(this.pkg?.houseRate ?? 30, Math.round((this.beforeTbar?.frames ?? 15) * way)));
+  }
+
+  /**
+   * The take in the hand is given back (v0.4.46 row 80): what was on the View
+   * is there again as if it had never left, since when it was, and what was
+   * coming waits in the Preview, unless something else was put there since.
+   */
+  giveBackTbar(overFrames: number): void {
+    const [was, taken] = [this.beforeTbar!, this.tbar!.item];
+    this.viewItem = was.view?.item ?? null;
+    this.viewItemStartFrame = was.viewItemStartFrame;
+    this.viewItemTakenAtMs = was.viewItemTakenAtMs;
+    if (was.view) this.itemStates.set(was.view.item, was.view.state);
+    const [now, is] = [this.estimatedMasterFrame(), was.view?.state];
+    const dead = this.itemStateOf(taken) === "ERROR" || this.itemStateOf(taken) === "MISSING";
+    if (!dead && (this.previewItem === null || this.previewItem === was.next?.item || this.previewItem === this.viewItem)) {
+      if (was.next && this.itemStateOf(was.next.item) === "ARMED") this.itemStates.set(was.next.item, was.next.state);
+      this.itemStates.set(taken, "ARMED");
+      this.previewItem = taken;
+      this.previewPlayingItem = null;
+      this.previewWas = was.previewWas;
+    } else if (!dead) this.itemStates.set(taken, "READY");
+    this.tbar = null;
+    this.beforeTbar = null;
+    this.leaving = new Map([[taken, this.seenUntil(overFrames)]]);
+    // Under the slate, or stopped, it says nothing (`liftSlate`, `stopItem`).
+    const aired = !this.fallbackActive && (is === "LIVE" || is === "PLAYING");
+    this.noteAiring(aired ? this.viewItem : null, aired ? (this.viewItemStartFrame ?? now) : now, now);
+  }
+
+  /**
+   * What the take in the hand took off the View can be shown again: not a
+   * scene that is missing or whose clip has failed since.
+   */
+  tbarCanGoBack(): boolean {
+    const was = this.beforeTbar?.view;
+    if (!was) return true;
+    const is = this.itemStateOf(was.item);
+    return is !== "MISSING" && is !== "ERROR";
   }
 
   /** The items the viewers can see: the View's, and any a transition is taking off it. */

@@ -1825,6 +1825,21 @@ impl RenderLoop {
             "E_CLIP_MISSING"
         };
         let item = self.state.view_item.locked().clone();
+        // Two scenes are on the View while one goes over into the other: it is
+        // the one that plays the clip (v0.4.46 row 80: the hand may hold them
+        // there, and give back the one that goes).
+        let going = self.state.transition.locked().clone();
+        let from = going
+            .filter(|t| !t.is_complete(frame))
+            .and_then(|t| t.from_item);
+        if let (Some(from), Some(to)) = (from, &item) {
+            if &from != to && !self.item_plays(to, asset) && self.item_plays(&from, asset) {
+                tracing::error!(asset, item = %from, frame = at, code, "clip given up on after its retries, in the scene that goes off the View");
+                self.state.failed_items.locked().insert(from.clone());
+                self.report_held(from, asset, at, code);
+                return;
+            }
+        }
         let Some(item) = item.filter(|_| view_assets.contains(asset)) else {
             tracing::warn!(
                 asset,
@@ -1847,6 +1862,10 @@ impl RenderLoop {
                 library_db: self.state.library_level_on_view(),
                 mic_closed: self.state.mic_closed(),
             });
+        self.report_held(item, asset, at, code);
+    }
+
+    fn report_held(&self, item: String, asset: &str, at: u64, code: &str) {
         self.state.item_events.locked().push((
             item,
             nbe_protocol::ItemEvent::DecodeError,
@@ -1855,6 +1874,19 @@ impl RenderLoop {
                 nbe_protocol::HELD_DETAIL_PREFIX
             )),
         ));
+    }
+
+    /// `item`'s scene, as the show has it now, plays the video `asset`.
+    fn item_plays(&self, item: &str, asset: &str) -> bool {
+        let package = self.state.package.locked();
+        let Some(index) = package.as_ref() else {
+            return false;
+        };
+        let scene = index.resolve_at(Some(item), None);
+        let plays = scene.pictures().into_iter().any(|(layer, _)| {
+            matches!(&layer.source, crate::scene::LayerSource::Video { asset_id, .. } if asset_id == asset)
+        });
+        plays
     }
 
     /// Test and bench seam: pump the read-ahead, uncapped, until every clip's
@@ -2345,8 +2377,8 @@ impl RenderLoop {
                 vec![BusScene {
                     scene: index.resolve_at(t.from_item.as_deref(), at),
                     alpha: 1.0,
-                    t0: t.from_start_frame,
-                    clip_t0: t.from_start_frame,
+                    t0: t.from_t0(frame),
+                    clip_t0: t.from_t0(frame),
                     clip: None,
                     mask: None,
                 }]
@@ -2361,7 +2393,7 @@ impl RenderLoop {
                 crate::scene::move_between(&from, &to, t.progress(frame), t.easing)
                     .into_iter()
                     .map(|(layer, side)| {
-                        let t0 = t.move_t0(side);
+                        let t0 = t.move_t0(side, frame);
                         BusScene {
                             scene: ResolvedScene {
                                 layers: vec![layer],
@@ -2397,8 +2429,8 @@ impl RenderLoop {
                             outgoing.unwrap_or([0.0, 0.0]),
                         ),
                         alpha: 1.0,
-                        t0: t.from_start_frame,
-                        clip_t0: t.from_start_frame,
+                        t0: t.from_t0(frame),
+                        clip_t0: t.from_t0(frame),
                         clip: outgoing.and_then(its),
                         mask: None,
                     });
@@ -2425,8 +2457,8 @@ impl RenderLoop {
                         out.push(BusScene {
                             scene: index.resolve_at(Some(from), at),
                             alpha: 1.0,
-                            t0: t.from_start_frame,
-                            clip_t0: t.from_start_frame,
+                            t0: t.from_t0(frame),
+                            clip_t0: t.from_t0(frame),
                             clip: None,
                             mask: None,
                         });
@@ -2483,8 +2515,8 @@ impl RenderLoop {
                     out.push(BusScene {
                         scene: index.resolve_at(Some(from), at),
                         alpha: 1.0,
-                        t0: t.from_start_frame,
-                        clip_t0: t.from_start_frame,
+                        t0: t.from_t0(frame),
+                        clip_t0: t.from_t0(frame),
                         clip: None,
                         mask: None,
                     });

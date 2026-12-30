@@ -4,7 +4,7 @@
 //! directive sent to the render node carries the RESOLVED transition
 //! (never a preset name).
 
-import { CpError, TakeDirectivePayloadSchema, type TakeDirectivePayload } from "../protocol.js";
+import { CpError, TakeDirectivePayloadSchema, TbarDirectivePayloadSchema, type TakeDirectivePayload } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 
 /** The slate off again, as `view.fallback` sends it (v0.4.46 row 73). */
@@ -98,16 +98,39 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       const state = ctx.state;
       const position = Number(payload.position);
       const held = state.tbar;
+      const letGo = payload.letGo === true;
       if (held !== null) {
-        // One way: a move back, or to where it is, changes nothing.
-        if (position <= held.position) return { data: { tbar: held } };
-        state.moveTbar(position >= 1 ? null : { item: held.item, position });
-        return {
+        const moved = (directive: Record<string, unknown>): HandlerOutput => ({
           data: { tbar: state.tbar, item: held.item, position },
-          extraDirectives: [{ command: "view.tbar", target: {}, payload: { position } }],
-        };
+          extraDirectives: [{ command: "view.tbar", target: {}, payload: TbarDirectivePayloadSchema.parse(directive) }],
+        });
+        // v0.4.46 row 80: let go before half, or pulled up to the top, it goes
+        // back; let go later, it is finished. No half of a picture stays. Nor
+        // is a dead one put on the air: then letting go finishes, always.
+        if (state.tbarCanGoBack() && (position <= 0 || (letGo && position < 0.5))) {
+          const overFrames = letGo ? state.tbarFrames(position) : 0;
+          state.giveBackTbar(overFrames);
+          const left = state.viewItemEnd()?.remainingFrames;
+          return moved({
+            position: 0,
+            overFrames,
+            back: { itemRef: state.viewItem, ...(left === undefined ? {} : { remainingFrames: left }) },
+            ...(state.previewItem === null ? {} : { thenPreview: state.previewItem }),
+          });
+        }
+        if (letGo && position < 1) {
+          const overFrames = state.tbarFrames(1 - position);
+          state.moveTbar(null, overFrames);
+          return moved({ position: 1, overFrames });
+        }
+        if (position === held.position) return { data: { tbar: held } };
+        state.moveTbar(position >= 1 ? null : { item: held.item, position });
+        return moved({ position });
       }
-      if (position <= 0) return { data: { tbar: null } };
+      // A hand that lets go of nothing begins nothing: what it held is through.
+      if (position <= 0 || letGo) return { data: { tbar: null } };
+      // It mixes two pictures, and there is one: a switch takes the slate off.
+      if (state.fallbackActive) throw new CpError("E_FORBIDDEN_STATE", "the slate is up: a switch brings the Preview on over it");
       const preview = state.previewItem;
       if (!preview) throw new CpError("E_FORBIDDEN_STATE", "nothing is on the Preview to bring in");
       state.requireItem(preview);
@@ -126,9 +149,10 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
         payload: { ...takePayload(state, preview, withNext(transition, ready)), handPosition: Math.min(position, 1) },
       };
       TakeDirectivePayloadSchema.parse(directive.payload);
+      const before = state.noteBeforeTbar(ready, Number(transition.durationFrames ?? 15));
       const next = state.take(preview);
       state.keepNext(ready, payload.ready);
-      state.tbar = position >= 1 ? null : { item: preview, position };
+      if (position < 1) state.holdTbar(preview, position, before);
       return { data: { item: preview, state: next, tbar: state.tbar }, extraDirectives: [directive] };
     },
   });

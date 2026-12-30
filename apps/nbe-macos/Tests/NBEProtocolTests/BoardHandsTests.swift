@@ -287,6 +287,56 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(moves(ofMic), ["mic"])
     }
 
+    // MARK: The T-bar (v0.4.46 rows 9 and 80)
+
+    /// The slot the T-bar runs in: beside the switches, between the bar's name
+    /// and what ends the picture.
+    private var tbar: CGRect {
+        let bar = layout.bar, stops = bar.columns == 1 ? 2 * BarPlan.stop + BarPlan.split : BarPlan.stop
+        let left = layout.previewFrame.maxX + OperateLayout.air
+        let top = layout.previewFrame.minY + BarPlan.title + 9
+        let bottom = layout.previewFrame.minY + layout.barHeight - stops - BarPlan.split - 9
+        return CGRect(x: left + bar.width - 29, y: top, width: 28, height: bottom - top)
+    }
+
+    /// What the bar has sent: where to, and whether the hand let go there.
+    private var barMoves: [(at: Double, letGo: Bool)] {
+        model.fixtureSent.compactMap { if case .viewTbar(let at, _, _, let letGo) = $0 { (at, letGo) } else { nil } }
+    }
+
+    func testTheBarGoesBothWaysAndLetGoItNeverStaysHalfWay() throws {
+        let slot = tbar
+        func at(_ part: Double) -> CGPoint { CGPoint(x: slot.midX, y: slot.minY + 4 + slot.height * part) }
+        drag(from: at(0), to: at(0.3), letGo: false)
+        turn(0.1)
+        picture("tbar-back")
+        XCTAssertEqual(try XCTUnwrap(barMoves.last).at, 0.3, accuracy: 0.03)
+        XCTAssertFalse(barMoves.contains { $0.letGo }, "still in the hand")
+        mouse(.leftMouseDragged, at(0.7))
+        turn(0.1)
+        picture("tbar-on-air")
+        mouse(.leftMouseDragged, at(0.2))
+        XCTAssertEqual(try XCTUnwrap(barMoves.last).at, 0.2, accuracy: 0.03, "back with the hand")
+        mouse(.leftMouseUp, at(0.2))
+        let left = try XCTUnwrap(barMoves.last)
+        XCTAssertTrue(left.letGo)
+        XCTAssertEqual(left.at, 0.2, accuracy: 0.03, "the hand left it there: it goes back")
+        turn(0.8)
+
+        // To the bottom: it is through, and letting go adds nothing.
+        let before = barMoves.count
+        drag(from: at(0), to: at(1.2))
+        XCTAssertEqual(barMoves.last?.at, 1)
+        XCTAssertFalse(barMoves.dropFirst(before).contains { $0.letGo })
+    }
+
+    func testUnderTheSlateTheBarIsStill() {
+        slate(["held"])
+        let slot = tbar
+        drag(from: CGPoint(x: slot.midX, y: slot.minY + 4), to: CGPoint(x: slot.midX, y: slot.midY))
+        XCTAssertTrue(barMoves.isEmpty, "there is one picture, and a mix is of two")
+    }
+
     // MARK: The slate (v0.4.46 row 73)
 
     /// SLATE, the last key of the bar.

@@ -2901,6 +2901,9 @@ pub struct Transition {
     /// The master frame the OUTGOING item went on air. A mix renders both
     /// scenes, and each must be read at its own point in its own timeline.
     pub from_start_frame: u64,
+    /// The frame `item.stop` stopped it at, if it did: it goes out as the
+    /// picture it holds, and comes back so (v0.4.46 row 80).
+    pub from_hold: Option<u64>,
     pub to_item: String,
     pub kind: TransitionKind,
     /// A wipe's edge direction; read only when `kind` is `Wipe`.
@@ -2925,17 +2928,55 @@ pub struct Transition {
     /// The underlay is FLAT (depth 1 by construction): chained mid-mix
     /// interrupts extend `layers`, never nest. See [`Underlay`].
     pub underlay: Option<Underlay>,
-    /// A take the operator's hand holds (the T-bar, v0.4.46 row 9): its
-    /// progress is this position, 0 to 1, wherever the clock is, until
-    /// `view.tbar` moves it on; 1 completes it. `None` for a timed take,
-    /// whose progress is the clock's over `duration_frames`.
-    pub hand: Option<f32>,
+    /// A take the operator's hand holds (the T-bar, v0.4.46 row 9). `None`
+    /// for a timed take, whose progress is the clock's over
+    /// `duration_frames`.
+    pub hand: Option<Hand>,
     /// A move's easing (v0.4.46 row 18), and a slide's or a swipe's (row
     /// 20); read only for those kinds.
     pub easing: MoveEasing,
     /// A dip's colour (v0.4.46 row 20), RGBA 0..1; read only for
     /// [`TransitionKind::Dip`]. Black when the take names none.
     pub color: [f32; 4],
+}
+
+/// Where a hand has a take (v0.4.46 row 9), or, let go, the way it takes from
+/// there by itself (row 80).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hand {
+    /// Held at this position, 0 to 1, wherever the clock is; 1 completes it.
+    At(f32),
+    /// Let go: from `from` to `to`, 0 (it goes back) or 1 (it is finished),
+    /// over `frames` from the frame `start`. There it is complete.
+    Going {
+        from: f32,
+        to: f32,
+        start: u64,
+        frames: u64,
+    },
+}
+
+impl Hand {
+    pub fn position(&self, frame: u64) -> f32 {
+        match *self {
+            Hand::At(p) => p.clamp(0.0, 1.0),
+            Hand::Going { to, .. } if self.is_through(frame) => to,
+            Hand::Going {
+                from,
+                to,
+                start,
+                frames,
+            } => from + (to - from) * (frame.saturating_sub(start) as f32 / frames as f32),
+        }
+    }
+
+    /// Nothing of the transition is left to draw.
+    pub fn is_through(&self, frame: u64) -> bool {
+        match *self {
+            Hand::At(p) => p >= 1.0,
+            Hand::Going { start, frames, .. } => frame >= start + frames,
+        }
+    }
 }
 
 /// A dip's colour when the take names none.
@@ -3054,11 +3095,17 @@ impl Transition {
     /// The clock a moved layer reads (§12.1; v0.4.46 row 18): an element
     /// only in the outgoing scene the outgoing item's, every other the
     /// incoming item's.
-    pub fn move_t0(&self, side: MoveSide) -> u64 {
+    pub fn move_t0(&self, side: MoveSide, frame: u64) -> u64 {
         match side {
-            MoveSide::From => self.from_start_frame,
+            MoveSide::From => self.from_t0(frame),
             MoveSide::To => self.start_frame,
         }
+    }
+
+    /// The outgoing item's clock at `frame`: its start, which goes on with the
+    /// frames once it is stopped, so that every source stays where it was.
+    pub fn from_t0(&self, frame: u64) -> u64 {
+        self.from_start_frame + self.from_hold.map_or(0, |at| frame.saturating_sub(at))
     }
 
     /// Progress at `frame`: 0.0 before the start, 1.0 once complete. A cut is
@@ -3071,7 +3118,7 @@ impl Transition {
             return 1.0;
         }
         if let Some(hand) = self.hand {
-            return hand.clamp(0.0, 1.0);
+            return hand.position(frame);
         }
         if self.duration_frames == 0 {
             return 1.0;
@@ -3085,7 +3132,10 @@ impl Transition {
     }
 
     pub fn is_complete(&self, frame: u64) -> bool {
-        self.progress(frame) >= 1.0
+        match self.hand {
+            Some(hand) => frame >= self.start_frame && hand.is_through(frame),
+            None => self.progress(frame) >= 1.0,
+        }
     }
 
     /// How the incoming item draws at `frame` while the transition runs: its
@@ -3491,6 +3541,7 @@ mod move_tests {
         let t = Transition {
             from_item: Some("A".into()),
             from_start_frame: 100,
+            from_hold: None,
             to_item: "B".into(),
             kind: TransitionKind::Move,
             direction: WipeDirection::default(),
@@ -3502,8 +3553,15 @@ mod move_tests {
             easing: MoveEasing::default(),
             color: DIP_BLACK,
         };
-        assert_eq!(t.move_t0(MoveSide::From), 100);
-        assert_eq!(t.move_t0(MoveSide::To), 400);
+        assert_eq!(t.move_t0(MoveSide::From, 410), 100);
+        assert_eq!(t.move_t0(MoveSide::To, 410), 400);
+        // Stopped at 390, it shows at every frame what it showed there.
+        let stopped = Transition {
+            from_hold: Some(390),
+            ..t.clone()
+        };
+        assert_eq!(stopped.from_t0(380), 100, "it ran until then");
+        assert_eq!(410 - stopped.move_t0(MoveSide::From, 410), 390 - 100);
     }
 
     #[test]

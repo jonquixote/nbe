@@ -1462,8 +1462,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     // applied. Only a take puts an item on air (§13.4.1's rows: view.take,
     // view.cut, and view.tbar, whose first move is a take held at the bar,
     // v0.4.46 row 9; snapshot.recall is not a take). A later move of the bar
-    // puts nothing new on air, so it raises nothing.
-    if (command === "view.take" || command === "view.cut" || command === "view.tbar") {
+    // puts nothing new on air, so it raises nothing: what a bar that is let go
+    // early brings back had never left (row 80).
+    if (command === "view.take" || command === "view.cut" || (command === "view.tbar" && !before.held)) {
       for (const [itemRef, to] of after.itemStates) {
         const from = before.itemStates.get(itemRef) ?? "READY";
         const onAir = (s: string) => s === "LIVE" || s === "PLAYING";

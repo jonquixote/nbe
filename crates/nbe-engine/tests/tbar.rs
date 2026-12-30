@@ -1,15 +1,18 @@
 //! SPEC v0.4.46 row 9: the T-bar. A take the operator's hand holds is a mix
 //! or a wipe whose progress is the hand's position, not the clock's; it moves
-//! one way, and 1 completes it. Path: `view.take {handPosition}` ->
-//! `apply_take` -> `Transition.hand`; `view.tbar` -> `on_tbar`;
-//! `Transition::progress`. The CPU tests drive the directive handler alone;
-//! the pixel test renders a wipe, whose edge lands on whole pixels.
+//! as the hand does, and 1 completes it. Row 80: let go, it goes on by itself,
+//! back or to the end, and what it took off the View is there again as it was.
+//! Path: `view.take {handPosition}` -> `apply_take` -> `Transition.hand`;
+//! `view.tbar` -> `on_tbar`; `Transition::progress`. The CPU tests drive the
+//! directive handler alone; the pixel tests render a wipe, whose edge lands
+//! on whole pixels.
 
+use nbe_engine::audio_control::AudioCommand;
 use nbe_engine::directive::DirectiveHandler;
 use nbe_engine::render::{RenderLoop, VIEW_H, VIEW_W};
-use nbe_engine::scene::{Transition, TransitionKind};
+use nbe_engine::scene::{Hand, Transition, TransitionKind};
 use nbe_engine::state::{EngineState, OutgoingQueue};
-use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
+use nbe_protocol::{DirectiveFrame, DirectiveKind, EngineFrame, ItemEvent, PROTOCOL_VERSION};
 use std::sync::Arc;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -111,13 +114,16 @@ async fn take(
 }
 
 async fn tbar(handler: &DirectiveHandler, sv: u64, position: f64) -> Result<(), String> {
+    let_go(handler, sv, serde_json::json!({ "position": position })).await
+}
+
+async fn let_go(
+    handler: &DirectiveHandler,
+    sv: u64,
+    payload: serde_json::Value,
+) -> Result<(), String> {
     handler
-        .apply(&directive(
-            "view.tbar",
-            sv,
-            serde_json::json!({}),
-            serde_json::json!({ "position": position }),
-        ))
+        .apply(&directive("view.tbar", sv, serde_json::json!({}), payload))
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -147,7 +153,7 @@ async fn a_take_in_the_hand_holds_where_the_hand_is_whatever_the_clock() {
     .unwrap();
     let t = transition(&state);
     assert_eq!(t.kind, TransitionKind::Mix);
-    assert_eq!(t.hand, Some(0.25));
+    assert_eq!(t.hand, Some(Hand::At(0.25)));
     let s = t.start_frame;
     // Before its boundary nothing shows, held or not (no master clock runs
     // here, so the take's boundary is frame 0: read one placed later).
@@ -173,7 +179,7 @@ async fn a_take_in_the_hand_holds_where_the_hand_is_whatever_the_clock() {
 }
 
 #[tokio::test]
-async fn the_bar_moves_the_take_on_one_way_and_the_end_completes_it() {
+async fn the_bar_moves_the_take_as_the_hand_does_and_the_end_completes_it() {
     let dir = tempfile::tempdir().unwrap();
     make_package(dir.path());
     let (state, handler) = loaded_handler(dir.path()).await;
@@ -191,8 +197,8 @@ async fn the_bar_moves_the_take_on_one_way_and_the_end_completes_it() {
     tbar(&handler, 4, 0.4).await.unwrap();
     assert_eq!(
         transition(&state).progress(s + 1),
-        0.6,
-        "pulled back, it stays: the audience never sees the item it was told is gone"
+        0.4,
+        "pulled back, it goes back"
     );
     tbar(&handler, 5, 1.0).await.unwrap();
     assert!(
@@ -276,9 +282,23 @@ async fn only_a_mix_or_a_wipe_is_held_and_positions_run_0_to_1() {
         let err = tbar(&handler, 4, bad).await.unwrap_err();
         assert!(err.contains("position"), "{bad}: {err}");
     }
+    for (bad, word) in [
+        (
+            serde_json::json!({ "position": 0.0, "overFrames": -1 }),
+            "overFrames",
+        ),
+        (
+            serde_json::json!({ "position": 0.0, "overFrames": 6, "back": { "item": "A1" } }),
+            "back",
+        ),
+    ] {
+        let err = let_go(&handler, 4, bad.clone()).await.unwrap_err();
+        assert!(err.contains(word), "{bad}: {err}");
+    }
+    assert_eq!(state.view_item.lock().unwrap().as_deref(), Some("A2"));
     assert_eq!(
         transition(&state).hand,
-        Some(0.2),
+        Some(Hand::At(0.2)),
         "a refused move moves nothing"
     );
 }
@@ -345,6 +365,200 @@ async fn a_wipe_in_the_hand_shows_its_edge_where_the_hand_holds_it() {
             "the end of the bar: the incoming item, whole",
         );
     }
+}
+
+/// Row 80: let go early, the picture goes back by itself, from where the hand
+/// was, and what was on the View is there again, from the frame it went on:
+/// its picture, its sound and its end. What was coming waits in the Preview.
+#[tokio::test]
+async fn let_go_early_the_take_goes_back_as_if_it_had_not_been() {
+    let dir = tempfile::tempdir().unwrap();
+    make_package(dir.path());
+    let (state, handler) = loaded_handler(dir.path()).await;
+    let mut render = RenderLoop::new(state.clone()).await.unwrap();
+    let start = || {
+        state
+            .view_item_start_frame
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    // On the air since frame 7; no master clock runs here, so a take's own
+    // first frame is 0.
+    state
+        .view_item_start_frame
+        .store(7, std::sync::atomic::Ordering::SeqCst);
+    *state.preview_item.lock().unwrap() = Some("A2".into());
+    let payload = serde_json::json!({ "transition": "wipe", "durationFrames": 20, "handPosition": 0.25, "thenPreview": "A3" });
+    take(&handler, 2, "A2", payload).await.unwrap();
+    assert_eq!(start(), 0, "what comes begins with the hand's first move");
+    state.audio_commands.lock().unwrap().clear();
+
+    let back = serde_json::json!({ "position": 0.0, "overFrames": 8, "back": { "itemRef": "A1" }, "thenPreview": "A2" });
+    let_go(&handler, 3, back).await.unwrap();
+    assert_eq!(state.view_item.lock().unwrap().as_deref(), Some("A1"));
+    assert_eq!(start(), 7, "where it was, not begun anew");
+    assert_eq!(state.preview_item.lock().unwrap().as_deref(), Some("A2"));
+    let heard = state.audio_commands.lock().unwrap().clone();
+    assert!(
+        matches!(&heard[..], [AudioCommand::TakeItem { item_ref, t0: 7, crossfade_frames: 8, .. }] if item_ref == "A1"),
+        "its sound with it, in the same time: {heard:?}"
+    );
+
+    let mid = VIEW_H / 2;
+    for (frame, edge) in [(0, 480), (4, 240)] {
+        render.render_frame(frame, None);
+        let px = render.readback_view().await;
+        assert_px(&px, edge - 1, mid, BLUE, "on its way back");
+        assert_px(&px, edge, mid, RED, "on its way back");
+        assert!(!transition(&state).is_complete(frame));
+    }
+    render.render_frame(8, None);
+    let px = render.readback_view().await;
+    for x in [0, 240, VIEW_W - 1] {
+        assert_px(&px, x, mid, RED, "back, whole");
+    }
+    assert!(transition(&state).is_complete(8));
+    // The bar is free: a move without a take moves nothing.
+    tbar(&handler, 4, 0.5).await.unwrap();
+    assert!(transition(&state).is_complete(8));
+}
+
+/// Row 80: a stopped scene that comes back is as stopped as it was, picture
+/// and sound, and one whose clip failed as silent.
+#[tokio::test]
+async fn a_stopped_scene_comes_back_stopped_and_a_failed_one_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    make_package(dir.path());
+    let (state, handler) = loaded_handler(dir.path()).await;
+    let stop = serde_json::json!({ "itemId": "A1" });
+    let held =
+        serde_json::json!({ "transition": "mix", "durationFrames": 20, "handPosition": 0.3 });
+    let back = serde_json::json!({ "position": 0.0, "overFrames": 6, "back": { "itemRef": "A1" } });
+    let heard = || {
+        let sent = std::mem::take(&mut *state.audio_commands.lock().unwrap());
+        match &sent[..] {
+            [.., AudioCommand::TakeItem {
+                item_ref, sources, ..
+            }] => (item_ref.clone(), sources.len()),
+            other => panic!("the View's sound: {other:?}"),
+        }
+    };
+    // It has a sound of its own.
+    let bed = nbe_engine::scene::ElementAudio {
+        element_id: "bed".into(),
+        asset_id: "bed".into(),
+        bus: "clip".into(),
+        gain_db: 0.0,
+        looping: true,
+    };
+    state
+        .item_audio
+        .lock()
+        .unwrap()
+        .insert("A1".into(), vec![bed]);
+
+    handler
+        .apply(&directive("item.stop", 2, serde_json::json!({}), stop))
+        .await
+        .unwrap();
+    let stopped = state.view_hold.lock().unwrap().clone();
+    assert_eq!(stopped, Some(("A1".into(), 0)));
+    take(&handler, 3, "A2", held.clone()).await.unwrap();
+    assert_eq!(*state.view_hold.lock().unwrap(), None, "A2 is not stopped");
+    assert_eq!(
+        transition(&state).from_hold,
+        Some(0),
+        "it goes out as it stands"
+    );
+    let_go(&handler, 4, back.clone()).await.unwrap();
+    assert_eq!(*state.view_hold.lock().unwrap(), stopped);
+    assert_eq!(heard(), ("A1".into(), 0), "stopped, it is not heard");
+
+    // Its clip given up on while the hand held the next scene over it.
+    *state.view_hold.lock().unwrap() = None;
+    take(&handler, 5, "A2", held.clone()).await.unwrap();
+    state.failed_items.lock().unwrap().insert("A1".into());
+    let_go(&handler, 6, back.clone()).await.unwrap();
+    assert_eq!(heard(), ("A1".into(), 0), "a dead clip is not heard");
+
+    // One that was running is.
+    state.failed_items.lock().unwrap().clear();
+    take(&handler, 7, "A2", held).await.unwrap();
+    let_go(&handler, 8, back).await.unwrap();
+    assert_eq!(heard(), ("A1".into(), 1));
+}
+
+/// Row 80: let go past half, it is finished by itself; and pulled up to the
+/// top by the hand, it is back at once.
+#[tokio::test]
+async fn let_go_late_the_take_is_finished_and_at_the_top_it_is_back_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    make_package(dir.path());
+    let (state, handler) = loaded_handler(dir.path()).await;
+    let held =
+        serde_json::json!({ "transition": "mix", "durationFrames": 20, "handPosition": 0.6 });
+    take(&handler, 2, "A2", held.clone()).await.unwrap();
+    let_go(
+        &handler,
+        3,
+        serde_json::json!({ "position": 1.0, "overFrames": 8 }),
+    )
+    .await
+    .unwrap();
+    let t = transition(&state);
+    assert_eq!((t.progress(0), t.progress(4)), (0.6, 0.8));
+    assert!(!t.is_complete(7) && t.is_complete(8));
+    assert_eq!(state.view_item.lock().unwrap().as_deref(), Some("A2"));
+
+    // Nothing was on the View before it: nothing is again.
+    *state.view_item.lock().unwrap() = None;
+    take(&handler, 4, "A3", held).await.unwrap();
+    let_go(
+        &handler,
+        5,
+        serde_json::json!({ "position": 0.0, "overFrames": 0, "back": { "itemRef": null } }),
+    )
+    .await
+    .unwrap();
+    assert!(transition(&state).is_complete(0));
+    assert_eq!(*state.view_item.lock().unwrap(), None);
+    assert_eq!(*state.preview_item.lock().unwrap(), None);
+}
+
+/// Row 80: a scene with a length of its own that comes back ends when it would
+/// have; the one that went back does not end at all.
+#[tokio::test]
+async fn a_scene_that_comes_back_ends_when_it_would_have() {
+    let dir = tempfile::tempdir().unwrap();
+    make_package(dir.path());
+    let state = Arc::new(EngineState::new(30));
+    let out = Arc::new(OutgoingQueue::default());
+    let handler = DirectiveHandler::new(state.clone(), out.clone());
+    let load = serde_json::json!({ "packagePath": dir.path().to_string_lossy() });
+    handler
+        .apply(&directive("show.load", 1, serde_json::json!({}), load))
+        .await
+        .unwrap();
+    state.clock.lock().unwrap().start();
+    let first = serde_json::json!({ "transition": "cut", "itemDurationFrames": 9000 });
+    take(&handler, 2, "A1", first).await.unwrap();
+    let held = serde_json::json!({ "transition": "mix", "durationFrames": 20, "handPosition": 0.2, "itemDurationFrames": 3 });
+    take(&handler, 3, "A2", held).await.unwrap();
+    let back = serde_json::json!({ "position": 0.0, "overFrames": 4, "back": { "itemRef": "A1", "remainingFrames": 6 }, "thenPreview": "A2" });
+    let_go(&handler, 4, back).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let ended: Vec<String> = out
+        .drain()
+        .into_iter()
+        .filter_map(|f| match f {
+            EngineFrame::ItemEvent {
+                item_ref,
+                event: ItemEvent::End,
+                ..
+            } => Some(item_ref),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, ["A1"]);
 }
 
 /// v0.4.46 row 75: a take has the scene that comes after it, which is in the

@@ -839,12 +839,15 @@ struct TransitionBar: View {
     let say: (String) -> Void
     @Binding var picked: String
     @Binding var armed: ArmedStops
+    /// The hand is on the T-bar: what happens if it lets go now.
+    @State private var letGo: TBar.LetGo?
 
     var body: some View {
         let black = model.show?.ftbActive == true
         VStack(spacing: 0) {
             // Never dead without a word (v0.4.46 row 75).
-            Plate(!previewOn ? "SCENES GO WITH" : hasPreview ? "TO AIR" : "PICK A SCENE", lamp: previewOn && !hasPreview ? .orange : nil).minimumScaleFactor(0.6)
+            Plate(letGo?.words ?? (!previewOn ? "SCENES GO WITH" : hasPreview ? "TO AIR" : "PICK A SCENE"),
+                  lamp: letGo.map { $0 == .back ? .green : .gold } ?? (previewOn && !hasPreview ? .orange : nil)).minimumScaleFactor(0.6)
                 .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: BarPlan.title, maxHeight: BarPlan.title)
             HStack(alignment: .top, spacing: 0) {
@@ -858,7 +861,7 @@ struct TransitionBar: View {
                 }
                 if previewOn {
                     // v0.4.46 row 9: the T-bar, beside the switches.
-                    TBarView(model: model, previewOn: previewOn, inForce: inForce)
+                    TBarView(model: model, previewOn: previewOn, inForce: inForce, slateUp: slate.on, letGo: $letGo)
                         .padding(.vertical, 9)
                         .frame(width: 28)
                 }
@@ -1110,13 +1113,19 @@ struct TBarView: View {
     @ObservedObject var model: ShellModel
     let previewOn: Bool
     let inForce: TransitionChoice
+    let slateUp: Bool
+    /// While the hand is on the bar: what happens if it lets go there.
+    @Binding var letGo: TBar.LetGo?
+    /// Where the hand has the bar or, let go, where the bar goes by itself.
     @State private var dragging: Double?
+    @State private var holding = false
     @State private var start = 0.0
     @State private var finished = false
+    @State private var glide: Task<Void, Never>?
 
     var body: some View {
         let held = model.status.tbar
-        let usable = TBar.usable(previewOn: previewOn, previewItem: model.ahead.preview, held: held)
+        let usable = TBar.usable(previewOn: previewOn, previewItem: model.ahead.preview, held: held, slateUp: slateUp)
             && model.may(.viewTbar(position: 1, transition: nil, durationFrames: nil))
         let shown = TBar.shown(dragging: dragging, status: model.status)
         GeometryReader { g in
@@ -1125,6 +1134,10 @@ struct TBarView: View {
                 // The slot it runs in, and the light of the part brought in.
                 Capsule().fill(Color(BoardRGB(0x050505))).overlay { Capsule().strokeBorder(Color(BoardRGB(0x3C3C3A)), lineWidth: 0.75) }
                     .frame(width: 5).frame(maxWidth: .infinity)
+                // Half way: above it the bar goes back when it is let go.
+                Rectangle().fill(letGo.map { Color.core($0 == .back ? .green : .gold) } ?? Color.faint)
+                    .frame(width: 13, height: 1).offset(y: h / 2)
+                    .opacity(usable || held != nil ? 1 : 0.35)
                 if shown > 0 {
                     Capsule().fill(Color.body(.gold)).frame(width: 3, height: max(3, h * shown))
                 }
@@ -1137,24 +1150,46 @@ struct TBarView: View {
             .gesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { v in
-                        if dragging == nil {
-                            start = held?.position ?? 0
-                            finished = false
-                        }
                         guard usable, !finished else { return }
-                        let floor = max(held?.position ?? 0, dragging ?? 0)
-                        let p = TBar.position(start: start, dy: v.translation.height, height: h, held: floor)
-                        guard p > floor || dragging == nil else { return }
+                        if !holding {
+                            glide?.cancel()
+                            holding = true
+                            start = held?.position ?? 0
+                            dragging = start
+                        }
+                        let p = TBar.position(start: start, dy: v.translation.height, height: h)
+                        guard p != dragging else { return }
                         dragging = p
-                        if p > 0 { model.setTbar(p, inForce: inForce) }
+                        model.setTbar(p, inForce: inForce)
+                        letGo = p > 0 && p < 1 ? .at(p) : nil
                         if p >= 1 { finished = true }
                     }
-                    .onEnded { _ in dragging = nil }
+                    .onEnded { _ in leave() }
             )
         }
-        .help(held != nil
-              ? "A take is in your hand: drag down to carry it on; the bottom puts it fully on air"
-              : "Drag down to bring the Preview on air by hand; let go to hold it part way")
+        .onDisappear(perform: leave)
+        .help(slateUp ? "The slate is up: a switch brings the Preview on over it, or SLATE takes it off"
+              : held != nil ? "Half way over: drag it down to finish, up to go back"
+              : "Drag down to bring the Preview on air by hand. Let go before the mark and it goes back; past it, it finishes")
+    }
+
+    /// The hand has left the bar: no half of a picture stays on the air. The
+    /// bar goes where the picture goes, in the time it takes.
+    private func leave() {
+        defer { (holding, finished, letGo) = (false, false, nil) }
+        guard holding, let at = dragging else { return }
+        guard at < 1 else {
+            dragging = nil
+            return
+        }
+        model.setTbar(at, inForce: inForce, letGo: true)
+        let takes = TBar.seconds(from: at, inForce: inForce, rate: Double(boardRate))
+        withAnimation(.linear(duration: takes)) { dragging = TBar.LetGo.at(at).end }
+        glide = Task {
+            try? await Task.sleep(for: .seconds(takes))
+            guard !Task.isCancelled else { return }
+            dragging = nil
+        }
     }
 }
 

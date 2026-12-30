@@ -7891,6 +7891,14 @@
                 "nothing"
               ]
             }
+          },
+          "letGo": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
           }
         },
         "strict": true

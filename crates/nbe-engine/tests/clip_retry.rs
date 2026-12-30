@@ -71,9 +71,12 @@ fn write_clip_package(dir: &Path, clip: &Path, duration_frames: u64) {
             ],
             "scenes": [{ "id": "SCN", "elements": [
                 { "id": "main", "kind": "clip", "z": 1, "assetId": "clip" }
+            ]}, { "id": "STILL", "elements": [
+                { "id": "still", "kind": "clip", "z": 1, "assetId": "slate" }
             ]}],
             "rundown": { "id": "R", "items": [
-                { "id": "C1", "kind": "sceneRef", "sceneRef": "SCN", "durationFrames": duration_frames }
+                { "id": "C1", "kind": "sceneRef", "sceneRef": "SCN", "durationFrames": duration_frames },
+                { "id": "S1", "kind": "sceneRef", "sceneRef": "STILL" }
             ]},
             "control": { "bindings": [] }
         })
@@ -240,4 +243,74 @@ async fn a_clip_cut_short_mid_play_is_retried_then_reported_held() {
         "given up once"
     );
     assert_eq!(state.item_events.lock().unwrap().len(), 1, "reported once");
+}
+
+/// v0.4.46 row 80: two scenes are on the View while the hand holds one over
+/// the other. The clip that is given up on is the outgoing one's: it is that
+/// scene that is reported and marked, not the one that is on the air, whose
+/// sound goes on.
+#[tokio::test]
+async fn a_clip_that_dies_in_the_scene_going_off_is_that_scenes_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("media/clip.mp4");
+    write_clip_package(dir.path(), &dress_media("counter_150.mp4"), 150);
+    let state = Arc::new(EngineState::new(30));
+    let handler = DirectiveHandler::new(state.clone(), Arc::new(OutgoingQueue::default()));
+    let load = serde_json::json!({ "packagePath": dir.path().to_string_lossy() });
+    handler
+        .apply(&directive("show.load", 1, load, serde_json::json!({})))
+        .await
+        .unwrap();
+    *state.view_item.lock().unwrap() = Some("C1".into());
+    let mut render = match RenderLoop::new(state.clone()).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("SKIP: no wgpu adapter ({e})");
+            return;
+        }
+    };
+    assert!(
+        render.settle_read_ahead(0, Duration::from_secs(20)),
+        "precondition: the clip primes and plays"
+    );
+    let held =
+        serde_json::json!({ "transition": "mix", "durationFrames": 15, "handPosition": 0.3 });
+    handler
+        .apply(&directive(
+            "view.take",
+            2,
+            held,
+            serde_json::json!({ "itemRef": "S1" }),
+        ))
+        .await
+        .unwrap();
+    state.audio_commands.lock().unwrap().clear();
+    let len = std::fs::metadata(&file).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(len / 4)
+        .unwrap();
+    let started = Instant::now();
+    let mut frame = 0u64;
+    while started.elapsed() < Duration::from_secs(8) {
+        render.settle_read_ahead(frame, Duration::ZERO);
+        if !state.item_events.lock().unwrap().is_empty() {
+            break;
+        }
+        frame = (frame + 1).min(149);
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    let reported = state.item_events.lock().unwrap().clone();
+    let [(item, ItemEvent::DecodeError, _)] = &reported[..] else {
+        panic!("one report within 8 s: {reported:?}");
+    };
+    assert_eq!(item, "C1");
+    let failed = state.failed_items.lock().unwrap().clone();
+    assert_eq!(failed.into_iter().collect::<Vec<_>>(), ["C1"]);
+    assert!(
+        state.audio_commands.lock().unwrap().is_empty(),
+        "what is on the air is heard as it was"
+    );
 }

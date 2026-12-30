@@ -623,9 +623,9 @@ public final class ShellModel: ObservableObject {
     }
 
     /// The T-bar moved to `position` (v0.4.46 row 9), with the switch in
-    /// force for its first move.
-    public func setTbar(_ position: Double, inForce: TransitionChoice) {
-        hold("tbar", TBar.command(position: position, inForce: inForce))
+    /// force for its first move; `letGo` when the hand left it there.
+    public func setTbar(_ position: Double, inForce: TransitionChoice, letGo: Bool = false) {
+        hold("tbar", TBar.command(position: position, inForce: inForce, letGo: letGo))
     }
 
     /// Send `command` and hand back the control plane's answer (a guest link

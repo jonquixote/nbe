@@ -520,11 +520,63 @@ async fn the_views_changes_are_noted_as_airings_and_a_load_starts_the_log_over()
     assert_eq!(last.start, 7, "the snapshot's start frame");
     assert!(last.from >= taken_at, "noted where the resync applied");
 
+    // v0.4.46 row 80: a take the hand gives back. The scene that comes back
+    // goes on with its captions, but not under the operator's slate, until
+    // that goes, and not if it was stopped.
+    let held = |sv, item: &str| {
+        directive_to(
+            "view.take",
+            sv,
+            serde_json::json!({ "transition": "mix", "durationFrames": 20, "handPosition": 0.2 }),
+            serde_json::json!({ "itemRef": item }),
+        )
+    };
+    let back = |sv, item: &str| {
+        directive(
+            "view.tbar",
+            sv,
+            serde_json::json!({ "position": 0, "overFrames": 4, "back": { "itemRef": item } }),
+        )
+    };
+    let aired = || captions::airings().last().map(|a| a.item.clone());
+    handler.apply(&held(9, "A1")).await.unwrap();
+    assert_eq!(aired(), Some(Some("A1".into())));
+    handler.apply(&back(10, "A2")).await.unwrap();
+    assert_eq!(aired(), Some(Some("A2".into())), "as if it had never left");
+    assert_eq!(captions::airings().last().unwrap().start, 7);
+    handler.apply(&held(11, "A1")).await.unwrap();
+    handler
+        .apply(&directive("view.fallback", 12, serde_json::json!({})))
+        .await
+        .unwrap();
+    handler.apply(&back(13, "A2")).await.unwrap();
+    assert_eq!(aired(), Some(None), "nobody sees it under the slate");
+    handler
+        .apply(&directive(
+            "view.fallback",
+            14,
+            serde_json::json!({ "on": false }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(aired(), Some(Some("A2".into())), "the slate is gone");
+    handler
+        .apply(&directive(
+            "item.stop",
+            15,
+            serde_json::json!({ "itemId": "A2" }),
+        ))
+        .await
+        .unwrap();
+    handler.apply(&held(16, "A1")).await.unwrap();
+    handler.apply(&back(17, "A2")).await.unwrap();
+    assert_eq!(aired(), Some(None), "stopped, it says nothing");
+
     // A recall of a snapshot whose View was empty ends the item's captions.
     handler
         .apply(&directive_to(
             "snapshot.recall",
-            9,
+            18,
             serde_json::json!({
                 "transition": "cut",
                 "audio": { "transition": "follow" },

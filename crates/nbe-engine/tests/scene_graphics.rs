@@ -276,6 +276,23 @@ async fn a_transition_carries_it_with_the_scene_it_belongs_to() {
         "half of A's name over half of B: {name:?}"
     );
     assert!(near(outside, [0, 128, 128]), "half and half: {outside:?}");
+    // Row 80: given back, A is there with its name, as long as it has been.
+    e.send(
+        "view.tbar",
+        json!({}),
+        json!({ "position": 0.0, "overFrames": 0, "back": { "itemRef": "A" }, "thenPreview": "B" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(e.view(t + 1, [IN_NAME, OUTSIDE]).await, [RED, GREEN]);
+    e.send(
+        "view.take",
+        json!({ "itemRef": "B" }),
+        json!({ "transition": "mix", "durationFrames": 30, "handPosition": 0.5 }),
+    )
+    .await
+    .unwrap();
+    let t = e.state.view_item_start_frame.load(Ordering::SeqCst);
     e.send("view.tbar", json!({}), json!({ "position": 1.0 }))
         .await
         .unwrap();

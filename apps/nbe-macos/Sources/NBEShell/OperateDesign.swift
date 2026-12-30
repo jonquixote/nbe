@@ -545,15 +545,35 @@ public struct TalkQueue: Equatable, Sendable {
 
 /// The T-bar (v0.4.46 row 9; principle 5): a vertical bar beside the
 /// transition switches. Dragged down from the top it brings the Preview on
-/// air as a take the hand holds; it moves one way, and the bottom completes
-/// it. 0 is the top, 1 the bottom.
+/// air as a take the hand holds, on and back as the hand goes; the bottom
+/// completes it. 0 is the top, 1 the bottom. Let go before half, it goes back
+/// by itself, and from half on it is finished (row 80): no half of a picture
+/// stays on the air.
 public enum TBar {
     /// Where a drag puts the bar: `start` (where the hand took hold) moved
-    /// by `dy` points down a track `height` points tall, 0 to 1, and never
-    /// above `held` (once the incoming item shows, it is on air).
-    public static func position(start: Double, dy: Double, height: Double, held: Double) -> Double {
-        guard height > 0 else { return held }
-        return min(1, max(held, start + dy / height))
+    /// by `dy` points down a track `height` points tall, 0 to 1.
+    public static func position(start: Double, dy: Double, height: Double) -> Double {
+        guard height > 0 else { return start }
+        return min(1, max(0, start + dy / height))
+    }
+
+    /// What happens if the hand leaves the bar where it is.
+    public enum LetGo: Equatable, Sendable {
+        case back, onAir
+
+        public static func at(_ position: Double) -> LetGo { position < 0.5 ? .back : .onAir }
+
+        public var words: String { self == .back ? "LET GO: BACK" : "LET GO: ON AIR" }
+        /// Where the bar goes by itself.
+        public var end: Double { self == .back ? 0 : 1 }
+    }
+
+    /// How long it goes there by itself, in seconds, as the control plane has
+    /// it (`tbarFrames`): its switch's length for the way left, a second at most.
+    public static func seconds(from position: Double, inForce: TransitionChoice, rate: Double = 30) -> Double {
+        let way = abs(LetGo.at(position).end - position)
+        let frames = TransitionSwitches.held.contains(inForce.kind) ? inForce.durationFrames ?? 15 : 15
+        return max(1, min(rate, (Double(frames) * way).rounded())) / rate
     }
 
     /// Where the bar shows: the hand while it drags, else the take the
@@ -566,17 +586,19 @@ public enum TBar {
     /// switch (a mix, a wipe, a move, a slide, a swipe or a dip) brings the
     /// Preview in as itself, with its length (its sound's); any other switch
     /// (a cut cannot be held) brings it in as a mix.
-    public static func command(position: Double, inForce: TransitionChoice) -> ShellCommand {
+    public static func command(position: Double, inForce: TransitionChoice, letGo: Bool = false) -> ShellCommand {
         if TransitionSwitches.held.contains(inForce.kind) {
-            return .viewTbar(position: position, transition: inForce.kind, durationFrames: inForce.durationFrames)
+            return .viewTbar(position: position, transition: inForce.kind, durationFrames: inForce.durationFrames, letGo: letGo)
         }
-        return .viewTbar(position: position, transition: .mix, durationFrames: nil)
+        return .viewTbar(position: position, transition: .mix, durationFrames: nil, letGo: letGo)
     }
 
     /// The bar can be taken hold of: the Preview is on, and either a take
-    /// is already in the hand or there is an item on the Preview to bring in.
-    public static func usable(previewOn: Bool, previewItem: String?, held: StatusSnapshot.HandTake?) -> Bool {
-        previewOn && (held != nil || previewItem != nil)
+    /// is already in the hand or there is an item on the Preview to bring in,
+    /// with a picture on the View to bring it in over: under the slate there
+    /// is none (row 80).
+    public static func usable(previewOn: Bool, previewItem: String?, held: StatusSnapshot.HandTake?, slateUp: Bool = false) -> Bool {
+        previewOn && !slateUp && (held != nil || previewItem != nil)
     }
 }
 
