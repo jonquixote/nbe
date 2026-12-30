@@ -476,7 +476,7 @@ export interface Observed {
   /** The marker sidecar's names, in order (null: no sidecar, or no recording). */
   sidecarMarkers: string[] | null;
   /** ffprobe read a finished take: 2 streams and a duration (null: no recording, or no ffprobe). */
-  finalized: { streams: number; durationS: number } | null;
+  finalized: { streams: Array<Record<string, unknown>>; durationS: number } | null;
   clockStoppedAfterNext: boolean;
   streamOnAirAfterNext: boolean | null;
   packageReloadsFromStop: number;
@@ -648,8 +648,8 @@ export async function leg(opts: LegOptions, skip: (why: string) => void): Promis
       if (video && probe) {
         const run = spawnSync(probe, ["-v", "error", "-show_streams", "-show_format", "-of", "json", join(staged.rec, video)], { encoding: "utf8" });
         if (run.status === 0) {
-          const p = JSON.parse(run.stdout) as { streams: unknown[]; format: { duration?: string } };
-          finalized = { streams: p.streams.length, durationS: Number(p.format.duration ?? 0) };
+          const p = JSON.parse(run.stdout) as { streams: Array<Record<string, unknown>>; format: { duration?: string } };
+          finalized = { streams: p.streams, durationS: Number(p.format.duration ?? 0) };
         }
       } else if (!probe) {
         console.log("NOTE: ffprobe absent; the finalize is read from the sidecar alone");

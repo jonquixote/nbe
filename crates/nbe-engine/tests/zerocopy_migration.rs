@@ -29,6 +29,8 @@ use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 
 #[path = "common/ffmpeg_tools.rs"]
 mod ffmpeg_tools;
+#[path = "common/take_streams.rs"]
+mod take_streams;
 
 /// One take at a time: the hardware encoder is a shared resource.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -292,10 +294,7 @@ async fn a_machine_with_no_chain_records_by_readback_and_says_so() {
 
     // Every structure assertion, unchanged from `prompt09_feed`'s live take.
     let v = ffprobe_streams(&ffprobe, &out.path);
-    let streams = v["streams"].as_array().expect("streams array");
-    assert_eq!(streams.len(), 2, "exactly 1 video + 1 audio stream");
-    assert!(streams.iter().any(|s| s["codec_name"] == "h264"));
-    assert!(streams.iter().any(|s| s["codec_name"] == "aac"));
+    take_streams::assert_streams(&v, &["Guests"], "the take");
     nbe_engine::record::markers::clear();
 }
 
@@ -345,10 +344,8 @@ async fn a_zero_copy_take_reports_the_table_and_never_reads_back() {
     // The same structure assertions as the readback take above. A different
     // transport must not produce a different file.
     let v = ffprobe_streams(&ffprobe, &out.path);
+    take_streams::assert_streams(&v, &["Guests"], "the take");
     let streams = v["streams"].as_array().expect("streams array");
-    assert_eq!(streams.len(), 2, "exactly 1 video + 1 audio stream");
-    assert!(streams.iter().any(|s| s["codec_name"] == "h264"));
-    assert!(streams.iter().any(|s| s["codec_name"] == "aac"));
     let video = streams
         .iter()
         .find(|s| s["codec_name"] == "h264")

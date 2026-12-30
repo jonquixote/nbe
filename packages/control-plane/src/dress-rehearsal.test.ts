@@ -33,6 +33,7 @@ import { wallTakeReading } from "./record-wall-bound.js";
 import { R20_FRAMES, R20_ITEM, r20Classify } from "./r20-counter.js";
 import { ENGINE_TELEMETRY_TTL_MS } from "./telemetry.js";
 import { startSysmon, summarizeFile, type SysmonRun } from "./sysmon.js";
+import { assertTakeTracks } from "./take-tracks.harness.js";
 import {
   R21_LINE,
   R33_LINE,
@@ -1954,7 +1955,7 @@ test("[RI-1] step 11: record the running show, mark it, stop cleanly", async () 
 
   const probed = ffprobeJson(ffprobe, file, ["-show_streams", "-show_format"]);
   const streams = probed["streams"] as Array<Record<string, unknown>>;
-  assert.equal(streams.length, 2, "exactly 1 video + 1 audio stream");
+  assertTakeTracks(streams, null);
   const video = streams.find((s) => s["codec_type"] === "video");
   const audio = streams.find((s) => s["codec_type"] === "audio");
   assert.equal(video?.["codec_name"], "h264");

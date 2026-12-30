@@ -1000,6 +1000,24 @@ time, fetch what it needs (about 90 MB, once):
 A `~/.nbe/stream-url` file from before still works: it is the Custom key until
 you give Custom an address on the board.
 
+## Your recording
+
+**REC** makes one file, in the show's `recordings` folder. It plays and uploads
+like any other video. Inside it, beside the show's sound, is **each voice on a
+track of its own**: your microphone, videos and web pages, music, sounds, and
+each guest by name. A player leaves them alone. An editor such as DaVinci
+Resolve or Final Cut finds them, so a guest who was too quiet, or a cough, can
+be mended afterwards.
+
+- Each track has what the viewers heard of it, by its fader. What you muted is
+  in none of them.
+- A guest who joins after you pressed REC, and whom the show has no place for,
+  is on **Other guests**.
+- Some editors show the tracks' names and some only their numbers: 1 is the
+  whole show, 2 your microphone, 3 videos and web pages, 4 music, 5 sounds,
+  then the guests.
+- The tracks make a recording larger: about half a gigabyte an hour.
+
 ## Stop
 
 ```

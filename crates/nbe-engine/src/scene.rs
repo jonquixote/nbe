@@ -2101,6 +2101,17 @@ impl PackageIndex {
             .filter_map(|e| e.camera_id.as_deref())
     }
 
+    /// Every guest the show has a place for, sorted and once each.
+    pub fn guest_ids(&self) -> std::collections::BTreeSet<String> {
+        self.overlays
+            .values()
+            .flatten()
+            .chain(self.scenes.values().flatten())
+            .chain(self.as_written())
+            .filter_map(|e| e.guest_id.clone())
+            .collect()
+    }
+
     /// The frame in which the last camera that is only seen leaving has left.
     pub fn camera_leaves_until(&self) -> Option<u64> {
         let gone = |id: &str| !self.cameras_in_the_show().any(|c| c == id);

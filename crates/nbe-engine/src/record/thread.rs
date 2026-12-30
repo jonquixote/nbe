@@ -281,6 +281,8 @@ struct Drive {
     /// carry no master position (the hermetic seams): those keep the old
     /// behaviour, everything the tap held.
     audio: Option<TakeAudio>,
+    /// The same for each of the tap's parts, in their order (row 91).
+    parts: Vec<TakeAudio>,
     /// A `Stop` or `Abandon` ended the take; otherwise it ended on its own.
     asked_to_end: bool,
     /// When the volume's free space was last measured.
@@ -300,6 +302,21 @@ const AUDIO_TAIL_WAIT: Duration = Duration::from_millis(300);
 /// own mapping, `AudioGraph::sample_for_master_frame` with no offset).
 fn audio_frame(frame: u64, fps: u32) -> i64 {
     (frame as i64) * i64::from(crate::audio::SAMPLE_RATE) / i64::from(fps.max(1))
+}
+
+/// What each part of the show gave it up to master audio frame `to`, for a
+/// take that starts at `start`: all as long as the whole.
+fn parts_until(tap: &AudioTap, cut: &mut Vec<TakeAudio>, start: i64, to: i64) -> Vec<Vec<f32>> {
+    cut.resize_with(tap.parts().len(), || TakeAudio::new(start));
+    let one = |(part, audio): (&crate::record::Part, &mut TakeAudio)| {
+        for (pos, samples) in part.tap.drain_segments() {
+            if let Some(pos) = pos {
+                audio.accept(pos, &samples);
+            }
+        }
+        audio.take_exactly(to)
+    };
+    tap.parts().iter().zip(cut).map(one).collect()
 }
 
 /// The record trace (`NBE_RECORD_TRACE=<file>`, a measurement knob, off by
@@ -382,6 +399,7 @@ fn drive(args: ThreadArgs) -> (SessionResult, Sender<SessionResult>, bool, Optio
         first_frame: None,
         last_frame: None,
         audio: None,
+        parts: Vec::new(),
         asked_to_end: false,
         space_checked: std::time::Instant::now() - SPACE_CHECK_EVERY,
         space_warned: false,
@@ -649,7 +667,8 @@ impl Drive {
             }
             // The file materializes on first content, not at start: a take
             // with zero frames leaves no empty file behind.
-            self.writer = Some(RecordingWriter::create(&params)?);
+            let titles: Vec<&str> = self.tap.parts().iter().map(|p| p.title.as_str()).collect();
+            self.writer = Some(RecordingWriter::create_with_parts(&params, &titles)?);
         }
         Ok(())
     }
@@ -702,8 +721,15 @@ impl Drive {
         }
         if let Some(last) = self.last_frame {
             let out = audio.take_until(audio_frame(last + 1, fps));
+            // After the whole: what each part gave of it is there by now.
+            let parts = parts_until(
+                &self.tap,
+                &mut self.parts,
+                audio_frame(first, fps),
+                audio.cursor(),
+            );
             if !out.is_empty() {
-                w.push_audio(&out)?;
+                w.push_sound(&out, &parts)?;
             }
         }
         Ok(())
@@ -750,11 +776,12 @@ impl Drive {
             }
         }
         let (out, stats) = audio.finish(end);
+        let parts = parts_until(&self.tap, &mut self.parts, audio_frame(first, fps), end);
         if !out.is_empty() {
             self.writer
                 .as_mut()
                 .expect("checked above")
-                .push_audio(&out)
+                .push_sound(&out, &parts)
                 .map_err(SessionError::Record)?;
         }
         let ms = |frames: u64| frames as f64 * 1000.0 / f64::from(crate::audio::SAMPLE_RATE);

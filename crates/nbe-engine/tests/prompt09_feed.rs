@@ -35,6 +35,8 @@ use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 
 #[path = "common/ffmpeg_tools.rs"]
 mod ffmpeg_tools;
+#[path = "common/take_streams.rs"]
+mod take_streams;
 
 fn directive(
     command: &str,
@@ -327,10 +329,7 @@ async fn live_recording_end_to_end_through_real_feed_fns() {
         "record handoffs must never move View deadline accounting"
     );
     let v = ffprobe_streams(&ffprobe, &video_path);
-    let streams = v["streams"].as_array().expect("streams array");
-    assert_eq!(streams.len(), 2, "exactly 1 video + 1 audio stream");
-    assert!(streams.iter().any(|s| s["codec_name"] == "h264"));
-    assert!(streams.iter().any(|s| s["codec_name"] == "aac"));
+    take_streams::assert_streams(&v, &["Guests"], "the take");
     let sidecar = nbe_engine::record::markers::sidecar_path(&video_path);
     let parsed: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&sidecar).expect("sidecar must exist"))
@@ -391,10 +390,7 @@ async fn sigkill_shape_drop_mid_take_keeps_prior_fragments() {
         "a dropped take retains ≥1 flushed fragment"
     );
     let v = ffprobe_streams(&ffprobe, &video_path);
-    let streams = v["streams"].as_array().unwrap();
-    assert_eq!(streams.len(), 2, "partial file keeps both streams");
-    assert!(streams.iter().any(|s| s["codec_name"] == "h264"));
-    assert!(streams.iter().any(|s| s["codec_name"] == "aac"));
+    take_streams::assert_streams(&v, &["Guests"], "what a dropped take leaves");
     nbe_engine::record::markers::clear();
 }
 

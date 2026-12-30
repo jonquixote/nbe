@@ -406,7 +406,7 @@ test("[C] the engine reports the camera: frames in, uploaded, drawn, and every r
 function audioFrom(t: number, secs: number): Float32Array {
   const r = spawnSync(
     FFMPEG,
-    ["-v", "error", "-ss", t.toFixed(3), "-t", secs.toFixed(3), "-i", recording, "-map", "0:a", "-af", "pan=mono|c0=c0", "-ar", "48000", "-f", "f32le", "-"],
+    ["-v", "error", "-ss", t.toFixed(3), "-t", secs.toFixed(3), "-i", recording, "-map", "0:a:0", "-af", "pan=mono|c0=c0", "-ar", "48000", "-f", "f32le", "-"],
     { maxBuffer: 48_000 * 4 * (secs + 1) },
   );
   assert.equal(r.status, 0, `ffmpeg audio decode: ${r.stderr?.toString()}`);

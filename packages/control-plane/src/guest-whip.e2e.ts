@@ -23,12 +23,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { WebSocket } from "ws";
 
 import { AuditLog } from "./audit.js";
 import { createControlPlaneServer, type ControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
+import { assertTakeTracks } from "./take-tracks.harness.js";
 import { tempDir } from "./test-tmp.js";
 
 const ADMIN = "admin-token";
@@ -297,11 +298,11 @@ function framesFrom(t: number, n: number): Buffer[] {
   return out;
 }
 
-/** Left-channel PCM, 48 kHz float, from a file or URL with extra input args. */
-function pcm(inputArgs: string[], extra: string[] = []): Float32Array {
+/** Left-channel PCM, 48 kHz float, from a file or URL with extra input args: of a take the whole show's sound, or another of its tracks. */
+function pcm(inputArgs: string[], extra: string[] = [], track = 0): Float32Array {
   const r = spawnSync(
     FFMPEG,
-    ["-v", "error", ...inputArgs, ...extra, "-map", "0:a", "-af", "pan=mono|c0=c0", "-ar", "48000", "-f", "f32le", "-"],
+    ["-v", "error", ...inputArgs, ...extra, "-map", `0:a:${track}`, "-af", "pan=mono|c0=c0", "-ar", "48000", "-f", "f32le", "-"],
     { maxBuffer: 48_000 * 4 * 30, timeout: 30_000 },
   );
   assert.equal(r.status, 0, `ffmpeg audio: ${r.stderr?.toString()}`);
@@ -757,6 +758,21 @@ test("[D] the guest's 1 kHz is in the program next to the program's own 440 Hz",
     assert.ok(g > -23 && g < -17, `the guest's level (${g.toFixed(2)})`);
     assert.ok(p > -23 && p < -17, `the program mic's level (${p.toFixed(2)})`);
   });
+});
+
+test("[91] the take has the guest and the microphone each on a track of its own, by name", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const r = spawnSync(join(dirname(FFMPEG), "ffprobe"), ["-v", "error", "-show_streams", "-of", "json", recording], { encoding: "utf8" });
+  assert.equal(r.status, 0, `ffprobe: ${r.stderr}`);
+  const streams = (JSON.parse(r.stdout) as { streams: Array<Record<string, unknown>> }).streams;
+  assertTakeTracks(streams, ["Guest g1", "Other guests"]);
+  const at = ["-ss", "1.0", "-t", "2", "-i", recording];
+  const [mic, guestsOwn, others] = [1, 5, 6].map((track) => pcm(at, [], track));
+  const tones = (x: Float32Array) => ({ guest: toneDbfs(x, 1000), program: toneDbfs(x, 440) });
+  console.log(`the take's tracks: microphone ${JSON.stringify(tones(mic!))}, guest ${JSON.stringify(tones(guestsOwn!))}, other guests ${JSON.stringify(tones(others!))}`);
+  assert.ok(tones(mic!).program > -60 && tones(mic!).guest < -80, "the microphone alone");
+  assert.ok(tones(guestsOwn!).guest > -60 && tones(guestsOwn!).program < -80, "the guest alone");
+  assert.ok(tones(others!).guest < -80 && tones(others!).program < -80, "and nobody on the others'");
 });
 
 test("[D] AC-18: the guest's return carries the program and not the guest (1 kHz at most -80 dBFS)", (t) => {
