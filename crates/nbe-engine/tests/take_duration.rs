@@ -280,7 +280,7 @@ async fn a_take_payload_that_does_not_read_is_refused_not_half_applied() {
         .await
         .expect_err("a payload whose itemDurationFrames is not a number is refused");
     assert!(
-        err.to_string().contains("the take payload does not read"),
+        err.to_string().contains("the payload does not read"),
         "the refusal names the cause: {err}"
     );
     assert_eq!(

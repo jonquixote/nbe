@@ -46,11 +46,12 @@ pub enum PrepOutcome {
     TimedOut,
 }
 
-/// A texture ready to draw, with what the ticker's window needs to slide it.
+/// A texture ready to draw.
 #[derive(Debug, Clone)]
 pub struct PreparedText {
     pub tex: wgpu::Texture,
-    pub period_px: u32,
+    /// How much of it the words take.
+    pub text_width: u32,
     pub width: u32,
     /// The height its letters were asked for at.
     pub size_px: f32,
@@ -139,19 +140,10 @@ impl Sheets {
 /// How many of the words of one frame stay here, the newest: on the way from
 /// one place to another two of them are drawn.
 const LINES_KEPT: usize = 2;
+/// And of the pictures of a ticker's words that were made and not fetched yet
+/// ([`crate::belt`]): a list that is changed on the way leaves some behind.
+const STRIPS_KEPT: usize = 24;
 
-/// The raster spec for a string in its element's box — the one formula,
-/// shared by the render loop's cache and this worker.
-///
-/// The raster is the box's size in View pixels (`rect` is the element's
-/// normalized x, y, w, h), so it is drawn 1:1 and never stretched. Until the
-/// sprint's rehearsal dry run it was always View-wide and one 6%-of-height
-/// line tall, then stretched into the box: a narrow box squeezed its glyphs,
-/// and a second line (a name strap's role, a lower third's subhead) had no
-/// room and was not drawn. The font size now fits the box's height to the
-/// text's line count, a line being 1.25 of the size, filling 90% of the box.
-/// A ticker is one line at 72% of its band's height, laid out as wide as the
-/// text needs.
 /// Where a text is laid out: its element's box (normalized x, y, w, h) and
 /// how far inside it the text sits, in View pixels (its backing's padding).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,36 +172,35 @@ pub fn inset_rect(rect: [f32; 4], inset_px: f32, view_w: u32, view_h: u32) -> [f
     ]
 }
 
+/// The raster spec for a string in its element's box — the one formula,
+/// shared by the render loop's cache and this worker.
+///
+/// The raster is the box's size in View pixels (`rect` is the element's
+/// normalized x, y, w, h), so it is drawn 1:1 and never stretched. Until the
+/// sprint's rehearsal dry run it was always View-wide and one 6%-of-height
+/// line tall, then stretched into the box: a narrow box squeezed its glyphs,
+/// and a second line (a name strap's role, a lower third's subhead) had no
+/// room and was not drawn. The font size now fits the box's height to the
+/// text's line count, a line being 1.25 of the size, filling 90% of the box.
+/// (A ticker's words are laid out by [`crate::belt`].)
 pub fn spec_for(
     content: &str,
     color: [f32; 4],
-    scroll: bool,
     view_w: u32,
     view_h: u32,
     rect: [f32; 4],
 ) -> TextSpec {
     let box_w = (rect[2] * view_w.max(1) as f32).round().clamp(8.0, 8192.0) as u32;
     let box_h = (rect[3] * view_h.max(1) as f32).round().clamp(8.0, 4096.0) as u32;
-    // A ticker's raster holds the item twice, separated by a gap, so the
-    // scroll can wrap without a seam and without a repeating sampler.
-    let laid_out = if scroll {
-        crate::text::ticker_layout(content)
-    } else {
-        content.to_string()
-    };
-    let size_px = if scroll {
-        box_h as f32 * 0.72
-    } else {
-        let lines = content.lines().count().max(1) as f32;
-        (box_h as f32 * 0.9 / (lines * 1.25)).max(6.0)
-    };
+    let lines = content.lines().count().max(1) as f32;
+    let size_px = (box_h as f32 * 0.9 / (lines * 1.25)).max(6.0);
     TextSpec {
-        text: laid_out,
+        text: content.to_string(),
         size_px,
         color,
         width_px: box_w,
         height_px: box_h,
-        grow_to_text: scroll,
+        grow_to_text: false,
         face: Default::default(),
     }
 }
@@ -235,9 +226,9 @@ enum Msg {
 enum What {
     Text {
         spec: TextSpec,
-        scroll: bool,
-        /// The words of a frame: they are drawn from here ([`LINES_KEPT`]).
-        stays: bool,
+        /// How many of its element's stay here, the newest; `None`: each until
+        /// it is fetched.
+        keep: Option<usize>,
     },
     Sheet(Sheet),
 }
@@ -331,7 +322,7 @@ impl TextPrep {
                                             panic!("injected text-prep panic (test seam)");
                                         }
                                         match &what {
-                                            What::Text { spec, scroll, .. } => prepare_one(
+                                            What::Text { spec, .. } => prepare_one(
                                                 &device,
                                                 &queue,
                                                 &mut book,
@@ -340,7 +331,6 @@ impl TextPrep {
                                                 &key,
                                                 &element_id,
                                                 spec,
-                                                *scroll,
                                             ),
                                             What::Sheet(sheet) => prepare_sheet(
                                                 &device,
@@ -372,8 +362,8 @@ impl TextPrep {
                                     lock(&refused).insert(key.clone());
                                     tracing::warn!(element = %element_id, reason = %why, "text prep: refused");
                                 }
-                                if matches!(what, What::Text { stays: true, .. }) {
-                                    keep_newest(&mut lock(&ready), &element_id);
+                                if let What::Text { keep: Some(n), .. } = what {
+                                    keep_newest(&mut lock(&ready), &element_id, n);
                                 }
                                 lock(&pending).remove(&key);
                                 if let Some(done) = done {
@@ -429,43 +419,41 @@ impl TextPrep {
         element_id: &str,
         content: &str,
         color: [f32; 4],
-        scroll: bool,
         rect: [f32; 4],
         inset_px: f32,
     ) -> (String, TextSpec) {
         let (w, h) = self.view_size();
-        let spec = spec_for(
-            content,
-            color,
-            scroll,
-            w,
-            h,
-            inset_rect(rect, inset_px, w, h),
-        );
+        let spec = spec_for(content, color, w, h, inset_rect(rect, inset_px, w, h));
         (key_for(element_id, &spec), spec)
     }
 
     /// Ask for a texture without waiting. A request already queued is not
     /// queued twice.
-    pub fn request(&self, key: String, element_id: &str, spec: TextSpec, scroll: bool) {
-        self.ask(key, element_id, spec, scroll, false);
+    pub fn request(&self, key: String, element_id: &str, spec: TextSpec) {
+        self.ask(key, element_id, spec, None);
+    }
+
+    /// The same of some words of a ticker, which are fetched when they are due.
+    pub fn request_strip(&self, key: String, element_id: &str, spec: TextSpec) {
+        self.ask(key, element_id, spec, Some(STRIPS_KEPT));
+    }
+
+    /// Whether a text of this key is refused: it will never be made.
+    pub fn refuses(&self, key: &str) -> bool {
+        lock(&self.refused).contains(key)
     }
 
     /// The same of the words of a frame ([`crate::frame::Line`]).
     pub fn request_line(&self, line: &crate::frame::Line) {
         let spec = line.spec(self.view_size());
-        self.ask(key_for(&line.id, &spec), &line.id, spec, false, true);
+        self.ask(key_for(&line.id, &spec), &line.id, spec, Some(LINES_KEPT));
     }
 
-    fn ask(&self, key: String, element_id: &str, spec: TextSpec, scroll: bool, stays: bool) {
+    fn ask(&self, key: String, element_id: &str, spec: TextSpec, keep: Option<usize>) {
         if lock(&self.ready).contains_key(&key) || lock(&self.refused).contains(&key) {
             return;
         }
-        let what = What::Text {
-            spec,
-            scroll,
-            stays,
-        };
+        let what = What::Text { spec, keep };
         self.ask_for(key, element_id, what);
     }
 
@@ -503,36 +491,32 @@ impl TextPrep {
         }
     }
 
-    /// Prepare a texture and wait until it exists (or `timeout` passes).
+    /// Prepare a texture and wait until it exists (or `timeout` passes), and
+    /// say why one is not ready: refused (it will never be) or not yet.
     /// Blocking: call it from a command handler's blocking pool, never from
-    /// the render thread. Returns whether the texture is ready.
-    pub fn prepare_blocking(
-        &self,
-        element_id: &str,
-        content: &str,
-        color: [f32; 4],
-        scroll: bool,
-        text_box: TextBox,
-        timeout: Duration,
-    ) -> bool {
-        self.prepare_checked(element_id, content, color, scroll, text_box, timeout)
-            == PrepOutcome::Ready
-    }
-
-    /// [`prepare_blocking`](Self::prepare_blocking), saying why a text is not
-    /// ready: refused (it will never be) or not yet.
+    /// the render thread.
     pub fn prepare_checked(
         &self,
         element_id: &str,
         content: &str,
         color: [f32; 4],
-        scroll: bool,
         text_box: TextBox,
         timeout: Duration,
     ) -> PrepOutcome {
         let TextBox { rect, inset_px } = text_box;
-        let (key, spec) = self.key_and_spec(element_id, content, color, scroll, rect, inset_px);
-        self.prepare_spec(element_id, key, spec, (scroll, false), timeout)
+        let (key, spec) = self.key_and_spec(element_id, content, color, rect, inset_px);
+        self.prepare_spec(element_id, key, spec, None, timeout)
+    }
+
+    /// The same of some words of a ticker ([`crate::belt`]).
+    pub fn prepare_strip(
+        &self,
+        element_id: &str,
+        spec: TextSpec,
+        timeout: Duration,
+    ) -> PrepOutcome {
+        let key = key_for(element_id, &spec);
+        self.prepare_spec(element_id, key, spec, Some(STRIPS_KEPT), timeout)
     }
 
     /// The same of the words of a frame ([`crate::frame::Line`]), whose layout
@@ -540,7 +524,7 @@ impl TextPrep {
     pub fn prepare_line(&self, line: &crate::frame::Line, timeout: Duration) -> PrepOutcome {
         let spec = line.spec(self.view_size());
         let key = key_for(&line.id, &spec);
-        self.prepare_spec(&line.id, key, spec, (false, true), timeout)
+        self.prepare_spec(&line.id, key, spec, Some(LINES_KEPT), timeout)
     }
 
     /// [`Self::prepare_line`] of what a frame or a chart says.
@@ -561,17 +545,13 @@ impl TextPrep {
         element_id: &str,
         key: String,
         spec: TextSpec,
-        (scroll, stays): (bool, bool),
+        keep: Option<usize>,
         timeout: Duration,
     ) -> PrepOutcome {
         if lock(&self.ready).contains_key(&key) {
             return PrepOutcome::Ready;
         }
-        let what = What::Text {
-            spec,
-            scroll,
-            stays,
-        };
+        let what = What::Text { spec, keep };
         self.wait_for(key, element_id, what, timeout)
     }
 
@@ -655,9 +635,9 @@ impl TextPrep {
     }
 }
 
-/// Of the words of frame `id`, the newest [`LINES_KEPT`]: a box in the hand has
-/// another size thirty times a second.
-fn keep_newest(ready: &mut HashMap<String, PreparedText>, id: &str) {
+/// Of the words of `id`, the newest `n`: a box in the hand has another size
+/// thirty times a second.
+fn keep_newest(ready: &mut HashMap<String, PreparedText>, id: &str, n: usize) {
     let own = format!("{id}|");
     let mut made: Vec<u64> = ready
         .iter()
@@ -665,7 +645,7 @@ fn keep_newest(ready: &mut HashMap<String, PreparedText>, id: &str) {
         .map(|(_, p)| p.made)
         .collect();
     made.sort_unstable();
-    if let Some(n) = made.len().checked_sub(LINES_KEPT) {
+    if let Some(n) = made.len().checked_sub(n) {
         let first = made[n];
         ready.retain(|k, p| p.made >= first || !k.starts_with(&own));
     }
@@ -713,7 +693,6 @@ fn prepare_one(
     key: &str,
     element_id: &str,
     spec: &TextSpec,
-    scroll: bool,
 ) -> PrepOutcome {
     if lock(ready).contains_key(key) {
         return PrepOutcome::Ready;
@@ -737,16 +716,11 @@ fn prepare_one(
         Ok(tex) => tex,
         Err(why) => return PrepOutcome::Refused(why),
     };
-    let period_px = if scroll {
-        crate::text::ticker_period_px(raster.text_width)
-    } else {
-        raster.text_width.max(1)
-    };
     lock(ready).insert(
         key.to_string(),
         PreparedText {
             tex,
-            period_px,
+            text_width: raster.text_width.max(1),
             width: raster.width,
             size_px: spec.size_px,
             made,
@@ -858,8 +832,8 @@ mod tests {
         near(r[1], 1080, 810.0 + 24.0, "top edge 24 px in");
         near(r[2], 1920, 1728.0 - 48.0, "24 px off each side");
         near(r[3], 1080, 129.6 - 48.0, "24 px off top and bottom");
-        let s0 = spec_for("PADDED", [1.0; 4], false, 1920, 1080, lower_third);
-        let s24 = spec_for("PADDED", [1.0; 4], false, 1920, 1080, r);
+        let s0 = spec_for("PADDED", [1.0; 4], 1920, 1080, lower_third);
+        let s24 = spec_for("PADDED", [1.0; 4], 1920, 1080, r);
         assert_eq!((s0.width_px, s0.height_px), (1728, 130));
         assert_eq!(
             (s24.width_px, s24.height_px),
@@ -876,7 +850,6 @@ mod tests {
         let s = spec_for(
             "HEADLINE\nSUBHEAD",
             [1.0; 4],
-            false,
             1920,
             1080,
             [0.05, 0.75, 0.9, 0.12],
@@ -889,22 +862,7 @@ mod tests {
             s.size_px
         );
         // One line in the same box is twice the size.
-        let one = spec_for(
-            "HEADLINE",
-            [1.0; 4],
-            false,
-            1920,
-            1080,
-            [0.05, 0.75, 0.9, 0.12],
-        );
+        let one = spec_for("HEADLINE", [1.0; 4], 1920, 1080, [0.05, 0.75, 0.9, 0.12]);
         assert!((one.size_px - 2.0 * s.size_px).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_ticker_is_one_line_at_its_bands_height_and_as_wide_as_its_text() {
-        let s = spec_for("A B C", [1.0; 4], true, 1920, 1080, [0.0, 0.9, 1.0, 0.1]);
-        assert_eq!(s.height_px, 108);
-        assert!((s.size_px - 108.0 * 0.72).abs() < 0.01);
-        assert!(s.grow_to_text);
     }
 }

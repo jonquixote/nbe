@@ -37,10 +37,7 @@ struct LayerUniform {
     /// Which part of the source texture to sample: `(offset_u, offset_v,
     /// scale_u, scale_v)`.
     ///
-    /// Every layer that is not a scrolling ticker passes `(0, 0, 1, 1)`, which
-    /// makes `uv = corner` exactly as before — so this addition cannot move a
-    /// pixel of anything that existed before it. Only the ticker sets it, to
-    /// slide a window across a raster wider than the band.
+    /// `(0, 0, 1, 1)` is all of it.
     uv: [f32; 4],
     /// The part of the target the layer may cover, `[x0, y0, x1, y1]` in the
     /// target's normalised coordinates (v0.4.43 row 1: a wipe's incoming
@@ -162,7 +159,7 @@ fn both(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 /// No opening: all of it is seen.
 const NO_MASK: [[f32; 4]; 2] = [[0.0; 4]; 2];
 
-/// The whole-texture window. Anything that is not scrolling uses this.
+/// The whole-texture window.
 const UV_FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// No clip: bounds no layer's rect can reach.
@@ -876,6 +873,9 @@ pub struct LiveResync {
     pub uploaders_after: usize,
 }
 
+/// A ticker's belt, by its element and its box's size in pixels.
+type Belts = HashMap<(String, [u32; 2]), crate::belt::Belt<wgpu::Texture>>;
+
 pub struct RenderLoop {
     pub gpu: Gpu,
     pub targets: RenderTargets,
@@ -906,7 +906,10 @@ pub struct RenderLoop {
     /// Rasterized text by content key. This is what makes §6.5's "shape once
     /// per content change" true rather than aspirational: a hit costs a hash
     /// lookup, and only a miss shapes.
-    text_cache: std::sync::Mutex<HashMap<String, TextTexture>>,
+    text_cache: std::sync::Mutex<HashMap<String, wgpu::Texture>>,
+    /// What each ticker has on, by its element and its box's size
+    /// ([`crate::belt`]).
+    belts: std::sync::Mutex<Belts>,
     /// The off-render-thread text worker ([`crate::text_prep`]). Text a
     /// command put on air is shaped and uploaded there; this loop only adopts
     /// the texture.
@@ -1129,6 +1132,7 @@ impl RenderLoop {
             white,
             fonts: std::sync::Mutex::new(crate::text::FontBook::from_packaged(Vec::new())),
             text_cache: std::sync::Mutex::new(HashMap::new()),
+            belts: std::sync::Mutex::default(),
             text_prep,
             text_rasterizations: std::sync::atomic::AtomicU64::new(0),
             text_refused: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -1243,6 +1247,7 @@ impl RenderLoop {
             *self.fonts.locked() = crate::text::FontBook::from_packaged(faces);
         }
         self.text_cache.locked().clear();
+        self.belts.locked().clear();
         self.text_refused.locked().clear();
         self.sync_live_uploaders();
 
@@ -3180,6 +3185,11 @@ impl RenderLoop {
                 .together(bus, layer, layers, alpha, clock, draws)
                 .map(|d| fitted(d, whole))
                 .and_then(|d| self.blurred(bus, d, layer.effects, draws)),
+            LayerSource::Text(t) if t.scroll => {
+                draws.list.extend(self.ground(layer, alpha));
+                self.ticker(t, layer, alpha, clock.frame, &mut draws.list);
+                return;
+            }
             LayerSource::Text(_) | LayerSource::Solid(_) => self.draw_for(bus, layer, alpha, clock),
             _ => self
                 .draw_for(bus, layer, alpha, clock)
@@ -3188,17 +3198,21 @@ impl RenderLoop {
         }) else {
             return;
         };
-        if let LayerSource::Text(TextLayer {
+        draws.list.extend(self.ground(layer, alpha));
+        draws.list.push(d);
+    }
+
+    /// What a text stands on (`fields.backingColor`): all of its box.
+    fn ground(&self, layer: &Layer, alpha: f32) -> Option<Draw> {
+        let LayerSource::Text(TextLayer {
             backing: Some([r, g, b, a]),
             ..
         }) = &layer.source
-        {
-            draws.list.push(Draw::new(
-                self.white.clone(),
-                LayerUniform::plain([*r, *g, *b, *a * layer.opacity * alpha], layer.rect),
-            ));
-        }
-        draws.list.push(d);
+        else {
+            return None;
+        };
+        let how = LayerUniform::plain([*r, *g, *b, *a * layer.opacity * alpha], layer.rect);
+        Some(Draw::new(self.white.clone(), how))
     }
 
     /// A slideshow's picture, or the two of them while one comes in the place
@@ -3596,10 +3610,7 @@ impl RenderLoop {
             }
         };
         color[3] *= layer.opacity * alpha;
-        // Only a scrolling ticker samples a window; everything else takes the
-        // whole texture, which is what the shader did before uv existed.
         let uv = match &layer.source {
-            LayerSource::Text(t) if t.scroll => self.ticker_window(t, frame, rect),
             LayerSource::Text(_) | LayerSource::Solid(_) => UV_FULL,
             // v0.4.46 row 58: the part of the picture that is shown.
             _ => layer.crop,
@@ -3986,17 +3997,6 @@ fn fitted(mut d: Draw, whole: Option<f32>) -> Draw {
     d
 }
 
-/// A rasterized text texture and what the compositor needs to sample it.
-struct TextTexture {
-    tex: wgpu::Texture,
-    /// The scroll period in pixels: one copy of the item plus its gap. The
-    /// raster holds two copies, so sliding by up to one period never samples
-    /// past the end.
-    period_px: u32,
-    /// The raster's own width, which for a ticker is about twice the period.
-    width: u32,
-}
-
 impl RenderLoop {
     /// Resolve a text layer to a texture, shaping only when the content changed.
     ///
@@ -4010,34 +4010,34 @@ impl RenderLoop {
         frame: u64,
         rect: [f32; 4],
     ) -> Option<wgpu::Texture> {
-        let (content, commanded) = self.resolve_text(t, frame)?;
+        let content = self.resolve_text(t, frame);
         if content.is_empty() {
             return None;
         }
         let w = self.view_target().width().max(1);
         let h = self.view_target().height().max(1);
-        let spec = crate::text_prep::spec_for(&content, t.color, t.scroll, w, h, rect);
+        let spec = crate::text_prep::spec_for(&content, t.color, w, h, rect);
         let key = crate::text_prep::key_for(&t.element_id, &spec);
 
         if let Some(hit) = self.text_cache.locked().get(&key) {
-            return Some(hit.tex.clone());
+            return Some(hit.clone());
         }
 
         // Prepared off the render thread (a command's text, or a clock face a
         // `clock.configure` prepared): adopt it. A lookup, no shaping.
         if let Some(p) = self.text_prep.take(&key) {
-            self.adopt_text(&t.element_id, key, p.tex.clone(), p.period_px, p.width);
+            self.adopt_text(&t.element_id, key, p.tex.clone());
             return Some(p.tex);
         }
 
         // Text a command put on air is never shaped here. Its handler prepared
         // it before acknowledging; not finding it means the worker is behind,
         // and the honest frame draws the layer as nothing and counts it.
-        if t.prepared_only || commanded {
+        if t.prepared_only {
             self.text_prep
                 .misses_total
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.text_prep.request(key, &t.element_id, spec, t.scroll);
+            self.text_prep.request(key, &t.element_id, spec);
             return None;
         }
 
@@ -4045,19 +4045,31 @@ impl RenderLoop {
         // on the frame its content first appears, as before this worker. A
         // text that cannot become a texture is drawn as nothing and
         // remembered, so this frame path does not reshape it every frame.
-        if self.text_refused.locked().contains(&key) {
+        let made = self.shape_here(&t.element_id, &key, &spec)?;
+        self.adopt_text(&t.element_id, key, made.tex.clone());
+        Some(made.tex)
+    }
+
+    /// The picture of a text of the package's own, made on this frame.
+    fn shape_here(
+        &self,
+        element_id: &str,
+        key: &str,
+        spec: &crate::text::TextSpec,
+    ) -> Option<crate::belt::Strip<wgpu::Texture>> {
+        if self.text_refused.locked().contains(key) {
             return None;
         }
         let shaped = {
             let mut book = self.fonts.locked();
-            crate::text::TextRaster::rasterize_checked(&mut book, &spec)
+            crate::text::TextRaster::rasterize_checked(&mut book, spec)
         };
         let raster = match shaped {
             Ok(r) => r,
             Err(crate::text::TextRefusal::Nothing) => return None,
             Err(too_large) => {
-                tracing::warn!(element = %t.element_id, reason = %too_large, "declared text refused; the layer draws nothing");
-                self.text_refused.locked().insert(key);
+                tracing::warn!(element = %element_id, reason = %too_large, "declared text refused; the layer draws nothing");
+                self.text_refused.locked().insert(key.to_string());
                 return None;
             }
         };
@@ -4069,61 +4081,128 @@ impl RenderLoop {
             raster.width,
             raster.height,
             &raster.rgba,
-            &t.element_id,
+            element_id,
         ) {
             Ok(tex) => tex,
             Err(why) => {
-                tracing::warn!(element = %t.element_id, reason = %why, "declared text refused; the layer draws nothing");
-                self.text_refused.locked().insert(key);
+                tracing::warn!(element = %element_id, reason = %why, "declared text refused; the layer draws nothing");
+                self.text_refused.locked().insert(key.to_string());
                 return None;
             }
         };
-        // Two copies went in, so one period is half the shaped width.
-        let period_px = if t.scroll {
-            crate::text::ticker_period_px(raster.text_width)
-        } else {
-            raster.text_width.max(1)
+        let wide = raster.text_width.max(1) as f32;
+        Some(crate::belt::Strip {
+            tex,
+            wide,
+            part: wide / raster.width as f32,
+        })
+    }
+
+    /// What of a ticker is in its box at this frame ([`crate::belt`]). Its
+    /// pictures are made by the text worker before they are due; only the
+    /// show's own words, which nothing has asked for, are made here, as every
+    /// declared text is.
+    fn ticker(
+        &self,
+        t: &crate::scene::TextLayer,
+        layer: &Layer,
+        alpha: f32,
+        frame: u64,
+        list: &mut Vec<Draw>,
+    ) {
+        use crate::belt::{Item, Made, Strip, What};
+        let crate::scene::TextContent::Static(own) = &t.content else {
+            return;
         };
-        self.adopt_text(&t.element_id, key, tex.clone(), period_px, raster.width);
-        Some(tex)
+        let size = {
+            let target = self.view_target();
+            [target.width().max(1), target.height().max(1)]
+        };
+        let [vw, vh] = size.map(|s| s as f32);
+        let rect = crate::text_prep::inset_rect(layer.rect, t.text_inset_px, size[0], size[1]);
+        let band = crate::belt::Band::of(rect, t.color, size);
+        let told = self.state.graphics.locked().ticker.clone();
+        let words: Arc<[Item]> = match told.items.is_empty() {
+            true => [Item::plain(own)].into(),
+            false => told.items.clone(),
+        };
+        let mut belts = self.belts.locked();
+        let which = (t.element_id.clone(), [band.wide as u32, band.high as u32]);
+        let belt = belts.entry(which).or_default();
+        // A few at the most: a frame does not wait for a long text.
+        let mut here = 3 * usize::from(told.items.is_empty());
+        let mut make = |spec: &crate::text::TextSpec| {
+            let key = crate::text_prep::key_for(&t.element_id, spec);
+            if let Some(p) = self.text_prep.take(&key) {
+                let wide = p.text_width as f32;
+                return Made::Yes(Strip {
+                    tex: p.tex,
+                    wide,
+                    part: wide / p.width as f32,
+                });
+            }
+            if self.text_prep.refuses(&key) {
+                return Made::Never;
+            }
+            if here > 0 {
+                here -= 1;
+                let made = self.shape_here(&t.element_id, &key, spec);
+                return made.map_or(Made::Never, Made::Yes);
+            }
+            self.text_prep
+                .request_strip(key, &t.element_id, spec.clone());
+            Made::NotYet
+        };
+        let time = crate::belt::Time {
+            frame,
+            rate: self.house_rate,
+            speed: t.speed_px_per_frame,
+        };
+        let seen = belt.show(&told, &words, band, time, &mut make);
+        drop(belts);
+        // On whole pixels: the words are drawn as they were shaped.
+        let (left, top) = ((rect[0] * vw).round(), (rect[1] * vh).round());
+        let place = |[x, y, w, h]: [f32; 4]| [(left + x) / vw, (top + y) / vh, w / vw, h / vh];
+        let there = layer.opacity * alpha;
+        for s in seen {
+            list.push(match s.what {
+                What::Words { tex, uv } => Draw::new(
+                    tex,
+                    LayerUniform {
+                        uv,
+                        ..LayerUniform::plain([1.0, 1.0, 1.0, there], place(s.at))
+                    },
+                ),
+                What::Fill {
+                    color: [r, g, b, a],
+                    whole,
+                    round,
+                } => Draw::new(
+                    self.white.clone(),
+                    LayerUniform {
+                        within: place(whole),
+                        cut: [round / vh, 0.0, 0.0, 1.0],
+                        ..LayerUniform::plain([r, g, b, a * there], place(s.at))
+                    },
+                ),
+            });
+        }
     }
 
     /// Make `key` the element's one cached texture. One entry per element is
-    /// what `ticker_window` reads, and what keeps a stream of updates from
-    /// accumulating textures.
-    fn adopt_text(
-        &self,
-        element_id: &str,
-        key: String,
-        tex: wgpu::Texture,
-        period_px: u32,
-        width: u32,
-    ) {
+    /// what keeps a stream of updates from accumulating textures.
+    fn adopt_text(&self, element_id: &str, key: String, tex: wgpu::Texture) {
         let prefix = format!("{element_id}|");
         let mut cache = self.text_cache.locked();
         cache.retain(|k, _| !k.starts_with(&prefix));
-        cache.insert(
-            key,
-            TextTexture {
-                tex,
-                period_px,
-                width,
-            },
-        );
+        cache.insert(key, tex);
     }
 
-    /// The string a text layer shows at this frame, and whether a command
-    /// (not the package) chose it.
-    ///
-    /// A declared ticker shows `ticker.override`'s items per its source
-    /// (`graphics::GraphicsRuntime::ticker_text`); a declared clock shows the
+    /// The string a text layer shows at this frame. A declared clock shows the
     /// configuration `clock.configure` set, if any.
-    fn resolve_text(&self, t: &crate::scene::TextLayer, frame: u64) -> Option<(String, bool)> {
+    fn resolve_text(&self, t: &crate::scene::TextLayer, frame: u64) -> String {
         match &t.content {
-            crate::scene::TextContent::Static(s) if t.scroll && !t.prepared_only => {
-                Some(self.state.graphics.locked().ticker_text(s))
-            }
-            crate::scene::TextContent::Static(s) => Some((s.clone(), false)),
+            crate::scene::TextContent::Static(s) => s.clone(),
             crate::scene::TextContent::Clock(c) => {
                 let over = self
                     .state
@@ -4132,7 +4211,7 @@ impl RenderLoop {
                     .clock_overrides
                     .get(&t.element_id)
                     .cloned();
-                Some((self.clock_face(over.as_ref().unwrap_or(c), frame), false))
+                self.clock_face(over.as_ref().unwrap_or(c), frame)
             }
         }
     }
@@ -4144,35 +4223,6 @@ impl RenderLoop {
     /// air, and a host clock that slews would disagree with them.
     fn clock_face(&self, c: &crate::scene::ClockSpec, frame: u64) -> String {
         clock_face_inner(c, frame, self.house_rate)
-    }
-
-    /// The ticker's sampling window for this frame, as a uv offset and scale.
-    ///
-    /// Returns `(offset_u, scale_u)`: the compositor samples `scale_u` of the
-    /// raster starting at `offset_u`, so a band showing 1920 px of a 6000 px
-    /// item samples a third of it, and the start slides with the master frame.
-    fn ticker_window(&self, t: &crate::scene::TextLayer, frame: u64, rect: [f32; 4]) -> [f32; 4] {
-        let cache = self.text_cache.locked();
-        let Some(entry) = cache
-            .iter()
-            .find(|(k, _)| k.starts_with(&format!("{}|", t.element_id)))
-            .map(|(_, v)| v)
-        else {
-            return UV_FULL;
-        };
-        if entry.width == 0 || entry.period_px == 0 {
-            return UV_FULL;
-        }
-        // The raster holds the item twice with a gap between, so a window of at
-        // most one period always lies inside it and the wrap has no seam. That
-        // is why this needs no texture-repeat mode: sampling never leaves the
-        // texture, so the existing clamped sampler stays correct for every
-        // layer including this one.
-        // The band is the ticker element's box, drawn 1:1 (`spec_for`).
-        let band_px = (rect[2] * self.view_target().width().max(1) as f32).max(1.0);
-        let scale = (band_px / entry.width as f32).min(1.0);
-        let px = crate::text::ticker_offset_px(frame, t.speed_px_per_frame, entry.period_px);
-        [px / entry.width as f32, 0.0, scale, 1.0]
     }
 }
 

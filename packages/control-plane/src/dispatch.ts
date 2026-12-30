@@ -28,6 +28,7 @@ import type { RenderBridge } from "./render-bridge.js";
 import type { BoundDecision } from "./package.js";
 import type { ControlPlaneState, OnAirCapture } from "./state.js";
 import type { Chat } from "./chat.js";
+import type { News } from "./news.js";
 import type { StreamPlaces } from "./stream-places.js";
 
 export interface PersistHooks {
@@ -101,6 +102,8 @@ export interface DispatchDeps {
   streamPlaces?: StreamPlaces;
   /** v0.4.46 row 48: what the viewers write. Supplied by the server. */
   chat?: Chat;
+  /** v0.4.46 row 71: the feeds the ticker follows. Supplied by the server. */
+  news?: News;
   /**
    * Waits for the render node's acknowledgement of EXACTLY `stateVersion`
    * (SPEC §5.9.5, v0.4.8 row 6): `show.stop` waits for its own
@@ -236,6 +239,9 @@ const OPERATOR_COMMANDS = new Set([
   "ticker.override",
   "ticker.clearOverride",
   "ticker.refreshRss",
+  // v0.4.46 row 71: how the ticker goes, and what of the news is left out.
+  "ticker.set",
+  "ticker.skip",
   "soundboard.play",
   "soundboard.stop",
   "soundboard.stopAll",
@@ -293,6 +299,8 @@ const OPERATOR_COMMANDS = new Set([
   "stream.place.set",
   // v0.4.46 row 48: whose chat the board shows.
   "chat.set",
+  // v0.4.46 row 71: which feeds this Mac reads the news of.
+  "ticker.feed.set",
   // `plugin.reload` is admin-only (SPEC §16.0): it loads code, which makes it
   // a configuration action rather than a live one.
 ]);
@@ -325,6 +333,8 @@ const PRODUCER_COMMANDS = new Set([
   "ticker.override",
   "ticker.clearOverride",
   "ticker.refreshRss",
+  "ticker.set",
+  "ticker.skip",
   "marker.add",
   "caption.cue",
 ]);
@@ -410,7 +420,7 @@ export interface HandlerOutput {
 type Payload = Record<string, unknown>;
 type Handler = (ctx: HandlerCtx, payload: Payload) => HandlerOutput | Promise<HandlerOutput>;
 
-interface CommandDef {
+export interface CommandDef {
   handler: Handler;
   /** send this command to the render bridge as a directive */
   forward: boolean;

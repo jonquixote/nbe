@@ -291,6 +291,10 @@ pub mod command {
         "ticker.override",
         "ticker.clearOverride",
         "ticker.refreshRss",
+        // 16.7a (v0.4.46 row 71)
+        "ticker.set",
+        "ticker.skip",
+        "ticker.feed.set",
         // 16.8 soundboard/audio
         "soundboard.play",
         "soundboard.stop",

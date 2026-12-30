@@ -6945,7 +6945,54 @@
       ],
       "payload": {
         "type": "object",
-        "keys": {},
+        "keys": {
+          "only": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "literal": "breaking"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "ticker.feed.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "url": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "on": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "remove": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
         "strict": true
       }
     },
@@ -7004,6 +7051,14 @@
                       "integer": true,
                       "min": 1
                     }
+                  },
+                  "breaking": {
+                    "required": false,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "boolean"
+                    }
                   }
                 },
                 "strict": true
@@ -7050,6 +7105,51 @@
       }
     },
     {
+      "name": "ticker.set",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "speed": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": true,
+            "value": {
+              "type": "number",
+              "integer": true,
+              "min": 1,
+              "max": 24
+            }
+          },
+          "paused": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "way": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "scroll",
+                "flip"
+              ]
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "ticker.setSource",
       "roles": [
         "operator",
@@ -7070,6 +7170,36 @@
                 "rss",
                 "mixed"
               ]
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "ticker.skip",
+      "roles": [
+        "operator",
+        "producer",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "id": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "skipped": {
+            "required": false,
+            "hasDefault": true,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
             }
           }
         },

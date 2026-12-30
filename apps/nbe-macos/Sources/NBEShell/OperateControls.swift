@@ -177,15 +177,6 @@ public enum GraphicPages {
     }
 }
 
-/// The ticker's text box: one item per line, blank lines dropped.
-public enum TickerItems {
-    public static func of(_ text: String) -> [String] {
-        text.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
-}
-
 /// An overlay's name on its button: the id without its `ol_` prefix.
 public enum OverlayLabel {
     public static func of(_ id: String) -> String {

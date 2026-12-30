@@ -173,8 +173,7 @@ pub struct TextRaster {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-    /// How wide the shaped text actually ran, in pixels. The ticker needs this:
-    /// its scroll period is the text's own width, not the band's.
+    /// How wide the shaped text actually ran, in pixels.
     pub text_width: u32,
 }
 
@@ -438,60 +437,6 @@ pub fn shape_report(book: &mut FontBook, spec: &TextSpec, advanced: bool) -> Opt
     Some(r)
 }
 
-/// The gap between the two copies of a ticker item.
-pub const TICKER_GAP: &str = "        ";
-
-/// Lay a ticker item out for rasterization: the item twice, each followed by the
-/// gap.
-///
-/// **Why twice.** The band shows a window onto this raster and the window slides
-/// with the master frame. One copy, and a window near the end runs past it and
-/// the sampler clamps — a frozen smear at every wrap. Two copies mean any window
-/// of at most one period lies wholly inside the texture, so the wrap is seamless
-/// *and* the existing clamped sampler stays correct for every layer in the
-/// compositor. No repeating address mode is needed, which is why adding text did
-/// not change how anything else is sampled.
-///
-/// What this does **not** guarantee is pixel-identical repetition: glyphs land at
-/// sub-pixel offsets, so the second copy is phase-shifted a fraction of a pixel.
-/// `the_ticker_raster_carries_the_item_twice_so_the_wrap_shows_no_jump` asserts
-/// the guarantee that holds — the two halves carry the same content, measured as
-/// column-ink correlation.
-pub fn ticker_layout(content: &str) -> String {
-    format!("{content}{TICKER_GAP}{content}{TICKER_GAP}")
-}
-
-/// One scroll period, in pixels, from the width [`ticker_layout`]'s output shaped
-/// to.
-///
-/// Two copies went in, so one period is half of what came out. Note this derives
-/// the period from the doubled raster's own width: stop doubling and the period
-/// silently halves rather than erroring, which is exactly why the test above
-/// asserts content rather than geometry.
-pub fn ticker_period_px(shaped_width: u32) -> u32 {
-    (shaped_width / 2).max(1)
-}
-
-/// The ticker's scroll offset, in pixels, as a pure function of the master clock.
-///
-/// SPEC §6.5: "scrolls by texture offset, driven by the master clock: scroll
-/// position is a pure function of `(masterFrame, speedPxPerFrame)`.
-/// Deterministic, drift-free, and free at frame time." This is that function,
-/// and it is the same discipline `overlay_alpha` follows for alpha — no
-/// accumulator, no last-frame state, so a resync or a take cannot perturb it and
-/// two engines given the same frame agree.
-///
-/// The period is the text's own width: past it the offset wraps, so an item
-/// scrolls forever without the raster growing.
-pub fn ticker_offset_px(master_frame: u64, speed_px_per_frame: f32, text_width: u32) -> f32 {
-    if text_width == 0 || speed_px_per_frame == 0.0 {
-        return 0.0;
-    }
-    let period = text_width as f32;
-    let raw = master_frame as f32 * speed_px_per_frame;
-    raw.rem_euclid(period)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,19 +458,5 @@ mod tests {
             TextRaster::rasterize(&mut book, &spec).is_none(),
             "no packaged face must mean no text, never a host fallback"
         );
-    }
-
-    #[test]
-    fn the_scroll_offset_is_a_pure_function_of_the_master_frame() {
-        // Same frame, same offset, no matter the call order or history.
-        assert_eq!(ticker_offset_px(0, 4.0, 100), 0.0);
-        assert_eq!(ticker_offset_px(10, 4.0, 100), 40.0);
-        assert_eq!(ticker_offset_px(25, 4.0, 100), 0.0, "wraps at the period");
-        assert_eq!(ticker_offset_px(26, 4.0, 100), 4.0);
-        // Evaluated out of order, the answers do not change.
-        assert_eq!(ticker_offset_px(10, 4.0, 100), 40.0);
-        // Degenerate inputs are still answers, not panics.
-        assert_eq!(ticker_offset_px(99, 0.0, 100), 0.0);
-        assert_eq!(ticker_offset_px(99, 4.0, 0), 0.0);
     }
 }

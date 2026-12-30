@@ -186,7 +186,7 @@ export function packageBindings(packageDir: string): ControlBinding[] {
  */
 function ofAnyShow(b: ControlBinding): boolean {
   const payload = (b.payload ?? {}) as Record<string, unknown>;
-  if (b.action === "input.set" || b.action === "webcam.set" || b.action === "stream.place.set" || b.action === "chat.set") return false;
+  if (b.action === "input.set" || b.action === "webcam.set" || b.action === "stream.place.set" || b.action === "chat.set" || b.action === "ticker.feed.set") return false;
   if (b.action === "stream.start") return !("url" in payload);
   // v0.4.46 rows 45 and 50: they put macOS's question on the operator's screen.
   return !(b.action === "browser.control" && (payload.action === "hear" || payload.action === "choose"));

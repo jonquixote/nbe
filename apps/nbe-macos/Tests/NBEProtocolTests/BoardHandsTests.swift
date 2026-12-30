@@ -1396,6 +1396,70 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertTrue(window.firstResponder is NSText, "ready to type")
     }
 
+    /// Row 71: whose lines the ticker says is a press, a line of one's own is
+    /// typed, and each line has a key that takes it out.
+    func testTheTickerIsTypedChosenAndPressed() throws {
+        UserDefaults.standard.set("overlays", forKey: "operate.library")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        turn(0.4)
+        picture("ticker")
+        click(CGPoint(x: 122, y: 577))
+        XCTAssertEqual(model.fixtureSent, [.tickerSource(.rss)])
+        let field = CGPoint(x: 100, y: 610), first = 644.0, keys = 361.0
+        clickInto(field)
+        type("Ships are in")
+        picture("ticker-typed")
+        XCTAssertEqual(model.fixtureSent.count, 1, "not while it is typed")
+        type("\r")
+        XCTAssertEqual(model.fixtureSent.last, .tickerOverride(items: [.init("Ships are in")], mode: .append))
+        // The field is empty again, and what is typed next can go alone, in red.
+        clickInto(field)
+        type("Shut")
+        click(CGPoint(x: 357, y: 610))
+        XCTAssertEqual(model.fixtureSent.last, .tickerOverride(items: [.init("Shut", breaking: true)], mode: .prepend))
+        // The headlines, each with its key; and one that was left out, back again.
+        click(CGPoint(x: keys, y: first + 27))
+        XCTAssertEqual(model.fixtureSent.last, .tickerSkip(id: "post:1", skipped: true))
+        click(CGPoint(x: keys, y: first + 3 * 27))
+        XCTAssertEqual(model.fixtureSent.last, .tickerSkip(id: "post:2", skipped: false))
+        // One's own is taken out, and is in the field to be changed.
+        click(CGPoint(x: keys, y: first))
+        XCTAssertEqual(model.fixtureSent.last, .tickerOverride(items: []))
+        clickInto(field)
+        type("\r")
+        XCTAssertEqual(model.fixtureSent.last, .tickerOverride(items: [.init("Tonight at nine: the harbour, one year on")], mode: .append))
+
+        // How it goes: it stands, it is faster, one at a time.
+        click(CGPoint(x: 357, y: 577))
+        XCTAssertEqual(model.fixtureSent.last, .tickerSet(.paused(true)))
+        drag(from: CGPoint(x: 118, y: 866), to: CGPoint(x: 200, y: 866))
+        guard case .tickerSet(.speed(let speed?))? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent.suffix(1))") }
+        XCTAssertGreaterThan(speed, 7)
+        click(CGPoint(x: 357, y: 866))
+        XCTAssertEqual(model.fixtureSent.last, .tickerSet(.way(.flip)))
+    }
+
+    /// The feeds are behind the key FEEDS: each on or off, one taken out,
+    /// another by its address.
+    func testAFeedIsGivenByItsAddressAndIsAKey() {
+        let board = window.contentView
+        defer { window.contentView = board }
+        model.show?.feeds = [.init(id: "post", url: "https://post.example/rss", name: "The Post", readAt: Date().timeIntervalSince1970 * 1000, headlines: 20),
+                             .init(id: "city", url: "https://city.example/atom", name: "City Desk", state: "away", why: "it cannot be reached", headlines: 0)]
+        window.contentView = NSHostingView(rootView: FeedFields(model: model).padding(14).frame(width: 340, alignment: .leading)
+            .frame(width: size.width, height: size.height, alignment: .topLeading).background(Color.black).environment(\.colorScheme, .dark))
+        turn(0.4)
+        picture("feeds")
+        click(CGPoint(x: 38, y: 29))
+        XCTAssertEqual(model.fixtureSent, [.tickerFeedSet(url: "https://post.example/rss", on: false)])
+        click(CGPoint(x: 300, y: 22))
+        XCTAssertEqual(model.fixtureSent.last, .tickerFeedRemove(url: "https://post.example/rss"))
+        clickInto(CGPoint(x: 100, y: 124))
+        type("news.example/rss\r")
+        picture("feeds-typed")
+        XCTAssertEqual(model.fixtureSent.last, .tickerFeedSet(url: "news.example/rss"))
+    }
+
     /// A picture over a shoulder, as it is in the show, its row open.
     private func shoulder(live: Bool = false) -> CGPoint {
         let row = sceneList()

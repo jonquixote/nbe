@@ -640,7 +640,7 @@ impl EngineState {
             mic_closed: AtomicBool::new(false),
             view_item_audio_writer: Mutex::new(()),
             overlays: Mutex::new(std::collections::BTreeMap::new()),
-            graphics: Mutex::new(crate::graphics::GraphicsRuntime::new()),
+            graphics: Mutex::new(crate::graphics::GraphicsRuntime::default()),
             view_hold: Mutex::new(None),
             ftb: Mutex::new(FtbRamp::CLEAR),
             live: crate::live::LiveInputs::default(),

@@ -411,6 +411,9 @@ public final class ShellModel: ObservableObject {
         hold("element/\(scope ?? "")/\(id)/\(command.changes)", command)
     }
 
+    /// The ticker's speed under the hand (v0.4.46 row 71); nil: as the show has it.
+    public func setTickerSpeed(_ speed: Int?) { hold("ticker/speed", .tickerSet(.speed(speed))) }
+
     private var held: [String: TalkQueue] = [:]
     private var mutes: [String: MuteHold] = [:]
 
@@ -857,7 +860,15 @@ public enum Fixture {
          "pictures":[{"id":"leaf","name":"Leaf"}],
          "media":[{"id":"open_titles","name":null,"kind":"video","state":"ready","path":null,"durationFrames":150},{"id":"studio_loop","name":null,"kind":"video","state":"ready","path":null,"durationFrames":null},
                   {"id":"field_report","name":null,"kind":"video","state":"ready","path":null,"durationFrames":300},{"id":"leaf","name":null,"kind":"image","state":"ready","path":null,"durationFrames":null}],
-         "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug"],
+         "elements":[{"id":"lt1","kind":"lowerThird"},{"id":"bug","kind":"image"}],"overlays":["lt1","bug","ol_ticker"],
+         "ticker":{"source":"mixed","mine":[{"text":"Tonight at nine: the harbour, one year on","breaking":false,"endsAtMs":null}],
+                   "news":[{"id":"post:1","text":"Storm closes the coast road until Friday","feed":"post","from":"The Post","skipped":false,"on":true},
+                           {"id":"city:1","text":"New ferry makes its first crossing","feed":"city","from":"City Desk","skipped":false,"on":true},
+                           {"id":"post:2","text":"Ten ways to tidy a drawer","feed":"post","from":"The Post","skipped":true,"on":false},
+                           {"id":"city:2","text":"School roof to be mended by spring, says council","feed":"city","from":"City Desk","skipped":false,"on":true}],
+                   "lines":4,"breaking":false,"speed":null,"showSpeed":4,"paused":false,"way":"scroll","overlays":["ol_ticker"]},
+         "feeds":[{"id":"post","url":"https://post.example/rss","name":"The Post","on":true,"state":"open","readAt":1798444800000,"headlines":20},
+                  {"id":"city","url":"https://city.example/atom","name":"City Desk","on":true,"state":"open","readAt":1798444800000,"headlines":12}],
          "templates":[{"id":"tpl_name","kind":"lowerThirdName","fields":[{"name":"name","label":"Name"},{"name":"role","label":"Role / location"}]},
                       {"id":"tpl_headline","kind":"lowerThirdHeadline","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
                       {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
@@ -879,7 +890,7 @@ public enum Fixture {
          "viewSources":["camera:main","guest:g1"],"previewSources":[],
          "audioBuses":{"mic":{"muted":false,"gainDb":null},"browser:web":{"muted":false,"gainDb":-6}},
          "guests":[{"guestId":"g1","displayName":"Ana","muted":false},{"guestId":"g2","displayName":"Ben","muted":true},
-                   {"guestId":"g3","displayName":"Cy","muted":false}],"visibleOverlays":["lt1"],"fallbackActive":false,
+                   {"guestId":"g3","displayName":"Cy","muted":false}],"visibleOverlays":["lt1","ol_ticker"],"fallbackActive":false,
          "recordState":"recording","streamState":"live","automationHold":false,"qualityProfile":"consumer",
          "lastError":null,"alerts":[]}
         """

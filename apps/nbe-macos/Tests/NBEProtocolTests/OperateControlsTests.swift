@@ -36,11 +36,6 @@ final class OperateControlsTests: XCTestCase {
         XCTAssertFalse(GraphicControl.onAir(nameTpl, show: ShowStateView()))
     }
 
-    func testTheTickerBoxIsOneItemALine() {
-        XCTAssertEqual(TickerItems.of(" First story \n\n  Second story\r\n"), ["First story", "Second story"])
-        XCTAssertEqual(TickerItems.of("\n \n"), [])
-    }
-
     func testAGuestConnectsByItsMediaPathAndIsInvitedToThePortalWithTheLinkInTheFragment() {
         XCTAssertEqual(GuestJoin.whipURL(guestId: "g1", port: 8889), "http://127.0.0.1:8889/g1/whip")
         XCTAssertEqual(GuestJoin.origin([:]), "http://127.0.0.1:8464",
@@ -92,7 +87,8 @@ final class OperateControlsTests: XCTestCase {
             .recordStart(outputId: nil), .recordStop, .streamStart(outputId: nil), .streamStop,
             .soundboardPlay(assetId: "hit_soft"), .soundboardStopAll, .previewSet(itemRef: "A2"), .cut(itemRef: "A2"),
             .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
-            .tickerOverride(items: TickerItems.of("One\nTwo")), .tickerClearOverride,
+            .tickerOverride(items: [.init("One"), .init("Two")]), .tickerSource(.mixed), .tickerSkip(id: "a:1", skipped: true), .tickerSet(.speed(nil)),
+            .tickerFeedSet(url: "https://example.com/rss"), .tickerRefresh,
             .guestConnect(guestId: "g1", whipUrl: GuestJoin.whipURL(guestId: "g1", port: 8889)),
             .guestDisconnect(guestId: "g1"), .guestMute(guestId: "g1", muted: true), .guestLink(guestId: "g1"),
             .breakingHide, .graphicHide(templateId: "tpl_name"),

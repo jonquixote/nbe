@@ -2,6 +2,7 @@
 //! to the engine's clock/state, verify fallback residency at show.load, and
 //! acknowledge independently of the command path.
 
+use crate::belt::Item;
 use crate::entrance::{Entrance, Showing};
 use crate::lock::LockExt;
 use crate::media::{GivenMedia, Landing, Picture};
@@ -23,9 +24,9 @@ use tracing::{debug, info};
 const DEFAULT_GOP_FRAMES: u32 = nbe_core::loop_cache::HOUSE_GOP_FRAMES;
 
 /// One string to shape off the render thread: element id, content, colour,
-/// whether it scrolls (a ticker), and the element's box (normalized x, y, w, h).
-/// (element id, content, colour, scroll, box, the text's inset in px inside its backing).
-type TextJob = (String, String, [f32; 4], bool, [f32; 4], f32);
+/// and the element's box (normalized x, y, w, h).
+/// (element id, content, colour, box, the text's inset in px inside its backing).
+type TextJob = (String, String, [f32; 4], [f32; 4], f32);
 
 /// How long a command waits for its text to be shaped and uploaded before it
 /// publishes anyway. Shaping a line is milliseconds; this bound only matters
@@ -288,9 +289,8 @@ impl DirectiveHandler {
             "graphic.hide" => self.on_graphic_hide(d),
             "breaking.show" => self.on_breaking_show(d).await?,
             "breaking.hide" => self.on_breaking_hide(),
-            "ticker.override" | "ticker.clearOverride" | "ticker.setSource" => {
-                self.on_ticker(d).await?
-            }
+            "ticker.override" => self.on_ticker_items(read(d)?).await,
+            "ticker.set" => self.on_ticker_look(read(d)?),
             "clock.configure" => self.on_clock_configure(d).await?,
             "element.toggle" | "element.set" => self.on_element(d).await?,
             "slides.step" => self.on_slides_step(d)?,
@@ -370,6 +370,7 @@ impl DirectiveHandler {
             patches: given_patches(d)?,
         };
         let graphics = read_given(d, "sceneGraphics")?;
+        let ticker = read_given::<GivenTicker>(d, "ticker")?;
         // v0.4.46 row 39: before a device is opened.
         if let Some(inputs) = read_given(d, "inputs")? {
             self.state.live.devices.set_all(inputs);
@@ -391,6 +392,11 @@ impl DirectiveHandler {
             self.sync_live(|_| false);
             if let Some(graphics) = graphics {
                 self.put_item_graphics(graphics);
+            }
+            // v0.4.46 row 71: before a monitor asks for its first pictures.
+            if let Some(GivenTicker { items, look }) = ticker {
+                self.on_ticker_look(look);
+                self.set_ticker_items(items);
             }
         }
         result
@@ -1332,7 +1338,7 @@ impl DirectiveHandler {
             prep.set_fonts(generation, faces);
         }
         self.ask_for_frames();
-        *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::new();
+        *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::default();
         self.state.slides.locked().clear();
         self.state.set_view_item(None);
         *self.state.view_hold.locked() = None;
@@ -1642,7 +1648,7 @@ impl DirectiveHandler {
     /// A take clears `fallbackActive`; a recall does not (`state.ts`
     /// `recallSnapshot` never touches it), so a recall leaves `Held` up.
     fn apply_take(&self, d: &DirectiveFrame, release_held: bool) -> Result<(), DirectiveError> {
-        let p = take_payload(d)?;
+        let p: TakePayload = read(d)?;
         let item_ref = d
             .target
             .get("itemRef")
@@ -2946,6 +2952,8 @@ impl DirectiveHandler {
         // v0.4.46 row 51: and whether the show is a camera in other programs.
         let webcam = read_given(d, "webcam")?;
         let held_graphics = read_given::<Vec<HeldGraphic>>(d, "graphics")?;
+        // v0.4.46 row 71: and what the ticker has on.
+        let ticker = read_given::<GivenTicker>(d, "ticker")?;
         let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
         // v0.4.46 row 38: the faders and the mutes, and the library's level in
         // each item that has its own.
@@ -3237,6 +3245,10 @@ impl DirectiveHandler {
                 Some(None) => self.on_breaking_hide(),
                 None => {}
             }
+            if let Some(GivenTicker { items, look }) = ticker {
+                self.on_ticker_look(look);
+                self.on_ticker_items(items).await;
+            }
         }
         // v0.4.46 row 28: the open web pages, the whole set, once the package
         // that has them is there.
@@ -3477,7 +3489,7 @@ impl DirectiveHandler {
         self.state.set_items_without_mic(Default::default());
         *self.state.audio_level_watches.locked() = Arc::new(Vec::new());
         *self.state.record_dir.locked() = None;
-        *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::new();
+        *self.state.graphics.locked() = crate::graphics::GraphicsRuntime::default();
         self.state.live.stop_all();
         self.mic_into_graph();
         *self.state.view_hold.locked() = None;
@@ -3527,7 +3539,7 @@ impl DirectiveHandler {
     /// the snapshot stays control-plane-only: the engine routes no preview
     /// writer (`preview.set`, `scene.arm` — queued for the shell work).
     fn on_recall(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        let p = take_payload(d)?;
+        let p: TakePayload = read(d)?;
         match d.target.get("itemRef") {
             Some(serde_json::Value::String(_)) => self.apply_take(d, false)?,
             Some(serde_json::Value::Null) => self.clear_view(&p),
@@ -3571,7 +3583,7 @@ impl DirectiveHandler {
 
     /// Shape and upload text off the render thread, and wait until it is ready
     /// (SPEC §6.5, §7.13; [`crate::text_prep`]). Each job is
-    /// `(element id, content, colour, scroll)`. Runs on the blocking pool:
+    /// `(element id, content, colour)`. Runs on the blocking pool:
     /// the directive task waits, the render thread never does. Returns false
     /// when any job did not finish within its bound; the caller publishes
     /// anyway, and the render loop draws that layer as nothing and counts it
@@ -3602,12 +3614,11 @@ impl DirectiveHandler {
         let n = jobs.len();
         let outcome = (|| {
             let mut all_ready = true;
-            for (id, content, color, scroll, rect, inset_px) in jobs {
+            for (id, content, color, rect, inset_px) in jobs {
                 match prep.prepare_checked(
                     id,
                     content,
                     *color,
-                    *scroll,
                     crate::text_prep::TextBox {
                         rect: *rect,
                         inset_px: *inset_px,
@@ -3837,78 +3848,56 @@ impl DirectiveHandler {
             .remove(crate::graphics::BREAKING_ID);
     }
 
-    /// `ticker.override`, `ticker.clearOverride`, `ticker.setSource` (SPEC
-    /// §16.7). The control plane forwards `ticker.override` already resolved:
-    /// its ordered queue (priority, then insertion) with `mode: "replace"`.
-    /// Every declared ticker shows the result; the text it will show is shaped
-    /// before the new state is published.
-    async fn on_ticker(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        let mut next = self.state.graphics.locked().clone();
-        match d.command.as_str() {
-            "ticker.setSource" => {
-                if let Some(src) = d.payload.get("source").and_then(|v| v.as_str()) {
-                    next.ticker_source = src.to_string();
+    /// `ticker.override` (SPEC §16.7a): the items every declared ticker shows,
+    /// whole and in their order. When they are to be there at once, the
+    /// pictures of the first of them are made before they are; any other list
+    /// is taken up behind what is on.
+    async fn on_ticker_items(&self, given: GivenItems) {
+        let handler = self.clone();
+        let _ = tokio::task::spawn_blocking(move || handler.set_ticker_items(given)).await;
+    }
+
+    /// The same, on a thread that may wait.
+    fn set_ticker_items(&self, given: GivenItems) {
+        let items: Arc<[Item]> = given.items.into_iter().map(Item::from).collect();
+        if let (true, Some(prep)) = (given.at_once, self.state.text_prep()) {
+            let size: [u32; 2] = prep.view_size().into();
+            let mut strips = Vec::new();
+            if let Some(pkg) = self.state.package.locked().as_ref() {
+                for e in pkg.declared_tickers() {
+                    let inset = crate::scene::text_inset_px(e.backing, e.backing_padding_px);
+                    let rect = crate::text_prep::inset_rect(e.rect, inset, size[0], size[1]);
+                    let color = e.color.unwrap_or([1.0; 4]);
+                    let band = crate::belt::Band::of(rect, color, size);
+                    let first = crate::belt::first(&items, band);
+                    strips.extend(first.into_iter().map(|s| (e.id.clone(), s)));
                 }
             }
-            "ticker.clearOverride" => next.ticker_override.clear(),
-            _ => {
-                let items: Vec<String> = d
-                    .payload
-                    .get("items")
-                    .and_then(|v| v.as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|it| it.get("text").and_then(|t| t.as_str()))
-                    .map(str::to_string)
-                    .collect();
-                match d.payload.get("mode").and_then(|v| v.as_str()) {
-                    Some("prepend") => {
-                        let mut v = items;
-                        v.append(&mut next.ticker_override);
-                        next.ticker_override = v;
-                    }
-                    Some("append") => next.ticker_override.extend(items),
-                    _ => next.ticker_override = items,
-                }
+            let until = Instant::now() + TEXT_PREP_TIMEOUT;
+            for (id, spec) in strips {
+                // What is late, or cannot be made, the belt sees to.
+                let left = until.saturating_duration_since(Instant::now());
+                let _ = prep.prepare_strip(&id, spec, left);
             }
-        }
-        let jobs: Vec<TextJob> = {
-            let pkg = self.state.package.locked();
-            pkg.as_ref()
-                .map(|idx| {
-                    idx.declared_tickers()
-                        .into_iter()
-                        .filter_map(|e| {
-                            let (text, commanded) = next.ticker_text(e.text.as_deref()?);
-                            commanded.then(|| {
-                                (
-                                    e.id.clone(),
-                                    text,
-                                    e.color.unwrap_or([1.0, 1.0, 1.0, 1.0]),
-                                    true,
-                                    e.rect,
-                                    crate::scene::text_inset_px(e.backing, e.backing_padding_px),
-                                )
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        // A ticker whose text cannot be drawn is refused before anything is
-        // published: the list on air does not change (review4 step 1). A
-        // text that is merely late is published as before, and the layer
-        // draws nothing until it is ready.
-        if let Err(why) = self.prepare_text(jobs).await {
-            return Err(DirectiveError::Invalid(format!(
-                "{} refused, nothing changed on air: {why}",
-                d.command
-            )));
         }
         let mut rt = self.state.graphics.locked();
-        rt.ticker_override = next.ticker_override;
-        rt.ticker_source = next.ticker_source;
-        Ok(())
+        rt.ticker.items = items;
+        rt.ticker.at_once += u64::from(given.at_once);
+        if let Some(source) = given.source {
+            rt.ticker.source = source;
+        }
+    }
+
+    /// `ticker.set` (SPEC §16.7a): how fast it goes, whether it does, and how
+    /// its items come.
+    fn on_ticker_look(&self, given: GivenLook) {
+        let mut rt = self.state.graphics.locked();
+        rt.ticker.speed = given
+            .speed
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(0.0, crate::belt::FASTEST));
+        rt.ticker.paused = given.paused;
+        rt.ticker.way = given.way;
     }
 
     /// `element.toggle` and `element.set` (SPEC §16.5, v0.4.44 row 5): a
@@ -4244,14 +4233,7 @@ impl DirectiveHandler {
         // A clock face is one short line in its box; as for a graphic, a
         // refusal is logged and the configuration still applies.
         let _ = self
-            .prepare_text(vec![(
-                element_id.to_string(),
-                face,
-                color,
-                false,
-                rect,
-                inset_px,
-            )])
+            .prepare_text(vec![(element_id.to_string(), face, color, rect, inset_px)])
             .await;
         self.state
             .graphics
@@ -4779,6 +4761,62 @@ struct BreakingWords {
     seconds: Option<f64>,
 }
 
+/// `ticker.override`'s items, resolved (§16.7a).
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GivenItems {
+    items: Vec<GivenItem>,
+    /// Whose they are, for this node's report.
+    #[serde(default)]
+    source: Option<String>,
+    /// What is on and not among them goes at once. A list that a feed has
+    /// changed is taken up behind it.
+    #[serde(default = "yes")]
+    at_once: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GivenItem {
+    #[serde(default)]
+    id: Option<String>,
+    text: String,
+    #[serde(default)]
+    breaking: bool,
+}
+
+impl From<GivenItem> for Item {
+    fn from(g: GivenItem) -> Self {
+        let item = Self::plain(&g.text);
+        Self {
+            id: g.id.unwrap_or(item.id),
+            breaking: g.breaking,
+            ..item
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GivenLook {
+    /// Pixels a frame; none: the show's own.
+    #[serde(default)]
+    speed: Option<f32>,
+    paused: bool,
+    way: crate::belt::Way,
+}
+
+/// What a resync says of the ticker.
+#[derive(Debug, serde::Deserialize)]
+struct GivenTicker {
+    #[serde(flatten)]
+    items: GivenItems,
+    #[serde(flatten)]
+    look: GivenLook,
+}
+
 /// The words of frames and charts that are on a monitor, and the others.
 type FrameWords = (Vec<crate::text_prep::Said>, Vec<crate::text_prep::Said>);
 
@@ -4791,14 +4829,7 @@ fn text_job(g: &crate::graphics::RuntimeGraphic) -> Option<TextJob> {
     let crate::scene::TextContent::Static(text) = t.content else {
         return None;
     };
-    Some((
-        t.element_id,
-        text,
-        t.color,
-        false,
-        layer.rect,
-        t.text_inset_px,
-    ))
+    Some((t.element_id, text, t.color, layer.rect, t.text_inset_px))
 }
 
 /// Every element's changes, the whole set (`show.resync`'s `elementPatches`,
@@ -4861,16 +4892,12 @@ fn check_load(path: &str, manifest: &serde_json::Value) -> Result<(), DirectiveE
     )))
 }
 
-/// A take's payload, typed (`nbe_protocol::TakePayload`). A payload that does
-/// not read is refused, not half-applied: the control plane parses its take
-/// payloads through `TakeDirectivePayloadSchema` before sending them, so a
-/// malformed one is a defect to surface, not an input to guess around.
-fn take_payload(d: &DirectiveFrame) -> Result<TakePayload, DirectiveError> {
+/// A payload, typed. One that does not read is refused, not half-applied: the
+/// control plane parses what it sends before sending it, so a malformed one is
+/// a defect to surface, not an input to guess around.
+fn read<T: serde::de::DeserializeOwned>(d: &DirectiveFrame) -> Result<T, DirectiveError> {
     serde_json::from_value(d.payload.clone()).map_err(|e| {
-        DirectiveError::Invalid(format!(
-            "{}: the take payload does not read: {e}",
-            d.command
-        ))
+        DirectiveError::Invalid(format!("{}: the payload does not read: {e}", d.command))
     })
 }
 

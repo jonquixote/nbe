@@ -59,10 +59,17 @@ public enum ShellCommand: Equatable, Sendable {
     // or off the View.
     case overlayShow(overlayId: String)
     case overlayHide(overlayId: String)
-    // 16.7 ticker: the operator's own items (the manual ticker, the user's
-    // ruling), replacing what it carries; and back to the package's own.
-    case tickerOverride(items: [String])
-    case tickerClearOverride
+    // 16.7 ticker: the operator's own lines, in place of those there are or
+    // beside them; whose lines go (v0.4.46 row 71); a headline left out or put
+    // back; how it goes; the feeds.
+    case tickerOverride(items: [TickerLine], mode: TickerMode = .replace)
+    case tickerSource(ShowStateView.Ticker.Source)
+    case tickerSkip(id: String, skipped: Bool)
+    case tickerSet(TickerChange)
+    /// A feed that is new is followed with `on` nil.
+    case tickerFeedSet(url: String, on: Bool? = nil)
+    case tickerFeedRemove(url: String)
+    case tickerRefresh
     // 16.9 guest: a guest's media in (`guest.connect`, from the media
     // server's path in `whipUrl`), out, muted; and a link that admits the
     // guest's WHIP publish (§9.6.1).
@@ -445,7 +452,11 @@ public enum ShellCommand: Equatable, Sendable {
         case .overlayShow: "overlay.show"
         case .overlayHide: "overlay.hide"
         case .tickerOverride: "ticker.override"
-        case .tickerClearOverride: "ticker.clearOverride"
+        case .tickerSource: "ticker.setSource"
+        case .tickerSkip: "ticker.skip"
+        case .tickerSet: "ticker.set"
+        case .tickerFeedSet, .tickerFeedRemove: "ticker.feed.set"
+        case .tickerRefresh: "ticker.refreshRss"
         case .guestConnect: "guest.connect"
         case .guestDisconnect: "guest.disconnect"
         case .guestMute, .guestHoldOpen: "guest.mute"
@@ -535,11 +546,21 @@ public enum ShellCommand: Equatable, Sendable {
         case .showLoad(let path, let reload):
             reload ? ["packagePath": .string(path), "mode": .string("reload")] : ["packagePath": .string(path)]
         case .showPreflight, .showStart, .getState, .breakingHide, .soundboardStopAll, .recordStop, .streamStop, .streamDump, .status,
-             .tickerClearOverride: [:]
+             .tickerRefresh: [:]
         case .showStartAnyway: ["allowWarnings": .bool(true)]
         case .overlayShow(let id), .overlayHide(let id): ["overlayId": .string(id)]
-        case .tickerOverride(let items):
-            ["items": .array(items.map { .object(["text": .string($0)]) }), "mode": .string("replace")]
+        case .tickerOverride(let items, let mode):
+            ["items": .array(items.map(\.json)), "mode": .string(mode.rawValue)]
+        case .tickerSource(let source): ["source": .string(source.rawValue)]
+        case .tickerSkip(let id, let skipped): ["id": .string(id), "skipped": .bool(skipped)]
+        case .tickerSet(let change):
+            switch change {
+            case .speed(let speed): ["speed": speed.map { .number(Double($0)) } ?? .null]
+            case .paused(let paused): ["paused": .bool(paused)]
+            case .way(let way): ["way": .string(way.rawValue)]
+            }
+        case .tickerFeedSet(let url, let on): ["url": .string(url), "on": on.map { .bool($0) }].compactMapValues { $0 }
+        case .tickerFeedRemove(let url): ["url": .string(url), "remove": .bool(true)]
         case .guestConnect(let id, let url): ["guestId": .string(id), "whipUrl": .string(url)]
         case .guestDisconnect(let id): ["guestId": .string(id)]
         case .browserOpen(let id, let url): ["browserId": .string(id), "url": .string(url)]
@@ -674,7 +695,12 @@ public enum ShellCommand: Equatable, Sendable {
         .audioPageGain(browserId: "web", gainDb: -12), .audioPageMute(browserId: "web", muted: true),
         .audioSceneLevel(itemId: "A1", gainDb: -6), .audioSceneLevel(itemId: "A1", gainDb: nil),
         .overlayShow(overlayId: "ol_logo"), .overlayHide(overlayId: "ol_logo"),
-        .tickerOverride(items: ["First story", "Second story"]), .tickerOverride(items: []), .tickerClearOverride,
+        .tickerOverride(items: [.init("First story"), .init("Second story", ttlSec: 60)]), .tickerOverride(items: []),
+        .tickerOverride(items: [.init("The harbour is shut", breaking: true)], mode: .prepend), .tickerOverride(items: [.init("One more")], mode: .append),
+        .tickerSource(.rss), .tickerSkip(id: "feed-1:a", skipped: true), .tickerSkip(id: "feed-1:a", skipped: false),
+        .tickerSet(.speed(6)), .tickerSet(.speed(nil)), .tickerSet(.paused(true)), .tickerSet(.way(.flip)),
+        .tickerFeedSet(url: "https://example.com/rss"), .tickerFeedSet(url: "https://example.com/rss", on: false), .tickerFeedRemove(url: "https://example.com/rss"),
+        .tickerRefresh,
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
         .guestMute(guestId: "g1", muted: true), .guestHoldOpen(guestId: "g1"), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
@@ -853,6 +879,37 @@ extension ShowStateView.Frame {
         .init(color: c.color ?? color, width: c.width ?? width, corners: c.corners ?? corners, panel: c.panel ?? panel, opacity: c.opacity ?? opacity,
               accent: c.band.map(\.accent) ?? accent, shadow: c.shadow ?? shadow, heading: c.heading ?? heading, text: c.text ?? text, whole: c.whole ?? whole, font: c.font ?? font)
     }
+}
+
+/// A line of the operator's own on the ticker (v0.4.46 row 71).
+public struct TickerLine: Equatable, Sendable {
+    public let text: String
+    /// It goes alone, a red word before it, until it is taken off.
+    public let breaking: Bool
+    /// It goes by itself after them.
+    public let ttlSec: Int?
+    public init(_ text: String, breaking: Bool = false, ttlSec: Int? = nil) {
+        self.text = text
+        self.breaking = breaking
+        self.ttlSec = ttlSec
+    }
+
+    fileprivate var json: JSONValue {
+        .object((["text": .string(text), "breaking": breaking ? .bool(true) : nil, "ttlSec": ttlSec.map { .number(Double($0)) }] as [String: JSONValue?]).compactMapValues { $0 })
+    }
+}
+
+/// Where new lines go: in place of all there are, before them, after them.
+public enum TickerMode: String, Sendable {
+    case replace, prepend, append
+}
+
+/// How the ticker goes (v0.4.46 row 71): one thing of it.
+public enum TickerChange: Equatable, Sendable {
+    /// Pixels a frame; nil: as the show has it.
+    case speed(Int?)
+    case paused(Bool)
+    case way(ShowStateView.Ticker.Way)
 }
 
 /// What a press changes of a video's own sound (v0.4.46 row 67); what it does

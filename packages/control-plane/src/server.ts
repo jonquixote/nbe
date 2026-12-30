@@ -59,7 +59,8 @@ import { ShowRecords } from "./show-record.js";
 import type { Chat, ChatFrame } from "./chat.js";
 import type { StreamPlaces, StreamTargets } from "./stream-places.js";
 import { ownStreamUrl } from "./stream-url.js";
-import { expireTickerItems, tickerDirectiveItems } from "./commands/ticker.js";
+import type { News } from "./news.js";
+import { expireTickerItems, takeNews, tickerLine, tickerPayload } from "./ticker.js";
 
 // ---------------------------------------------------------------------------
 // Auth (addendum §2.5): token is authoritative; X-NBE-Role must match.
@@ -112,7 +113,7 @@ export function authenticate(
  * family of its own, with room for twice that, so a drag is never refused and
  * never uses up what a CUT or SLATE after it needs.
  */
-const HAND_HELD: ReadonlySet<string> = new Set(["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set", "guest.mute"]);
+const HAND_HELD: ReadonlySet<string> = new Set(["view.tbar", "audio.bus.set", "audio.sceneLevel.set", "element.set", "guest.mute", "ticker.set"]);
 /**
  * What a board reads by itself, again for each change of the show: a family of
  * its own too, so its reading never uses up what STOP SHOW needs (v0.4.46 row
@@ -269,6 +270,8 @@ export interface ServerOptions {
   streamPlaces?: StreamPlaces;
   /** What the viewers write (v0.4.46 row 48); closed with the server. */
   chat?: Chat;
+  /** v0.4.46 row 71: the feeds the ticker follows. */
+  news?: News;
   port?: number;
   host?: string;
   auth: AuthConfig;
@@ -446,40 +449,48 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     broadcastStateChange(state.stateVersion, gone);
   }, 250);
   signalTimer.unref?.();
-  // Review4 step 2: ticker TTLs, enforced here once a second. An expiry is a
-  // detection transaction (like a belief correction: a version, an audit
-  // row, no stateChange frame) that sends the engine the resolved queue.
-  const tickerTimer = setInterval(() => {
+  // What the ticker says changed with no command: a detection transaction
+  // (like a belief correction: a version and an audit row) that sends the
+  // engine the lines as they go now.
+  const tickerSaysNow = (command: string, event: string, detail: Record<string, unknown>): void => {
     const before = state.stateVersion;
-    const expired = expireTickerItems(state, Date.now());
-    if (expired === 0) return;
     const sv = state.bump();
     opts.persistence.onDirty();
-    bridge.send({
-      command: "ticker.override",
-      target: {},
-      payload: { items: tickerDirectiveItems(state.tickerItems), mode: "replace" },
-      stateVersion: sv,
-    });
+    bridge.send({ command: "ticker.override", target: {}, payload: tickerPayload(state), stateVersion: sv });
     // The engine applies this shortly: ticker.notOnAir waits for it to settle,
     // as it does after a ticker command (the command path's onAccepted).
     signals.onTickerChanged();
     try {
       audit.record({
         kind: "command",
-        command: "system:ticker.expire",
-        event: "ticker.expired",
-        detail: { expired, remaining: state.tickerItems.length },
+        command,
+        event,
+        detail,
         stateVersionBefore: before,
         stateVersionAfter: sv,
       });
     } catch {
       // A throw here would leave the timer callback and end the process. A
       // sink that cannot be written is R18's alert to announce (the signal
-      // lane reads `audit.sinkOk`); the expiry has happened and stands.
+      // lane reads `audit.sinkOk`); the change has happened and stands.
     }
+    broadcastStateChange(sv, ["ticker"]);
+  };
+  // Review4 step 2: ticker TTLs, enforced here once a second.
+  const tickerTimer = setInterval(() => {
+    const expired = expireTickerItems(state, Date.now());
+    if (expired > 0) tickerSaysNow("system:ticker.expire", "ticker.expired", { expired, remaining: state.tickerItems.length });
   }, 1000);
   tickerTimer.unref?.();
+  // v0.4.46 row 71: the feeds. What they say goes on when it is not what is
+  // on; how each of them is, is news to the boards alone.
+  const tellNews = (): void => {
+    const was = tickerLine(state);
+    const news = opts.news!.headlines();
+    if (news !== null) takeNews(state, news);
+    if (JSON.stringify(tickerLine(state)) === JSON.stringify(was)) broadcastStateChange(state.stateVersion, ["ticker"]);
+    else tickerSaysNow("system:ticker.news", "ticker.news", { lines: tickerLine(state).length });
+  };
   const wsBridge = new WsRenderBridge();
 
   // -- Review4 step 7b: adoption after a control-plane restart -------------
@@ -1171,6 +1182,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     // run is a fact you want to be able to count afterwards.
     ...(opts.streamPlaces !== undefined && { streamPlaces: opts.streamPlaces }),
     ...(opts.chat !== undefined && { chat: opts.chat }),
+    ...(opts.news !== undefined && { news: opts.news }),
     recordBoundDecision: (d) => {
       audit.record({
         kind: "preflight",
@@ -1763,6 +1775,10 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     if (behind) chatAgain ??= setTimeout(() => ((chatAgain = null), tellChat(null)), 500);
   };
   opts.chat?.to(tellChat);
+  if (opts.news !== undefined) {
+    opts.news.to(tellNews);
+    tellNews();
+  }
 
   wss.on("connection", (ws: WebSocket, _req: IncomingMessage, ar: AuthResult) => {
     const connId = randomUUID();
@@ -2364,6 +2380,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       signals.close();
       if (chatAgain !== null) clearTimeout(chatAgain);
       opts.chat?.close();
+      opts.news?.close();
       automation.close();
       wss.close();
       if (whepHttp !== null) {

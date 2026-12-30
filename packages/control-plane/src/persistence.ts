@@ -25,6 +25,7 @@
 //! telemetry tick) for that long on every take; now only the take's own
 //! response waits for it.
 
+import { tickerJournal, tickerOf } from "./ticker.js";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, open, rename } from "node:fs/promises";
@@ -103,8 +104,9 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     elementPatches: obj(state.elementPatches),
     breakingVisible: state.breakingVisible,
     breakingFields: state.breakingFields,
-    tickerSource: state.tickerSource,
-    tickerItems: state.tickerItems,
+    // v0.4.46 row 71: with the show it is of.
+    ...tickerJournal(state),
+    tickerShow: state.tickerShow,
     audioBuses: obj(state.withNoHands().audioBuses),
     libraryLevels: obj(state.libraryLevels),
     // v0.4.46 row 21: the show's planned length the operator set, or null.
@@ -327,6 +329,8 @@ export class StatePersistence implements PersistenceHooks {
         if (setting.success) this.state.inputSettings.set(input, setting.data);
       }
       this.state.webcam = this.restored?.journal.webcam === true;
+      const { tickerShow, ...journal } = this.restored?.journal ?? {};
+      if (typeof tickerShow === "string") this.state.setTicker(tickerOf(journal), tickerShow);
       const under = this.restored?.journal.underVoiceDb;
       if (typeof under === "number" && under >= -60 && under <= 0) this.state.ducking.underVoiceDb = under;
       return data.manifestIdentity != null;

@@ -228,6 +228,100 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.host = host
         }
     }
+
+    /// v0.4.46 row 71: what the ticker says and how it goes; nil in a show
+    /// without one, and from an older control plane.
+    public var ticker: Ticker?
+    /// The feeds it reads, for a role that may choose them.
+    public var feeds: [Feed]?
+
+    public struct Ticker: Decodable, Equatable, Sendable {
+        /// The operator's own lines, the news, or both of them.
+        public enum Source: String, Decodable, Equatable, Sendable, CaseIterable {
+            case manual, rss, mixed
+        }
+        public struct Mine: Decodable, Equatable, Sendable {
+            public let text: String
+            public let breaking: Bool
+            /// When it goes by itself; nil for one that stays.
+            public let endsAtMs: Double?
+            public init(_ text: String, breaking: Bool = false, endsAtMs: Double? = nil) {
+                self.text = text
+                self.breaking = breaking
+                self.endsAtMs = endsAtMs
+            }
+        }
+        public struct News: Decodable, Equatable, Sendable, Identifiable {
+            public let id: String
+            public let text: String
+            /// What its feed calls itself.
+            public let from: String
+            /// The operator left it out.
+            public let skipped: Bool
+            /// It goes by when the news does.
+            public let on: Bool
+            public init(id: String, _ text: String, from: String, skipped: Bool = false, on: Bool = true) {
+                self.id = id
+                self.text = text
+                self.from = from
+                self.skipped = skipped
+                self.on = on
+            }
+        }
+        public enum Way: String, Decodable, Equatable, Sendable {
+            /// All in a row that goes by; one at a time.
+            case scroll, flip
+        }
+        public var source: Source
+        public var mine: [Mine]
+        public var news: [News]
+        /// Something breaking goes alone.
+        public var breaking: Bool
+        /// Pixels a frame, as the operator set it; nil: as the show has it.
+        public var speed: Double?
+        public var showSpeed: Double
+        public var paused: Bool
+        public var way: Way
+        /// The overlays the show has it in.
+        public var overlays: [String]
+        public init(source: Source = .manual, mine: [Mine] = [], news: [News] = [], breaking: Bool = false, speed: Double? = nil, showSpeed: Double = 4,
+                    paused: Bool = false, way: Way = .scroll, overlays: [String] = []) {
+            self.source = source
+            self.mine = mine
+            self.news = news
+            self.breaking = breaking
+            self.speed = speed
+            self.showSpeed = showSpeed
+            self.paused = paused
+            self.way = way
+            self.overlays = overlays
+        }
+    }
+
+    public struct Feed: Decodable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let url: String
+        public let name: String
+        public let on: Bool
+        /// `off`, `reading`, `open` or `away`.
+        public let state: String
+        /// Why it is away, in words.
+        public let why: String?
+        /// When it last answered, in ms since 1970.
+        public let readAt: Double?
+        public let headlines: Int
+        public init(id: String, url: String, name: String, on: Bool = true, state: String = "open", why: String? = nil, readAt: Double? = nil, headlines: Int = 0) {
+            self.id = id
+            self.url = url
+            self.name = name
+            self.on = on
+            self.state = state
+            self.why = why
+            self.readAt = readAt
+            self.headlines = headlines
+        }
+    }
+
     public struct Devices: Decodable, Equatable, Sendable {
         public struct Device: Decodable, Equatable, Sendable {
             public let id: String

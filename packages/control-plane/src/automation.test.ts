@@ -1172,6 +1172,10 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["ticker.override", { items: [] }],
     ["ticker.clearOverride", {}],
     ["ticker.refreshRss", {}],
+    // v0.4.46 row 71: refused, no such headline and no feeds here, which raises nothing either.
+    ["ticker.set", { paused: false }],
+    ["ticker.skip", { id: "none" }],
+    ["ticker.feed.set", { url: "https://example.test/rss" }],
     ["soundboard.play", { assetId: "a_img" }],
     ["soundboard.stop", {}],
     ["soundboard.stopAll", {}],
