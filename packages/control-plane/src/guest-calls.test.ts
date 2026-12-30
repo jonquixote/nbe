@@ -42,12 +42,16 @@ async function mediaServer(t: { after: (fn: () => void | Promise<void>) => void 
     silent: false,
     perPage: 100,
     port: 0,
+    /** How often its API was asked. */
+    asked: 0,
   };
   const server: Server = createServer((req, res) => {
     void (async () => {
+      at.asked += 1;
       if (at.silent) return;
       const token = (req.headers.authorization ?? "").replace(/^Bearer /, "");
-      if (!(await at.lets({ action: "api", token, ip: "127.0.0.1" }))) return void res.writeHead(401).end();
+      // A hook that cannot be asked lets nobody in, as with the media server.
+      if (!(await at.lets({ action: "api", token, ip: "127.0.0.1" }).catch(() => false))) return void res.writeHead(401).end();
       const url = new URL(req.url ?? "", "http://x");
       if (req.method === "GET" && url.pathname === "/v3/webrtc/sessions/list") {
         const page = Number(url.searchParams.get("page") ?? 0);
@@ -167,6 +171,24 @@ test("the media server's API is asked at an address of this machine only, and le
   assert.equal(calls.admits({ action: "api", token: "", ip: "127.0.0.1" }), false);
   assert.equal(calls.admits({ action: "api", ip: "127.0.0.1" }), false);
   assert.equal(new GuestCalls({ api: "http://127.0.0.1:1", links }).admits({ action: "api", token: secret, ip: "127.0.0.1" }), false, "another run's secret");
+});
+
+test("a control plane that is closed asks no more, and waits for no answer", async (t) => {
+  const media = await mediaServer(t);
+  const calls = new GuestCalls({ api: `http://127.0.0.1:${media.port}`, links: new GuestLinks() });
+  media.calls.push({ id: "left", path: "g1" });
+  media.silent = true;
+  const waits = calls.clear("g1");
+  const by = Date.now() + 5_000;
+  while (media.asked === 0 && Date.now() < by) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(media.asked, 1);
+  const closed = assert.rejects(waits, /aborted/);
+  calls.close();
+  await closed;
+  media.silent = false;
+  await assert.rejects(calls.clear("g1"), /closed/);
+  assert.equal(media.asked, 1);
+  assert.deepEqual(media.kicked, []);
 });
 
 test("DROP ends the call, tried again until it has; nobody is let in under the name while it goes on", async (t) => {

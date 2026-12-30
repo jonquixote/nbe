@@ -556,7 +556,8 @@ before(async () => {
   const slides = () => (state.showStateView() as { slides: Array<{ on: string; sceneId: string; elementId: string; assetId: string }> }).slides;
   const slideIs = async (assetId: string) => {
     const from = Date.now();
-    while (slides()[0]?.assetId !== assetId && Date.now() < from + 5_000) await sleep(20);
+    // It was the Preview's before the take, on the same picture.
+    while (!slides().some((s) => s.on === "view" && s.assetId === assetId) && Date.now() < from + 5_000) await sleep(20);
     slidesSeen.push(...slides().map((s) => `${s.on} ${s.sceneId} ${s.elementId} ${s.assetId}`));
     await sleep(400);
   };
