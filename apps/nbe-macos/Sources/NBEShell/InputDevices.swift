@@ -32,19 +32,26 @@ public enum InputDevices {
         let last = isMic(input)
             ? choose("No Microphone", "none", input.state == "off")
             : Choice(title: "Mirror the Picture", on: input.mirror, command: .inputSet(input: input.input, mirror: !input.mirror))
-        return ([[choose("Automatic", "auto", automatic)], devices, [last]] + sound(input)).filter { !$0.isEmpty }
+        return [[choose("Automatic", "auto", automatic)], devices, [last]].filter { !$0.isEmpty }
+    }
+
+    /// One thing about how the microphone sounds, and what it can be.
+    public struct Sound: Equatable, Sendable, Identifiable {
+        public let title: String
+        public let choices: [Choice]
+        public var id: String { title }
     }
 
     /// How the microphone sounds (row 56): the hiss, its tone, and how even it
     /// is. Each with the mark at what is so now.
-    static func sound(_ input: Devices.Input) -> [[Choice]] {
-        guard let now = input.sound, input.state != "off" else { return [] }
-        let tones: [(String, ShellCommand.MicSound.Tone)] = [("Tone: As It Is", .natural), ("Tone: Clear", .clear), ("Tone: Warm", .warm)]
-        let evens: [(String, ShellCommand.MicSound.Even)] = [("Level: As You Speak", .off), ("Level: Evened a Little", .gentle), ("Level: Evened a Lot", .firm)]
+    public static func sound(_ input: Devices.Input) -> [Sound] {
+        guard isMic(input), let now = input.sound, input.state != "off" else { return [] }
+        let tones: [(String, ShellCommand.MicSound.Tone)] = [("As It Is", .natural), ("Clear", .clear), ("Warm", .warm)]
+        let evens: [(String, ShellCommand.MicSound.Even)] = [("As You Speak", .off), ("Evened a Little", .gentle), ("Evened a Lot", .firm)]
         return [
-            [Choice(title: "Take the Hiss Out", on: now.hissOff, command: .micSound(.hissOff(!now.hissOff)))],
-            tones.map { Choice(title: $0.0, on: now.tone == $0.1.rawValue, command: .micSound(.tone($0.1))) },
-            evens.map { Choice(title: $0.0, on: now.even == $0.1.rawValue, command: .micSound(.even($0.1))) },
+            Sound(title: "HISS", choices: [("Left In", false), ("Taken Out", true)].map { Choice(title: $0.0, on: now.hissOff == $0.1, command: .micSound(.hissOff($0.1))) }),
+            Sound(title: "TONE", choices: tones.map { Choice(title: $0.0, on: now.tone == $0.1.rawValue, command: .micSound(.tone($0.1))) }),
+            Sound(title: "LEVEL", choices: evens.map { Choice(title: $0.0, on: now.even == $0.1.rawValue, command: .micSound(.even($0.1))) }),
         ]
     }
 

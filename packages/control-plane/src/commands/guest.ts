@@ -36,6 +36,9 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (!ctx.state.guests.delete(guestId)) {
         throw new CpError("E_NOT_FOUND", `no such guest: ${guestId}`);
       }
+      // v0.4.46 row 79: nobody is waited for any more, so no invite still out
+      // there lets anybody in when this guest is next waited for.
+      ctx.state.guestLinks.revokeAllOf(guestId);
       forgetGuestLevels(ctx.state, guestId);
       // v0.4.46 row 11: talk to a guest who left ends (the engine's
       // remove_guest ends it too).

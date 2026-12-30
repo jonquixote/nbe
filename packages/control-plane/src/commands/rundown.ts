@@ -62,12 +62,17 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     const patches = () => Object.fromEntries(state.elementPatches);
     const before = JSON.stringify(forEngine(state));
     const beforePatches = JSON.stringify(patches());
+    // v0.4.46 row 78: nobody sees the Preview but the operator, so what is in
+    // it may leave; another scene is there in the same moment, or none.
+    const leaves = state.leavesPreview(next) && ctx.may?.("preview.set") === true;
+    state.mustKeepOnAir(next, leaves ? "may leave" : "stays");
+    const preview = leaves ? { preview: state.leavePreview(next) } : {};
     const data = change() ?? {};
     const now = forEngine(state);
     // For an element the render node is sent every element's changes, the
     // whole set: a single change has no way to say that a scene's own is gone.
     const elementPatches = JSON.stringify(patches()) === beforePatches ? undefined : patches();
-    if (JSON.stringify(now) !== before) return { data, extraDirectives: [{ command: RUNDOWN_ITEMS_DIRECTIVE, payload: { ...now, ...(elementPatches && { elementPatches }) } }] };
+    if (JSON.stringify(now) !== before) return { data, extraDirectives: [{ command: RUNDOWN_ITEMS_DIRECTIVE, payload: { ...now, ...(elementPatches && { elementPatches }), ...preview } }] };
     return elementPatches ? { data, extraDirectives: [{ command: ELEMENT_PATCHES_DIRECTIVE, payload: { patches: elementPatches } }] } : { data };
   };
   /** A step that changes elements by hand, in whatever scene, is refused to a role that may not do that itself (§16.0). */

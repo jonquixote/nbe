@@ -4,10 +4,11 @@ import NBEShell
 import SwiftUI
 
 /// What the viewers write (v0.4.46 row 48), the newest at the foot. A press
-/// puts a message on the air as the show's headline, a press on the one that
-/// is on it takes it down, and it is dragged onto a scene: what a kept graphic
-/// does. The list stands still while the hand is over it, so that no message
-/// moves away from under a press.
+/// lines a message up, the next one puts it on the air as the show's headline
+/// (row 78), a press on the one that is on it takes it down, and it is dragged
+/// onto a scene: what a kept graphic does. The list stands still while the hand
+/// is over it or a message is lined up, so that none moves away from under a
+/// press.
 struct ChatPane: View {
     @ObservedObject var model: ShellModel
     @ObservedObject var chat: ChatLog
@@ -67,7 +68,7 @@ struct ChatPane: View {
                         .onHover { over = $0 }
                         // A row that left the list would end the drag it began.
                         .onReceive(holding.$drag.map { $0 != nil }.removeDuplicates()) { carries = $0 }
-                        .onChange(of: over || carries) { _, hand in still = hand ? still ?? chat.messages[shown].last?.n : nil }
+                        .onChange(of: over || carries || chat.ready != nil) { _, hand in still = hand ? still ?? chat.messages[shown].last?.n : nil }
                         ChatFoot(model: model, chat: chat) {
                             Spacer(minLength: 0)
                             HStack(spacing: 0) {
@@ -83,7 +84,10 @@ struct ChatPane: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .onAppear { model.readChat(true) }
-        .onDisappear { model.readChat(false) }
+        .onDisappear {
+            chat.letGo()
+            model.readChat(false)
+        }
         .task(id: model.status.package?.path) {
             let path = model.status.package?.path
             letters = await Task.detached { ShowLetters.of(packagePath: path) }.value
@@ -122,20 +126,35 @@ struct ChatPane: View {
         case .page(let page):
             let role = page.role(show: model.show, viewItem: viewItem, previewItem: previewItem, onAirSeconds: since)
             let press = page.press(show: model.show, viewItem: viewItem, onAirSeconds: since, seconds: timed ? GraphicsPane.time : nil)
-            Button {
-                if let press, model.using(m, as: page) { model.run(press) }
-            } label: { ChatRow(message: m, both: both, lit: role != .neutral, height: height) }
-                .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral))
+            let ready = chat.ready == m.id && role != .onAir
+            let go = {
+                guard let press, model.may(press), role == .onAir || chat.press(m), model.using(m, as: page) else { return }
+                model.run(press)
+            }
+            Button(action: go) {
+                ChatRow(message: m, both: both, lit: ready || role != .neutral, height: height)
+                    .overlay(alignment: .bottomTrailing) { if ready { Again() } }
+            }
+                .buttonStyle(BoardButtonStyle(role: ready ? .next : role, lit: ready || role != .neutral, airs: ready))
                 .disabled(press.map { !model.may($0) } ?? true)
-                .help("\(m.name): \(m.text)\n" + (role == .onAir ? "Press to take it down" : "Press to put it on the air, or drag it onto a scene"))
+                .help("\(m.name): \(m.text)\n" + (role == .onAir ? "Press to take it down"
+                    : ready ? "Press again: on the air. Escape lets it go" : "Press to line it up, press again to put it on the air. Or drag it onto a scene"))
                 .contextMenu {
                     Button("Keep in Graphics") {
                         if model.using(m, as: page) { model.keepPage(page) }
                     }.disabled(model.graphicPages.contains { $0.id == page.id })
                 }
                 .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) },
-                                    click: { if let press, model.may(press), model.using(m, as: page) { model.run(press) } }, drop: { if model.using(m, as: page) { drop($0) } }))
+                                    click: go, drop: { if model.using(m, as: page) { drop($0) } }))
         }
+    }
+}
+
+/// What the next press on a message does, on the message.
+private struct Again: View {
+    var body: some View {
+        Text("PRESS AGAIN: ON AIR").font(.system(size: 9, weight: .bold)).tracking(0.5).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 6).padding(.vertical, 2).background(RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.85))).padding(5)
     }
 }
 

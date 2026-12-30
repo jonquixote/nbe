@@ -13,6 +13,8 @@ import SwiftUI
 @MainActor
 final class ElementHands: ObservableObject {
     @Published var place = InspectedScene.Place.next
+    /// What the scene on the air is made of is locked (row 78).
+    @Published var lock = LiveLock()
     @Published var picked: PickedElement? { didSet { if picked != oldValue { dial = nil } } }
     /// What the fader of its row is on (row 66).
     @Published var dial: RowDial?
@@ -25,8 +27,8 @@ final class ElementHands: ObservableObject {
     /// A picture of a slideshow in the hand, along the others (row 62).
     let sliding = SlideDragFeed()
     /// The Scene list while it is open: where it is, in the board's own
-    /// coordinates, and the scene it has (row 64).
-    var list: (frame: CGRect, scene: InspectedScene)?
+    /// coordinates, and the scene it has (row 64); locked, it takes nothing.
+    var list: (frame: CGRect, scene: InspectedScene, locked: Bool)?
     /// The element whose row in the Scene list the pointer is on.
     @Published var pointed: PickedElement?
     @Published fileprivate(set) var drag: ElementDrag?
@@ -42,6 +44,7 @@ final class ElementHands: ObservableObject {
         // A snapshot opens it as asked: `-fixture.place onAir -fixture.open SCN_TWO_SHOT/cam`.
         guard boardFixture else { return }
         place = UserDefaults.standard.string(forKey: "fixture.place").flatMap(InspectedScene.Place.init) ?? .next
+        if UserDefaults.standard.bool(forKey: "fixture.unlocked") { lock.turn(viewItem: "B2") }
         let open = UserDefaults.standard.string(forKey: "fixture.open")?.split(separator: "/").map(String.init) ?? []
         if open.count == 2 { picked = PickedElement(scene: open[0], element: open[1]) }
         let on = UserDefaults.standard.string(forKey: "fixture.dial")

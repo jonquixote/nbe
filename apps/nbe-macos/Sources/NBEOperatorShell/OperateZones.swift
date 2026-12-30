@@ -73,16 +73,7 @@ struct LeftColumn: View {
             ForEach(rows) { row in
                 InputRowView(model: model, row: row, sourcing: sourcing, put: put, fold: InputFold.row(row, tight: folded ?? tight, open: open), line: line,
                              toggle: { open = open == row.id ? nil : row.id },
-                             link: links[String(row.id.dropFirst("guest:".count))], newLink: { g, trusted in
-                    // It is there to be copied.
-                    open = row.id
-                    Task {
-                        if let r = await model.request(.guestLink(guestId: g, trusted: trusted)), r.ok,
-                           let info = try? r.data?.decode(GuestLinkInfo.self) {
-                            links[g] = info
-                        }
-                    }
-                }, rename: { name in
+                             link: links[String(row.id.dropFirst("guest:".count))], invite: invite, rename: { name in
                     namesJSON = InputNames.encode(
                         InputNames.renamed(InputNames.decode(namesJSON), id: row.id, to: name, defaultName: row.defaultName))
                 })
@@ -90,6 +81,27 @@ struct LeftColumn: View {
             }
         }
         .onChange(of: [tight, typing], initial: true) { if !typing { folded = tight } }
+        // An invite ends with the wait it was for.
+        .onChange(of: (model.status.guests ?? []).map(\.guestId)) { was, now in
+            for gone in was where !now.contains(gone) { links[gone] = nil }
+        }
+    }
+
+    /// One press (v0.4.46 row 79): the show listens for the guest, and their
+    /// invite is on the clipboard, to be sent.
+    private func invite(_ guest: String, trusted: Bool) {
+        open = "guest:\(guest)"
+        links[guest] = nil
+        Task {
+            if model.status.guests?.contains(where: { $0.guestId == guest }) != true {
+                model.run(.guestConnect(guestId: guest, whipUrl: GuestJoin.whipURL(guestId: guest, port: GuestJoin.port())))
+            }
+            if let r = await model.request(.guestLink(guestId: guest, trusted: trusted)), r.ok,
+               let info = try? r.data?.decode(GuestLinkInfo.self) {
+                links[guest] = info
+                GuestLinkLine.copy(info)
+            }
+        }
     }
 }
 
@@ -103,7 +115,8 @@ struct InputRowView: View {
     var line = 51.0
     let toggle: () -> Void
     let link: GuestLinkInfo?
-    let newLink: (String, Bool) -> Void
+    /// The guest, and whether they may learn this Mac's address.
+    let invite: (String, Bool) -> Void
     let rename: (String) -> Void
     @State private var editing = false
     @State private var draft = ""
@@ -160,6 +173,9 @@ struct InputRowView: View {
         switch row.kind {
         case .microphone: voice(talk: both)
         case .guest where row.fader != nil: voice(talk: both)
+        case .guest where row.waits && !both:
+            Button { copyInvite(String(row.id.dropFirst("guest:".count))) } label: { KeyWord("COPY") }
+                .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).help("Copy the invite again")
         case .page:
             if let page { WebPageSoundKey(model: model, line: page) }
         default: controls
@@ -175,20 +191,24 @@ struct InputRowView: View {
                     who
                     if row.kind == .camera { device } else { Spacer(minLength: 4) }
                     controls
-                    invite
                     turn
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         who
                         Spacer(minLength: 4)
-                        invite
                         turn
                     }
                     controls.padding(.leading, 29)
                 }
             }
-            if row.kind == .microphone { device.padding(.leading, 29) }
+            if row.kind == .microphone {
+                HStack(spacing: 4) {
+                    device
+                    if let mic = row.device, !InputDevices.sound(mic).isEmpty { MicSoundKey(model: model, mic: mic) }
+                }
+                .padding(.leading, 29)
+            }
             if let bus = row.fader {
                 FaderView(model: model, bus: bus, title: row.name).padding(.leading, 29)
             }
@@ -197,8 +217,8 @@ struct InputRowView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 29)
             }
-            if row.kind == .guest, let link {
-                GuestLinkLine(guestId: String(row.id.dropFirst("guest:".count)), link: link)
+            if row.waits, let link {
+                GuestLinkLine(link: link)
             }
             if row.kind == .page { WebAddressLine(model: model, row: row) }
             if let line = page, row.kind == .page || !WebPages.empty(line) {
@@ -224,10 +244,13 @@ struct InputRowView: View {
     /// Its mark and its name: what a hand takes hold of to carry it onto a
     /// monitor or into a scene (v0.4.46 row 64).
     @ViewBuilder private var who: some View {
-        if let source = SourceDrag.source(of: row), model.may(.rundownAdd(.scene(""), before: nil)) {
-            named.contentShape(Rectangle())
-                .modifier(Draggable(feed: sourcing, may: !editing, held: { SourceDrag(source: source, at: $0) }, drop: put))
-        } else { named }
+        Group {
+            if let source = SourceDrag.source(of: row), model.may(.rundownAdd(.scene(""), before: nil)) {
+                named.contentShape(Rectangle())
+                    .modifier(Draggable(feed: sourcing, may: !editing, held: { SourceDrag(source: source, at: $0) }, drop: put))
+            } else { named }
+        }
+        .modifier(Dots(corner: .bottomTrailing, room: EdgeInsets()) { naming })
     }
 
     private var named: some View {
@@ -265,12 +288,23 @@ struct InputRowView: View {
                 .onTapGesture(count: 2) { startRename() }
                 .help(SourceDrag.source(of: row) != nil ? "Drag \(row.name) onto a monitor or a scene. Double-click to rename"
                       : row.defaultName == nil ? row.name : "Double-click to rename")
-                .contextMenu {
-                    if let plain = row.defaultName {
-                        Button("Rename") { startRename() }
-                        if plain != row.name { Button("Call it \(plain) again") { rename("") } }
-                    }
-                }
+                .contextMenu { naming }
+        }
+    }
+
+    @ViewBuilder private var naming: some View {
+        if row.kind == .guest, row.fader != nil || row.waits {
+            let g = String(row.id.dropFirst("guest:".count))
+            Group {
+                Button("Copy a New Invite") { invite(g, false) }
+                trusted(g)
+            }
+            .disabled(!model.may(.guestLink(guestId: g)))
+            Divider()
+        }
+        if let plain = row.defaultName {
+            Button("Rename") { startRename() }
+            if plain != row.name { Button("Call it \(plain) again") { rename("") } }
         }
     }
 
@@ -287,14 +321,31 @@ struct InputRowView: View {
             EmptyView()
         case .guest:
             let g = String(row.id.dropFirst("guest:".count))
-            let connected = model.status.guests?.contains { $0.guestId == g } == true
-            // What ends the guest's call stands apart (principle 10).
-            HStack(spacing: 6) {
-                RowButton(model: model, title: connected ? "DROP" : "CONNECT",
-                          command: connected ? .guestDisconnect(guestId: g)
-                              : .guestConnect(guestId: g, whipUrl: GuestJoin.whipURL(guestId: g, port: GuestJoin.port())),
-                          role: connected ? .live : .next)
-                if connected { voice() }
+            if row.waits {
+                HStack(spacing: 6) {
+                    Button { copyInvite(g) } label: { KeyWord("COPY INVITE") }
+                        .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(!model.may(.guestLink(guestId: g)))
+                        .help("The invite is on the clipboard already. Press to have it there again")
+                    RowButton(model: model, title: "CANCEL", command: .guestDisconnect(guestId: g), tip: "Stop waiting for \(row.name). Their invite lets nobody in any more")
+                }
+            } else if row.fader != nil {
+                // What ends the guest's call stands apart (principle 10).
+                HStack(spacing: 6) {
+                    RowButton(model: model, title: "DROP", command: .guestDisconnect(guestId: g), role: .live, tip: "End the call with \(row.name)")
+                    voice()
+                }
+            } else {
+                HStack(spacing: 0) {
+                    Button { invite(g, false) } label: { KeyWord("INVITE") }
+                        .buttonStyle(BoardButtonStyle(role: .next, lit: false))
+                        .help("Make an invite for \(row.name) and copy it, to be sent to them. They need a web browser, and no password")
+                    Menu { trusted(g) } label: {
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.faint).frame(width: 20, height: 27).contentShape(Rectangle())
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                    .help("Another way to invite \(row.name)").accessibilityLabel("Another way to invite")
+                }
+                .disabled(!model.may(.guestLink(guestId: g)))
             }
         case .page:
             if let page { WebPageKeys(model: model, line: page) }
@@ -327,25 +378,15 @@ struct InputRowView: View {
         .fixedSize()
     }
 
-    /// Row 19: a click invites with this Mac's address hidden; a trusted
-    /// guest (direct, faster) is the menu's, never the click's.
-    @ViewBuilder private var invite: some View {
-        if row.kind == .guest {
-            let g = String(row.id.dropFirst("guest:".count))
-            Menu {
-                Button("Invite, address hidden") { newLink(g, false) }
-                Button("Invite a trusted guest (shares this Mac's address)") { newLink(g, true) }
-            } label: {
-                Image(systemName: "link").font(.system(size: 11, weight: .bold))
-            } primaryAction: {
-                newLink(g, false)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.visible)
-            .fixedSize()
-            .disabled(!model.may(.guestLink(guestId: g)))
-            .help("A new invite for this guest (click). A trusted guest: the arrow")
-        }
+    /// The invite that was made, else a new one: a board begun again has none.
+    private func copyInvite(_ guest: String) {
+        if let link, GuestInvite.again(link) { GuestLinkLine.copy(link) } else { invite(guest, false) }
+    }
+
+    /// Row 19: a press invites with this Mac's address hidden; a trusted guest
+    /// (direct, faster) is the menu's, never the press's.
+    @ViewBuilder private func trusted(_ guest: String) -> some View {
+        Button("Invite Someone You Trust: faster, and they learn this Mac's address") { invite(guest, true) }
     }
 }
 
@@ -373,7 +414,7 @@ struct DeviceField: View {
         .contextMenu { choices }
         .frame(minWidth: 70, idealWidth: 90, maxWidth: .infinity)
         .disabled(!model.may(.inputSet(input: input.input, device: "auto")))
-        .help("\(InputDevices.label(input)). Click for another\(input.sound == nil ? "" : ", or for how you sound"): this one stays on until the other is there")
+        .help("\(InputDevices.label(input)). Click for another: this one stays on until the other is there")
     }
 
     private var choices: some View {
@@ -384,6 +425,49 @@ struct DeviceField: View {
                 }
             }
         }
+    }
+}
+
+/// How the microphone sounds (v0.4.46 row 79): a key of its own beside the
+/// microphone's name, and all three settings in sight behind it, each a row of
+/// keys of which one is lit.
+struct MicSoundKey: View {
+    @ObservedObject var model: ShellModel
+    let mic: Devices.Input
+    @State private var open = false
+
+    var body: some View {
+        Button { open.toggle() } label: { KeyWord("VOICE").frame(height: 24) }
+            .buttonStyle(BoardButtonStyle(role: .neutral, lit: open, inset: 3))
+            .help("How you sound: the hiss, the tone, and how even your voice is")
+            .popover(isPresented: $open, arrowEdge: .trailing) { MicSoundPanel(model: model, mic: mic).padding(14) }
+    }
+}
+
+struct MicSoundPanel: View {
+    @ObservedObject var model: ShellModel
+    let mic: Devices.Input
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("How you sound").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.etched)
+            ForEach(InputDevices.sound(mic)) { part in
+                VStack(alignment: .leading, spacing: 3) {
+                    Plate(part.title, size: 9)
+                    HStack(spacing: 0) {
+                        ForEach(part.choices) { c in
+                            Button { model.run(c.command) } label: {
+                                Text(c.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).frame(width: 104, height: 30).contentShape(Rectangle())
+                            }
+                            .buttonStyle(BoardButtonStyle(role: .onAir, lit: c.on))
+                            .disabled(!model.may(c.command))
+                            .accessibilityAddTraits(c.on ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+        }
+        .fixedSize()
     }
 }
 
@@ -405,7 +489,7 @@ struct TalkKeyView: View {
         let lit = TalkKey.lit(model.status.talkback, guestId: guestId)
         let enabled = model.may(.audioTalkback(on: true, guestId: guestId))
         let light = GlassLight.key(.warning, lit: lit)
-        KeyWord(title)
+        KeyWord(title, held: "hold to talk")
             .padding(.horizontal, 8)
             .foregroundStyle(Color(light.ink))
             .opacity(enabled ? 1 : 0.36)
@@ -444,7 +528,8 @@ struct MuteKeyView: View {
     @State private var pressedFor: Bool?
 
     var body: some View {
-        Button {} label: { KeyWord(pressedFor ?? muted ? "UNMUTE" : "MUTE") }
+        let muted = pressedFor ?? muted
+        return Button {} label: { KeyWord(muted ? "UNMUTE" : "MUTE", held: key == nil ? nil : muted ? "hold to speak" : "hold to cough") }
             .buttonStyle(BoardButtonStyle(role: .warning, lit: muted, down: { press($0) }))
             .disabled(!model.may(command))
             .help(model.may(command) ? MuteHold.help(name, muted: muted, key: key) : model.why(command))
@@ -463,27 +548,19 @@ struct MuteKeyView: View {
     }
 }
 
-/// A guest's invite, shown once where it was asked for, copied on request,
-/// never logged.
+/// What is on the clipboard for a guest, said once where it was asked for: the
+/// invite itself is never shown and never logged.
 struct GuestLinkLine: View {
-    let guestId: String
     let link: GuestLinkInfo
 
     var body: some View {
-        let invite = GuestJoin.inviteURL(guestId: guestId, token: link.token, origin: GuestJoin.origin())
-        HStack(spacing: 6) {
-            Text(GuestInvite.words(link)).lineLimit(1)
-            Spacer(minLength: 2)
-            Button("Copy invite") { copy(invite) }
-        }
-        .font(.system(size: 10))
-        .foregroundStyle(Color.faint)
-        .padding(.leading, 12)
+        Text(GuestInvite.words(link)).lineLimit(1).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Color.faint)
+            .padding(.leading, 29)
     }
 
-    private func copy(_ s: String) {
+    static func copy(_ link: GuestLinkInfo) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
+        NSPasteboard.general.setString(GuestJoin.inviteURL(guestId: link.guestId, token: link.token, origin: GuestJoin.origin()), forType: .string)
     }
 }
 
@@ -491,11 +568,37 @@ struct GuestLinkLine: View {
 /// at 0 dB, the level in plain dB beside it. A drag moves the knob from
 /// where it is (a click alone changes nothing); a double click sets 0 dB.
 /// No dialog, no menu: the hand on it is the control.
+/// What a fader says, and, away from where it usually stands, the key that
+/// puts it back there (v0.4.46 row 79).
+struct FaderReadout: View {
+    let text: String
+    let away: Bool
+    let width: Double
+    let help: String
+    let back: () -> Void
+
+    var body: some View {
+        if away {
+            Button(action: back) { words.background(Slot()).contentShape(Rectangle()) }
+                .buttonStyle(.plain).help(help).accessibilityLabel("\(text). \(help)")
+        } else { words }
+    }
+
+    private var words: some View {
+        HStack(spacing: 3) {
+            if away { Image(systemName: "arrow.uturn.backward").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Color.faint) }
+            Spacer(minLength: 0)
+            Text(text).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.etched).lineLimit(1).fixedSize()
+        }
+        .padding(.horizontal, 5).frame(width: width, height: 18)
+    }
+}
+
 struct FaderView: View {
     @ObservedObject var model: ShellModel
     let bus: String
     let title: String
-    var readoutWidth: Double = 52
+    var readoutWidth: Double = 66
     /// The library's fader (v0.4.46 row 17): the item on the air, whose own
     /// level the fader moves when it has one (`LibraryLevel`).
     var sceneItem: String?
@@ -549,8 +652,11 @@ struct FaderView: View {
                 })
             }
             .frame(height: 16)
-            Text(Fader.readout(db)).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.etched)
-                .frame(width: readoutWidth, alignment: .trailing)
+            FaderReadout(text: Fader.readout(db), away: abs(db) > 0.05, width: readoutWidth, help: "Back to 0 dB") {
+                held = 0
+                send(0)
+                letGo()
+            }
         }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
@@ -746,14 +852,14 @@ private struct SoundTile: View {
         .help(missing.map { MissingFiles.words($0) } ?? "Play \(SoundName.of(asset))")
         .contextMenu { SlotLines(kept: .sound(asset)) }
         .modifier(SlotCarried(kept: .sound(asset), name: SoundName.of(asset), click: press))
+        .modifier(Dots { SlotLines(kept: .sound(asset)) })
     }
 }
 
-/// The library fader's key (v0.4.46 row 17), in the label's place: it says
-/// what the fader moves. EVERY SCENE: every scene's level. THIS SCENE, lit:
-/// the scene on the air has its own level, and the fader moves it alone.
-/// Pressed on EVERY SCENE, the scene keeps the level heard as its own
-/// (nothing jumps); pressed on THIS SCENE, it goes back to every scene's.
+/// What the library's fader moves (v0.4.46 row 17), in the label's place.
+/// EVERY SCENE: every scene's level. THIS SCENE: the scene on the air has its
+/// own, and the fader moves it alone. Turned to THIS SCENE it keeps the level
+/// heard as its own (nothing jumps); turned back it goes to every scene's.
 struct SceneScopeKey: View {
     @ObservedObject var model: ShellModel
 
@@ -763,16 +869,12 @@ struct SceneScopeKey: View {
         let view = model.status.viewItem
         let own = LibraryLevel.ownItem(viewItem: view, levels: levels) != nil
         let command = LibraryLevel.toggle(everyScene: every, viewItem: view, levels: levels)
-        Button {
-            if case .audioSceneLevel(let item, let db)? = command { model.setSceneLevel(itemId: item, gainDb: db) }
-        } label: {
-            KeyWord(own ? "THIS SCENE" : "EVERY SCENE").frame(minWidth: 94)
-        }
-        .buttonStyle(BoardButtonStyle(role: .neutral, lit: own))
-        .disabled(command.map { !model.may($0) } ?? true)
-        .help(view == nil ? "Nothing is on the air"
-              : own ? "This scene has its own sound level. Press to put it back on every scene's level"
-              : "The sound level is every scene's. Press to give this scene its own")
+        let turn = Binding(get: { !own }, set: { every in
+            if every == own, case .audioSceneLevel(let item, let db)? = command { model.setSceneLevel(itemId: item, gainDb: db) }
+        })
+        ReachSwitch(every: turn, this: view == nil ? "Nothing is on the air" : "The fader moves the level of the scene on the air alone",
+                    all: "The fader moves the level of every scene")
+            .disabled(command.map { !model.may($0) } ?? true)
     }
 }
 
@@ -832,7 +934,7 @@ struct GraphicsPane: View {
                     HStack(spacing: 6) {
                         HStack(spacing: 0) {
                             RowButton(model: model, title: "SHOW", command: GraphicControl.show(t, values: values, seconds: seconds) ?? GraphicControl.hide(t),
-                                      role: .onAir, lit: onAir, enabled: page != nil,
+                                      role: .onAir, lit: onAir, enabled: page != nil, airs: viewItem != nil,
                                       tip: "On the air now, over every scene" + (timed ? ", for \(Int(Self.time)) seconds" : ""))
                             RowButton(model: model, title: "HIDE", command: GraphicControl.hide(t), enabled: onAir, tip: "Off the air")
                         }
@@ -893,7 +995,7 @@ private struct WithSceneKey: View {
                 .font(.system(size: 11, weight: .semibold)).tracking(0.18).lineLimit(1).minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity, minHeight: 27).contentShape(Rectangle())
         }
-        .buttonStyle(BoardButtonStyle(role: home?.live == true ? .onAir : .next, lit: there))
+        .buttonStyle(BoardButtonStyle(role: home?.live == true ? .onAir : .next, lit: there, airs: home?.live == true && !there))
         .disabled(command.map { !model.may($0) } ?? true)
         .help(home.map { h in
             there ? "These words come with \(h.name). Press to take them off it"
@@ -939,11 +1041,12 @@ struct KeptGraphics: View {
                         }
                         .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: GraphicsPlan.row).contentShape(Rectangle())
                     }
-                    .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral))
+                    .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral, airs: viewItem != nil && role != .onAir))
                     .disabled(press.map { !model.may($0) } ?? true)
                     .help(role == .onAir ? "Take \(title) down" : "Put \(title) up. Drag it onto a scene to have it come in with that scene")
                     .contextMenu { menu(page, title) }
                     .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) }, click: { if let press, model.may(press) { model.run(press) } }, drop: drop))
+                    .modifier(Dots { menu(page, title) })
                 }
             }
             if shown.of > 1 {
@@ -990,8 +1093,10 @@ struct OverlaysPane: View {
                     ForEach(overlays, id: \.self) { id in
                         let on = visible.contains(id)
                         RowButton(model: model, title: OverlayLabel.of(id),
-                                  command: on ? .overlayHide(overlayId: id) : .overlayShow(overlayId: id), role: .onAir, lit: on)
+                                  command: on ? .overlayHide(overlayId: id) : .overlayShow(overlayId: id), role: .onAir, lit: on,
+                                  airs: !on && model.monitors.view != nil)
                             .contextMenu { SlotLines(kept: .overlay(id)) }
+                            .modifier(Dots(room: EdgeInsets(top: 3, leading: 3, bottom: 3, trailing: 3)) { SlotLines(kept: .overlay(id)) })
                     }
                 }
             }
@@ -1041,7 +1146,11 @@ struct OutColumn: View {
         let st = ShowStatus.of(state), step = ShowStep.of(state), running = state == "RUNNING"
         // v0.4.46 row 44: what there is to know before START.
         let before = ShowStep.before(model.show, state)
-        return OutRow(role: st.role, word: st.word, detail: before ?? "Show · \(model.telemetry.droppedFramesTotal ?? 0) dropped frames", trouble: before == nil ? nil : .warning) {
+        let length = model.show?.rundown?.lengthFrames.map { "\(max(1, $0 / (60 * boardRate))) MIN" } ?? "SET"
+        return OutRow(role: st.role, word: st.word, detail: before ?? "\(model.telemetry.droppedFramesTotal ?? 0) dropped frames", trouble: before == nil ? nil : .warning,
+                      field: step == .start && before == nil ? ShowLengthField(model: model) {
+                          Text("LENGTH \(length)").font(.system(size: 10, weight: .semibold)).monospacedDigit().foregroundStyle(Color.etched).fixedSize()
+                      } : nil) {
             // One key, always what can be done next.
             if step == .open {
                 Button { OpenShow.choose(model) } label: { WideKeyWord(text: step.title) }
@@ -1142,10 +1251,10 @@ struct OutColumn: View {
                 .frame(maxWidth: .infinity)
                 ArmedButton(model: model, armed: $armed, title: on ? "END STREAM" : "START STREAM",
                             command: on ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: on ? .live : .onAir,
-                            enabled: on || (mayStart && !finishing), acts: true)
+                            enabled: on || (mayStart && !finishing), acts: true, confirm: on ? nil : "GO LIVE NOW")
                     .frame(maxWidth: .infinity)
                     .help(StreamDelay.endHelp(behind) ?? (finishing ? "Ready once the audience has seen the end of the last stream."
-                                                          : on || mayStart ? "" : ShowStep.outputsWait))
+                                                          : on ? "" : mayStart ? "Press twice: the second press, within 3 s, goes live" : ShowStep.outputsWait))
             }
             .padding(.leading, 6).frame(height: 44)
             Spacer(minLength: 0)
@@ -1155,12 +1264,14 @@ struct OutColumn: View {
 }
 
 /// An output in one line: how it is, and beside it the one key it has.
-struct OutRow<Key: View>: View {
+struct OutRow<Key: View, Field: View>: View {
     let role: BoardRole
     let word: String
     let detail: String
     /// What the detail is, where it is something to act on.
     var trouble: BoardRole? = nil
+    /// What can be set, in the detail's place while it can.
+    var field: Field?
     @ViewBuilder let key: Key
 
     private var lamp: Lamp? { role == .neutral || role == .done ? nil : Lamp.of(role) }
@@ -1172,16 +1283,24 @@ struct OutRow<Key: View>: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(word).font(.system(size: 14, weight: .semibold)).tracking(0.3)
                         .foregroundStyle(lamp.map(Color.core) ?? Color.etched).lineLimit(1).minimumScaleFactor(0.7)
-                    Text(detail).font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(trouble.flatMap(Lamp.of).map(Color.core) ?? Color.faint)
-                        .lineLimit(trouble == nil ? 1 : 2).minimumScaleFactor(0.75)
+                    if let field { field } else {
+                        Text(detail).font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(trouble.flatMap(Lamp.of).map(Color.core) ?? Color.faint)
+                            .lineLimit(trouble == nil ? 1 : 2).minimumScaleFactor(0.75)
+                    }
                 }
             }
-            .help(detail)
+            .help(field == nil ? detail : "")
             .frame(maxWidth: .infinity, alignment: .leading)
             key.frame(maxWidth: .infinity)
         }
         .padding(.leading, 14)
         .frame(maxHeight: .infinity)
+    }
+}
+
+extension OutRow where Field == EmptyView {
+    init(role: BoardRole, word: String, detail: String, trouble: BoardRole? = nil, @ViewBuilder key: () -> Key) {
+        self.init(role: role, word: word, detail: detail, trouble: trouble, field: nil, key: key)
     }
 }
 

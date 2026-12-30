@@ -3,28 +3,21 @@ import NBEProtocol
 import NBEShell
 import SwiftUI
 
-/// The top bar: the name, ten keys of glass with a mark on each, and the
-/// globe. No words on it: a hand over a mark reads them in
-/// the glass just below, at once. Every mark is a button (`TopBarCell`). What
-/// ends a recording or a stream arms first, as the OUT column's do, and
-/// shares their arming (principle 10).
+/// The top bar: the name, ten pieces of glass with a mark and a word on each,
+/// and the globe. It says how things are, and a hand over a mark reads more in
+/// the glass just below, at once. A press holds that open; nothing on the bar
+/// changes the show (`TopBarCell`, v0.4.46 row 79).
 struct TopBarView: View {
     @ObservedObject var model: ShellModel
-    @Binding var previewOn: Bool
+    let previewOn: Bool
     let slate: Slate
-    let pressSlate: () -> Void
-    @Binding var armed: ArmedStops
     /// Room on the left for the window's own buttons.
     var leading = 22.0
     @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
-    @AppStorage("operate.streamDelaySeconds") private var streamDelay = 0
     @AppStorage("operate.library") private var library = LibraryTab.sounds.rawValue
     @State private var hovered: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.hand") : nil
     /// The piece whose words are held open by a press.
     @State private var held: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.bar") : nil
-
-    /// When the shield took the slate off.
-    @State private var shield: Date?
 
     static let globeId = "link"
 
@@ -33,7 +26,7 @@ struct TopBarView: View {
         TimelineView(.beat(0.5)) { context in
             let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
             let cells = TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: rows,
-                                     previewOn: previewOn, slate: slate, delaySeconds: streamDelay, frames: model.frames,
+                                     previewOn: previewOn, slate: slate, frames: model.frames,
                                      rate: boardRate, chat: model.chatGlance, mutedTalk: model.mutedTalk.isOn, now: context.date)
             let link = TopBar.link(model.connection)
             GeometryReader { g in
@@ -43,9 +36,7 @@ struct TopBarView: View {
                     HStack(spacing: 0) {
                         namePiece.frame(width: plan.name)
                         ForEach(Array(cells.enumerated()), id: \.element.id) { i, cell in
-                            TopBarKey(cell: cell, scale: min(1.15, plan.scale), armedLeft: secondsLeft(cell, context.date), hovering: hovered == cell.id,
-                                      held: held == cell.id, enabled: cell.press.allSatisfy { model.may($0) },
-                                      down: MuteHold.holds(cell.press) ? { model.muteKey(cell.kind == .host ? MuteHold.mic : cell.id, cell.press, down: $0) } : nil) { press(cell) }
+                            TopBarKey(cell: cell, scale: min(1.05, plan.scale), hovering: hovered == cell.id, held: held == cell.id) { press(cell) }
                                 .frame(width: plan.widths[i])
                                 .onHover { over(cell.id, $0) }
                         }
@@ -53,15 +44,16 @@ struct TopBarView: View {
                     }
                     .frame(height: h)
                     .background { BarGlass() }
-                    words(cells, link, plan, now: context.date, below: h + 3, within: g.size.width)
+                    words(cells, link, plan, below: h + 3, within: g.size.width)
                 }
             }
         }
         .zIndex(2)
-    }
-
-    private func secondsLeft(_ cell: TopBarCell, _ now: Date) -> Int? {
-        cell.press.first.flatMap { armed.secondsLeft($0.name, now: now) }
+        // The engine's analyzer costs a little: it runs while it is looked at.
+        .onChange(of: held == TopBarCell.Kind.sound.rawValue) { _, open in
+            let look = ShellCommand.analyzerSet(active: open)
+            if model.may(look) { model.run(look) }
+        }
     }
 
     private func over(_ id: String, _ inside: Bool) {
@@ -69,31 +61,16 @@ struct TopBarView: View {
     }
 
     private func press(_ cell: TopBarCell) {
-        if cell.kind == .safety {
-            // The second click of a double one is not about the Preview.
-            if slate.on, slate.comesOff {
-                shield = Date()
-                return pressSlate()
-            }
-            if let shield, Date().timeIntervalSince(shield) < 1 { return }
+        switch cell.opens {
+        case .details: held = held == cell.id ? nil : cell.id
+        case .chat: library = LibraryTab.chat.rawValue
         }
-        if let here = cell.here {
-            switch here {
-            case .previewOn: previewOn = true
-            case .details: held = held == cell.id ? nil : cell.id
-            case .chat: library = LibraryTab.chat.rawValue
-            }
-            return
-        }
-        guard let first = cell.press.first else { return }
-        if ArmedStops.needsArming(first), !armed.press(first.name, now: Date()) { return }
-        if cell.press.count == 1 { model.run(first) } else { Task { await model.runSequence(cell.press) } }
     }
 
     /// The words under the bar: the piece under the hand, else the one held open.
-    @ViewBuilder private func words(_ cells: [TopBarCell], _ link: TopBar.Link, _ plan: TopBar.Plan, now: Date, below y: Double, within w: Double) -> some View {
+    @ViewBuilder private func words(_ cells: [TopBarCell], _ link: TopBar.Link, _ plan: TopBar.Plan, below y: Double, within w: Double) -> some View {
         if let i = cells.firstIndex(where: { $0.id == hovered }) ?? cells.firstIndex(where: { $0.id == held }) {
-            BarWords(cell: cells[i], armedLeft: secondsLeft(cells[i], now), may: cells[i].press.allSatisfy { model.may($0) }, held: held == cells[i].id)
+            BarWords(cell: cells[i], held: held == cells[i].id)
                 .fixedSize()
                 .modifier(CentredAt(x: plan.x(i) + plan.widths[i] / 2, y: y, within: w))
         } else if hovered == Self.globeId {
@@ -157,11 +134,9 @@ private struct CentredAt: ViewModifier {
 }
 
 /// What a hand over a piece reads: its name, how it is, what it knows, and
-/// what a press does.
+/// where its keys are.
 struct BarWords: View {
     let cell: TopBarCell
-    let armedLeft: Int?
-    let may: Bool
     let held: Bool
 
     var body: some View {
@@ -180,11 +155,8 @@ struct BarWords: View {
                 }
                 .font(.system(size: 12, weight: .medium))
             }
-            if let armedLeft {
-                Text("Press again to confirm · \(armedLeft)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.core(.red))
-            } else if let does = cell.pressWords, may {
-                Text(does).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint)
-            } else if cell.here == .details, !cell.details.isEmpty {
+            if let keys = cell.keys { Text(keys).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched) }
+            if cell.opens == .details {
                 Text(held ? "Press to close" : "Press to keep this open").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint)
             }
         }
@@ -206,57 +178,38 @@ private struct WordsGlass: ViewModifier {
     }
 }
 
-/// One key of the bar: its mark, and its meter where it measures something.
+/// One piece of the bar: its mark, its word, and its meter where it measures
+/// something.
 struct TopBarKey: View {
     let cell: TopBarCell
     let scale: Double
-    let armedLeft: Int?
     let hovering: Bool
     let held: Bool
-    let enabled: Bool
-    /// A key that is held as well as tapped (`MuteHold`) is told of both ends
-    /// of a press, and does nothing more at its release.
-    let down: ((Bool) -> Void)?
     let press: () -> Void
-    /// Who is told of the release: whoever was told of the press, whatever the
-    /// key has become under the hand.
-    @State private var hand: ((Bool) -> Void)?
 
     var body: some View {
-        Button { if down == nil, hand == nil { press() } } label: { Color.clear.contentShape(Rectangle()) }
-            .buttonStyle(FaceStyle(face: face, down: move))
-            .onDisappear { move(false) }
-            .onChange(of: enabled) { _, on in if !on { move(false) } }
-            .accessibilityAction {
-                guard let down else { return press() }
-                down(true)
-                down(false)
-            }
-            .disabled(!enabled)
+        Button(action: press) { Color.clear.contentShape(Rectangle()) }
+            .buttonStyle(FaceStyle(face: face))
             .accessibilityLabel("\(cell.name), \(cell.words)")
-            .accessibilityHint(cell.pressWords ?? "")
-    }
-
-    private func move(_ pressed: Bool) {
-        if pressed { hand = down }
-        hand?(pressed)
-        if !pressed { hand = nil }
+            .accessibilityHint(cell.keys ?? "")
     }
 
     private struct FaceStyle<Face: View>: ButtonStyle {
         let face: (Bool) -> Face
-        let down: (Bool) -> Void
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.overlay { face(configuration.isPressed) }
-                .onChange(of: configuration.isPressed) { _, pressed in down(pressed) }
         }
     }
 
     private func face(_ pressed: Bool) -> some View {
         ZStack {
-            GlassTile(light: armedLeft != nil ? .full(.red) : cell.lamp.map(GlassLight.within) ?? cell.line.glass, line: cell.line, cut: .bar,
-                      pressed: pressed, hovering: hovering || held)
-            marks.scaleEffect(scale).padding(.bottom, Self.measuring.contains(cell.kind) ? 7 : 0)
+            GlassTile(light: cell.lamp.map(GlassLight.within) ?? cell.line.glass, line: cell.line, cut: .bar, pressed: pressed, hovering: hovering || held)
+            VStack(spacing: 2) {
+                marks.scaleEffect(scale * 0.86).frame(height: 25)
+                Text(cell.tag).font(.system(size: 9.5, weight: .semibold)).tracking(0.3).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundStyle(cell.lamp.map(Color.core) ?? (cell.present ? Color.etched : Color.faint))
+            }
+            .padding(.horizontal, 8).padding(.bottom, 5)
             if let alert = cell.alert {
                 StateMark(role: alert, size: 9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(7)
             }
@@ -264,11 +217,8 @@ struct TopBarKey: View {
         .contentShape(Rectangle())
     }
 
-    /// The keys that have a meter at their foot.
-    private static let measuring: Set<TopBarCell.Kind> = [.host, .guests, .cameras, .sound, .record, .engine]
-
     @ViewBuilder private var marks: some View {
-        let strength = cell.present ? 1.0 : 0.4, lamp = armedLeft != nil ? Lamp.white : cell.lamp
+        let strength = cell.present ? 1.0 : 0.4, lamp = cell.lamp
         HStack(spacing: 9) {
             switch cell.kind {
             case .host:

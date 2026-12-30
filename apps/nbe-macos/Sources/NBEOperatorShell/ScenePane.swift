@@ -23,7 +23,17 @@ struct ScenePane: View {
     @State private var everyScene = false
     /// Where the list is.
     @State private var frame = CGRect.zero
-    private struct ListPlace: Equatable { let frame: CGRect, scene: InspectedScene }
+    private struct ListPlace: Equatable { let frame: CGRect, scene: InspectedScene, locked: Bool }
+    /// A press on what is locked lights the key that unlocks it for a moment.
+    @State private var nudged = false
+
+    private func nudge() {
+        nudged = true
+        Task {
+            try? await Task.sleep(for: .seconds(0.7))
+            nudged = false
+        }
+    }
 
     var body: some View {
         let viewItem = model.monitors.view
@@ -32,10 +42,16 @@ struct ScenePane: View {
         if let scene = ElementInspector.held(scenes, picked: hands.place) {
             let elements = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs, names: InputNames.decode(namesJSON), package: model.status.package?.path)
             let rows = GraphicRow.of(item: scene.item, show: model.show).map(StackRow.graphic) + elements.map(StackRow.element)
+            let seen = LiveLock.isSeen(scene.id, viewItem: viewItem, model.show)
+            let locked = seen && hands.lock.isOn(viewItem: viewItem, previewOn: previewOn)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) {
-                    ForEach(scenes) { key($0, held: $0.id == scene.id) }
-                    AddToSceneKey(model: model, scene: scene, rows: elements, frames: hands.frames) { join($0, scene, $1) }.frame(width: 44)
+                    ForEach(scenes) { s in
+                        key(s, held: s.id == scene.id, open: s.id == scene.id && seen && !locked && previewOn) { hands.lock.turn(viewItem: viewItem) }
+                    }
+                    if locked { UnlockKey(nudged: nudged) { hands.lock.turn(viewItem: viewItem) }.frame(width: 50) } else {
+                        AddToSceneKey(model: model, scene: scene, rows: elements, frames: hands.frames) { join($0, scene, $1) }.frame(width: 50)
+                    }
                 }
                 .frame(height: 40)
                 if rows.isEmpty {
@@ -44,16 +60,21 @@ struct ScenePane: View {
                     Spacer(minLength: 0)
                 } else {
                     GeometryReader { g in stack(rows, elements, scene: scene, height: g.size.height) }
+                        .allowsHitTesting(!locked).opacity(locked ? 0.55 : 1)
+                        .background { if seen, !locked { AirEdge(cut: Cut(inset: 0, radius: 6)).padding(-5) } }
+                        .background { if locked { Color.clear.contentShape(Rectangle()).onTapGesture(perform: nudge) } }
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top).contentShape(Rectangle())
             .overlay { FileOverList(feed: hands.filing, scene: scene) }
             .onDrop(of: FileDropping.types, delegate: FileDropping(
-                feed: hands.filing, may: { model.may(.sceneSet(sceneId: scene.id, elements: [])) },
+                feed: hands.filing, may: { !locked && model.may(.sceneSet(sceneId: scene.id, elements: [])) },
                 target: { $0.cannot == nil ? .gap(0) : .nowhere }, drop: { _, files in Task { join(await files(), scene, .scene) } }))
             .onChange(of: scene.id) { _, _ in page = 0; renaming = nil }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(BoardSpace.name)) } action: { frame = $0 }
-            .onChange(of: ListPlace(frame: frame, scene: scene), initial: true) { _, now in hands.list = (now.frame, now.scene) }
+            .onChange(of: ListPlace(frame: frame, scene: scene, locked: locked), initial: true) { _, now in hands.list = (now.frame, now.scene, now.locked) }
+            // An open row has its faders under the hand: closed, it has none.
+            .onChange(of: locked) { _, locked in if locked, hands.picked?.scene == scene.id { hands.picked = nil } }
             .onDisappear { hands.list = nil }
         } else {
             Text("No scene on a monitor. Press one below to set it up here.")
@@ -61,18 +82,72 @@ struct ScenePane: View {
         }
     }
 
+    /// What else can be done with an element: a right-click on its row, or its dots.
+    @ViewBuilder private func menu(_ row: ElementRow, _ scene: InspectedScene, _ elements: [ElementRow]) -> some View {
+        let open = hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }
+        if let naming = row.naming {
+            Button("Rename…") { renaming = row.id }
+            if naming.plain != row.name { Button("Call It \(naming.plain) Again") { call(row, "") } }
+            Divider()
+        }
+        if row.slides != nil {
+            Button("Add Pictures…") { FileDropping.pictures("for \(row.name)") { join($0, scene, .into(row.id)) } }
+            Divider()
+        }
+        if !row.canHave.isEmpty || row.wears != nil {
+            Menu(row.sound == nil ? "Colors and Edges" : "Sound, Colors and Edges") {
+                DialMenu(row: row, low: false, dial: Binding(get: { open == row.id ? ElementInspector.on(hands.dial, row, low: false) : nil }, set: { dial in
+                    hands.picked = PickedElement(scene: scene.id, element: row.id)
+                    hands.dial = dial
+                }))
+            }
+            Divider()
+        }
+        if row.canWear || row.isCard {
+            FrameMenu(model: model, row: row, scene: scene, everyScene: reach(row, scene).wrappedValue, frames: hands.frames)
+            Divider()
+        }
+        let ways = ElementInspector.entrance(row, in: scene, everyScene: reach(row, scene).wrappedValue, rate: boardRate)
+        if !ways.isEmpty {
+            Menu("Comes and Goes") {
+                ForEach(ways.indices, id: \.self) { i in
+                    if i > 0 { Divider() }
+                    ForEach(ways[i]) { c in
+                        Toggle(c.title, isOn: Binding(get: { c.on }, set: { _ in model.run(c.command) })).disabled(!model.may(c.command))
+                    }
+                }
+            }
+            Divider()
+        }
+        let groups = Layers.groupMenu(row, rows: elements, in: scene)
+        if !groups.with.isEmpty {
+            Menu("Group With") {
+                ForEach(Array(groups.with.enumerated()), id: \.offset) { _, c in choice(c) }
+            }
+        }
+        ForEach(groups.others) { choice($0) }
+        if !groups.with.isEmpty || !groups.others.isEmpty { Divider() }
+        ForEach(Layers.menu(row, rows: elements, in: scene)) { choice($0) }
+    }
+
     /// Which monitor's scene is held: the key is lit as the scene's own tile
     /// is, gold for what is on the air and green for what is next.
-    private func key(_ s: InspectedScene, held: Bool) -> some View {
-        Button { hands.place = s.place } label: {
+    /// `open`: it is on the air and unlocked; a press on it locks it again.
+    private func key(_ s: InspectedScene, held: Bool, open: Bool, lock: @escaping () -> Void) -> some View {
+        Button { if open { lock() } else { hands.place = s.place } } label: {
             VStack(alignment: .leading, spacing: 0) {
-                Text(s.word).font(.system(size: 9, weight: .semibold)).tracking(0.3).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text(open ? "UNLOCKED" : s.word).font(.system(size: 9, weight: .semibold)).tracking(0.3)
+                    if open { Image(systemName: "lock.open.fill").font(.system(size: 8, weight: .bold)) }
+                }
+                .foregroundStyle(open ? AnyShapeStyle(Color(BoardRGB(0x8E1B12))) : AnyShapeStyle(.secondary)).lineLimit(1)
                 Text(s.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: s.live ? .onAir : .next, lit: held))
-        .help(s.live ? "\(s.name) is on the air: what you change here is seen at once" : "\(s.name) is next: set it up before it goes on")
+        .help(open ? "What you change here is seen at once. Press to lock it again; it locks itself when another scene comes on"
+              : s.live ? "\(s.name) is on the air: what it is made of" : "\(s.name) is next: set it up before it goes on")
     }
 
     /// The graphics given to the scene, then its own elements.
@@ -86,6 +161,17 @@ struct ScenePane: View {
         }
     }
 
+    /// A change of `row` in every scene would be seen on the air, which is locked.
+    private func everyLocked(_ row: ElementRow, _ scene: InspectedScene) -> Bool {
+        let viewItem = model.monitors.view
+        return hands.lock.isOn(viewItem: viewItem, previewOn: previewOn) && LiveLock.isSeen(element: row.id, viewItem: viewItem, model.show)
+    }
+
+    private func reach(_ row: ElementRow, _ scene: InspectedScene) -> Binding<Bool> {
+        let not = everyLocked(row, scene)
+        return Binding(get: { everyScene && !not }, set: { everyScene = $0 && !not })
+    }
+
     /// An empty name is the plain one again.
     private func call(_ row: ElementRow, _ name: String) {
         guard let naming = row.naming else { return }
@@ -93,20 +179,23 @@ struct ScenePane: View {
     }
 
     private func stack(_ rows: [StackRow], _ elements: [ElementRow], scene: InspectedScene, height: Double) -> some View {
-        let more = ElementInspector.more(elements)
-        let capacity = ElementInspector.capacity(height: height, count: rows.count, more: more)
+        let capacity = ElementInspector.capacity(height: height, count: rows.count)
         let p = ElementInspector.page(count: rows.count, capacity: capacity, asked: page)
         let open = hands.picked.flatMap { $0.scene == scene.id ? $0.element : nil }
-        // The elements on this page, and the one it starts with.
-        let here = rows[p.range].compactMap { if case .element(let e) = $0 { e } else { nil } }
+        // An open one has all of its settings in sight: where that takes the
+        // others' room, it has the list to itself.
+        let alone = elements.first { $0.id == open }.map { ElementInspector.isAlone($0, height: height, count: rows.count) } ?? false
+        let shown = alone ? rows.filter { $0.id == open } : Array(rows[p.range])
+        // The elements in sight, and the one they start with.
+        let here = shown.compactMap { if case .element(let e) = $0 { e } else { nil } }
         let first = here.first.flatMap { f in elements.firstIndex { $0.id == f.id } } ?? 0
         return VStack(alignment: .leading, spacing: ElementInspector.gap) {
-            ForEach(rows[p.range]) { item in
+            ForEach(shown) { item in
                 switch item {
                 case .graphic(let row): GraphicRowView(model: model, row: row)
                 case .element(let row):
-                    ElementRowView(model: model, row: row, scene: scene, everyScene: $everyScene, dial: $hands.dial, isOpen: open == row.id,
-                                   low: ElementInspector.isLow(height: height, count: rows.count, more: more),
+                    ElementRowView(model: model, row: row, scene: scene, everyScene: reach(row, scene), everyLocked: everyLocked(row, scene), dial: $hands.dial, isOpen: open == row.id,
+                                   room: ElementInspector.room(row, height: height), others: alone ? rows.count - 1 : 0,
                                    rows: elements, frames: hands.frames, sliding: hands.sliding, join: { join($0, scene, .into(row.id)) },
                                    takeOut: Layers.takeOut(row.id, rows: elements, in: scene),
                                    renamed: renaming == row.id ? { name in
@@ -122,51 +211,9 @@ struct ScenePane: View {
                                    }) {
                         hands.picked = open == row.id ? nil : PickedElement(scene: scene.id, element: row.id)
                     }
-                    .contextMenu {
-                        if let naming = row.naming {
-                            Button("Rename…") { renaming = row.id }
-                            if naming.plain != row.name { Button("Call It \(naming.plain) Again") { call(row, "") } }
-                            Divider()
-                        }
-                        if row.slides != nil {
-                            Button("Add Pictures…") { FileDropping.pictures("for \(row.name)") { join($0, scene, .into(row.id)) } }
-                            Divider()
-                        }
-                        if !row.canHave.isEmpty || row.wears != nil {
-                            Menu(row.sound == nil ? "Colors and Edges" : "Sound, Colors and Edges") {
-                                DialMenu(row: row, low: false, dial: Binding(get: { open == row.id ? ElementInspector.on(hands.dial, row, low: false) : nil }, set: { dial in
-                                    hands.picked = PickedElement(scene: scene.id, element: row.id)
-                                    hands.dial = dial
-                                }))
-                            }
-                            Divider()
-                        }
-                        if row.canWear || row.isCard {
-                            FrameMenu(model: model, row: row, scene: scene, everyScene: everyScene, frames: hands.frames)
-                            Divider()
-                        }
-                        let ways = ElementInspector.entrance(row, in: scene, everyScene: everyScene, rate: boardRate)
-                        if !ways.isEmpty {
-                            Menu("Comes and Goes") {
-                                ForEach(ways.indices, id: \.self) { i in
-                                    if i > 0 { Divider() }
-                                    ForEach(ways[i]) { c in
-                                        Toggle(c.title, isOn: Binding(get: { c.on }, set: { _ in model.run(c.command) })).disabled(!model.may(c.command))
-                                    }
-                                }
-                            }
-                            Divider()
-                        }
-                        let groups = Layers.groupMenu(row, rows: elements, in: scene)
-                        if !groups.with.isEmpty {
-                            Menu("Group With") {
-                                ForEach(Array(groups.with.enumerated()), id: \.offset) { _, c in choice(c) }
-                            }
-                        }
-                        ForEach(groups.others) { choice($0) }
-                        if !groups.with.isEmpty || !groups.others.isEmpty { Divider() }
-                        ForEach(Layers.menu(row, rows: elements, in: scene)) { choice($0) }
-                    }
+                    .contextMenu { menu(row, scene, elements) }
+                    // Left of its own keys and of the arrow.
+                    .modifier(Dots(room: EdgeInsets(top: 6, leading: 0, bottom: 0, trailing: row.sound == nil && row.slides == nil ? 28 : 64)) { menu(row, scene, elements) })
                     .padding(.leading, Double(row.depth) * Self.step)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(BoardSpace.name)) } action: { frames[row.id] = $0 }
                     .onHover { on in
@@ -176,7 +223,7 @@ struct ScenePane: View {
                     .id("\(scene.id)/\(row.id)")
                 }
             }
-            if p.of > 1 {
+            if p.of > 1, !alone {
                 HStack(spacing: 8) {
                     turn("chevron.left", "The elements above", p.number > 0) { page = p.number - 1 }
                     Text("\(p.range.lowerBound + 1)–\(p.range.upperBound) of \(rows.count)")
@@ -226,6 +273,48 @@ struct ScenePane: View {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 14, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false)).disabled(!may).help(words)
+    }
+}
+
+/// The scene on the air is locked (row 78): what unlocks it, where the key is
+/// that adds to a scene that is not.
+private struct UnlockKey: View {
+    let nudged: Bool
+    let turn: () -> Void
+
+    var body: some View {
+        Button(action: turn) {
+            VStack(spacing: 3) {
+                Image(systemName: "lock.fill").font(.system(size: 12, weight: .semibold))
+                Text("UNLOCK").font(.system(size: 9, weight: .semibold)).tracking(0.2).lineLimit(1).fixedSize()
+            }
+            .frame(maxWidth: .infinity, minHeight: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: .onAir, lit: nudged, acts: true, inset: 0))
+        .help("The viewers see this scene: what it is made of cannot be changed by accident. Press to change it. It locks again when another scene comes on")
+        .accessibilityLabel("Unlock the scene on the air")
+    }
+}
+
+/// How far a change reaches: both answers in sight, one of them lit.
+struct ReachSwitch: View {
+    @Binding var every: Bool
+    /// Why it cannot be every scene now.
+    var not: String?
+    let this: String
+    let all: String
+
+    var body: some View {
+        HStack(spacing: 0) {
+            key("THIS SCENE", lit: !every, help: this) { every = false }
+            key("EVERY SCENE", lit: every, help: not ?? all) { every = true }.disabled(not != nil)
+        }
+        .fixedSize()
+    }
+
+    private func key(_ word: String, lit: Bool, help: String, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) { KeyWord(word) }.buttonStyle(BoardButtonStyle(role: .neutral, lit: lit, inset: 5)).help(help)
+            .accessibilityAddTraits(lit ? .isSelected : [])
     }
 }
 
@@ -343,10 +432,14 @@ struct ElementRowView: View {
     let row: ElementRow
     let scene: InspectedScene
     @Binding var everyScene: Bool
+    /// It is on the air too, and that scene is locked: this scene alone.
+    let everyLocked: Bool
     @Binding var dial: RowDial?
     let isOpen: Bool
-    /// A low window: how solid it is and what goes of it take turns on a line.
-    let low: Bool
+    /// How its settings are laid out while it is open.
+    let room: ElementInspector.Room
+    /// How many are out of sight while it is open.
+    let others: Int
     /// For a slideshow: the scene's rows, its picture in the hand, and files for it.
     let rows: [ElementRow]
     @ObservedObject var frames: FrameHands
@@ -436,8 +529,39 @@ struct ElementRowView: View {
     }
 
     private var arrow: some View {
-        Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
-            .foregroundStyle(Color.faint).frame(width: 14)
+        HStack(spacing: 4) {
+            if isOpen, others > 0 { KeyNote("\(others) more").fixedSize() }
+            Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Color.faint).frame(width: 14)
+        }
+    }
+
+    /// What the line below is among what the fader can be on.
+    private var low: Bool { room != .whole }
+
+    /// Every setting by its name, all at once (v0.4.46 row 79), each with how
+    /// much of it there is; the lit one is what the fader is on.
+    @ViewBuilder private func settings(_ may: Bool) -> some View {
+        let all = ElementInspector.settings(row, room), on = word
+        if all.count > 1 {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: ElementInspector.settingsAcross(room)), spacing: ElementInspector.settingGap) {
+                ForEach(all, id: \.self) { d in
+                    let value = ElementInspector.value(d, row)
+                    Button { dial = d } label: {
+                        HStack(spacing: 3) {
+                            Text(d.word).font(.system(size: 10.5, weight: .semibold))
+                            if let value { Text(value.replacingOccurrences(of: "%", with: "")).font(.system(size: 9.5, weight: .medium)).monospacedDigit().opacity(0.8) }
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal, 1)
+                        .frame(maxWidth: .infinity, minHeight: ElementInspector.settingHeight, maxHeight: ElementInspector.settingHeight).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: on == d, inset: 2))
+                    .help(d.help(row.name)).accessibilityLabel(value.map { "\(d.title) \($0)" } ?? d.title)
+                    .accessibilityAddTraits(on == d ? .isSelected : [])
+                }
+            }
+            .disabled(!may).opacity(may ? 1 : 0.5)
+        }
     }
 
     /// Two lines that take turns in a low window: the other one is up.
@@ -458,9 +582,10 @@ struct ElementRowView: View {
                 }
                 .disabled(!may).opacity(may ? 1 : 0.5)
             }
+            settings(may)
             if !turned {
                 HStack(spacing: 8) {
-                    label(word)
+                    if room == .menu || ElementInspector.settings(row, room).count < 2 { label(word) }
                     if case .frame(let part) = word, part.hasColor {
                         FrameColorKey(part: part, color: ElementInspector.color(part, row), name: row.name) { hex in
                             if let c = ElementInspector.color(part, hex, row, in: scene, everyScene: everyScene) { model.setElement(c) }
@@ -473,13 +598,13 @@ struct ElementRowView: View {
             }
             if row.slides != nil, !low || turned {
                 HStack(spacing: 8) {
-                    if low { label(.slides) }
+                    if room == .menu { label(.slides) }
                     SlideSettings(model: model, settings: Slideshow.settings(row, rows: rows, in: scene), height: low ? 18 : 26)
                 }
             }
             if row.chart != nil, !low || turned {
                 HStack(spacing: 8) {
-                    if low { label(.chart) } else {
+                    if room == .menu { label(.chart) } else if !low {
                         Text(RowDial.chart.word).font(.system(size: 11)).foregroundStyle(Color.faint).frame(width: Self.words, alignment: .leading)
                     }
                     ChartLooks(model: model, row: row, scene: scene, everyScene: everyScene, height: low ? 18 : 26)
@@ -519,20 +644,16 @@ struct ElementRowView: View {
                 }
             }
             HStack(spacing: 6) {
-                Button { everyScene.toggle() } label: {
-                    KeyWord(everyScene ? "EVERY SCENE" : "THIS SCENE").frame(minWidth: 94)
-                }
-                .buttonStyle(BoardButtonStyle(role: .neutral, lit: everyScene))
-                .help(everyScene ? "What you change here changes in every scene that has it. Press for this scene alone"
-                      : "What you change here changes in this scene alone. Press for every scene that has it")
+                ReachSwitch(every: $everyScene, not: everyLocked ? LiveLock.elsewhere : nil,
+                            this: "What you change here changes in this scene alone", all: "What you change here changes in every scene that has it")
                 Spacer(minLength: 0)
                 let back = ElementInspector.asPlanned(row, in: scene)
                 Button { if let back { model.setElement(back) } } label: {
-                    KeyWord("AS PLANNED")
+                    KeyWord("RESET")
                 }
                 .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
                 .disabled(back == nil || !may)
-                .help("Put \(row.name) back the way the show has it, in this scene")
+                .help("Put \(row.name) back the way the show has it, in this scene").accessibilityLabel("Reset \(row.name)")
                 Button { model.run(takeOut) } label: {
                     Image(systemName: "xmark").font(.system(size: 11)).frame(width: 14, height: 26).contentShape(Rectangle())
                 }
@@ -596,7 +717,7 @@ struct ElementRowView: View {
         let on = row.wall.map { w in WallColor.allCases.first { $0.rawValue == w.color.lowercased() } }
         let height: CGFloat = low ? 18 : 26
         return HStack(spacing: 8) {
-            if low { label(.background) } else {
+            if room == .menu { label(.background) } else if !low {
                 Text(RowDial.background.word).font(.system(size: 11)).foregroundStyle(Color.faint).frame(width: Self.words, alignment: .leading)
             }
             HStack(spacing: 0) {
@@ -688,7 +809,11 @@ private struct RowFader: View {
                 })
             }
             .frame(height: 16)
-            Text(ElementInspector.percent(value, bothWays: bothWays)).font(.system(size: 11, weight: .semibold, design: .monospaced)).frame(width: 40, alignment: .trailing)
+            FaderReadout(text: ElementInspector.percent(value, bothWays: bothWays), away: abs(value - usual) > 0.004, width: 54,
+                         help: "Back to \(ElementInspector.percent(usual, bothWays: bothWays))") {
+                set(usual)
+                letGo()
+            }
         }
     }
 

@@ -43,7 +43,17 @@ public enum GuestJoin {
 public enum GuestInvite {
     public static func words(_ link: GuestLinkInfo) -> String {
         let posture = link.posture == "direct" ? "trusted, direct" : "address hidden"
-        return "Invite: \(link.maxUses) joins, \(posture)"
+        return "Invite copied: \(link.maxUses) joins, \(posture)"
+    }
+
+    /// Whether a press on COPY INVITE may hand out `link` once more: it is
+    /// good for a while yet, and does not show this Mac's address. Anything
+    /// else is made anew, with the address hidden.
+    public static func again(_ link: GuestLinkInfo?, now: Date = Date()) -> Bool {
+        guard let link, link.posture != "direct" else { return false }
+        let form = ISO8601DateFormatter()
+        form.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return form.date(from: link.expiresAt).map { $0.timeIntervalSince(now) > 300 } ?? false
     }
 }
 

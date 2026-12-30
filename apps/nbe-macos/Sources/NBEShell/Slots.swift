@@ -86,6 +86,17 @@ public struct RecallSlot: Equatable, Identifiable, Sendable {
     public var key: String { Self.keys[id] }
     public var isLit: Bool { role == .onAir || role == .next }
 
+    /// A press is seen by the viewers at once (row 78). A sound is heard, as
+    /// every sound on its pad; a routine says for itself what it does.
+    public func airs(previewOn: Bool) -> Bool {
+        guard role != .onAir else { return false }
+        switch (holds, does) {
+        case (.graphic, .send), (.overlay, .send): return true
+        case (.media, .cue), (.scene, .click): return !previewOn
+        default: return false
+        }
+    }
+
     public static func all(_ holds: [Kept?], _ now: SlotsNow, rate: Int) -> [RecallSlot] {
         keys.indices.map { of($0, holds.indices.contains($0) ? holds[$0] : nil, now, rate: rate) }
     }

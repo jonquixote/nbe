@@ -8,6 +8,21 @@ import XCTest
 /// each press sends, what each key says of itself, what is kept for which
 /// show, and which letters are no presses.
 final class SlotsTests: XCTestCase {
+    /// Row 78: the red edge is on what the viewers see at once, and on nothing else.
+    func testASlotSaysWhetherItsPressIsSeenAtOnce() {
+        func slot(_ holds: Kept?, _ role: BoardRole, _ does: RecallSlot.Does) -> RecallSlot {
+            RecallSlot(id: 0, holds: holds, name: "", symbol: "", role: role, does: does, help: "")
+        }
+        let show = ShellCommand.overlayShow(overlayId: "bug"), media = AddSource(kind: .media, source: "leaf", name: "Leaf", title: "Leaf")
+        func airs(_ s: RecallSlot) -> [Bool] { [true, false].map { s.airs(previewOn: $0) } }
+        XCTAssertEqual(airs(slot(.overlay("bug"), .neutral, .send(show))), [true, true])
+        XCTAssertEqual(airs(slot(.overlay("bug"), .onAir, .send(show))), [false, false], "the press takes it down")
+        XCTAssertEqual(airs(slot(.media("leaf"), .neutral, .cue(media))), [false, true], "to the Preview, while it is on")
+        XCTAssertEqual(airs(slot(.media("leaf"), .done, .find("leaf"))), [false, false])
+        XCTAssertEqual(airs(slot(.sound("hit"), .neutral, .send(.soundboardPlay(assetId: "hit")))), [false, false])
+        XCTAssertEqual(airs(slot(nil, .done, .nothing(""))), [false, false])
+    }
+
     private let ana = GraphicPage(templateId: "tpl_name", values: ["name": "Ana Ruiz", "role": "Reporter, Lisbon"])
     private let ben = GraphicPage(templateId: "tpl_name", values: ["name": "Ben Ode", "role": "Economist"])
     /// Nothing up by hand, nothing given to a scene.

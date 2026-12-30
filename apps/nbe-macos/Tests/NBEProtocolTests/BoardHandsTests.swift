@@ -214,44 +214,33 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent, [shut, shut, open], "held, and let go")
     }
 
-    /// The key under the hand turns into one that sends nothing, or goes away:
-    /// what it held open is shut all the same.
-    func testAKeyThatChangesUnderTheHandIsStillLetGo() {
-        final class Under: ObservableObject { @Published var down: ((Bool) -> Void)?; @Published var there = true }
+    /// The key under the hand goes away: what it held open is shut all the same.
+    func testAMuteKeyThatGoesAwayUnderTheHandIsStillLetGo() {
+        final class Under: ObservableObject { @Published var there = true }
         struct One: View {
             @ObservedObject var under: Under
+            let model: ShellModel
+            let command: ShellCommand
             var body: some View {
-                if under.there {
-                    TopBarKey(cell: TopBarCell(.host, "Microphone", "muted"), scale: 1, armedLeft: nil, hovering: false, held: false, enabled: true, down: under.down) {}
-                }
+                if under.there { MuteKeyView(model: model, id: MuteHold.mic, name: "the microphone", muted: false, command: command) }
             }
         }
         let under = Under()
-        var told: [Bool] = []
         let one = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
         one.isReleasedWhenClosed = false
-        one.contentView = Hosting(rootView: One(under: under).frame(width: 120, height: 60))
+        one.contentView = Hosting(rootView: One(under: under, model: model, command: shut).frame(width: 120, height: 60))
         one.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
         one.orderBack(nil)
         defer { one.close() }
-        let hand = { (type: NSEvent.EventType) in
-            one.sendEvent(NSEvent.mouseEvent(
-                with: type, location: NSPoint(x: 60, y: 30), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: one.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!)
-            self.turn(0.04)
-        }
-        for gone in [false, true] {
-            under.down = { told.append($0) }
-            under.there = true
-            turn(0.2)
-            hand(.leftMouseDown)
-            XCTAssertEqual(told, [true])
-            if gone { under.there = false } else { under.down = nil }
-            turn(0.1)
-            hand(.leftMouseUp)
-            XCTAssertEqual(told, [true, false], gone ? "it went away" : "it sends nothing now")
-            told = []
-        }
+        turn(0.2)
+        one.sendEvent(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: 60, y: 30), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: one.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        turn(TalkKey.holdSeconds + 0.1)
+        XCTAssertEqual(model.fixtureSent, [shut])
+        under.there = false
+        turn(0.2)
+        XCTAssertEqual(model.fixtureSent, [shut, open])
     }
 
     /// Row 59: with more inputs than there is room for, a line's arrow opens
@@ -263,10 +252,12 @@ final class BoardHandsTests: XCTestCase {
         let guest = try XCTUnwrap(rows.firstIndex { $0.kind == .guest && $0.fader != nil })
         XCTAssertEqual(rows[0].fader, "mic")
         let page = try XCTUnwrap(rows.firstIndex { $0.kind == .page })
+        /// Counted with a guest's keys under the name; beside one this short they fit.
+        func height(_ row: InputRow) -> Double { InputFold.height(row, width: layout.side) - (row.kind == .guest ? 32 : 0) }
         /// Where the row at `row` begins while the one named is open.
         func top(_ row: Int, open: Int?) -> Double {
             let id = open.map { rows[$0].id }, line = InputFold.lines(rows, open: id, width: layout.side, height: layout.inputs)
-            return rows[..<row].reduce(OperateLayout.strip + 24) { $0 + (InputFold.row($1, tight: true, open: id) == .line ? line : InputFold.height($1, width: layout.side)) }
+            return rows[..<row].reduce(OperateLayout.strip + 24) { $0 + (InputFold.row($1, tight: true, open: id) == .line ? line : height($1)) }
         }
         func arrow(_ row: Int, open: Int?) -> CGPoint { CGPoint(x: layout.side - 20, y: top(row, open: open) + 18) }
         /// A hand on a fader there: whose level it moved.
@@ -281,7 +272,7 @@ final class BoardHandsTests: XCTestCase {
             }))
         }
         let ofMic = top(0, open: nil) + InputFold.height(rows[0], width: layout.side) - 22
-        func fader(_ row: Int) -> Double { top(row, open: row) + InputFold.height(rows[row], width: layout.side) - 22 }
+        func fader(_ row: Int) -> Double { top(row, open: row) + height(rows[row]) - 22 }
         XCTAssertEqual(moves(ofMic), ["mic"], "the microphone never folds")
         XCTAssertEqual(moves(fader(guest)), [], "a line has no fader")
         click(arrow(guest, open: nil))
@@ -329,7 +320,7 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(Array(model.fixtureSent.dropFirst(2)), [.viewFallback(reason: "operator"), .viewFallback(on: false)], "and so does S")
     }
 
-    func testTheSceneUnderTheSlateIsGoneBackToByItsTileTheViewOrTheShield() {
+    func testTheSceneUnderTheSlateIsGoneBackToByItsTileTheViewOrItsKey() {
         slate(["held"])
         click(tile("B2"))
         XCTAssertEqual(model.fixtureSent, [.viewFallback(on: false)])
@@ -339,13 +330,40 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.count, 2)
         XCTAssertEqual(model.fixtureSent.last, .viewFallback(on: false))
         turn(0.7)
-        let shield = TopBar.plan(TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: [], previewOn: true), width: size.width, nameLeast: 100, globeLeast: 72)
-        let at = CGPoint(x: shield.x(shield.widths.count - 1) + shield.widths.last! / 2, y: OperateLayout.strip / 2)
-        click(at)
+        click(mark(.safety))
+        XCTAssertEqual(model.fixtureSent.count, 2, "the bar says how it comes off, and takes nothing off")
+        click(slateKey)
         XCTAssertEqual(model.fixtureSent.count, 3)
-        slate(nil)
-        click(at)
-        XCTAssertNotEqual(UserDefaults.standard.object(forKey: "operate.previewOn") as? Bool, false, "the second click of a double one leaves the Preview on")
+    }
+
+    /// Where a mark of the top bar is.
+    private func mark(_ kind: TopBarCell.Kind) -> CGPoint {
+        let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show)
+        let cells = TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: rows, previewOn: true)
+        let plan = TopBar.plan(cells, width: size.width, nameLeast: 100, globeLeast: 72), i = cells.firstIndex { $0.kind == kind }!
+        return CGPoint(x: plan.x(i) + plan.widths[i] / 2, y: OperateLayout.strip / 2)
+    }
+
+    /// Row 79: whatever is pressed on the bar, twice and all, nothing is sent
+    /// but the look at the spectrum; what a mark knows stays open.
+    func testTheBarAlongTheTopChangesNothing() {
+        for state in [FixtureState.running, .noShow] {
+            model.loadFixture(state: state)
+            turn(0.3)
+            for kind in TopBarCell.Kind.allCases where kind != .sound {
+                click(mark(kind))
+                click(mark(kind))
+                XCTAssertEqual(model.fixtureSent, [], "\(kind)")
+            }
+        }
+        model.loadFixture(state: .running)
+        click(mark(.stream))
+        hover(CGPoint(x: size.width / 2, y: size.height / 2))
+        picture("bar-stream")
+        click(mark(.sound))
+        XCTAssertEqual(model.fixtureSent, [.analyzerSet(active: true)])
+        click(mark(.sound))
+        XCTAssertEqual(model.fixtureSent, [.analyzerSet(active: true), .analyzerSet(active: false)])
     }
 
     /// The slate that is there for a reason says it, and no press sends anything.
@@ -544,20 +562,14 @@ final class BoardHandsTests: XCTestCase {
     /// The same click does two things: the board says which, for as long as it
     /// goes straight to air, and only the Preview's own key makes it so.
     func testWithThePreviewOffTheStripSaysThatAClickAirs() {
-        let cells = TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: [], previewOn: true)
-        let plan = TopBar.plan(cells, width: size.width, nameLeast: 100, globeLeast: 72)
-        let shield = CGPoint(x: plan.x(plan.widths.count - 1) + plan.widths.last! / 2, y: OperateLayout.strip / 2)
-        click(shield)
-        XCTAssertNotEqual(UserDefaults.standard.object(forKey: "operate.previewOn") as? Bool, false, "the shield never turns it off")
-        click(shield)
         let words = CGRect(x: layout.previewFrame.minX + 10, y: layout.tilesFrame.minY - 30, width: 140, height: 20)
         let before = light(in: words)
         turnThePreviewOff()
         picture("click-airs")
         XCTAssertGreaterThan(light(in: words).r, max(0.8, before.r + 0.2), "in red, over the scenes")
-        click(shield)
+        click(middle(layout.previewFrame))
         turn(0.2)
-        XCTAssertEqual(UserDefaults.standard.object(forKey: "operate.previewOn") as? Bool, true)
+        XCTAssertEqual(UserDefaults.standard.object(forKey: "operate.previewOn") as? Bool, true, "pressed where it was, it is back")
     }
 
     func testAScenesMenuBeginsWithWhatItIsThereFor() throws {
@@ -664,7 +676,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("wall")
         // The first colour of the open row: under the fader of how solid it is.
-        let dot = contents(99, 55)
+        let dot = CGPoint(x: 99, y: try open("guest").places - 16 - 8 - 13)
         mouse(.leftMouseDown, dot)
         mouse(.leftMouseUp, dot)
         XCTAssertEqual(Array(model.fixtureSent[before...]), [.elementSet(elementId: "guest", scope: "SCN_GUEST", wall: .init(enabled: true, color: "green"))])
@@ -679,6 +691,44 @@ final class BoardHandsTests: XCTestCase {
         let moved = try XCTUnwrap(boxes().last)
         XCTAssertEqual([moved.id, moved.scope], ["guest", "SCN_TWO_SHOT"])
         XCTAssertEqual(try XCTUnwrap(moved.box).x, 0.41, accuracy: 0.02)
+    }
+
+    // MARK: The scene on the air is locked (row 78)
+
+    /// With the Preview on, the list of the scene on the air takes no press
+    /// until it is unlocked, and locks again when another scene comes on.
+    func testTheSceneOnTheAirIsLockedUntilItIsUnlocked() throws {
+        let onAir = contents(size.width * 0.14, -42), lock = contents(layout.side - 34, -42), eye = contents(28, 0)
+        click(onAir)
+        picture("locked")
+        click(eye)
+        drag(from: try input("camera:main"), to: eye)
+        XCTAssertEqual(model.fixtureSent, [], "nothing that strays there is seen")
+        click(lock)
+        picture("unlocked")
+        click(eye)
+        guard case .elementSet(_, "SCN_TWO_SHOT", false, _, _, _, _, _, _, _, _, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        // A press on its key locks it again.
+        let changes = model.fixtureSent.count
+        click(onAir)
+        click(eye)
+        XCTAssertEqual(model.fixtureSent.count, changes)
+        click(lock)
+        click(eye)
+        XCTAssertEqual(model.fixtureSent.count, changes + 1)
+        // Another scene, and this one again.
+        for item in ["A2", "B2"] {
+            model.status.viewItem = item
+            model.telemetry.viewItem = item
+            turn(0.3)
+        }
+        let sent = model.fixtureSent.count
+        click(eye)
+        XCTAssertEqual(model.fixtureSent.count, sent)
+        // With the Preview off there is nothing to unlock.
+        turnThePreviewOff()
+        click(contents(28, 0))
+        XCTAssertEqual(model.fixtureSent.count, sent + 1)
     }
 
     func testAClickPicksThePictureAndASecondPutsItBackAsPlanned() throws {
@@ -786,20 +836,34 @@ final class BoardHandsTests: XCTestCase {
         let theo = foot(150, 88)
         let page = try XCTUnwrap(ChatGraphic.of(try XCTUnwrap(model.chat.messages.last), show: model.show, letters: nil).page)
         XCTAssertEqual(page.values, ["headline": "better now, thanks", "subhead": "Theo"])
-        mouse(.leftMouseDown, theo)
-        mouse(.leftMouseUp, theo)
-        turn()
-        XCTAssertEqual(model.fixtureSent, [.graphicShow(templateId: page.templateId, fields: page.values)])
+        click(theo)
+        XCTAssertEqual(model.fixtureSent, [], "the first press lines it up")
+        // The chat goes on; what is lined up stays where it is.
+        hover(nil)
+        model.heard(ChatFrame(rooms: model.chat.rooms, add: [.init(id: "twitch:later", n: 150, author: "twitch:@u8", name: "Ada", text: "later")]))
+        turn(0.5)
+        picture("chat-ready")
+        key("\u{1b}")
+        XCTAssertNil(model.chat.ready, "Escape lets it go")
+        turn(0.5)
+        click(foot(150, 88))
+        let ada = try XCTUnwrap(ChatGraphic.of(try XCTUnwrap(model.chat.messages.last), show: model.show, letters: nil).page)
+        turn(0.5)
+        click(foot(150, 88))
+        XCTAssertEqual(model.fixtureSent, [.graphicShow(templateId: ada.templateId, fields: ada.values)])
+        model.heard(ChatFrame(rooms: model.chat.rooms, gone: [.init(key: "twitch:@u8", n: 151)]))
+        turn(0.2)
+        let sofar = model.fixtureSent
 
         drag(from: theo, to: tile("C1"), letGo: false)
         // The chat goes on while the hand has one of its messages.
         model.heard(ChatFrame(rooms: model.chat.rooms, add: (0..<30).map { .init(id: "twitch:n\($0)", n: 200 + $0, author: "twitch:@u9", name: "Lia", text: "hello \($0)") }))
         turn(0.1)
         picture("chat-tile")
-        XCTAssertEqual(model.fixtureSent.count, 1, "nothing until the hand lets go")
+        XCTAssertEqual(model.fixtureSent, sofar, "nothing until the hand lets go")
         mouse(.leftMouseUp, tile("C1"))
         turn()
-        XCTAssertEqual(Array(model.fixtureSent.dropFirst()), [.rundownGraphic(itemId: "C1", templateId: page.templateId, fields: page.values)])
+        XCTAssertEqual(Array(model.fixtureSent.dropFirst(sofar.count)), [.rundownGraphic(itemId: "C1", templateId: page.templateId, fields: page.values)])
 
         // The hand over the list holds it still too, and it goes on when it leaves.
         turn(0.2)
@@ -810,8 +874,9 @@ final class BoardHandsTests: XCTestCase {
         picture("chat-hand")
         func pressed() -> String? {
             let before = model.fixtureSent.count
-            mouse(.leftMouseDown, theo)
-            mouse(.leftMouseUp, theo)
+            click(theo)
+            turn(0.5)
+            click(theo)
             turn(0.1)
             guard case .graphicShow(_, let fields, _)? = model.fixtureSent.dropFirst(before).first else { return nil }
             return fields["headline"]
@@ -1318,6 +1383,34 @@ final class BoardHandsTests: XCTestCase {
         return { self.contents(130, Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
     }
 
+    /// Where the lines of an open element are, by the room it has (row 79). It
+    /// is at the head of the list where the others have given way to it.
+    private struct OpenRow {
+        let settings: [RowDial], across: Int, top: Double, fader: Double, places: Double, plan: Double
+        let width: ClosedRange<Double>
+
+        func key(_ word: String) throws -> CGPoint {
+            let i = try XCTUnwrap(settings.firstIndex { $0.word == word }, "\(settings.map(\.word))")
+            let wide = (width.upperBound - width.lowerBound) / Double(across)
+            return CGPoint(x: width.lowerBound + (Double(i % across) + 0.5) * wide, y: top + Double(i / across) * 24 + 11)
+        }
+    }
+
+    private func open(_ id: String, in scene: String = "SCN_GUEST") throws -> OpenRow {
+        let rows = ElementInspector.rows(show: model.show, scene: scene, inputs: [])
+        let i = try XCTUnwrap(rows.firstIndex { $0.id == id }), row = rows[i]
+        let height = layout.contentsFrame.height - 68, room = ElementInspector.room(row, height: height)
+        let alone = ElementInspector.isAlone(row, height: height, count: rows.count)
+        let settings = ElementInspector.settings(row, room), across = ElementInspector.settingsAcross(room)
+        let own = (row.wears == nil ? 0 : 26.0 + 8 + 38 + 8) + ChartLook.height(row) + (row.slides == nil ? 0 : ElementInspector.slidesHeight)
+        let head: Double = Double(contents(0, 0).y) + (alone ? 0.0 : Double(i) * 34)
+        let top: Double = head + 15 + 8 + own
+        let named = settings.count < 2 ? 0 : Double((settings.count + across - 1) / across) * 24 - 2 + 8
+        let below = room == .whole && (row.hasWall || row.slides != nil || row.chart != nil) ? 26.0 + 8 : 0
+        let fader = top + named + 8, places = fader + 8 + 8 + below + 16
+        return OpenRow(settings: settings, across: across, top: top, fader: fader, places: places, plan: places + 16 + 8 + 13, width: 21...(layout.side - 19))
+    }
+
     /// What was last asked to be in a scene, the lowest first.
     private var contents: (scene: String, elements: [String])? {
         guard case .sceneSet(let scene, nil, let elements?)? = model.fixtureSent.last else { return nil }
@@ -1517,6 +1610,84 @@ final class BoardHandsTests: XCTestCase {
         picture("keys-set")
     }
 
+    /// Row 79: what the space bar goes with is a field under the keys. It has
+    /// the other ways, and how long, none of which goes on the air by it.
+    func testWhatTheSpaceBarDoesIsAFieldThatIsPressed() throws {
+        let l = layout, columns = l.bar.columns, rows = BarPlan.rows(TransitionSwitches.of(model.show).count, columns: columns)
+        let last = toAir((rows - 1) * columns), first = toAir(0)
+        let high = rows > 1 ? (last.y - first.y) / Double(rows - 1) : BarPlan.mostKey
+        let field = CGPoint(x: last.x, y: last.y + high / 2 + BarPlan.note / 2 - 1)
+        let words = opens(field)
+        XCTAssertTrue(words.contains("How Long") && words.contains("CUT"), "\(words)")
+        XCTAssertEqual(model.fixtureSent, [])
+        try choose("1.0 s", from: "How Long", at: field)
+        XCTAssertEqual(model.fixtureSent, [.transitionSet(kind: .mix, [.durationFrames(30)])], "of the one that it goes with")
+        // The next scene has a way of its own; without it, it is the one chosen here.
+        try choose("CUT", at: field)
+        XCTAssertEqual(model.fixtureSent.count, 1, "nothing airs by it")
+        model.status.previewItem = "A2"
+        model.telemetry.previewItem = "A2"
+        turn(0.3)
+        picture("space")
+        key(" ")
+        XCTAssertEqual(model.fixtureSent.last, .take(transition: .cut, durationFrames: nil))
+    }
+
+    /// Row 79: how the operator sounds is a key beside the microphone, with
+    /// all three settings in sight behind it.
+    func testHowYouSoundHasAKeyBesideTheMicrophone() throws {
+        let voice = CGPoint(x: layout.side - 34, y: try input("mic").y + 36)
+        XCTAssertEqual(opens(voice), [], "keys and no menu")
+        XCTAssertFalse(opens(CGPoint(x: 200, y: voice.y)).contains { $0.hasPrefix("Tone") }, "the field has the microphones alone")
+        XCTAssertEqual(model.fixtureSent, [])
+    }
+
+    /// Row 79: a guest is invited by one press: the show listens for them and
+    /// the invite is made. Until they are here the row says for whom it waits,
+    /// and one who was here keeps the keys that a hand may be on.
+    func testAGuestIsInvitedByOnePress() throws {
+        model.show?.guestIds = ["g1", "g4"]
+        turn(0.3)
+        picture("invite")
+        // Its key stands before the arrow that has the other way.
+        click(CGPoint(x: layout.side - 87, y: try input("guest:g4").y))
+        turn(0.3)
+        XCTAssertEqual(model.fixtureSent, [.guestConnect(guestId: "g4", whipUrl: GuestJoin.whipURL(guestId: "g4", port: GuestJoin.port())), .guestLink(guestId: "g4")])
+        model.status.guests = [try JSONDecoder().decode(StatusSnapshot.Guest.self, from: Data(#"{"guestId":"g4","muted":false}"#.utf8))]
+        turn(0.3)
+        picture("invited")
+        let row = try input("guest:g4")
+        click(CGPoint(x: layout.side - 65, y: row.y))
+        XCTAssertEqual(model.fixtureSent.last, .guestDisconnect(guestId: "g4"), "it need not be waited for")
+    }
+
+    /// Row 79: a fader that is not where it usually stands goes back by a press
+    /// on what it says.
+    func testAFaderGoesBackToNothingAddedByAPressOnItsNumber() throws {
+        let number = CGPoint(x: layout.side - 44, y: try input("mic").y + 68)
+        click(number)
+        XCTAssertEqual(model.fixtureSent, [], "it is there")
+        model.status.audioBuses?["mic"] = try JSONDecoder().decode(StatusSnapshot.Bus.self, from: Data(#"{"muted":false,"gainDb":-8}"#.utf8))
+        turn(0.3)
+        picture("fader-away")
+        click(number)
+        XCTAssertEqual(model.fixtureSent.last, .level("mic", gainDb: 0))
+    }
+
+    /// Row 79: a tile under the hand has its menu in sight; the press on the
+    /// dots opens it, and is not a press on the tile.
+    func testATileUnderTheHandHasItsMenuInItsCorner() throws {
+        let t = tile("A2"), items = model.show!.rundown!.items
+        let f = SceneGrid.frame(items.firstIndex { $0.id == "A2" }!, count: items.count, in: layout.tilesFrame)
+        let dots = CGPoint(x: f.maxX - 17, y: f.minY + 13)
+        mouse(.mouseMoved, t)
+        hover(t)
+        picture("dots")
+        let words = opens(dots)
+        XCTAssertTrue(words.contains("Put on Air") && words.contains("Rename…"), "\(words)")
+        XCTAssertEqual(model.fixtureSent, [])
+    }
+
     /// Row 61: the drawing on a key says how it goes: no two ways look alike.
     func testEachWayOfGoingHasItsOwnDrawing() throws {
         typealias Setting = ShellCommand.TransitionSetting
@@ -1574,31 +1745,45 @@ final class BoardHandsTests: XCTestCase {
         ])
     }
 
-    /// Row 66: a right-click says what the fader of the row is on, and the
-    /// hand draws it.
+    /// Row 66, and 79: open, every setting is a key with its name; a press puts
+    /// the fader on it, and the hand draws it. One that is not as it came says
+    /// how much, and goes back by a press on that.
     func testHowAPictureLooksIsDrawnOnItsRow() throws {
         let row = sceneList()
-        try choose("Blur", from: "Colors and Edges", at: row(0))
+        click(row(0))
+        turn(0.4)
+        let camera = try open("camera-main"), y = camera.fader
+        XCTAssertEqual(camera.settings.prefix(8).map(\.word), ["Solid", "Light", "Contrast", "Color", "Warmth", "Sharp", "Blur", "Corners"])
+        click(try camera.key("Blur"))
         turn(0.3)
         picture("blur")
-        let y = row(0).y + 31
         drag(from: CGPoint(x: 87, y: y), to: CGPoint(x: 147, y: y))
         guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertEqual(Array(blur.keys), [.blur])
-        XCTAssertGreaterThan(try XCTUnwrap(blur[.blur]), 0.2)
-        picture("blurred")
+        XCTAssertGreaterThan(try XCTUnwrap(blur[.blur]), 0.15)
+        click(CGPoint(x: layout.side - 40, y: y))
+        guard case .elementSet(_, _, _, _, _, _, _, let none?, _, _, _, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        XCTAssertEqual(none, [.blur: 0], "a press on how much puts it back")
         // One that goes both ways stands in the middle until it is moved.
         try choose("Warmth", from: "Colors and Edges", at: row(0))
         turn(0.3)
         picture("warmth")
         let before = model.fixtureSent.count
-        drag(from: CGPoint(x: 147, y: y), to: CGPoint(x: 117, y: y))
+        drag(from: CGPoint(x: 160, y: y), to: CGPoint(x: 110, y: y))
         guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _, _, _) = model.fixtureSent.last else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertLessThan(try XCTUnwrap(warmth[.warmth]), -0.2)
+        // The same press as opened it has all of them there again.
+        click(row(0))
+        turn(0.3)
+        click(row(1))
+        turn(0.4)
+        picture("guest-open")
+        click(CGPoint(x: 80, y: try open("guest").places))
+        XCTAssertEqual(model.fixtureSent.last?.payload["elementId"], "guest", "\(model.fixtureSent.suffix(1))")
     }
 
     /// Row 67: a video's speaker is on its row, and how loud it is is one of
@@ -1622,8 +1807,8 @@ final class BoardHandsTests: XCTestCase {
         try choose("How Loud", from: "Sound, Colors and Edges", at: row(0))
         turn(0.3)
         picture("loud")
-        let y = row(0).y + 31
-        drag(from: CGPoint(x: end - 100, y: y), to: CGPoint(x: end - 150, y: y))
+        let y = try open("asset-open_titles").fader
+        drag(from: CGPoint(x: end - 120, y: y), to: CGPoint(x: end - 190, y: y))
         XCTAssertLessThan(try XCTUnwrap(last(model)?.2.gainDb), -1, "\(model.fixtureSent)")
     }
 
@@ -1637,7 +1822,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("frame-off")
         // The first of the places' keys, at the foot of the open row.
-        click(CGPoint(x: 38, y: row(1).y + 15 + 8 + 16 + 8 + 26 + 8 + 16))
+        click(CGPoint(x: 38, y: try open("guest").places))
         XCTAssertEqual(model.fixtureSent.count, 2)
         XCTAssertEqual(model.fixtureSent.last, model.fixtureSent.first)
     }
@@ -1871,7 +2056,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("frame-panel")
         // Under the words: the fader, then the places.
-        let fader = row.y + 15 + 8 + 26 + 8 + 38 + 8 + 9
+        let leaf = try open("asset-leaf"), fader = leaf.fader
         drag(from: CGPoint(x: 290, y: fader), to: CGPoint(x: 200, y: fader))
         guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let panel?, nil, nil)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertLessThan(try XCTUnwrap(panel.opacity), 0.9)
@@ -1879,8 +2064,7 @@ final class BoardHandsTests: XCTestCase {
         try choose("Band Under the Headline", from: "Colors and Edges", at: row)
         turn(0.3)
         picture("frame-band")
-        // So low, the places are straight under the fader.
-        click(CGPoint(x: 85, y: fader + 9 + 8 + 14))
+        click(CGPoint(x: 85, y: leaf.places))
         XCTAssertEqual(model.fixtureSent.last, .elementSet(elementId: "asset-leaf", scope: "SCN_GUEST", box: .full, over: ElementInspector.boxGlide), "\(model.fixtureSent.suffix(1))")
     }
 

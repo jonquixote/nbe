@@ -107,15 +107,15 @@ final class StreamPlacesTests: XCTestCase {
         t.streamState = "live"
         t.engineConnected = true
         t.streamPlaces = [.init(id: "youtube", state: "live"), .init(id: "twitch", state: "live")]
-        let fine = TopBar.stream(StatusSnapshot(), t, 0, Date())
+        let fine = TopBar.stream(StatusSnapshot(), t, Date())
         XCTAssertNil(fine.alert)
         XCTAssertEqual(fine.lamp, .blue)
         t.streamPlaces = [.init(id: "youtube", state: "live"), .init(id: "twitch", state: "reconnecting", trouble: "refused")]
-        let half = TopBar.stream(StatusSnapshot(), t, 0, Date())
+        let half = TopBar.stream(StatusSnapshot(), t, Date())
         XCTAssertEqual(half.alert, .warning)
         XCTAssertEqual(half.lamp, .orange)
         XCTAssertTrue(half.words.hasSuffix("Twitch did not take it"), half.words)
-        XCTAssertEqual(half.press, [.streamStop], "and it can still be ended")
+        XCTAssertEqual([half.tag, half.keys], ["LIVE", "END STREAM is at the right"], "and it can still be ended")
     }
 
     func testWhatTheControlPlaneSendsIsRead() throws {

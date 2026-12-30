@@ -172,63 +172,56 @@ final class LampsTests: XCTestCase {
     // MARK: The top bar
 
     private func cells(status: String = "{}", telemetry: String = "{}", show: ShowStateView = ShowStateView(), previewOn: Bool = true,
-                       slate: Slate = .off, delay: Int = 0) throws -> [TopBarCell.Kind: TopBarCell] {
+                       slate: Slate = .off) throws -> [TopBarCell.Kind: TopBarCell] {
         let s: StatusSnapshot = try decode(status), t: Telemetry = try decode(telemetry)
         let all = TopBar.cells(status: s, telemetry: t, show: show, rows: Inputs.rows(status: s, telemetry: t, show: show),
-                               previewOn: previewOn, slate: slate, delaySeconds: delay)
+                               previewOn: previewOn, slate: slate)
         XCTAssertEqual(all.map(\.kind), TopBarCell.Kind.allCases, "always the ten, in the picture's order")
         return Dictionary(uniqueKeysWithValues: all.map { ($0.kind, $0) })
     }
 
-    func testTheMicrophonesPieceMutesAndOpensIt() throws {
+    func testTheMicrophonesPieceSaysHowItIsAndWhereItsKeyIs() throws {
         let open = try XCTUnwrap(cells(status: #"{"audioBuses": {"mic": {"muted": false, "gainDb": 0}}}"#, telemetry: #"{"busPeakDbfs": {"mic": -12}}"#)[.host])
-        XCTAssertEqual(open.press, [.audioBusMute(bus: "mic", muted: true)])
         XCTAssertEqual(open.dots, [.lit(.green)])
         XCTAssertEqual(open.line, .sound(bus: "mic", dbfs: -12), "its line is its sound")
+        XCTAssertEqual([open.tag, open.keys], ["MIC", "MUTE is on its row, at the left, and on the key M"])
         let muted = try XCTUnwrap(cells(status: #"{"audioBuses": {"mic": {"muted": true, "gainDb": 0}}}"#, telemetry: #"{"busPeakDbfs": {"mic": -12}}"#)[.host])
         XCTAssertTrue(muted.struck)
         XCTAssertEqual(muted.line, .dark, "muted: no light, whatever it hears")
-        XCTAssertEqual(muted.press, [.audioBusMute(bus: "mic", muted: false)])
+        XCTAssertEqual([muted.tag, muted.keys], ["MIC OFF", "UNMUTE is on its row, at the left, and on the key M"])
     }
 
-    /// One press mutes every open guest; with none open it opens them all.
-    func testTheGuestsPieceMutesTheOpenOnes() throws {
+    func testTheGuestsPieceHasALampForEach() throws {
         var show = ShowStateView()
         show.guestIds = ["g1", "g2", "g3"]
-        let guests = { (a: Bool, b: Bool) in
-            #"{"guests": [{"guestId": "g1", "displayName": "Ana", "muted": \#(a)}, {"guestId": "g2", "displayName": "Ben", "muted": \#(b)}]}"#
-        }
-        let some = try XCTUnwrap(cells(status: guests(true, false), show: show)[.guests])
-        XCTAssertEqual(some.press, [.guestMute(guestId: "g2", muted: true)], "only the open one: a muted guest is not toggled open")
+        let status = #"{"guests": [{"guestId": "g1", "displayName": "Ana", "muted": true}, {"guestId": "g2", "displayName": "Ben", "muted": false}]}"#
+        let some = try XCTUnwrap(cells(status: status, show: show)[.guests])
         XCTAssertEqual(some.dots.count, 3, "a lamp for each guest in the show")
         XCTAssertEqual(some.dots[2], .dark, "no one there")
-        let none = try XCTUnwrap(cells(status: guests(true, true), show: show)[.guests])
-        XCTAssertEqual(none.press, [.guestMute(guestId: "g1", muted: false), .guestMute(guestId: "g2", muted: false)])
+        XCTAssertEqual(some.details.map(\.name).count, 3)
         show.guestIds = ["g1", "g2", "g3", "g4", "g5", "g6"]
-        let many = try XCTUnwrap(cells(status: guests(false, false), show: show)[.guests])
+        let many = try XCTUnwrap(cells(status: status, show: show)[.guests])
         XCTAssertEqual(many.dots.count, TopBar.maxDots)
         XCTAssertEqual(many.more, 2)
     }
 
-    func testRecordAndStreamStartAndStop() throws {
-        let idle = try cells(status: #"{"showState": "RUNNING"}"#, delay: 10)
-        XCTAssertEqual(idle[.record]?.press, [.recordStart(outputId: nil)])
+    func testRecordAndStreamSayHowTheyAreUnderTheirMarks() throws {
+        let idle = try cells(status: #"{"showState": "RUNNING"}"#)
+        XCTAssertEqual([idle[.record]?.tag, idle[.stream]?.tag], ["REC OFF", "STREAM OFF"])
+        XCTAssertEqual([idle[.record]?.keys, idle[.stream]?.keys], ["START REC is at the right", "START STREAM is at the right"])
         XCTAssertEqual(idle[.record]?.line, .dark)
-        XCTAssertEqual(idle[.stream]?.press, [.streamStart(outputId: nil, delaySeconds: 10)], "with the delay the STREAM panel has chosen")
         let on = try cells(telemetry: #"{"showState": "RUNNING", "recordState": "recording", "recordMinutesLeft": 60, "streamState": "live"}"#)
-        XCTAssertEqual(on[.record]?.press, [.recordStop])
+        XCTAssertEqual([on[.record]?.tag, on[.stream]?.tag], ["REC", "LIVE"])
+        XCTAssertEqual([on[.record]?.keys, on[.stream]?.keys], ["STOP REC is at the right", "END STREAM is at the right"])
         XCTAssertEqual(on[.record]?.lamp, .red)
         XCTAssertEqual(fills(on[.record]?.line ?? .dark), [1, 0, 0, 0], "the room left")
-        XCTAssertEqual(on[.stream]?.press, [.streamStop])
         XCTAssertEqual(on[.stream]?.line, .running(.blue))
-        for cell in [on[.record], on[.stream]] {
-            XCTAssertTrue(ArmedStops.needsArming(try XCTUnwrap(cell?.press.first)), "what ends an output arms first")
-        }
         let ending = try cells(telemetry: #"{"showState": "RUNNING", "streamState": "idle", "streamDrainLeftMs": 4200}"#)
-        XCTAssertEqual(ending[.stream]?.press, [], "nothing to press until the audience has seen the end")
+        XCTAssertEqual(ending[.stream]?.tag, "ENDING")
+        XCTAssertNil(ending[.stream]?.keys, "no key does anything until the audience has seen the end")
         let failed = try cells(telemetry: #"{"showState": "RUNNING", "recordState": "failed", "recordFailure": "the disk is full"}"#)
         XCTAssertEqual(failed[.record]?.alert, .fault, "a mark, not only the colour of recording")
-        XCTAssertEqual(failed[.record]?.words, "the disk is full")
+        XCTAssertEqual([failed[.record]?.words, failed[.record]?.tag], ["the disk is full", "FAILED"])
     }
 
     /// The control plane refuses a stream or a recording of a show that does
@@ -237,16 +230,14 @@ final class LampsTests: XCTestCase {
         for show in ["UNLOADED", "LOADED", "STOPPED"] {
             let all = try cells(status: #"{"showState": "\#(show)"}"#)
             for cell in [all[.record], all[.stream]] {
-                XCTAssertEqual(cell?.press, [], show)
-                XCTAssertEqual(cell?.pressWords, "Start the show first")
+                XCTAssertEqual(cell?.keys, "Start the show first")
                 XCTAssertEqual(cell?.present, false, "dark")
             }
         }
         let failed = try cells(telemetry: #"{"showState": "STOPPED", "recordState": "failed", "recordFailure": "the disk is full"}"#)
         XCTAssertEqual(failed[.record]?.present, true, "what went wrong stays lit")
         let ending = try cells(telemetry: #"{"showState": "STOPPED", "recordState": "recording", "streamState": "live"}"#)
-        XCTAssertEqual(ending[.record]?.press, [.recordStop], "what is on can always be stopped")
-        XCTAssertEqual(ending[.stream]?.press, [.streamStop])
+        XCTAssertEqual([ending[.record]?.keys, ending[.stream]?.keys], ["STOP REC is at the right", "END STREAM is at the right"], "what is on can always be stopped")
     }
 
     func testTheEnginesPiece() throws {
@@ -261,7 +252,6 @@ final class LampsTests: XCTestCase {
         XCTAssertEqual(gone.alert, .fault)
     }
 
-    /// Principle 4: the Preview showing is the safety; the shield says which.
     /// Which of the Mac's two graphics chips draws the show, and the engine's
     /// share of the processor: said when the engine says it.
     func testTheGearNamesTheGraphicsChipAndTheProcessor() throws {
@@ -276,24 +266,26 @@ final class LampsTests: XCTestCase {
         XCTAssertNil(unsaid["Graphics"])
     }
 
-    func testTheShieldTurnsThePreviewOnAndNeverOff() throws {
+    /// Principle 4: the Preview showing is the safety; the shield says which.
+    func testTheShieldSaysWhetherAClickGoesStraightToAir() throws {
         let on = try XCTUnwrap(cells(previewOn: true)[.safety]), off = try XCTUnwrap(cells(previewOn: false)[.safety])
-        XCTAssertEqual(on.here, .details)
+        XCTAssertEqual([on.tag, off.tag], ["PREVIEW", "NO PREVIEW"])
         XCTAssertEqual(on.line, .bead(.green))
-        XCTAssertEqual(off.here, .previewOn)
         XCTAssertEqual(off.line, .on(.red), "off: a click goes straight to air")
         XCTAssertEqual(try cells(slate: Slate(on: true, by: ["held"]))[.safety]?.line, .on(.blue))
     }
 
-    func testEveryPieceDoesSomethingAndSaysWhat() throws {
+    /// Row 79: the bar shows and changes nothing. A press on any piece opens
+    /// what it knows, and each says in a word what it is.
+    func testEveryPieceHasAWordAndSaysWhereItsKeysAre() throws {
         let all = try cells(status: #"{"showState": "RUNNING", "audioBuses": {"mic": {"muted": false, "gainDb": 0}}, "guests": [{"guestId": "g1", "muted": false}]}"#,
                             telemetry: #"{"liveInputs": [{"source": "camera:main", "ageMs": 40}], "engineConnected": true, "frameWorkMsMax": 9}"#)
-        XCTAssertEqual(all[.guests]?.here, .details, "a show with no guests: the press says so")
         for (kind, cell) in all {
-            XCTAssertTrue(!cell.press.isEmpty || cell.here != nil, "\(kind): a mark that does nothing")
             XCTAssertFalse(cell.words.isEmpty, "\(kind)")
-            if !cell.press.isEmpty { XCTAssertNotNil(cell.pressWords, "\(kind): says what a press does before it is pressed") }
+            XCTAssertTrue((2...12).contains(cell.tag.count), "\(kind): \(cell.tag)")
+            XCTAssertEqual(cell.opens, kind == .chat ? .chat : .details, "\(kind)")
         }
+        XCTAssertEqual(all.filter { $0.value.keys == nil }.map(\.key).sorted { $0.rawValue < $1.rawValue }, [.destination, .engine, .guests], "nothing to change there, or nobody")
     }
 
     /// The bar never scrolls and drops nothing: narrower marks where it must.

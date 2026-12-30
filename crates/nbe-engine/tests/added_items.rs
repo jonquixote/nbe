@@ -298,3 +298,32 @@ fn the_packages_own_items_are_never_changed_by_it() {
         "as the package had them"
     );
 }
+
+/// v0.4.46 row 78: an added item leaves the show from the Preview, and what the
+/// control plane names is there in the same moment, a clip of it waiting on its
+/// first frame; or nothing is.
+#[tokio::test]
+async fn an_added_item_leaves_the_preview_with_another_in_its_place() {
+    let dir = package();
+    let mut e = Engine::new().await;
+    e.load(&dir, None).await;
+    let one = serde_json::json!([{ "id": "A-2", "of": "A", "sceneRef": "SCN_A" }]);
+    let preview = |e: &Engine| e.state.preview_item.lock().unwrap().clone();
+    for (named, there) in [
+        (serde_json::json!("B"), Some("B")),
+        (serde_json::json!(null), None),
+    ] {
+        e.items(one.clone()).await;
+        let target = serde_json::json!({});
+        let staged = serde_json::json!({ "itemRef": "A-2" });
+        e.send("preview.set", target.clone(), staged).await.unwrap();
+        // The set of added items by itself moves nothing there.
+        e.items(one.clone()).await;
+        assert_eq!(preview(&e).as_deref(), Some("A-2"));
+        let payload = serde_json::json!({ "added": [], "graphics": [], "preview": named });
+        e.send(command::RUNDOWN_ITEMS, target, payload)
+            .await
+            .unwrap();
+        assert_eq!(preview(&e).as_deref(), there);
+    }
+}

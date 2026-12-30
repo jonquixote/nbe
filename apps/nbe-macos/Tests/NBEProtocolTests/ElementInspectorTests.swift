@@ -317,21 +317,44 @@ final class ElementInspectorTests: XCTestCase {
         XCTAssertEqual(ElementInspector.page(count: 5, capacity: 2, asked: -1).number, 0)
     }
 
-    func testAPageWithARowOpenFitsItsRoom() {
-        for height in stride(from: 180.0, through: 700, by: 7) {
-            for count in 1...14 {
-                let c = ElementInspector.capacity(height: height, count: count)
-                let shown = Double(min(c, count)), paged = count > c
-                let low = ElementInspector.isLow(height: height, count: count)
-                XCTAssertTrue(low || !paged, "the open row's controls make room before there is a second page")
-                let used = shown * ElementInspector.rowHeight + (shown - 1) * ElementInspector.gap
-                    + (low ? ElementInspector.lowOpenHeight : ElementInspector.openHeight)
-                    + (paged ? ElementInspector.rowHeight + ElementInspector.gap : 0)
+    func testAPageOfClosedRowsFitsItsRoom() {
+        for height in stride(from: 100.0, through: 700, by: 7) {
+            for count in 1...24 {
+                let c = ElementInspector.capacity(height: height, count: count), shown = Double(min(c, count)), paged = count > c
+                let used = shown * ElementInspector.rowHeight + (shown - 1) * ElementInspector.gap + (paged ? ElementInspector.rowHeight + ElementInspector.gap : 0)
                 XCTAssertLessThanOrEqual(used, height, "\(count) elements in \(height) pt, \(c) to a page")
             }
         }
-        XCTAssertEqual(ElementInspector.capacity(height: 236, count: 4), 4, "the live show's fullest scene fits the smallest window whole")
-        XCTAssertFalse(ElementInspector.isLow(height: 300, count: 4), "and has all of its controls at once in one a little higher")
+        XCTAssertEqual(ElementInspector.capacity(height: 203, count: 6), 6, "six are in sight in the smallest window")
+    }
+
+    /// Row 79: an open one has every setting named at once, wherever that fits.
+    func testAnOpenElementHasAllOfItsSettingsNamedAtOnce() {
+        let camera = row("cam"), words = row("name_box"), smallest = 203.0
+        XCTAssertEqual(ElementInspector.room(camera, height: 300), .whole)
+        XCTAssertEqual(ElementInspector.settings(camera, .whole).map(\.word), ["Solid", "Light", "Contrast", "Color", "Warmth", "Sharp", "Blur", "Corners"])
+        XCTAssertEqual(ElementInspector.room(camera, height: smallest), .turns, "in the smallest window what goes of it is one of them")
+        XCTAssertEqual(ElementInspector.settings(camera, .turns).last, .background)
+        XCTAssertEqual(ElementInspector.settings(camera, .menu), [], "a window lower than any has the menu")
+        XCTAssertEqual(ElementInspector.room(camera, height: 150), .menu)
+        XCTAssertEqual(ElementInspector.settings(words, .whole), [.solid], "words have one, on its line")
+        // The others stay in sight where they fit with it.
+        XCTAssertTrue(ElementInspector.isAlone(camera, height: 300, count: 4))
+        XCTAssertFalse(ElementInspector.isAlone(camera, height: 420, count: 4))
+        XCTAssertFalse(ElementInspector.isAlone(camera, height: 150, count: 1), "there is nobody to put away")
+        for r in [camera, words] {
+            for height in stride(from: 160.0, through: 700, by: 7) {
+                let room = ElementInspector.room(r, height: height)
+                if room != .menu { XCTAssertLessThanOrEqual(ElementInspector.height(r, room), height) }
+            }
+        }
+    }
+
+    func testASettingSaysHowMuchOnlyWhereItIsNotAsItCame() throws {
+        let camera = row("cam")
+        XCTAssertEqual(ElementInspector.value(.solid, camera), "80%")
+        XCTAssertNil(ElementInspector.value(.effect(.warmth), camera))
+        XCTAssertNil(ElementInspector.value(.solid, row("guest")))
     }
 
     // MARK: The board follows

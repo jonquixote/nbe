@@ -60,7 +60,7 @@ final class BoardLiveTests: XCTestCase {
         let guests = rows.filter { $0.kind == .guest }
         XCTAssertEqual(guests.map(\.name), ["Ana", "Ben", "Guest 3", "Dee", "Eve"], "a guest without a name is numbered")
         XCTAssertEqual(guests.map(\.role), [.onAir, .muted, .done, .warning, .muted])
-        XCTAssertEqual(guests[2].detail, "not connected")
+        XCTAssertEqual(guests[2].detail, "not here")
         let cams = rows.filter { $0.kind == .camera }
         XCTAssertEqual(cams.map(\.id), ["camera:jib", "camera:main", "camera:wide"])
         XCTAssertEqual(cams.map(\.role), [.ready, .onAir, .next])

@@ -61,11 +61,6 @@ public struct MuteHold: Equatable, Sendable {
         }
     }
 
-    /// Whether a key that sends these is held as well as tapped.
-    public static func holds(_ commands: [ShellCommand]) -> Bool {
-        !commands.isEmpty && commands.allSatisfy { undone($0) != nil }
-    }
-
     /// Whose sound it is: a press and its release go out in their order.
     static func whose(_ command: ShellCommand) -> String {
         switch command {
@@ -75,7 +70,7 @@ public struct MuteHold: Equatable, Sendable {
         }
     }
 
-    /// Of the microphone's key: the row's, the top bar's and **M**.
+    /// Of the microphone's key: the row's and **M**.
     public static let mic = "mic"
 
     public static func help(_ name: String, muted: Bool, key: String? = nil) -> String {
