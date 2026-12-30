@@ -173,6 +173,8 @@ public enum Slideshow {
         case into(String)
         /// Over a shoulder, in a frame (v0.4.46 row 69).
         case shoulder
+        /// Behind this element of it, whose wall is taken out (v0.4.46 row 86).
+        case behind(String)
     }
 
     /// What a new one's scene is called.

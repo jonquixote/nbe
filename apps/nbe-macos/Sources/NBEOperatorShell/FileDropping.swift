@@ -92,6 +92,16 @@ struct FileDropping: DropDelegate {
         panel.begin { if $0 == .OK { picked(panel.urls) } }
     }
 
+    /// The same for what is behind `name` (v0.4.46 row 86): one of them.
+    @MainActor
+    static func behind(_ name: String, _ picked: @escaping ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .image]
+        panel.message = "The picture or the video behind \(name). It covers the whole picture; a video repeats, without its sound"
+        panel.prompt = "Put Behind"
+        panel.begin { if $0 == .OK { picked(panel.urls) } }
+    }
+
     /// The same for a part of a story (v0.4.46 row 68): pictures only where
     /// a picture can be.
     @MainActor

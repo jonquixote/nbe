@@ -481,6 +481,13 @@ you see:
   little less if they begin to go with it. Press the dot again to leave the
   wall in.
 
+  **Put something behind them.** With the wall out, **BEHIND** stands at the
+  end of that line. Press it and pick any picture or video of the show, or
+  **Picture or Video…** for a file of yours. It covers the whole picture,
+  whatever its shape; a video goes round and round, without its sound. Pick
+  another and it takes the first one's place; **Nothing** takes it away. In
+  the scene on the air it is seen at once, so put it there in the Preview.
+
   **Make a picture look right.** Press a name in the Scene list and it opens,
   with all of its settings in sight, each a key with its name; the others wait
   under **3 more** while it needs their room, and the same press closes it. The

@@ -3388,6 +3388,27 @@
                                 },
                                 "strict": true
                               }
+                            },
+                            "atEnd": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "stay",
+                                  "hide",
+                                  "again"
+                                ]
+                              }
+                            },
+                            "fill": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "boolean"
+                              }
                             }
                           },
                           "strict": true
@@ -3643,6 +3664,27 @@
                                   }
                                 },
                                 "strict": true
+                              }
+                            },
+                            "atEnd": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "stay",
+                                  "hide",
+                                  "again"
+                                ]
+                              }
+                            },
+                            "fill": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "boolean"
                               }
                             }
                           },
@@ -4681,6 +4723,27 @@
                                       },
                                       "strict": true
                                     }
+                                  },
+                                  "atEnd": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "stay",
+                                        "hide",
+                                        "again"
+                                      ]
+                                    }
+                                  },
+                                  "fill": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "boolean"
+                                    }
                                   }
                                 },
                                 "strict": true
@@ -4936,6 +4999,27 @@
                                         }
                                       },
                                       "strict": true
+                                    }
+                                  },
+                                  "atEnd": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "stay",
+                                        "hide",
+                                        "again"
+                                      ]
+                                    }
+                                  },
+                                  "fill": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "boolean"
                                     }
                                   }
                                 },
@@ -6223,6 +6307,27 @@
                           },
                           "strict": true
                         }
+                      },
+                      "atEnd": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string",
+                          "enum": [
+                            "stay",
+                            "hide",
+                            "again"
+                          ]
+                        }
+                      },
+                      "fill": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "boolean"
+                        }
                       }
                     },
                     "strict": true
@@ -6478,6 +6583,27 @@
                             }
                           },
                           "strict": true
+                        }
+                      },
+                      "atEnd": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string",
+                          "enum": [
+                            "stay",
+                            "hide",
+                            "again"
+                          ]
+                        }
+                      },
+                      "fill": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "boolean"
                         }
                       }
                     },

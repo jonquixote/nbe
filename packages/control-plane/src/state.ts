@@ -195,6 +195,8 @@ export interface PackageElement {
   still?: boolean | undefined;
   /** v0.4.46 row 64: one of the package's files put into a scene on the board: its picture is shown whole in its place. */
   whole?: boolean | undefined;
+  /** v0.4.46 row 86: a file put into a scene on the board to be behind somebody: its picture covers its place. */
+  fill?: boolean | undefined;
   /** v0.4.46 row 60: the scene a `sceneRef` shows, and what is in a `group`, by id. */
   sceneRef?: string | undefined;
   children?: readonly string[] | undefined;
@@ -231,9 +233,9 @@ export interface ElementBox {
   w: number;
   h: number;
 }
-/** A picture of `shape` (its own box in the whole View) as large as it goes in `area`, in the middle: the render node's `fitted_in`. */
-function fittedIn(area: ElementBox, shape: ElementBox): ElementBox {
-  const scale = Math.min(area.w / shape.w, area.h / shape.h);
+/** A picture of `shape` (its own box in the whole View) in the middle of `area`: as large as it goes in it, or, where it `fill`s it, as large as nothing of `area` is left: the render node's `placed_in`. */
+function placedIn(area: ElementBox, shape: ElementBox, fill = false): ElementBox {
+  const scale = (fill ? Math.max : Math.min)(area.w / shape.w, area.h / shape.h);
   if (!Number.isFinite(scale)) return area;
   const [w, h] = [shape.w * scale, shape.h * scale];
   return { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h };
@@ -2206,7 +2208,7 @@ export class ControlPlaneState {
     const whole = (e: PackageElement): PackageElement => {
       const m = e.assetId === undefined ? undefined : files.get(e.assetId);
       const shape = m && !boxIsFrames(e) ? report(m)?.transform : undefined;
-      return m ? { ...e, still: m.kind === "image", transform: shape && e.transform ? fittedIn(boxOf(e.transform), shape) : (shape ?? e.transform) } : this.inPlace(e);
+      return m ? { ...e, still: m.kind === "image", transform: shape && (e.transform || e.fill) ? placedIn(boxOf(e.transform), shape, e.fill) : (shape ?? e.transform) } : this.inPlace(e);
     };
     const was = this.writtenScenes();
     const now = new Map<string, { elements: PackageElement[]; name?: string }>();
@@ -2267,10 +2269,10 @@ export class ControlPlaneState {
     return [...changed, ...found].map((s) => ({ id: s.id, elements: elementsOf(s, was).map((e) => this.inPlace(e)).map(({ still: _, whole: __, ...e }) => e) }));
   }
 
-  /** A picture of the package's that was put into a scene on the board, whole in its place; anything else as it is. A found file is shaped as the files put into the show are. */
+  /** A picture of the package's that was put into a scene on the board, whole in its place, or covering it; anything else as it is. A found file is shaped as the files put into the show are. */
   private inPlace(e: PackageElement): PackageElement {
     const shape = e.whole && !boxIsFrames(e) && !this.rundownPlan()?.found.some((f) => f.id === e.assetId) ? this.pkg?.media?.get(e.assetId!)?.shape : undefined;
-    return shape ? { ...e, transform: fittedIn(boxOf(e.transform), shape) } : e;
+    return shape ? { ...e, transform: placedIn(boxOf(e.transform), shape, e.fill) } : e;
   }
 
   /** The package's scenes, as written, that show a file found for one it is without (v0.4.46 row 44). */

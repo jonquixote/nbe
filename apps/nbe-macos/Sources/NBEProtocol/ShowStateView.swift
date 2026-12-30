@@ -1059,12 +1059,16 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         // The board is told the top first.
         let now = elements?.reversed().compactMap { given -> SceneElement? in
             let (inner, frame): (ShellCommand.SceneContent, Frame?) = if case .framed(let inner, let change) = given { (inner, Frame.none.after(change)) } else { (given, nil) }
-            let (content, quiet) = if case .quiet(let inner) = inner { (inner, true) } else { (inner, false) }
+            let (content, quiet, round): (ShellCommand.SceneContent, Bool, Bool) = switch inner {
+            case .quiet(let inner): (inner, true, false)
+            case .behind(let inner, let video): (inner, video, video)
+            default: (inner, false, false)
+            }
             let made = { (kind: String, source: String, asset: String, box: Box?) in
                 let is_ = files?.first { $0.id == asset }?.kind ?? Self.kind(asset)
                 let chart = kind == "clip" && is_ == "chart"
                 let video = kind == "clip" && is_ == "video"
-                let at = Declared(box ?? .full, sound: video ? .init(gainDb: 0, muted: quiet) : nil, chart: chart ? Chart() : nil, atEnd: video ? .stay : nil)
+                let at = Declared(box ?? .full, sound: video ? .init(gainDb: 0, muted: quiet) : nil, chart: chart ? Chart() : nil, atEnd: video ? round ? .again : .stay : nil)
                 return SceneElement(id: "\(source)-\(asset)", kind: chart ? "chart" : kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, sound: at.sound, entrance: at.entrance,
                                     chart: at.chart, atEnd: at.atEnd, boxFixed: false, declared: at)
             }
@@ -1080,7 +1084,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             case .card(let change, let box):
                 SceneElement(id: "words", kind: "card", source: nil, visible: true, opacity: 1, box: box ?? .full, entrance: Declared(.full).entrance, boxFixed: false, declared: Declared(box ?? .full))
                     .wearing(Frame.none.after(change))
-            case .quiet, .framed: nil
+            case .quiet, .behind, .framed: nil
             }
             return frame.flatMap { f in element?.wearing(f) } ?? element
         }

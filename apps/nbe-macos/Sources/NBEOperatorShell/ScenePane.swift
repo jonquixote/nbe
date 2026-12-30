@@ -197,6 +197,7 @@ struct ScenePane: View {
                     ElementRowView(model: model, row: row, scene: scene, everyScene: reach(row, scene), everyLocked: everyLocked(row, scene), dial: $hands.dial, isOpen: open == row.id,
                                    room: ElementInspector.room(row, height: height), others: alone ? rows.count - 1 : 0,
                                    rows: elements, frames: hands.frames, sliding: hands.sliding, join: { join($0, scene, .into(row.id)) },
+                                   bringBehind: { join($0, scene, .behind(row.id)) },
                                    takeOut: Layers.takeOut(row.id, rows: elements, in: scene),
                                    renamed: renaming == row.id ? { name in
                                        if let name { call(row, name) }
@@ -447,6 +448,8 @@ struct ElementRowView: View {
     @ObservedObject var frames: FrameHands
     let sliding: SlideDragFeed
     let join: ([URL]) -> Void
+    /// Files for what is behind it.
+    let bringBehind: ([URL]) -> Void
     let takeOut: ShellCommand
     /// Its name is being typed: this is told it, or nil to leave it.
     let renamed: ((String?) -> Void)?
@@ -765,6 +768,7 @@ struct ElementRowView: View {
                 RowFader(value: wall.tolerance, usual: WallColor.usual, send: { model.setElement(ElementInspector.wall(much: $0, row, in: scene, everyScene: everyScene)) })
                     .help("How much of it goes: more, when some of it is still seen; less, when \(row.name) goes with it")
                     .disabled(!may).opacity(may ? 1 : 0.5)
+                BehindKey(model: model, row: row, rows: rows, scene: scene, height: height, bring: bringBehind)
             } else {
                 Spacer(minLength: 0)
             }
@@ -778,6 +782,39 @@ struct ElementRowView: View {
         case .blue: Color(BoardRGB(0x1A40BF))
         case .black: .black
         }
+    }
+}
+
+/// What is seen where the wall was (v0.4.46 row 86).
+private struct BehindKey: View {
+    @ObservedObject var model: ShellModel
+    let row: ElementRow
+    let rows: [ElementRow]
+    let scene: InspectedScene
+    let height: CGFloat
+    let bring: ([URL]) -> Void
+
+    var body: some View {
+        let choices = Behind.choices(row, rows: rows, in: scene, show: model.show)
+        let now = Behind.now(row, rows: rows)
+        Menu {
+            Section("Behind \(row.name)") {
+                ForEach(choices) { c in
+                    Toggle(isOn: Binding(get: { c.on }, set: { _ in if !c.on { model.run(c.command) } })) { Label(c.title, systemImage: c.symbol) }
+                }
+            }
+            Divider()
+            Button { FileDropping.behind(row.name, bring) } label: { Label("Picture or Video…", systemImage: "photo.badge.plus") }
+        } label: {
+            Text("BEHIND").font(.system(size: 10.5, weight: .semibold)).lineLimit(1).fixedSize()
+                .padding(.horizontal, 7).frame(height: height).contentShape(Rectangle())
+        }
+        .menuStyle(.button).menuIndicator(.hidden)
+        .buttonStyle(BoardButtonStyle(role: scene.live || now != nil ? .onAir : .neutral, lit: now != nil, inset: 0))
+        .fixedSize()
+        .disabled(!model.may(.sceneSet(sceneId: scene.id, elements: [])))
+        .help(now.map { "\($0.name) is behind \(row.name). Press for another, or for nothing" } ?? "Put a picture or a video behind \(row.name), where the wall was")
+        .accessibilityLabel("Behind \(row.name): \(now?.name ?? "nothing")")
     }
 }
 

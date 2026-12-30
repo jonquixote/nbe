@@ -430,7 +430,12 @@ struct OperateBoard: View {
     /// (row 62), or into the one they were let go on.
     private func join(_ files: [URL], _ scene: InspectedScene, _ use: Slideshow.Use, at box: ShowStateView.Box? = nil) {
         Task {
-            for what in use == .scene ? Slideshow.given(files) : use == .shoulder ? files.prefix(1).map { .one($0) } : [.slideshow(files)] {
+            let given: [Slideshow.Given] = switch use {
+            case .scene: Slideshow.given(files)
+            case .shoulder, .behind: files.prefix(1).map { .one($0) }
+            case .slideshow, .into: [.slideshow(files)]
+            }
+            for what in given {
                 var add: ([ElementRow]) -> ShellCommand?
                 switch what {
                 case .one(let file):
@@ -439,6 +444,9 @@ struct OperateBoard: View {
                     guard let there else { continue }
                     add = { AddMenu.put(file: there, name: MediaFiles.name(file), in: scene, rows: $0, at: box) }
                     if use == .shoulder { add = { FrameLook.shoulder(file: there, name: MediaFiles.name(file), in: scene, rows: $0, show: model.show) } }
+                    if case .behind(let id) = use {
+                        add = { Behind.put(file: there, name: MediaFiles.name(file), video: MediaFiles.kind(file) == .video, behind: id, rows: $0, in: scene) }
+                    }
                 case .slideshow(let files):
                     let (pictures, why) = await media.pictures(files, model: model)
                     if let why { say(why) }

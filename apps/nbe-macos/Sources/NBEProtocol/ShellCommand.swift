@@ -233,6 +233,9 @@ public enum ShellCommand: Equatable, Sendable {
         case slides(String, SlidesChange)
         /// A video that comes with its sound off, to be talked over (row 68).
         case quiet(SceneContent)
+        /// A video or a picture behind somebody (v0.4.46 row 86): it covers the
+        /// whole View, and a video goes round without a sound.
+        case behind(SceneContent, video: Bool)
         /// Something new in a frame (v0.4.46 row 69), and words alone in one.
         case framed(SceneContent, FrameChange)
         case card(FrameChange, box: ShowStateView.Box?)
@@ -247,6 +250,8 @@ public enum ShellCommand: Equatable, Sendable {
             case .slideshow(let pictures, let box): .object(["slides": SlidesChange(pictures: pictures).payload].with(box: box))
             case .slides(let id, let change): .object(["id": .string(id), "slides": change.payload])
             case .quiet(let content): content.payload(with: ["audio": .object(["muted": .bool(true)])])
+            case .behind(let content, let video):
+                content.payload(with: ["fill": .bool(true)].merging(video ? ["audio": .object(["muted": .bool(true)]), "atEnd": .string("again")] : [:]) { a, _ in a })
             case .framed(let content, let frame): content.payload(with: ["frame": .object(frame.json)])
             case .card(let frame, let box): .object(["frame": .object(frame.json)].with(box: box))
             }
@@ -782,6 +787,7 @@ public enum ShellCommand: Equatable, Sendable {
         ]), before: "A2"),
         .sceneSet(sceneId: "SCN_HOST", name: "Me"),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .source(.media, "media-storm", box: nil), .file("map-1.png", name: "Map", box: .full)]),
+        .sceneSet(sceneId: "SCN_HOST", elements: [.behind(.source(.media, "media-storm", box: nil), video: true), .behind(.file("map-1.png", name: "Map", box: nil), video: false), .has("cam")]),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .has("logo"), .source(.scene, "SCN_TALK", box: nil), .group(["cam", "logo"]), .holds("duo", ["left"])]),
         .sceneSet(sceneId: "SCN_HOST", elements: [
             .has("cam"), .framed(.source(.media, "media-storm", box: nil), .init(corners: 0.1, panel: "#0b1a2e", opacity: 0.9, whole: true)),

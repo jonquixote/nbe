@@ -90,6 +90,8 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     public internal(set) var facts: ShowStateView.ChartFacts? = nil
     /// Its place can have any shape: it fills it.
     public var fills: Bool { wears != nil || chart != nil }
+    /// The file it shows, by the show's name for it.
+    public internal(set) var asset: String? = nil
     /// Its pictures and how they go, where it is a slideshow (v0.4.46 row 62).
     public internal(set) var slides: ShowStateView.Slides? = nil
     /// Several things of the scene as one (v0.4.46 row 60). Its rows follow it.
@@ -381,6 +383,7 @@ public enum ElementInspector {
         row.hasWall = row.canWear && e.kind != "sceneRef" && e.kind != "slideshow" && e.kind != "chart"
         row.chart = e.chart
         row.facts = e.chart == nil ? nil : show?.media?.first { $0.id == e.source?.id }?.chart
+        row.asset = e.source?.kind == "asset" ? e.source?.id : nil
         row.slides = e.slides
         // In a frame it is the frame's corners that are round.
         row.canHave = !row.movable || row.isCard || e.kind == "slideshow" || e.kind == "chart" ? [] : ShowStateView.Effect.allCases.filter { $0 != .corners || (e.kind != "group" && row.wears == nil) }

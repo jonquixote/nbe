@@ -758,6 +758,42 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(Array(model.fixtureSent[before...]), [.elementSet(elementId: "guest", scope: "SCN_GUEST", wall: .init(enabled: true, color: "green"))])
     }
 
+    /// Row 86: the wall is out, and one key more puts something there.
+    func testAPictureIsPutBehindSomebodyWhereTheWallWas() throws {
+        _ = try mediaTiles()
+        let guest = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements?.first { $0.id == "guest" })
+        model.show?.scenes = model.show?.scenes?.map { s in
+            .init(id: s.id, name: s.name, elements: s.elements?.map { e in e.id == "guest" && s.id == "SCN_GUEST" ? Self.keyed(guest) : e })
+        }
+        click(contents(100, 0))
+        turn(0.3)
+        let line = try open("guest").places - 16 - 8 - 13
+        let behind = CGPoint(x: layout.side - 19 - 30, y: line)
+        picture("behind")
+        XCTAssertEqual(opens(behind).filter { !$0.isEmpty }, ["Behind Ana", "Nothing", "Storm", "Map", "Picture or Video…"], "what is lost cannot be there")
+        let was = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements).reversed().map(\.id)
+        // The key's body, at its left end, clear of its word and its bright edge.
+        let body = CGRect(x: behind.x - 25, y: line - 2, width: 3, height: 4)
+        XCTAssertLessThan(light(in: body).r, 0.6)
+        take("Storm", at: behind)
+        turn(0.4)
+        XCTAssertGreaterThan(light(in: body).r, 0.8, "gold: something is there")
+        XCTAssertEqual(contents?.elements, ["storm behind, round and round"] + was)
+        picture("behind-there")
+        take("Map", at: behind)
+        turn(0.4)
+        XCTAssertEqual(contents?.elements, ["map behind"] + was, "in the place of the other")
+        take("Nothing", at: behind)
+        turn(0.4)
+        XCTAssertEqual(contents?.elements, was)
+        XCTAssertLessThan(light(in: body).r, 0.6)
+    }
+
+    private static func keyed(_ e: ShowStateView.SceneElement) -> ShowStateView.SceneElement {
+        .init(id: e.id, kind: e.kind, source: e.source, group: e.group, visible: e.visible, opacity: e.opacity, box: e.box, crop: e.crop, wall: .init(color: "green", tolerance: 0.3),
+              effects: e.effects, sound: e.sound, entrance: e.entrance, boxFixed: false, declared: e.declared)
+    }
+
     func testTheViewsPicturesMoveOnlyWithThePreviewOff() throws {
         let start = (0.7, 0.4), end = (0.6, 0.6)
         drag(from: on(layout.viewFrame, start.0, start.1), to: on(layout.viewFrame, end.0, end.1))
@@ -1498,6 +1534,8 @@ final class BoardHandsTests: XCTestCase {
             case .slides(let id, let change): "\(id) with \(change.pictures?.map(Self.said).joined(separator: " and ") ?? "its pictures")"
             case .file(let file, let name, let box): "\(name) as \(file.prefix { $0 != "-" })\(box == nil ? "" : " in a corner")"
             case .quiet: "a quiet one"
+            case .behind(.source(_, let id, _), let video): "\(id) behind\(video ? ", round and round" : "")"
+            case .behind: "something behind"
             case .framed(.source(_, let id, _), _): "\(id) in a frame"
             case .framed: "something in a frame"
             case .card: "words"

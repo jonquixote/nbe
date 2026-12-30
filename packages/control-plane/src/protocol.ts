@@ -281,14 +281,26 @@ export const PLAIN_SLIDES: Omit<Slides, "assetIds"> = { seconds: 5, change: "mix
 const slidesPictures = z.array(z.union([z.object({ assetId: id }).strict(), z.object({ file: mediaFile, name: givenName }).strict()])).min(1).max(SLIDES_MAX);
 const askedSlides = z.object(slidesWay).partial().extend({ pictures: slidesPictures.optional() }).strict();
 export type AskedSlides = z.infer<typeof askedSlides>;
+/** v0.4.46 row 84, §12.8.2: what a clip does after its last picture. */
+export const AtEndSchema = z.enum(["stay", "hide", "again"]);
+export type AtEnd = z.infer<typeof AtEndSchema>;
+/** How something new comes into a scene; of a file (v0.4.46 row 86), also what a video does after its last picture, and `fill`: its picture covers the whole View, and what is too much of it is outside. */
+const asked = {
+  box: ElementBoxSchema.optional(),
+  audio: soundSchema.optional(),
+  frame: someOfAFrame.optional(),
+  chart: someOfAChart.optional(),
+  atEnd: AtEndSchema.optional(),
+  fill: z.literal(true).optional(),
+};
 /** What a command asks to be in a scene: something that is in it now (a group, with these in it from now on; a slideshow, going this way), some of it as one group, a new slideshow, something another scene has, something new, a file of the show's media folder, or (v0.4.46 row 69) words in a frame. What is new may come in a frame. */
 export const AskedElementSchema = z.union([
   z.object({ id, children: inGroup.optional(), slides: askedSlides.optional() }).strict(),
   z.object({ group: inGroup }).strict(),
   z.object({ slides: askedSlides.required({ pictures: true }), box: ElementBoxSchema.optional(), frame: someOfAFrame.optional() }).strict(),
   z.object({ id, of: id }).strict(),
-  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional(), chart: someOfAChart.optional() }).strict(),
-  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional(), chart: someOfAChart.optional() }).strict(),
+  z.object({ source: ElementSourceSchema, ...asked }).strict(),
+  z.object({ file: mediaFile, name: givenName, ...asked }).strict(),
   z.object({ frame: someOfAFrame, box: ElementBoxSchema.optional() }).strict(),
 ]);
 export type AskedElement = z.infer<typeof AskedElementSchema>;
@@ -402,10 +414,6 @@ export type Effects = z.infer<typeof effectsSchema>;
 /** How an element comes into a picture, and leaves it the same way (SPEC §7.4, v0.4.46 row 65). */
 const entranceShape = { kind: z.enum(["cut", "fade", "slide", "grow"]), durationFrames: z.number().int().min(1).max(600) };
 export type Entrance = z.infer<z.ZodObject<typeof entranceShape>>;
-
-/** v0.4.46 row 84, §12.8.2: what a clip does after its last picture. */
-export const AtEndSchema = z.enum(["stay", "hide", "again"]);
-export type AtEnd = z.infer<typeof AtEndSchema>;
 
 /**
  * SPEC v0.4.44 row 5: what `element.toggle` and `element.set` changed on an

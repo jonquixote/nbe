@@ -1030,6 +1030,28 @@ mod tests {
         assert_eq!(rect("framed"), [0.5, 0.0, 0.5, 0.5]);
     }
 
+    /// What is behind somebody (row 86): nothing of its place is left.
+    #[test]
+    fn a_picture_that_fills_covers_its_place() {
+        let mut index = show(vec![]);
+        index.add_media("clip-1", crate::media::MediaKind::Video);
+        let file = |id: &str, fill: bool| json!({ "id": id, "kind": "clip", "assetId": "clip-1", "z": 0, "fill": fill });
+        put(
+            &mut index,
+            100,
+            vec![file("whole", false), file("fills", true)],
+        );
+        // Half as wide as the View; then half as high.
+        for (shape, covers) in [
+            ([0.25, 0.0, 0.5, 1.0], [0.0, -0.5, 1.0, 2.0]),
+            ([0.0, 0.25, 1.0, 0.5], [-0.5, 0.0, 2.0, 1.0]),
+        ] {
+            index.place_media("clip-1", shape, false);
+            let rect = |id| look(&index, 200, id).unwrap().rect;
+            assert_eq!([rect("whole"), rect("fills")], [shape, covers]);
+        }
+    }
+
     #[test]
     fn a_camera_that_leaves_runs_until_it_has_left() {
         let group = json!({ "id": "g", "kind": "group", "z": 0, "children": ["new"] });

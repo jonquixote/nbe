@@ -758,6 +758,9 @@ pub struct ElementSpec {
     /// `fields.backingPadding` ([`backing_padding_of`]), if declared.
     pub backing_padding_px: Option<f32>,
     pub rect: [f32; 4],
+    /// `fill`, of a file put into a scene on the board (v0.4.46 row 86): its
+    /// picture covers its place, and what is too much of it is outside.
+    pub fills: bool,
     /// `transform.crop`: the part of its picture that is shown.
     pub crop: [f32; 4],
     /// `chromaKey` (§7.11), when it is enabled.
@@ -1548,7 +1551,7 @@ impl PackageIndex {
     }
 
     /// Put the changed scenes in force, a file's picture whole in the middle
-    /// of its box, silent until the file is ready.
+    /// of its box, or covering it, silent until the file is ready.
     pub fn lay_changed_scenes(&mut self) {
         for (id, scene) in &self.changed_scenes {
             let laid = scene.elements.iter().cloned().map(|mut e| {
@@ -1562,7 +1565,7 @@ impl PackageIndex {
                             // A frame's box is the frame's: the picture
                             // has its place in it (§7.19).
                             if !e.frame.is_there() {
-                                e.rect = fitted_in(e.rect, *shape);
+                                e.rect = placed_in(e.rect, *shape, e.fills);
                             }
                             e.no_sound = !has_audio;
                         }
@@ -2344,6 +2347,7 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
         backing: backing_of(e.get("fields")),
         backing_padding_px: backing_padding_of(e.get("fields")),
         rect: rect_of(e.get("transform")),
+        fills: e.get("fill").and_then(|v| v.as_bool()).unwrap_or(false),
         crop: crop_of(e.get("transform").and_then(|t| t.get("crop"))),
         // Preflight has refused one that does not read.
         key: e.get("chromaKey").and_then(|k| Key::read(k).ok()).flatten(),
@@ -2453,10 +2457,16 @@ fn clock_of(clock: Option<&serde_json::Value>) -> Option<ClockSpec> {
     })
 }
 
-/// A picture of `shape` (its own box in the whole View) as large as it goes in
-/// `area`, in the middle. The control plane's `fittedIn`.
-fn fitted_in(area: [f32; 4], shape: [f32; 4]) -> [f32; 4] {
-    let scale = (area[2] / shape[2]).min(area[3] / shape[3]);
+/// A picture of `shape` (its own box in the whole View) in the middle of
+/// `area`: as large as it goes in it, or, where it `fills` it, as large as
+/// nothing of `area` is left. The control plane's `placedIn`.
+fn placed_in(area: [f32; 4], shape: [f32; 4], fills: bool) -> [f32; 4] {
+    let (across, up) = (area[2] / shape[2], area[3] / shape[3]);
+    let scale = if fills {
+        across.max(up)
+    } else {
+        across.min(up)
+    };
     if !scale.is_finite() {
         return area;
     }
