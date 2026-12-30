@@ -7,14 +7,31 @@ import { notBuilt } from "./element.js";
 import type { LinkPosture } from "../guest-links.js";
 import { guestOpenKey } from "../state.js";
 
-export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
+export function guestHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
   reg.set("guest.connect", {
     forward: true,
+    // v0.4.46 row 81: the engine reads whoever sends under this guest's name,
+    // so nobody left over from an invite that was withdrawn may be sending.
+    prepare: async (state, payload): Promise<void> => {
+      const guestId = String(payload.guestId);
+      // One who is in the show is not looked at: their call is their own.
+      mustBeAway(state, guestId);
+      // The engine takes the name from the address, as it is written. Another's
+      // would put that guest in the show under this one's name, and out of
+      // reach of this one's DROP.
+      if (/^[^:]+:\/\/[^/]*(\/.*)$/.exec(String(payload.whipUrl))?.[1] !== `/${guestId}/whip`) {
+        throw new CpError("E_BAD_PAYLOAD", `guest ${guestId} sends to /${guestId}/whip at the media server, and whipUrl names another place`);
+      }
+      try {
+        await deps.guestCalls?.clear(guestId);
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        throw new CpError("E_FORBIDDEN_STATE", `the last call of ${guestId} has not ended yet (${why}): invite them again in a moment`);
+      }
+    },
     handler: (ctx, payload): HandlerOutput => {
       const guestId = String(payload.guestId);
-      if (ctx.state.guests.has(guestId)) {
-        throw new CpError("E_FORBIDDEN_STATE", `guest already connected: ${guestId}`);
-      }
+      mustBeAway(ctx.state, guestId);
       ctx.state.guests.set(guestId, {
         guestId,
         displayName: payload.displayName as string | undefined,
@@ -126,7 +143,10 @@ export function guestHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     forward: false,
     handler: (ctx, payload): HandlerOutput => {
       const jti = String(payload.jti);
-      if (!ctx.state.guestLinks.revoke(jti)) throw new CpError("E_NOT_FOUND", `no guest link ${jti} was issued by this control plane`);
+      const guestId = ctx.state.guestLinks.revoke(jti);
+      if (guestId === null) throw new CpError("E_NOT_FOUND", `no guest link ${jti} was issued by this control plane`);
+      // v0.4.46 row 81: whoever is in by this link goes with it.
+      deps.guestCalls?.end(guestId);
       return { data: { jti, revoked: true } };
     },
   });
@@ -170,6 +190,10 @@ function mustGuest(state: ControlPlaneState, guestId: string): GuestState {
   const g = state.guests.get(guestId);
   if (!g) throw new CpError("E_NOT_FOUND", `no such guest: ${guestId}`);
   return g;
+}
+
+function mustBeAway(state: ControlPlaneState, guestId: string): void {
+  if (state.guests.has(guestId)) throw new CpError("E_FORBIDDEN_STATE", `guest already connected: ${guestId}`);
 }
 
 /** A guest's own level and return level (`guest:<id>`, `guestReturn:<id>`), and a hand on their mute, forgotten. */

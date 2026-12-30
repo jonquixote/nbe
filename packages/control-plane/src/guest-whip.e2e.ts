@@ -39,6 +39,8 @@ const FFMPEG = process.env.NBE_FFMPEG ?? "ffmpeg";
 const MEDIAMTX = process.env.NBE_MEDIAMTX_BIN ?? "mediamtx";
 const RTSP_PORT = 18554;
 const WEBRTC_PORT = 18889;
+/** The media server's API, where a dropped guest's call is ended (v0.4.46 row 81). */
+const API_PORT = 18997;
 const WHIP_URL = `http://127.0.0.1:${WEBRTC_PORT}/g1/whip`;
 const APPLY_MS = 20_000;
 
@@ -83,6 +85,8 @@ let lostAfterLeave: boolean | null = null;
 let childrenAfterLeaves: Array<{ pid: number; stat: string; command: string }> | null = null;
 /** Item 7c: the guest's ffmpeg children at the kill -9, and those still running after it. */
 let killed: { children: number[]; survivors: number[]; goneMs: number } | null = null;
+/** Row 81: a dropped guest who goes on sending, and the name waited for again: the frames that came in then. */
+let framesOfTheDropped: { before: number; first: number; last: number; ticks: number; stillSending: boolean } | null = null;
 let dropsAtStart = 0;
 let dropsAtEnd = 0;
 /** The take's window on the wall clock (ms), for the engine's dropped-frame lines in it. */
@@ -185,6 +189,25 @@ function publisher(): ChildProcess {
   );
   p.stderr?.on("data", (b: Buffer) => pubLog.push(b.toString()));
   return p;
+}
+
+/** How often the media server has said that g1 is sending. */
+const callsIn = (): number => mtxLog.join("").split("is publishing to path 'g1'").length - 1;
+
+/** The guest on a fresh invite, their call at the media server; the last one's page is closed. */
+async function newCaller(): Promise<void> {
+  guest?.kill("SIGKILL");
+  guestToken = ((await send("guest.link", { guestId: "g1", maxUses: 1 }))["data"] as { token: string }).token;
+  const before = callsIn();
+  guest = publisher();
+  const by = Date.now() + 20_000;
+  while (callsIn() === before) {
+    if (Date.now() > by) {
+      guestContext("the guest's call");
+      throw new Error("the guest's call never reached the media server");
+    }
+    await sleep(50);
+  }
 }
 
 /** The engine's direct children: pid, state, command line. */
@@ -351,6 +374,7 @@ before(async () => {
     state,
     persistence: { onDirty: () => {}, flushNow: () => {} },
     warn: () => {},
+    mediaApi: `http://127.0.0.1:${API_PORT}`,
   });
 
   // MediaMTX runs the launcher's own config (scripts/mediamtx-first-show.yml;
@@ -384,6 +408,8 @@ before(async () => {
       MTX_RTSPADDRESS: `127.0.0.1:${RTSP_PORT}`,
       MTX_WEBRTCADDRESS: `127.0.0.1:${WEBRTC_PORT}`,
       MTX_WEBRTCALLOWORIGINS: `http://127.0.0.1:${WEBRTC_PORT}`,
+      MTX_API: "yes",
+      MTX_APIADDRESS: `127.0.0.1:${API_PORT}`,
     },
   });
   mediamtx.stdout?.on("data", (b: Buffer) => mtxLog.push(b.toString()));
@@ -551,13 +577,31 @@ before(async () => {
   if (keep) copyFileSync(recording, keep);
   console.log(`guest e2e: View drops during the take ${dropsAtStart} -> ${dropsAtEnd}; guest line ${JSON.stringify(guestLine(ticks.at(-1)?.data ?? {}))}`);
 
+  // Row 81: the guest is dropped, and goes on sending: this caller never
+  // notices that its call was ended, as a page that ignores it would not.
+  // Then the name is waited for again, on an invite nobody has used.
+  await newCaller();
+  await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL });
+  await until("the frames of a guest who is dropped next", 20_000, (d) => ((guestLine(d)?.["framesIn"] as number) ?? 0) > 30);
+  const before = guestLine(ticks.at(-1)!.data)!["framesIn"] as number;
+  await applied("guest.disconnect", { guestId: "g1" });
+  await sleep(1000);
+  await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL });
+  await sleep(500);
+  const from = ticks.length;
+  await sleep(4000);
+  const seen = ticks.slice(from).map((k) => (guestLine(k.data)?.["framesIn"] as number | undefined) ?? 0);
+  const caller = guest as ChildProcess | null;
+  framesOfTheDropped = { before, first: seen[0] ?? -1, last: seen.at(-1) ?? -1, ticks: seen.length, stillSending: caller?.exitCode === null && caller.signalCode === null };
+  console.log(`guest e2e: a dropped guest who goes on sending: ${JSON.stringify(framesOfTheDropped)}`);
+  await applied("guest.disconnect", { guestId: "g1" });
+
   // Item 7a (the user's ruling of 2026-11-14 22:20): the guest joins and
-  // leaves again and again, publishing throughout; then the engine has no
-  // ffmpeg child left, running or defunct. The disconnect ended the first
-  // invite (v0.4.46 row 79); a camera already let in is not cut by the next ones.
-  guestToken = ((await send("guest.link", { guestId: "g1", maxUses: 10 }))["data"] as { token: string }).token;
-  guest = publisher();
+  // leaves again and again; then the engine has no ffmpeg child left, running
+  // or defunct. Each time on a new invite and sending before they are waited
+  // for: leaving ends the call (v0.4.46 row 81), and coming in early does not.
   for (let i = 0; i < 5; i++) {
+    await newCaller();
     await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL });
     await sleep(300 + 250 * i);
     await applied("guest.disconnect", { guestId: "g1" });
@@ -567,6 +611,7 @@ before(async () => {
 
   // Item 7c: a guest connected, its frames flowing, and the engine killed
   // with SIGKILL (no drop runs): none of its ffmpeg children may outlive it.
+  await newCaller();
   await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL });
   const since = ticks.length;
   await until("the guest's frames after the rejoin", 20_000, (d) => ticks.length > since + 2 && ((guestLine(d)?.["framesIn"] as number) ?? 0) > 30);
@@ -739,6 +784,15 @@ test("[GR-a] the guest's return is metered: guestReturn:g1 within 1 dB of the ho
     assert.ok(Math.abs(ret - mic) <= 1, `the return's meter reads the host mic's tone within 1 dB (${ret.toFixed(2)} vs ${mic.toFixed(2)})`);
     assert.equal(b["guestReturn"], ret, "guestReturn is the loudest return: the only one here");
   }
+});
+
+test("[81] a dropped guest's call is over: they go on sending, and are not in the show when somebody is next waited for by that name", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.ok(framesOfTheDropped !== null, "the drop ran");
+  assert.ok(framesOfTheDropped.before > 30, "they were in the show before");
+  assert.equal(framesOfTheDropped.stillSending, true, "their own side did not hang up: the media server ended the call");
+  assert.ok(framesOfTheDropped.ticks >= 8, `the engine reported meanwhile: ${JSON.stringify(framesOfTheDropped)}`);
+  assert.deepEqual([framesOfTheDropped.first, framesOfTheDropped.last], [0, 0], "not one frame of theirs came in");
 });
 
 test("[7a] a guest that joins and leaves again and again leaves the engine no ffmpeg child, running or defunct", (t) => {

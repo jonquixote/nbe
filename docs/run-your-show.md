@@ -717,6 +717,8 @@ itself through them).
    invite works only from where they joined, so a forwarded copy is useless.
    The three dots on their name have **Copy a New Invite**; the old one keeps
    working until it runs out, or until you press **DROP**.
+5. **DROP** hangs up: their picture and sound no longer reach this Mac, their
+   page says that the call is over, and no invite of theirs lets anybody in.
 
 For now the guest is on **this Mac**: the invite's address is
 `http://127.0.0.1:8464/guest#…`, and a browser grants the camera to plain

@@ -22,6 +22,8 @@
     el.className = "status" + (kind ? " " + kind : "");
   };
   const DEAD = "This link has expired, been used up or been withdrawn. Ask the operator for a new one.";
+  // To one who was in the show: dropped by it, or the link ran out meanwhile.
+  const OVER = "Your call is over. To come back, ask the show for a new link.";
 
   // The link: from the fragment, else from this tab's storage (a reload).
   const frag = new URLSearchParams(location.hash.slice(1));
@@ -50,12 +52,13 @@
   let leaving = false;
   let retryMs = 2000;
   let micOn = true;
+  let wasIn = false;
 
   class Refused extends Error {}
 
   async function api(path, init) {
     const r = await fetch(API + "/" + guestId + path, init);
-    if (r.status === 401) throw new Refused(DEAD);
+    if (r.status === 401) throw new Refused(wasIn ? OVER : DEAD);
     return r;
   }
 
@@ -64,7 +67,7 @@
     stop();
     $("ready").hidden = true;
     $("live").hidden = true;
-    status(message || DEAD, "bad");
+    status(message || (wasIn ? OVER : DEAD), "bad");
   }
 
   // H.264 (constrained baseline first) then VP8: what the show can decode.
@@ -131,6 +134,7 @@
       if (pc !== pub || leaving) return;
       if (pc.connectionState === "connected") {
         retryMs = 2000;
+        wasIn = true;
         status("You are connected. The operator puts you on air.", "good");
       } else if (pc.connectionState === "failed") {
         reconnect();

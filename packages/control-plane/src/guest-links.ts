@@ -105,6 +105,8 @@ export type VerifyResult = { ok: true; claims: LinkClaims } | { ok: false; reaso
 export class GuestLinks {
   private readonly ledger = new Map<string, LedgerEntry>();
   private readonly guestPaths = new Set<string>();
+  /** The media server's name for each call let in, and the link it came in with (v0.4.46 row 81). */
+  private readonly calls = new Map<string, string>();
 
   constructor(
     private readonly secret: Buffer = randomBytes(32),
@@ -130,20 +132,37 @@ export class GuestLinks {
     return this.guestPaths.has(path);
   }
 
-  /** False when no such link was issued by this control plane. */
-  revoke(jti: string): boolean {
+  /** Whose link it was; null when no such link was issued by this control plane. */
+  revoke(jti: string): string | null {
     const e = this.ledger.get(jti);
-    if (!e) return false;
+    if (!e) return null;
     e.revoked = true;
-    return true;
+    this.forgetCalls(jti);
+    return e.guestId;
+  }
+
+  /**
+   * Whether the media server's call `id` came in with a link of this guest's
+   * that has not been withdrawn (v0.4.46 row 81). A link that has run out
+   * since still holds the call it let in, as its expiry does (§9.6.1).
+   */
+  letIn(id: string, guestId: string): boolean {
+    const jti = this.calls.get(id);
+    const e = jti === undefined ? undefined : this.ledger.get(jti);
+    return e !== undefined && !e.revoked && e.guestId === guestId;
+  }
+
+  private forgetCalls(jti: string): void {
+    for (const [id, by] of this.calls) if (by === jti) this.calls.delete(id);
   }
 
   /** Every link issued for the guest admits nothing more (v0.4.46 row 79): how many still did. */
   revokeAllOf(guestId: string): number {
     let live = 0;
-    for (const e of this.ledger.values()) {
+    for (const [jti, e] of this.ledger) {
       if (e.guestId !== guestId || e.revoked) continue;
       e.revoked = true;
+      this.forgetCalls(jti);
       if (e.exp > this.nowSec() && e.used < e.maxUses) live += 1;
     }
     return live;
@@ -212,7 +231,7 @@ export class GuestLinks {
    * and from the address the link's publish was admitted from. Spends no
    * use; refused before the guest has published.
    */
-  admitReturn(token: string, path: string, ip?: string): { ok: true; jti: string; guestId: string } | { ok: false; reason: string; jti?: string } {
+  admitReturn(token: string, path: string, ip?: string, call?: string): { ok: true; jti: string; guestId: string } | { ok: false; reason: string; jti?: string } {
     const v = this.verify(token);
     if (!v.ok) return v;
     const { jti, path: linkPath, exp } = v.claims;
@@ -223,6 +242,7 @@ export class GuestLinks {
     if (returnPath(linkPath) !== path) return { ok: false, reason: `the link hears ${returnPath(linkPath)}, not ${path}`, jti };
     if (e.boundIp === null) return { ok: false, reason: "the guest has not published yet", jti };
     if (ip === undefined || e.boundIp !== ip) return { ok: false, reason: "the return is heard only from the address the guest publishes from", jti };
+    if (call !== undefined) this.calls.set(call, jti);
     return { ok: true, jti, guestId: e.guestId };
   }
 
@@ -232,7 +252,7 @@ export class GuestLinks {
    * first admitted (if it has), and uses left. Spends a use, and binds the
    * link to `ip` on its first, only when admitted.
    */
-  admit(token: string, path: string, ip?: string): { ok: true; jti: string; guestId: string } | { ok: false; reason: string; jti?: string } {
+  admit(token: string, path: string, ip?: string, call?: string): { ok: true; jti: string; guestId: string } | { ok: false; reason: string; jti?: string } {
     const v = this.verify(token);
     if (!v.ok) return v;
     const { jti, path: linkPath, exp } = v.claims;
@@ -247,6 +267,7 @@ export class GuestLinks {
     if (e.used >= e.maxUses) return { ok: false, reason: "no uses left", jti };
     e.used += 1;
     if (ip !== undefined && e.boundIp === null) e.boundIp = ip;
+    if (call !== undefined) this.calls.set(call, jti);
     return { ok: true, jti, guestId: e.guestId };
   }
 }
@@ -260,11 +281,13 @@ export interface MediaAuthRequest {
   action?: string;
   path?: string;
   protocol?: string;
+  /** The media server's name for the call that asks, the one its API lists (v0.4.46 row 81). */
+  id?: string | null;
 }
 
 export type MediaAuthDecision = { allow: true; why: string; jti?: string } | { allow: false; why: string; jti?: string };
 
-const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+export const LOOPBACK: ReadonlySet<string> = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 /**
  * The admission policy (B0):
@@ -289,7 +312,7 @@ export function mediaAuthDecision(links: GuestLinks, req: MediaAuthRequest): Med
     // It is the same link, verified the same way.
     const token = req.token || req.password || "";
     if (token === "") return { allow: false, why: "a guest publish needs a guest link (Authorization: Bearer)" };
-    const a = links.admit(token, req.path ?? "", req.ip);
+    const a = links.admit(token, req.path ?? "", req.ip, req.id ?? undefined);
     return a.ok ? { allow: true, why: `guest link for ${a.guestId}`, jti: a.jti } : { allow: false, why: `guest link refused: ${a.reason}`, ...(a.jti ? { jti: a.jti } : {}) };
   }
   // Row 19: a guest hears their return with their link, from the address
@@ -300,7 +323,7 @@ export function mediaAuthDecision(links: GuestLinks, req: MediaAuthRequest): Med
   // board, and must not fall through to the loopback read below.
   const readToken = req.token || req.password || "";
   if (action === "read" && protocol === "webrtc" && readToken !== "") {
-    const a = links.admitReturn(readToken, req.path ?? "", req.ip);
+    const a = links.admitReturn(readToken, req.path ?? "", req.ip, req.id ?? undefined);
     if (a.ok) return { allow: true, why: `guest link for ${a.guestId}'s return`, jti: a.jti };
     return { allow: false, why: `guest return refused: ${a.reason}`, ...(a.jti ? { jti: a.jti } : {}) };
   }

@@ -6,6 +6,7 @@ import { ControlPlaneState } from "./state.js";
 import { isUnderTemp, StatePersistence } from "./persistence.js";
 import { DEFAULT_PORT, RoleSchema, type Role } from "./protocol.js";
 import { parseListen, whepConfig } from "./whep.js";
+import { mediaApi } from "./guest-calls.js";
 import { guestPortalConfig } from "./guest-portal.js";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -105,6 +106,8 @@ async function main(): Promise<void> {
       const listen = parseListen(process.env.NBE_WHEP_LISTEN);
       return listen === null ? {} : { whepListen: listen };
     })(),
+    // v0.4.46 row 81: where a dropped guest's call is ended.
+    mediaApi: mediaApi(process.env, (m) => console.warn(m)),
     // v0.4.46 row 19: the guest portal, on its own listener.
     guestPortal: guestPortalConfig(process.env),
     ...(() => {

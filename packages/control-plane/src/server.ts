@@ -4,7 +4,8 @@
 //! endpoint, full stop. No second transport.
 
 import { guestPortalConfig, handleGuestPortal, isGuestPortalPath, type GuestPortalConfig } from "./guest-portal.js";
-import { linkTokenId, mediaAuthDecision, RefusalAudit, REFUSAL_WINDOW_MS, type MediaAuthRequest } from "./guest-links.js";
+import { GuestCalls } from "./guest-calls.js";
+import { linkTokenId, mediaAuthDecision, RefusalAudit, REFUSAL_WINDOW_MS, type MediaAuthDecision, type MediaAuthRequest } from "./guest-links.js";
 import { handleWhep, isWhepPath, type WhepConfig, type WhepDeps } from "./whep.js";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
@@ -372,6 +373,11 @@ export interface ServerOptions {
    * front of it reaches no other route. Absent: no portal.
    */
   guestListen?: { host: string; port: number };
+  /**
+   * The media server's API (`mediaApi`), where a guest's call is ended
+   * (v0.4.46 row 81). Absent: a dropped guest's call is only no longer read.
+   */
+  mediaApi?: string | null;
   /** The portal's media server, proxy trust and ICE servers; `guestPortalConfig({})` when absent. */
   guestPortal?: GuestPortalConfig;
 }
@@ -1171,8 +1177,18 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     });
   }
 
+  const guestCalls = new GuestCalls({
+    api: opts.mediaApi ?? null,
+    links: state.guestLinks,
+    ended: (guestId, calls) => {
+      audit.tryRecord({ kind: "auth", event: "media.callEnded", outcome: "ok", role: null, tokenId: null, reason: null, detail: { guestId, calls } });
+    },
+    warn: opts.warn ?? ((m) => console.warn(m)),
+  });
+
   const deps: DispatchDeps = {
     state,
+    guestCalls,
     adoptHeld: () => adoptHeld(),
     bridge,
     persistence: opts.persistence,
@@ -1357,6 +1373,8 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       broadcastStateChange(out.stateVersion, changed);
       afterAccepted(command, snapBefore, snapAfter ?? snapshot(state), run.automation?.cause ?? NO_CAUSE);
       rememberOutputStart(command, envelope.payload);
+      // v0.4.46 row 81: once the engine has been told to stop reading them.
+      if (command === "guest.disconnect") guestCalls.end(String(envelope.payload["guestId"]));
       if (command === "stream.start") opts.chat?.streamBegan();
       if (command === "show.load" || command === "show.unload" || command === "show.adopt") releaseHeldHandshakes(command);
       // §5.9.5: a `show.stop` that returns with outputs still active was not
@@ -1725,7 +1743,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         res.end();
         return;
       }
-      const d = mediaAuthDecision(state.guestLinks, body);
+      const d: MediaAuthDecision = guestCalls.admits(body)
+        ? { allow: true, why: "this control plane asks the media server about its calls" }
+        : mediaAuthDecision(state.guestLinks, body);
       // Guest publishes are audited either way; the loopback reads and
       // publishes the media server asks about on every connection are not
       // (they are the engine and the board, many times an hour). Refusals
@@ -2433,6 +2453,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       clearInterval(signalTimer);
       clearInterval(tickerTimer);
       signals.close();
+      guestCalls.close();
       if (chatAgain !== null) clearTimeout(chatAgain);
       opts.chat?.close();
       opts.news?.close();

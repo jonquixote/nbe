@@ -1222,7 +1222,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["audio.dynamics.set", { processor: "autoLevel", active: true }],
     ["audio.compressor.set", { thresholdDbfs: -22 }],
     ["audio.analyzer.set", { active: true }],
-    ["guest.connect", { guestId: "g1", whipUrl: "https://guest.invalid/whip" }],
+    ["guest.connect", { guestId: "g1", whipUrl: "https://guest.invalid/g1/whip" }],
     ["guest.mute", { guestId: "g1", muted: true }],
     // v0.4.46 row 11: talk to a guest, then stop.
     ["audio.talkback", { on: true, guestId: "g1" }],

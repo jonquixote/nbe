@@ -29,6 +29,7 @@ import type { BoundDecision } from "./package.js";
 import type { ControlPlaneState, OnAirCapture } from "./state.js";
 import type { Chat } from "./chat.js";
 import type { News } from "./news.js";
+import type { GuestCalls } from "./guest-calls.js";
 import type { Routines } from "./routines.js";
 import type { StreamPlaces } from "./stream-places.js";
 
@@ -105,6 +106,8 @@ export interface DispatchDeps {
   chat?: Chat;
   /** v0.4.46 row 71: the feeds the ticker follows. Supplied by the server. */
   news?: News;
+  /** v0.4.46 row 81: the guests' calls at the media server. Supplied by the server. */
+  guestCalls?: GuestCalls;
   /** v0.4.46 row 72: what runs routines, and watches one being done. Supplied by the server. */
   routines?: Routines;
   /**
@@ -430,6 +433,13 @@ type Payload = Record<string, unknown>;
 type Handler = (ctx: HandlerCtx, payload: Payload) => HandlerOutput | Promise<HandlerOutput>;
 
 export interface CommandDef {
+  /**
+   * What the command must wait for before it looks at the show. The show goes
+   * on while it waits, so nothing is read or changed until it is done: a
+   * handler that waited itself would have the engine's own news of that time
+   * taken for its change, and undone with it when the engine refuses.
+   */
+  prepare?: (state: ControlPlaneState, payload: Payload) => Promise<void>;
   handler: Handler;
   /** send this command to the render bridge as a directive */
   forward: boolean;
@@ -580,15 +590,15 @@ export async function dispatch(
   }
 
   // 4. optimistic concurrency
-  if (
-    opts.envelope.baseStateVersion !== undefined &&
-    opts.envelope.baseStateVersion !== state.stateVersion
-  ) {
-    throw new CpError(
-      "E_VERSION_CONFLICT",
-      `baseStateVersion ${opts.envelope.baseStateVersion} != current ${state.stateVersion}`,
-    );
-  }
+  const mustBeCurrent = (): void => {
+    if (opts.envelope.baseStateVersion !== undefined && opts.envelope.baseStateVersion !== state.stateVersion) {
+      throw new CpError(
+        "E_VERSION_CONFLICT",
+        `baseStateVersion ${opts.envelope.baseStateVersion} != current ${state.stateVersion}`,
+      );
+    }
+  };
+  mustBeCurrent();
 
   // 5. rate limiting (Section 10.7: ticker flood protection)
   if (deps.rateLimiter && !deps.rateLimiter.allow(opts.connectionId, command)) {
@@ -609,6 +619,11 @@ export async function dispatch(
       `no render node is connected: ${command} would reach nothing on air, so it was not accepted`,
       { reason: "noRenderNode" },
     );
+  }
+
+  if (def.prepare) {
+    await def.prepare(state, parsed.data as Payload);
+    mustBeCurrent();
   }
 
   // 5c. a command whose reply waits for its directive's outcome (SPEC v0.4.44

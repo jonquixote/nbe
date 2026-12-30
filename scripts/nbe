@@ -51,7 +51,7 @@
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
 #   NBE_HOME, NBE_AUDIO_SINK=null (no sound here), NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_PAGE_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
-#   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST, NBE_GUEST_PORT,
+#   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST, NBE_GUEST_PORT, NBE_MEDIA_API_PORT,
 #   NBE_DRY_RUN=1 (print what `up` would start; start nothing), NBE_APP_DIR (where `app` puts nbe.app).
 # A guest anywhere (SPEC v0.4.46 row 19): point an https tunnel at the guest
 # portal (127.0.0.1:NBE_GUEST_PORT) and set NBE_GUEST_ORIGIN to its address,
@@ -75,6 +75,7 @@ BRIDGE_PORT=${NBE_BRIDGE_PORT:-8470}
 RTMP_PORT=${NBE_RTMP_PORT:-19350}
 RTSP_PORT=${NBE_RTSP_PORT:-8554}       # MediaMTX: the engine reads guests here
 WEBRTC_PORT=${NBE_WEBRTC_PORT:-8889}   # MediaMTX: guests publish here (WHIP)
+API_PORT=${NBE_MEDIA_API_PORT:-9997}    # MediaMTX: where the control plane ends a guest's call
 WHEP_PORT=${NBE_WHEP_PORT:-8463}       # control plane, --lan only: the program over WHEP
 GUEST_PORT=${NBE_GUEST_PORT:-8464}     # control plane: the guest portal (its page, WHIP, WHEP), loopback
 WHEP_HOST=${NBE_WHEP_HOST:-0.0.0.0}    # (tests keep it on loopback)
@@ -144,7 +145,7 @@ alive() { ours "$1"; }
 
 # MediaMTX's TCP listeners: stream target (RTMP), guest reads (RTSP), guest
 # publishes (WebRTC/WHIP). Checked only when MediaMTX is to start.
-mediamtx_ports() { [ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT $RTSP_PORT $WEBRTC_PORT"; }
+mediamtx_ports() { [ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT $RTSP_PORT $WEBRTC_PORT $API_PORT"; }
 
 BOARD_BUILT=$REPO/apps/nbe-macos/.build/debug/nbe-operator-shell
 engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}"; }
@@ -430,6 +431,7 @@ up() {
       "MTX_AUTHHTTPADDRESS=http://127.0.0.1:$CP_PORT/nbe/v0.3/media/auth" \
       "MTX_RTMPADDRESS=127.0.0.1:$RTMP_PORT" "MTX_RTSPADDRESS=127.0.0.1:$RTSP_PORT" \
       "MTX_WEBRTCADDRESS=127.0.0.1:$WEBRTC_PORT" "MTX_WEBRTCALLOWORIGINS=http://127.0.0.1:$WEBRTC_PORT" \
+      "MTX_API=yes" "MTX_APIADDRESS=127.0.0.1:$API_PORT" \
       $([ "$LAN" = 1 ] && echo "MTX_WEBRTCLOCALUDPADDRESS=:8189") \
       "$(mediamtx_bin)" "$REPO/scripts/mediamtx-first-show.yml" || abort_up
   fi
@@ -445,7 +447,7 @@ up() {
       [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
       # The guest portal (row 19), on loopback: a guest on this Mac opens it
       # as is; a guest anywhere reaches it through the operator's tunnel.
-      [ "$MEDIAMTX" = 1 ] && export NBE_GUEST_LISTEN="127.0.0.1:$GUEST_PORT" NBE_GUEST_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
+      [ "$MEDIAMTX" = 1 ] && export NBE_GUEST_LISTEN="127.0.0.1:$GUEST_PORT" NBE_GUEST_MEDIA="http://127.0.0.1:$WEBRTC_PORT" NBE_MEDIA_API="http://127.0.0.1:$API_PORT"
       [ "$LAN" = 1 ] && export NBE_WHEP_LISTEN="$WHEP_HOST:$WHEP_PORT" NBE_WHEP_PREVIEW_PATH="$PREVIEW_PATH"
       [ "$DRY" = 1 ] || export NBE_TOKENS="$(node "$REPO/scripts/nbe-helper.mjs" token-map "$TOK")"
       # Where the stream goes: the control plane reads and writes these,
@@ -632,7 +634,7 @@ down() {
   fi
   sleep 1
   local p busy=0
-  for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT" "$RTSP_PORT" "$WEBRTC_PORT" "$GUEST_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
+  for p in "$CP_PORT" "$BRIDGE_PORT" "$RTMP_PORT" "$RTSP_PORT" "$WEBRTC_PORT" "$API_PORT" "$GUEST_PORT"; do port_busy "$p" && { echo "  port $p still in use"; busy=1; }; done
   [ "$busy" = 0 ] && [ "$failed" = 0 ] && echo "down: tokens deleted; logs kept in $RUN"
   [ "$busy" = 0 ] && [ "$failed" = 0 ]
 }
