@@ -138,6 +138,12 @@ export const WipeDirectionSchema = z.enum(["right", "left", "down", "up"]);
 export const WipeShapeSchema = z.enum(["edge", "diagonal", "circle", "clock", "doors", "blinds"]);
 export const DipColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const id = z.string().min(1);
+/**
+ * A guest's name is their path at the media server (§9.6.1), so it is one as
+ * the manifest writes its ids, and never another's: no path below, and not the
+ * return of the guest named before `-return` (v0.4.46 row 81).
+ */
+const guestName = z.string().regex(/^(?!.*\.\.)(?!.*-return$)[A-Za-z0-9._-]+$/, "a guest's name is letters, numbers, dots, dashes and underscores, and does not end in -return");
 /** How long a graphic stays up before it goes by itself, in seconds (v0.4.46 row 34). */
 const graphicSeconds = z.number().min(1).max(600).optional();
 /**
@@ -721,7 +727,7 @@ export const CommandPayloadSchemas = {
   "audio.talkback": z.object({ on: z.boolean(), guestId: id.optional() }).strict(),
 
   // 16.9 guest
-  "guest.connect": z.object({ guestId: id, whipUrl: z.string().url(), displayName: z.string().optional() }).strict(),
+  "guest.connect": z.object({ guestId: guestName, whipUrl: z.string().url(), displayName: z.string().optional() }).strict(),
   "guest.disconnect": z.object({ guestId: id }).strict(),
   "guest.setLayout": z.object({ guestId: id, layout: z.enum(["pip", "full"]) }).strict(),
   "guest.placeholder": z.object({ guestId: id, assetId: id.optional() }).strict(),
@@ -739,7 +745,7 @@ export const CommandPayloadSchemas = {
     .strict(),
   "guest.link": z
     .object({
-      guestId: id,
+      guestId: guestName,
       ttlSec: z.number().int().min(60).max(LINK_TTL_MAX_SEC).default(LINK_TTL_DEFAULT_SEC),
       maxUses: z.number().int().min(1).max(LINK_USES_MAX).default(LINK_USES_DEFAULT),
       // v0.4.46 row 19: how the guest's media reaches this Mac; `relay`

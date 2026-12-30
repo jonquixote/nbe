@@ -86,13 +86,15 @@ for show in "$new"/shows/*/; do ln -s "$TAKES" "${show}recordings" || die "canno
 
 echo "  opening the show on it"
 try=$new/.try
-ports=$(node -e 'const n=require("net");const s=[...Array(8)].map(()=>n.createServer().listen(0,"127.0.0.1"));Promise.all(s.map(x=>new Promise(r=>x.once("listening",r)))).then(()=>{console.log(s.map(x=>x.address().port).join(" "));s.forEach(x=>x.close())})') || die "node is missing"
+ports=$(node -e 'const n=require("net");const s=[...Array(9)].map(()=>n.createServer().listen(0,"127.0.0.1"));Promise.all(s.map(x=>new Promise(r=>x.once("listening",r)))).then(()=>{console.log(s.map(x=>x.address().port).join(" "));s.forEach(x=>x.close())})') || die "node is missing"
 set -- $ports
 tried() {
-  env -u NBE_MICS -u NBE_ENGINE_BIN NBE_HOME="$try" NBE_CP_PORT="$1" NBE_BRIDGE_PORT="$2" NBE_RTMP_PORT="$3" NBE_RTSP_PORT="$4" \
-    NBE_WEBRTC_PORT="$5" NBE_GUEST_PORT="$6" NBE_PREVIEW_PORT="$7" NBE_VIEW_PORT="$8" NBE_CAMERAS=main=synthetic \
+  local cp=$1 bridge=$2 rtmp=$3 rtsp=$4 webrtc=$5 guest=$6 preview=$7 view=$8 api=$9
+  shift 9
+  env -u NBE_MICS -u NBE_ENGINE_BIN NBE_HOME="$try" NBE_CP_PORT="$cp" NBE_BRIDGE_PORT="$bridge" NBE_RTMP_PORT="$rtmp" NBE_RTSP_PORT="$rtsp" \
+    NBE_WEBRTC_PORT="$webrtc" NBE_GUEST_PORT="$guest" NBE_PREVIEW_PORT="$preview" NBE_VIEW_PORT="$view" NBE_MEDIA_API_PORT="$api" NBE_CAMERAS=main=synthetic \
     NBE_PREFLIGHT_BIN="$new/target/release/nbe-preflight" NBE_MEDIAMTX_BIN="${NBE_MEDIAMTX_BIN:-}" \
-    /bin/bash "$new/scripts/nbe" "$9" ${10+"${10}"} ${11+"${11}"} ${12+"${12}"} ${13+"${13}"} ${14+"${14}"}
+    /bin/bash "$new/scripts/nbe" "$@"
 }
 [ -n "${NBE_MEDIAMTX_BIN:-}" ] || for m in "$NBE_HOME"/cache/mediamtx-*/mediamtx; do [ -x "$m" ] && NBE_MEDIAMTX_BIN=$m; done
 tried "$@" up --no-build --no-mic --no-board --audio null > "$new/try.log" 2>&1; ok=$?

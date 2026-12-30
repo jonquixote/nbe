@@ -70,6 +70,7 @@ async function sandbox() {
     NBE_RTSP_PORT: String(await freePort()),
     NBE_WEBRTC_PORT: String(await freePort()),
     NBE_GUEST_PORT: String(await freePort()),
+    NBE_MEDIA_API_PORT: String(await freePort()),
     NBE_PREVIEW_PORT: String(await freePort()),
     NBE_VIEW_PORT: String(await freePort()),
   };
@@ -178,7 +179,7 @@ test("a port already in use FAILs the check, and up refuses without --force", as
 
 test("MediaMTX's guest ports, and the guest portal's, are checked only when MediaMTX is to start", async () => {
   const { env } = await sandbox();
-  for (const key of ["NBE_RTSP_PORT", "NBE_WEBRTC_PORT", "NBE_GUEST_PORT"] as const) {
+  for (const key of ["NBE_RTSP_PORT", "NBE_WEBRTC_PORT", "NBE_MEDIA_API_PORT", "NBE_GUEST_PORT"] as const) {
     const port = env[key];
     const busy = createServer().listen(Number(port), "127.0.0.1");
     await new Promise((r) => busy.once("listening", r));
@@ -208,6 +209,8 @@ test("a dry run starts MediaMTX first, its auth hook and listeners on this sessi
     `MTX_RTSPADDRESS=127.0.0.1:${env.NBE_RTSP_PORT}`,
     `MTX_WEBRTCADDRESS=127.0.0.1:${env.NBE_WEBRTC_PORT}`,
     `MTX_WEBRTCALLOWORIGINS=http://127.0.0.1:${env.NBE_WEBRTC_PORT}`,
+    "MTX_API=yes",
+    `MTX_APIADDRESS=127.0.0.1:${env.NBE_MEDIA_API_PORT}`,
   ]) {
     assert.ok(line.includes(` ${want} `), `${want} in: ${line}`);
   }

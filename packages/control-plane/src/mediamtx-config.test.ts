@@ -73,6 +73,9 @@ test("the first show's MediaMTX config asks the control plane about every publis
   const conf = topLevel(readFileSync(CONF, "utf8"));
   assert.equal(conf.get("authMethod"), "http", "no publish is admitted on MediaMTX's own say");
   assert.equal(conf.get("authHTTPAddress"), "http://127.0.0.1:8462/nbe/v0.3/media/auth", "the control plane's default port, on loopback");
+  // v0.4.46 row 81: the API can change the media server's settings. Who may
+  // ask it is the hook's to say, wherever it is turned on.
+  assert.equal(conf.get("authHTTPExclude"), "[{action: metrics}, {action: pprof}]", "the API is not let past the hook");
 });
 
 test("the first show's MediaMTX config takes a guest: any path other than the program's has a publisher", () => {

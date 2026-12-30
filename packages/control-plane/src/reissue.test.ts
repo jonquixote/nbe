@@ -360,7 +360,7 @@ test("case E: a restarted engine is re-sent each connected guest's connect (and 
   const e1 = await r.engine("engine-1");
   assert.ok(await until(() => commands(e1.directives).includes("show.resync")));
   const admin = await r.admin();
-  const whip = (g: string) => `https://media.example.test/whip/${g}?token=whip-secret-${g}`;
+  const whip = (g: string) => `https://operator:whip-secret-${g}@media.example.test/${g}/whip`;
   for (const g of ["g1", "g2", "g3"]) {
     assert.equal((await send(admin, "guest.connect", { guestId: g, whipUrl: whip(g) })).status, "ok", `connect ${g}`);
   }

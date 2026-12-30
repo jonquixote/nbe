@@ -33,7 +33,11 @@ logLevel: info
 # port; the launcher's NBE_CP_PORT must match.
 authMethod: http
 authHTTPAddress: http://127.0.0.1:8462/nbe/v0.3/media/auth
-authHTTPExclude: [{action: api}, {action: metrics}, {action: pprof}]
+authHTTPExclude: [{action: metrics}, {action: pprof}]
+# Off here; `scripts/nbe up` turns it on (MTX_API, on 127.0.0.1), for the
+# control plane to end a dropped guest's call (SPEC v0.4.46 row 81). It asks
+# the auth hook about every request (no `api` in authHTTPExclude above), and
+# the hook lets in nobody but the control plane itself.
 api: false
 metrics: false
 pprof: false

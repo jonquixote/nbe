@@ -46,9 +46,9 @@ test("a link is refused for another guest's path, after it expires, and once rev
   assert.deepEqual(links.admit(e.token, "g1"), { ok: false, reason: "expired", jti: e.jti });
 
   const r = links.issue("g1");
-  assert.equal(links.revoke(r.jti), true);
+  assert.equal(links.revoke(r.jti), "g1", "whose it was");
   assert.deepEqual(links.admit(r.token, "g1"), { ok: false, reason: "revoked", jti: r.jti });
-  assert.equal(links.revoke(randomUUID()), false, "an unknown jti");
+  assert.equal(links.revoke(randomUUID()), null, "an unknown jti");
 });
 
 test("every link of one guest is revoked at once, and no other guest's (v0.4.46 row 79)", () => {

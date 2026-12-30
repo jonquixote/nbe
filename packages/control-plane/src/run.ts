@@ -118,6 +118,7 @@ async function main(): Promise<void> {
       "NBE_HOST",
       "NBE_HOUSE_RATE",
       "NBE_PREFLIGHT_BIN",
+      "NBE_MEDIA_API",
     ]),
     // NOT until review4 step 7: restarted today it would resync a running
     // engine to UNLOADED and stop the show.
