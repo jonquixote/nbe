@@ -98,6 +98,8 @@ public enum ShellCommand: Equatable, Sendable {
     case guestName(guestId: String, name: String)
     case guestDisconnect(guestId: String)
     case guestMute(guestId: String, muted: Bool)
+    /// v0.4.46 row 92: heard by nobody but whoever talks to them, or in the show.
+    case guestBackstage(guestId: String, backstage: Bool)
     /// Opened for as long as a hand is on the key (v0.4.46 row 52): the
     /// control plane mutes them again if this board goes away.
     case guestHoldOpen(guestId: String)
@@ -496,6 +498,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .guestName: "guest.placeholder"
         case .guestDisconnect: "guest.disconnect"
         case .guestMute, .guestHoldOpen: "guest.mute"
+        case .guestBackstage: "guest.backstage"
         case .audioTalkback: "audio.talkback"
         case .guestLink: "guest.link"
         case .browserOpen: "browser.open"
@@ -653,6 +656,7 @@ public enum ShellCommand: Equatable, Sendable {
             ["guestId": .string(id), "maxUses": .number(Double(ShellCommand.browserLinkUses)),
              "posture": .string(trusted ? "direct" : "relay")]
         case .guestMute(let id, let muted): ["guestId": .string(id), "muted": .bool(muted)]
+        case .guestBackstage(let id, let backstage): ["guestId": .string(id), "backstage": .bool(backstage)]
         case .guestHoldOpen(let id): ["guestId": .string(id), "muted": .bool(false), "held": .bool(true)]
         case .audioTalkback(let on, let id): id.map { ["on": .bool(on), "guestId": .string($0)] } ?? ["on": .bool(on)]
         case .audioSceneLevel(let item, let db): ["itemId": .string(item), "bus": .string("sfx"), "gainDb": db.map { .number($0) } ?? .null]
@@ -774,7 +778,7 @@ public enum ShellCommand: Equatable, Sendable {
         .automationHold(true), .automationHold(false),
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip", name: "Ana"), .guestName(guestId: "g1", name: "Ana"),
-        .guestMute(guestId: "g1", muted: true), .guestHoldOpen(guestId: "g1"), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
+        .guestMute(guestId: "g1", muted: true), .guestBackstage(guestId: "g1", backstage: false), .guestHoldOpen(guestId: "g1"), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
         .micSound(.hissOff(true)), .micSound(.tone(.warm)), .micSound(.even(.gentle)),
         .inputSet(input: "mic", device: "auto"), .inputSet(input: "camera:main", device: "0x1420000005ac8600", mirror: false), .inputSet(input: "camera:main", mirror: true),

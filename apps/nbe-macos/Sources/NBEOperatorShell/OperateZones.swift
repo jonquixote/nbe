@@ -303,6 +303,12 @@ struct InputRowView: View {
             }
             .disabled(!model.may(.guestLink(guestId: g)))
             Divider()
+            if row.fader != nil, !row.backstage {
+                let back = ShellCommand.guestBackstage(guestId: g, backstage: true)
+                Button("Send Backstage: Nobody Hears Them") { model.run(back) }
+                    .disabled(!model.may(back) || model.status.viewSources?.contains(row.id) == true)
+                Divider()
+            }
         }
         if let plain = row.defaultName {
             Button("Rename") { startRename() }
@@ -373,8 +379,7 @@ struct InputRowView: View {
             } else {
                 let g = String(row.id.dropFirst("guest:".count))
                 if talk { TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name) }
-                MuteKeyView(model: model, id: row.id, name: row.name, muted: row.muted,
-                            command: .guestMute(guestId: g, muted: !row.muted))
+                GuestHeardKey(model: model, row: row, guestId: g)
             }
         }
         .fixedSize()
@@ -512,7 +517,7 @@ struct TalkKeyView: View {
                         if let c = TalkKey.release(wasLit: wasLit, held: Date().timeIntervalSince(at)) { model.setTalk(c) }
                     }
             )
-            .help(lit ? "Talking to \(to), off the air. Tap to stop" : "Talk to \(to), off the air: hold to talk, tap to keep talking")
+            .help(lit ? "Talking to \(to), off the air. Tap to stop" : "Talk with \(to), off the air: hold to talk, tap to keep talking")
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -547,6 +552,41 @@ struct MuteKeyView: View {
     private func press(_ down: Bool) {
         pressedFor = down ? muted : nil
         model.muteKey(id, [command], down: down)
+    }
+}
+
+/// Whether a guest is heard (v0.4.46 row 92). LET IN while they are backstage,
+/// and MUTE in its place once they are in the show. The one key becomes the
+/// other under the hand, by a press or by a take that shows them; it stays lit
+/// and does nothing for a moment first, so that a second click does not mute
+/// whom the first let in.
+struct GuestHeardKey: View {
+    @ObservedObject var model: ShellModel
+    let row: InputRow
+    let guestId: String
+    @State private var turning: Task<Void, Never>?
+
+    var body: some View {
+        let enter = ShellCommand.guestBackstage(guestId: guestId, backstage: false)
+        HStack(spacing: 0) {
+            if row.backstage || turning != nil {
+                Button { if row.backstage { model.run(enter) } } label: { KeyWord("LET IN") }
+                    .buttonStyle(BoardButtonStyle(role: .next, lit: !row.backstage))
+                    .disabled(row.backstage && !model.may(enter))
+                    .help(row.backstage && !model.may(enter) ? model.why(enter)
+                          : "Backstage: nobody hears \(row.name). Press to have them heard now; put on the View, they are heard by themselves")
+            } else {
+                MuteKeyView(model: model, id: row.id, name: row.name, muted: row.muted,
+                            command: .guestMute(guestId: guestId, muted: !row.muted))
+            }
+        }
+        .onChange(of: row.backstage) { _, backstage in
+            turning?.cancel()
+            turning = backstage ? nil : Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled { turning = nil }
+            }
+        }
     }
 }
 

@@ -178,6 +178,9 @@ public enum LampLine: Equatable, Sendable {
     /// A bus's level, dBFS: it moves with the sound (`LiveLevels`), and is
     /// this where nothing faster is heard.
     case sound(bus: String, dbfs: Double?)
+    /// The same of a voice that arrives and nobody is given (v0.4.46 row 92):
+    /// one white line, never the gold of what is on the air.
+    case unheard(bus: String, dbfs: Double?)
     /// The program's spectrum, the analyzer's bands, as live as `sound`.
     case spectrum([Double])
     /// Going out, or under way: lit as `on` is.
@@ -189,6 +192,7 @@ public enum LampLine: Equatable, Sendable {
     public var drawn: LampLine {
         switch self {
         case .sound(_, let dbfs): .level(dbfs: dbfs)
+        case .unheard(_, let dbfs): .along(.white, MeterRole.fraction(dbfs), of: 1)
         case .spectrum(let bands): SoundSpectrum.line(bands)
         default: self
         }
@@ -197,7 +201,7 @@ public enum LampLine: Equatable, Sendable {
     /// Whether it moves with the sound.
     public var isLive: Bool {
         switch self {
-        case .sound, .spectrum: true
+        case .sound, .unheard, .spectrum: true
         default: false
         }
     }

@@ -695,6 +695,8 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// A guest who is invited and has not been here yet (v0.4.46 row 79). One
     /// who was, and whose picture stopped, keeps the keys that a hand is on.
     public var waits = false
+    /// A guest whom only the operator can hear (v0.4.46 row 92).
+    public var backstage = false
     /// A playing sound's asset, for its STOP.
     public var asset: String? = nil
     /// How much of a playing sound has played, 0 to 1.
@@ -718,6 +720,7 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// its sound; a playing sound's progress (as a scene's tile shows its
     /// own); a camera's or a page's tally.
     public var line: LampLine {
+        if backstage { return .unheard(bus: Self.arriving(id), dbfs: level) }
         if muted { return .dark }
         switch kind {
         case .microphone, .guest: return .sound(bus: id, dbfs: level)
@@ -728,6 +731,9 @@ public struct InputRow: Equatable, Sendable, Identifiable {
         case .sound: return played.map { .along(.gold, $0, of: 1) } ?? .dark
         }
     }
+
+    /// The bus a guest's voice is measured on while nobody hears it.
+    static func arriving(_ source: String) -> String { "guestIn:" + source.dropFirst("guest:".count) }
 
     /// The light in its glass: gold while viewers see it, green while it is
     /// next, orange or red when something is wrong with it. What is only heard
@@ -833,9 +839,11 @@ public enum Inputs {
                 (muted ? .muted : .warning,
                  waits ? "waiting for \(name)" : input == nil ? "no word from the engine" : input?.framesIn == 0 ? "no picture" : "\(name) is gone: waiting")
             }
-            if word == "connected" { word = "here" }
+            let backstage = state?.letIn == false && !waits
+            if word == "connected" { word = state?.letIn == true ? "in the show" : backstage ? "backstage" : "here" }
+            if backstage, muted { word = "backstage, muted" }
             rows.append(InputRow(id: source, kind: .guest, name: name, detail: word, role: role,
-                                 level: peak[source] ?? nil, muted: muted, waits: waits, defaultName: plain,
+                                 level: peak[backstage ? InputRow.arriving(source) : source] ?? nil, muted: muted, waits: waits, backstage: backstage, defaultName: plain,
                                  fader: state == nil || waits ? nil : source))
         }
         rows += WebPages.rows(status: status, telemetry: t, show: show, names: names)

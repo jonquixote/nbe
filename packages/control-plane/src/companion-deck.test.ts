@@ -324,6 +324,7 @@ test("a show's own key does not choose a microphone or a chat, say where the str
     key("wave", "input.set", { input: "mic", device: "auto" }),
     key("call", "webcam.set", { on: true }),
     key("talk", "chat.set", { place: "twitch", channel: "somebody" }),
+    key("door", "guest.backstage", { guestId: "g1", backstage: false }),
     key("news", "ticker.feed.set", { url: "https://elsewhere.example/rss" }),
     key("made", "routine.set", { routineId: "1", steps: [] }),
     key("gone", "routine.remove", { routineId: "1" }),

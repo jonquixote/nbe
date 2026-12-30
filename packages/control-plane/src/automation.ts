@@ -462,6 +462,8 @@ export interface ActionRequest {
   detail: Record<string, unknown>;
   /** The chain this action extends: triggers it raises carry it. */
   cause: Cause;
+  /** Of a routine's step: whether a hand began the routine, or it itself (v0.4.46 row 92). */
+  begun?: "hand" | "itself";
   /** Asked when its turn has come: what was stopped while it waited is not done. */
   wanted?: () => boolean;
 }

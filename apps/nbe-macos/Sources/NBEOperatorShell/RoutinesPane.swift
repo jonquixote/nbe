@@ -307,7 +307,7 @@ struct RoutineMaker: View {
     }
 
     @ViewBuilder private var choices: some View {
-        ForEach(RoutineDesk.choices(show: model.show, pages: model.graphicPages, inputs: inputs)) { group in
+        ForEach(RoutineDesk.choices(show: model.show, pages: model.graphicPages, inputs: inputs, bySelf: routine.when != nil)) { group in
             Menu(group.title) {
                 ForEach(group.choices) { c in
                     let go = RoutineDesk.add(c.step, to: routine)

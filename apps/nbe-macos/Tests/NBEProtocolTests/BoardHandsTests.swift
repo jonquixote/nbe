@@ -1773,6 +1773,30 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.last, .guestDisconnect(guestId: "g4"), "it need not be waited for")
     }
 
+    /// Row 92: LET IN stands where MUTE is once they are in the show, and a
+    /// second click on it does not mute whom the first let in.
+    func testAGuestIsLetInByOnePressAndMutedOnlyByAnother() throws {
+        func ana(_ letIn: Bool) throws {
+            model.status.guests = [try JSONDecoder().decode(StatusSnapshot.Guest.self, from: Data(#"{"guestId":"g1","displayName":"Ana","muted":false,"letIn":\#(letIn)}"#.utf8))]
+        }
+        model.status.viewSources = []
+        try ana(false)
+        turn(0.3)
+        picture("backstage")
+        let key = CGPoint(x: layout.side - 62, y: try input("guest:g1").y)
+        click(key)
+        XCTAssertEqual(model.fixtureSent, [.guestBackstage(guestId: "g1", backstage: false)])
+        try ana(true)
+        turn(0.05)
+        picture("let-in")
+        click(key)
+        XCTAssertEqual(model.fixtureSent.count, 1, "the hand's second click is not for the key that comes next")
+        turn(0.8)
+        picture("in-the-show")
+        click(key)
+        XCTAssertEqual(model.fixtureSent.last, .guestMute(guestId: "g1", muted: true))
+    }
+
     /// Row 88: a page's background goes by a press on its row, and comes back.
     func testAPagesBackgroundIsTakenAwayByOnePress() throws {
         click(CGPoint(x: layout.side - 20, y: try input("browser:web").y))

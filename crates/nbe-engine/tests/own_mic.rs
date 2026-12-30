@@ -9,7 +9,7 @@
 //! microphone is the test one, a 440 Hz tone at -20 dBFS.
 
 use nbe_engine::audio::{AudioGraph, BusId, Source, CHANNELS, SAMPLE_RATE};
-use nbe_engine::audio_control::{apply, AudioCommand};
+use nbe_engine::audio_control::{apply, AudioCommand, AudioInput, GuestReturnFeed};
 use nbe_engine::audio_ring::RingProducer;
 use nbe_engine::directive::DirectiveHandler;
 use nbe_engine::live::LiveAudio;
@@ -482,6 +482,228 @@ fn a_resync_mutes_a_guest_who_stayed() {
     let (guest, host) = heard(Value::Null);
     assert!((-36.0..-29.0).contains(&guest), "as it was: {guest:.1}");
     assert!(host < SILENT, "as it was: {host:.1}");
+}
+
+/// What nobody but the operator hears.
+const NOT_THERE: f32 = -60.0;
+
+/// Two guests in the graph as `guest.connect` puts them there, each with a
+/// tone of their own: g1's is 1 kHz, g2's 2 kHz.
+fn with_guests(desk: &mut Desk) {
+    for (guest_id, hz) in [("g1", 1_000.0), ("g2", 2_000.0)] {
+        let (input, _producer) = tone_input(hz);
+        let join = AudioCommand::UpsertGuest {
+            guest_id: guest_id.into(),
+            input: AudioInput(input),
+            feed: GuestReturnFeed(Arc::new(Mutex::new(None))),
+        };
+        apply(&mut desk.graph, vec![join], &BTreeMap::new());
+        assert!(
+            desk.graph
+                .bus_peaks()
+                .contains_key(&format!("guestIn:{guest_id}")),
+            "who connects is backstage"
+        );
+        // The same guest with a tone that does not end.
+        desk.graph.upsert_guest(guest_id, vec![tone(hz, 0.1)]);
+        desk.graph.begin_backstage(guest_id);
+    }
+}
+
+/// SPEC v0.4.46 row 92, §8.5.1: who joins hears the show, and neither the
+/// viewers nor the other guests hear them until they are let in; then all do,
+/// whatever is on the View, until they are sent backstage. Until row 92 they
+/// were on the air from the moment they connected.
+#[test]
+fn a_guest_who_joins_is_backstage_until_they_are_let_in() {
+    let mut desk = Desk::new();
+    desk.send("show.start", json!({})).unwrap();
+    desk.cut("STILL");
+    with_guests(&mut desk);
+    let g2 = |heard: &Heard| {
+        (
+            tone_at(&heard.program, 2_000.0),
+            tone_at(&heard.guest, 2_000.0),
+        )
+    };
+    let told = |desk: &Desk| desk.graph.bus_peaks().get("guestIn:g2").copied();
+
+    desk.graph.reset_meters();
+    let heard = desk.hear();
+    let (air, other) = g2(&heard);
+    assert!(air < NOT_THERE, "joined, on the air: {air:.1} dBFS");
+    assert!(other < NOT_THERE, "joined, to the other guest: {other:.1}");
+    assert!(HEARD.contains(&voice(&heard.guest)), "they hear the host");
+    let level = told(&desk).expect("the operator is told that they arrive");
+    assert!((-21.0..-19.0).contains(&level), "at {level:.1} dBFS");
+
+    // Let in with the take that shows them, in its one directive.
+    let let_in = |on: bool| json!({ "letIn": { "g2": on } });
+    desk.send_to(json!({ "itemRef": "GUEST" }), "view.cut", let_in(true))
+        .unwrap();
+    let (air, other) = g2(&desk.hear());
+    assert!(HEARD.contains(&air), "let in, on the air: {air:.1} dBFS");
+    assert!(HEARD.contains(&other), "to the other guest: {other:.1}");
+    assert_eq!(told(&desk), None, "their own level says it now");
+    desk.cut("STILL");
+    let (air, _) = g2(&desk.hear());
+    assert!(HEARD.contains(&air), "over the next picture: {air:.1} dBFS");
+    assert!(
+        tone_at(&desk.hear().program, 1_000.0) < NOT_THERE,
+        "and g1 not"
+    );
+
+    // Their mute is a thing of its own.
+    let mute = |on: bool| json!({ "guestId": "g2", "muted": on });
+    desk.send("guest.mute", mute(true)).unwrap();
+    let mut out = let_in(false);
+    out["guestId"] = json!("g2");
+    out["backstage"] = json!(true);
+    desk.send("guest.backstage", out).unwrap();
+    desk.send("guest.mute", mute(false)).unwrap();
+    let (air, other) = g2(&desk.hear());
+    assert!(air < NOT_THERE, "backstage, open: {air:.1} dBFS");
+    assert!(other < NOT_THERE, "to the other guest: {other:.1}");
+
+    // An engine that was there all the time is told by a resync.
+    let levels = json!({ "g2": { "muted": false, "letIn": true } });
+    desk.send(
+        "show.resync",
+        json!({ "showState": "RUNNING", "guestLevels": levels }),
+    )
+    .unwrap();
+    let (air, _) = g2(&desk.hear());
+    assert!(HEARD.contains(&air), "after a resync: {air:.1} dBFS");
+}
+
+/// A command that is refused lets nobody in, and one that is not says how long
+/// its picture takes to come.
+#[test]
+fn what_lets_a_guest_in_goes_with_its_command_or_not_at_all() {
+    let mut desk = Desk::new();
+    desk.send("show.start", json!({})).unwrap();
+    let doors = |desk: &Desk| -> Vec<AudioCommand> {
+        let asked = std::mem::take(&mut *desk.state.audio_commands.lock().unwrap());
+        asked
+            .into_iter()
+            .filter(|c| matches!(c, AudioCommand::LetGuestIn { .. }))
+            .collect()
+    };
+    let door = |over_frames: u64| AudioCommand::LetGuestIn {
+        guest_id: "g1".into(),
+        in_show: true,
+        over_frames,
+    };
+    let let_in = json!({ "letIn": { "g1": true } });
+    let to = |item: &str| json!({ "itemRef": item });
+    // A call that says nowhere to call is refused.
+    let call = json!({ "guestId": "g1", "letIn": { "g1": true } });
+    desk.send("guest.connect", call).unwrap_err();
+    assert_eq!(doors(&desk), [], "refused");
+    assert!(desk
+        .send_to(to("GUEST"), "view.cut", json!({ "letIn": { "g1": "yes" } }))
+        .is_err());
+    assert_eq!(doors(&desk), [], "nor what is neither in nor out");
+    desk.send_to(to("GUEST"), "view.cut", let_in).unwrap();
+    assert_eq!(doors(&desk), [door(0)], "a cut");
+    let mix = json!({ "transition": "mix", "durationFrames": 24, "letIn": { "g1": true } });
+    desk.send_to(to("CAM"), "view.take", mix).unwrap();
+    assert_eq!(doors(&desk), [door(24)], "a mix");
+    let mute = json!({ "guestId": "g1", "muted": false, "letIn": { "g1": true } });
+    desk.send("guest.mute", mute).unwrap();
+    assert_eq!(doors(&desk), [door(0)], "no take: at once");
+}
+
+/// They come in over the picture's own transition, and no longer than a second.
+#[test]
+fn a_guest_comes_in_with_their_picture() {
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    for (over_frames, whole_ms) in [(0, 10), (15, 500), (300, 1_000)] {
+        g.upsert_guest("g1", vec![tone(1_000.0, 0.1)]);
+        g.begin_backstage("g1");
+        let enter = AudioCommand::LetGuestIn {
+            guest_id: "g1".into(),
+            in_show: true,
+            over_frames,
+        };
+        apply(&mut g, vec![enter], &BTreeMap::new());
+        let mut out = vec![0.0; whole_ms / 2 * SAMPLE_RATE as usize / 1_000 * CHANNELS];
+        g.render_at(&mut out, 0);
+        let half = g.guest_bus_mut("g1").unwrap().gain_now_db();
+        assert!(
+            (half + 6.0).abs() < 0.1,
+            "half way of {whole_ms} ms: {half:.1} dB"
+        );
+        let half_way = out.len() as i64 / CHANNELS as i64;
+        g.render_at(&mut out, half_way);
+        let whole = g.guest_bus_mut("g1").unwrap().gain_now_db();
+        assert!(whole.abs() < 0.1, "after {whole_ms} ms: {whole:.1} dB");
+        g.remove_guest("g1");
+    }
+}
+
+/// A word aside goes both ways: the operator hears whom they talk to on this
+/// Mac, backstage and muted, and nobody else does.
+#[test]
+fn the_operator_hears_whom_they_talk_to_and_nobody_else_does() {
+    const N: usize = 4_800;
+    let mut g = AudioGraph::new(HOUSE_RATE);
+    g.set_source(BusId::Mic, vec![tone(440.0, 0.1)]);
+    g.set_ifb(true);
+    g.upsert_guest("g1", vec![tone(1_000.0, 0.1)]);
+    g.upsert_guest("g2", vec![tone(2_000.0, 0.1)]);
+    g.begin_backstage("g1");
+    g.guest_bus_mut("g2").unwrap().set_muted(true, 5.0);
+    let mut at = 0;
+    let mut hear = |g: &mut AudioGraph, talk: Option<&str>| {
+        let talk = AudioCommand::Talkback {
+            on: talk.is_some(),
+            guest_id: talk.map(str::to_string),
+        };
+        apply(g, vec![talk], &BTreeMap::new());
+        let (mut air, mut here, mut other) = (Vec::new(), Vec::new(), vec![0.0; N]);
+        for _ in 0..3 {
+            air = vec![0.0; N];
+            g.render_at(&mut air, at);
+            here = g.ifb_mix(N).unwrap().to_vec();
+            g.render_guest_return_at("g2", &mut other, at);
+            at += (N / CHANNELS) as i64;
+        }
+        let of = |buf: &[f32], hz: f64| tone_at(buf, hz) > NOT_THERE;
+        (
+            (of(&here, 1_000.0), of(&here, 2_000.0)),
+            of(&air, 1_000.0) || of(&air, 2_000.0) || of(&other, 1_000.0),
+        )
+    };
+    assert_eq!(hear(&mut g, None), ((false, false), false), "nobody talks");
+    assert_eq!(
+        hear(&mut g, Some("g1")),
+        ((true, false), false),
+        "backstage"
+    );
+    assert_eq!(hear(&mut g, Some("g2")), ((false, true), false), "muted");
+    assert_eq!(
+        hear(&mut g, None),
+        ((false, false), false),
+        "and it is over"
+    );
+    // Who is on the air already is heard once, at the same level.
+    g.let_guest_in("g1", true, 5.0);
+    let level = |g: &mut AudioGraph, at: i64| {
+        let mut out = vec![0.0; N];
+        g.render_at(&mut out, at);
+        tone_at(g.ifb_mix(N).unwrap(), 1_000.0)
+    };
+    let start = 12 * (N / CHANNELS) as i64;
+    level(&mut g, start);
+    let before = level(&mut g, start + 2_400);
+    g.set_talkback(Some(nbe_engine::audio::TalkTarget::All));
+    level(&mut g, start + 4_800);
+    let while_talking = level(&mut g, start + 7_200);
+    assert!(
+        (before - while_talking).abs() < 0.2,
+        "in the show: {before:.1}, talked to: {while_talking:.1} dBFS"
+    );
 }
 
 /// So that somebody who talks into a muted microphone can be told.

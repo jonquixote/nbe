@@ -326,11 +326,14 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
         public let guestId: String?
         public init(guestId: String?) { self.guestId = guestId }
     }
-    /// A guest's mute.
+    /// A guest's mute, and whether they are in the show: heard by the viewers
+    /// and the other guests, or backstage (v0.4.46 row 92; nil from a control
+    /// plane that does not say).
     public struct Guest: Codable, Equatable, Sendable {
         public let guestId: String
         public let displayName: String?
         public let muted: Bool
+        public let letIn: Bool?
     }
 
     public var showState: String?

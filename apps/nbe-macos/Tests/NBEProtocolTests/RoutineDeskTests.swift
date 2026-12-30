@@ -47,6 +47,8 @@ final class RoutineDeskTests: XCTestCase {
         XCTAssertEqual(words(.audioBusMute(bus: "mic", muted: true)), "Microphone muted")
         XCTAssertEqual(words(.audioBusMute(bus: "music", muted: false)), "Music open")
         XCTAssertEqual(words(.guestMute(guestId: "g1", muted: true)), "Ana muted")
+        XCTAssertEqual(words(.guestBackstage(guestId: "g1", backstage: false)), "Let Ana in")
+        XCTAssertEqual(words(.guestBackstage(guestId: "g1", backstage: true)), "Ana backstage")
         XCTAssertEqual(words(.tickerSource(.rss)), "Ticker: the news")
         XCTAssertEqual(words(.tickerSet(.paused(true))), "Ticker stands")
         XCTAssertEqual(words(.recordStart(outputId: nil)), "Start recording")
@@ -70,6 +72,9 @@ final class RoutineDeskTests: XCTestCase {
         XCTAssertEqual(groups[0].choices[3].step, Step("preview.set", ["itemRef": "B3"]))
         XCTAssertEqual(groups[1].choices.map(\.words), ["CUT", "MIX 0.5 s", "WIPE 0.7 s", "MOVE 0.7 s", "SLIDE 0.7 s", "DIP 1.0 s"])
         XCTAssertEqual(groups[3].choices.map(\.words), ["Graphic: Ana Ruiz", "Graphic away: Name", "Graphic away: Headline", "Breaking away"])
+        let door = { (bySelf: Bool) in RoutineDesk.choices(show: self.show, pages: [], inputs: self.inputs, bySelf: bySelf).flatMap(\.choices).map(\.words).filter { $0.contains("Ana") } }
+        XCTAssertEqual(door(false), ["Ana muted", "Ana open", "Let Ana in", "Ana backstage"])
+        XCTAssertEqual(door(true), ["Ana muted", "Ana open", "Ana backstage"], "what begins by itself lets nobody in")
         XCTAssertEqual(RoutineDesk.choices(show: nil, pages: [], inputs: []).map(\.title), ["Preview to the View", "Sound", "Mute and Open", "Captions", "The Show"])
     }
 

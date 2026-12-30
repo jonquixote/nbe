@@ -54,6 +54,7 @@ public final class LiveLevels: ObservableObject {
     public func now(_ line: LampLine) -> LampLine {
         switch line {
         case .sound(let bus, let dbfs): .sound(bus: bus, dbfs: peaks[bus] ?? dbfs)
+        case .unheard(let bus, let dbfs): .unheard(bus: bus, dbfs: peaks[bus] ?? dbfs)
         case .spectrum(let tick): .spectrum(bands ?? tick)
         default: line
         }

@@ -68,13 +68,13 @@ test("the status snapshot carries the View's start frame, both buses' sources, t
   state.previewItem = "A1";
   state.audioBuses.set("mic", { muted: true, gainDb: -3 });
   state.audioBuses.set("sfx", { muted: false });
-  state.guests.set("g1", { guestId: "g1", displayName: "Ana", layout: "pip", muted: true, returnConfig: { mode: "programMinusSelf", includeOtherGuests: false } });
+  state.guests.set("g1", { guestId: "g1", displayName: "Ana", layout: "pip", muted: true, letIn: true, returnConfig: { mode: "programMinusSelf", includeOtherGuests: false } });
   const s = state.statusSnapshot();
   assert.equal(s["viewItemStartFrame"], 5400);
   assert.deepEqual(s["viewSources"], ["camera:main", "guest:g1"]);
   assert.deepEqual(s["previewSources"], ["camera:main"]);
   assert.deepEqual(s["audioBuses"], { mic: { muted: true, gainDb: -3 }, sfx: { muted: false, gainDb: null } });
-  assert.deepEqual(s["guests"], [{ guestId: "g1", displayName: "Ana", muted: true }]);
+  assert.deepEqual(s["guests"], [{ guestId: "g1", displayName: "Ana", muted: true, letIn: true }]);
   state.viewItem = null;
   assert.equal(state.statusSnapshot()["viewItemStartFrame"], null, "no View item: no start frame");
 });

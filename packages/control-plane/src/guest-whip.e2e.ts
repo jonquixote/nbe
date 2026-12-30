@@ -90,6 +90,8 @@ let killed: { children: number[]; survivors: number[]; goneMs: number } | null =
 let framesOfTheDropped: { before: number; first: number; last: number; ticks: number; stillSending: boolean } | null = null;
 /** Row 90: what the engine says of a guest who sends no picture. */
 let heardAlone: { ageMs: number; level: number | null; said: boolean; name: string | undefined } | null = null;
+/** Row 92: what the operator is told of a guest who joined while the host was on the View: the sound that arrives, and the sound the viewers have. */
+let backstage: { arriving: number | null; heard: number | null } | null = null;
 let dropsAtStart = 0;
 let dropsAtEnd = 0;
 /** The take's window on the wall clock (ms), for the engine's dropped-frame lines in it. */
@@ -277,8 +279,9 @@ function writePackage(): string {
             { id: "cam", kind: "camera", z: 2, cameraId: "main", transform: { x: 0.78, y: 0.04, w: 0.2, h: 0.2 } },
           ],
         },
+        { id: "SCN_HOST", elements: [{ id: "alone", kind: "camera", z: 1, cameraId: "main" }] },
       ],
-      rundown: { id: "R", items: [{ id: "G1", kind: "sceneRef", sceneRef: "SCN_G" }] },
+      rundown: { id: "R", items: [{ id: "G1", kind: "sceneRef", sceneRef: "SCN_G" }, { id: "HOST", kind: "sceneRef", sceneRef: "SCN_HOST" }] },
       control: { bindings: [] },
     }),
   );
@@ -601,14 +604,23 @@ before(async () => {
 
   // Row 90: a guest with no camera sends their sound alone, and is here all
   // the same, by their name, which may change meanwhile.
+  const level = (d: Record<string, unknown>, bus: string) => ((d["busPeakDbfs"] as Record<string, number | null> | undefined) ?? {})[bus] ?? null;
+  await applied("view.cut", { itemRef: "HOST" });
   await newCaller(false);
   await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL, displayName: "Ana" });
   await until("a guest who sends sound alone", 30_000, (d) => ((guestLine(d)?.["framesIn"] as number) ?? 0) > 20);
+  // Row 92: until the viewers see them, nobody hears them but the operator is
+  // told that they arrive.
+  await until("a guest backstage, whose voice arrives", 10_000, (d) => (level(d, "guestIn:g1") ?? -120) > -40);
+  backstage = { arriving: level(ticks.at(-1)!.data, "guestIn:g1"), heard: level(ticks.at(-1)!.data, "guest:g1") };
+  console.log(`guest e2e: a guest backstage: ${JSON.stringify(backstage)}`);
+  await applied("view.cut", { itemRef: "G1" });
+  await until("a guest who is on the View and heard", 10_000, (d) => (level(d, "guest:g1") ?? -120) > -40 && level(d, "guestIn:g1") === null);
   await applied("guest.placeholder", { guestId: "g1", name: "Ana Ruiz" });
   const line = guestLine(ticks.at(-1)!.data)!;
   heardAlone = {
     ageMs: line["ageMs"] as number,
-    level: ((ticks.at(-1)!.data["busPeakDbfs"] as Record<string, number | null> | undefined) ?? {})["guest:g1"] ?? null,
+    level: level(ticks.at(-1)!.data, "guest:g1"),
     said: engineLog.join("").includes("guest sends sound alone"),
     name: state.guests.get("g1")?.displayName,
   };
@@ -827,6 +839,15 @@ test("[81] a dropped guest's call is over: they go on sending, and are not in th
   assert.equal(framesOfTheDropped.stillSending, true, "their own side did not hang up: the media server ended the call");
   assert.ok(framesOfTheDropped.ticks >= 8, `the engine reported meanwhile: ${JSON.stringify(framesOfTheDropped)}`);
   assert.deepEqual([framesOfTheDropped.first, framesOfTheDropped.last], [0, 0], "not one frame of theirs came in");
+});
+
+test("[92] a guest who joins while the host is on the View is heard by nobody, and by everybody once the View shows them", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.ok(backstage !== null, "they joined");
+  assert.ok(backstage.arriving !== null && Math.abs(backstage.arriving + 20) < 3, `their voice arrives: ${JSON.stringify(backstage)}`);
+  assert.ok((backstage.heard ?? -120) < -80, `and no viewer has it: ${JSON.stringify(backstage)}`);
+  assert.ok(heardAlone !== null, "then the View showed them");
+  assert.ok(heardAlone.level !== null && heardAlone.level > -30, `and they were heard: ${JSON.stringify(heardAlone)}`);
 });
 
 test("[90] a guest with no camera is here by their voice, and the viewers see their name", (t) => {

@@ -259,6 +259,7 @@ const OPERATOR_COMMANDS = new Set([
   "audio.analyzer.set",
   "audio.talkback",
   "guest.mute",
+  "guest.backstage",
   "guest.setLayout",
   "guest.placeholder",
   "guest.configureReturn",
@@ -404,6 +405,8 @@ export interface HandlerCtx {
   connectionId?: string | undefined;
   /** A rule is acting, not a hand: what it changes is not a hand's to undo (v0.4.46 row 33). */
   byRule?: boolean | undefined;
+  /** Of a routine's step, which is `byRule` too: whether a hand began the routine (v0.4.46 row 92). */
+  begun?: "hand" | "itself" | undefined;
   /** Whether the sender's role may run a command: for one that does another's work (`edit.undo`). */
   may?: ((command: CommandName) => boolean) | undefined;
 }
@@ -557,6 +560,8 @@ export interface DispatchOptions {
   systemHooks?: import("./commands/system.js").SystemHooks;
   /** A rule, or autoFollow, is acting (§13.3). */
   byRule?: boolean;
+  /** Of a routine's step: whether a hand began the routine (§13.6). */
+  begun?: "hand" | "itself" | undefined;
   /**
    * Called once, when the command's own change is complete (after its send
    * and its afterForward) and before its reply waits on the directive's
@@ -634,6 +639,7 @@ export async function dispatch(
 
   // 5c. a command whose reply waits for its directive's outcome (SPEC v0.4.44
   // row 7) keeps what it is about to change, so that a refusal can undo it.
+  const doorsBefore = state.doors();
   const waits = deps.awaitOutcome !== undefined && (def.forward || def.sends === true) && !OUTCOME_EXEMPT.has(command);
   const onAirBefore = waits ? state.captureOnAir() : null;
 
@@ -647,10 +653,14 @@ export async function dispatch(
       systemHooks: opts.systemHooks,
       connectionId: opts.connectionId,
       byRule: opts.byRule,
+      begun: opts.begun,
       may: (c) => roleAllowed(opts.role, c),
     },
     parsed.data as Payload,
   );
+  // v0.4.46 row 92: whom the viewers hear follows what they see. It is the
+  // command's own change, and goes with its directive.
+  let letIn = handled instanceof Promise ? null : state.openDoors(doorsBefore);
   // What the command changed, read as its handler returns, before the await
   // yields: another connection's command can run in that yield, and its
   // change must never be read as this command's (row 7's undo would revert
@@ -658,6 +668,8 @@ export async function dispatch(
   // it settles.
   let onAirAfter = onAirBefore !== null && !(handled instanceof Promise) ? state.captureOnAir() : null;
   const out = await handled;
+  letIn ??= state.openDoors(doorsBefore);
+  const doors = Object.keys(letIn).length > 0 ? { letIn } : {};
   if (onAirBefore !== null && onAirAfter === null) onAirAfter = state.captureOnAir();
 
   // 6b. at most one directive per command (SPEC §5.9.6 rule 4): the render
@@ -694,7 +706,7 @@ export async function dispatch(
     deps.bridge.send({
       command,
       target: {},
-      payload: { ...(parsed.data as Record<string, unknown>), ...out.carries },
+      payload: { ...(parsed.data as Record<string, unknown>), ...out.carries, ...doors },
       stateVersion: sv,
     });
   }
@@ -702,7 +714,7 @@ export async function dispatch(
     deps.bridge.send({
       command: extra.command,
       target: extra.target ?? {},
-      payload: extra.payload,
+      payload: { ...extra.payload, ...doors },
       stateVersion: sv,
     });
   }

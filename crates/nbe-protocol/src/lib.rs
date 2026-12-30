@@ -313,6 +313,7 @@ pub mod command {
         "audio.analyzer.set",
         "audio.talkback",
         "guest.mute",
+        "guest.backstage",
         // 16.9 guest
         "guest.connect",
         "guest.disconnect",

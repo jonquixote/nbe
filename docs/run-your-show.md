@@ -179,7 +179,8 @@ View's clock counts a scene down to its planned length, then up past it
 **Inputs (left, at the top).**
 - **INPUTS** lists the microphone, each camera, each guest, each web page,
   each screen share and every sound that is playing. Each one has its own controls: **MUTE** for the microphone;
-  **INVITE** for a guest, and **MUTE** once they are here; **STOP** for a sound.
+  **INVITE** for a guest, **LET IN** once they are here and **MUTE** once they
+  are in the show; **STOP** for a sound.
   A web page has a place for its address (see **A web page** below).
   Cameras are numbered (**Camera 1**, **Camera 2**) and a guest goes by the
   name they gave. Double-click a name to call it what you like; press
@@ -775,15 +776,23 @@ itself through them).
      viewers see their name, and bars that move as they speak. Double-click
      **Guest 1** in **INPUTS** and type who they are: the viewers read that,
      at once, also on the air.
-3. The guest's row says **here**. Put **Guest** (B1, full frame) or **Host and
-   guest** (A3, the two-shot) on air. If their picture stops, the row says that
+3. The guest's row says **backstage**. They hear the show, and nobody hears
+   them yet: a white line on their row shows their voice arriving. Hold **TALK**
+   for a word aside; you hear their answer, and the viewers hear neither.
+4. Put **Guest** (B1, full frame) or **Host and guest** (A3, the two-shot) on
+   air. **That is all it takes: from the moment they are seen, they are
+   heard.** They stay in the show over your next scene too, until you mute them,
+   send them backstage or drop them. If their picture stops, the row says that
    they are gone and keeps all of its keys while it waits for them.
-4. An invite lasts an hour. Each join and each reconnect uses one of its 20;
+   - **LET IN** on their row lets them speak before they are seen, or without
+     being seen at all. Once they are in, **MUTE** is there instead.
+   - **Send Backstage** is under the three dots on their name.
+5. An invite lasts an hour. Each join and each reconnect uses one of its 20;
    opening or reloading the page does not. Once the guest has joined, the
    invite works only from where they joined, so a forwarded copy is useless.
    The three dots on their name have **Copy a New Invite**; the old one keeps
    working until it runs out, or until you press **DROP**.
-5. **DROP** hangs up: their picture and sound no longer reach this Mac, their
+6. **DROP** hangs up: their picture and sound no longer reach this Mac, their
    page says that the call is over, and no invite of theirs lets anybody in.
 
 For now the guest is on **this Mac**: the invite's address is

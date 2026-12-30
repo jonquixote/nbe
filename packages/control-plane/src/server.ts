@@ -833,8 +833,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       const sent: string[] = [];
       // v0.4.46 row 90: by the name they have now.
       const { displayName: _then, ...rest } = payload;
-      const now = guest.displayName === undefined ? rest : { ...rest, displayName: guest.displayName };
+      const now: Record<string, unknown> = guest.displayName === undefined ? rest : { ...rest, displayName: guest.displayName };
       const directives: Array<[string, Record<string, unknown>]> = [["guest.connect", now]];
+      if (guest.letIn) now["letIn"] = { [guestId]: true };
       if (guest.muted) directives.push(["guest.mute", { guestId, muted: true }]);
       // v0.4.46 row 38: and their levels, in the program and in their ears.
       for (const bus of ["guest", "guestReturn"]) {
@@ -1263,7 +1264,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     intentSource: string | null;
     systemHooks?: SystemHooks;
     /** Set when a rule (or autoFollow) is acting: audited as kind "automation". */
-    automation?: { actor: string; event: string; detail: Record<string, unknown>; cause: Cause; wanted?: (() => boolean) | undefined };
+    automation?: { actor: string; event: string; detail: Record<string, unknown>; cause: Cause; begun?: ActionRequest["begun"]; wanted?: (() => boolean) | undefined };
   }
   type CommandResult = { ok: true; stateVersion: number; data: Record<string, unknown> } | { ok: false; error: CpError };
 
@@ -1339,6 +1340,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         role: run.role,
         envelope,
         byRule: run.automation !== undefined,
+        begun: run.automation?.begun,
         ...(run.systemHooks ? { systemHooks: run.systemHooks } : {}),
         beforeOutcome: () => {
           snapAfter = snapshot(state);
@@ -1424,7 +1426,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       tokenId: null,
       connectionId: req.actor,
       intentSource: null,
-      automation: { actor: req.actor, event: req.auditEvent, detail: req.detail, cause: req.cause, wanted: req.wanted },
+      automation: { actor: req.actor, event: req.auditEvent, detail: req.detail, cause: req.cause, begun: req.begun, wanted: req.wanted },
     });
     return r.ok ? { ok: true, stateVersion: r.stateVersion } : { ok: false, code: r.error.code, message: r.error.message };
   }

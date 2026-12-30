@@ -736,6 +736,9 @@ export const CommandPayloadSchemas = {
     .object({ guestId: id, muted: z.boolean(), held: z.literal(true).optional() })
     .strict()
     .refine((p) => p.held === undefined || !p.muted, { message: "only what is opened is held" }),
+  // v0.4.46 row 92: heard by the viewers and the other guests, or by nobody
+  // but whoever talks to them.
+  "guest.backstage": z.object({ guestId: id, backstage: z.boolean() }).strict(),
   // v0.4.46 row 11: the operator's microphone talks to one guest, or to
   // every guest when none is named, off the air; `on: false` ends it.
   "audio.talkback": z.object({ on: z.boolean(), guestId: id.optional() }).strict(),

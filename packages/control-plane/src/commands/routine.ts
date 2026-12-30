@@ -3,7 +3,7 @@
 
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
 import { CpError, ROUTINE_STEPS_MAX } from "../protocol.js";
-import { readable, withRoutine, type Routine, type RoutineStep, type RoutineWhen } from "../routines.js";
+import { letsIn, readable, wellBegun, withRoutine, type Routine, type RoutineStep, type RoutineWhen } from "../routines.js";
 import type { Edit } from "../state.js";
 
 export function routineHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
@@ -38,12 +38,15 @@ export function routineHandlers(reg: CommandRegistry, deps: DispatchDeps): void 
       const when = payload.when as RoutineWhen | null | undefined;
       const name = payload.name as string | undefined;
       if (payload.routineId === undefined) {
-        const made = withRoutine(routines, { name, steps: steps ?? [], when: when ?? null });
+        const what = { name, steps: steps ?? [], when: when ?? null };
+        wellBegun(what);
+        const made = withRoutine(routines, what);
         keep(ctx, "routine", made.routines);
         return { data: { routineId: made.id } };
       }
       const was = one(ctx, payload.routineId);
       const now: Routine = { ...was, ...(name !== undefined && { name }), ...(steps && { steps }), ...(when !== undefined && { when }) };
+      wellBegun(now);
       keep(ctx, "routine", routines.map((r) => (r === was ? now : r)));
       return { data: { routineId: was.id } };
     },
@@ -97,7 +100,9 @@ export function routineHandlers(reg: CommandRegistry, deps: DispatchDeps): void 
       if (!seen || seen.steps.length === 0) return { data: { routineId: seen?.routineId ?? null } };
       const was = routines.find((r) => r.id === seen.routineId);
       if (was) {
-        keep(ctx, "routine", routines.map((r) => (r === was ? { ...was, steps: [...was.steps, ...seen.steps].slice(0, ROUTINE_STEPS_MAX) } : r)));
+        // What it may not do by itself is left out, and the rest is kept.
+        const more = was.when ? seen.steps.filter((s) => !letsIn(s)) : seen.steps;
+        keep(ctx, "routine", routines.map((r) => (r === was ? { ...was, steps: [...was.steps, ...more].slice(0, ROUTINE_STEPS_MAX) } : r)));
         return { data: { routineId: was.id } };
       }
       const made = withRoutine(routines, { steps: seen.steps, when: null });

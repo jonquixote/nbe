@@ -267,6 +267,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "audio.analyzer.set",
     "audio.talkback",
     "guest.mute",
+    "guest.backstage",
     "guest.connect",
     "guest.disconnect",
     "guest.setLayout",
@@ -340,6 +341,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "audio.dynamics.set" => &["processor", "active"],
         "audio.analyzer.set" => &["active"],
         "audio.talkback" => &["on"],
+        "guest.backstage" => &["guestId", "backstage"],
         "guest.mute"
         | "guest.connect"
         | "guest.disconnect"
@@ -373,6 +375,7 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
 const NOT_FOR_A_SHOW: &[&str] = &[
     "input.set",
     "webcam.set",
+    "guest.backstage",
     "stream.place.set",
     "chat.set",
     "ticker.feed.set",

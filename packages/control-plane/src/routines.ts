@@ -47,6 +47,7 @@ export const STEPS: ReadonlySet<string> = new Set<CommandName>([
   "audio.sceneLevel.set",
   "audio.duck",
   "guest.mute",
+  "guest.backstage",
   "marker.add",
   "record.start",
 ]);
@@ -72,6 +73,15 @@ export function readable(steps: readonly RoutineStep[]): RoutineStep[] {
     if (!read.success) throw not(read.error.issues[0]?.message ?? "it cannot be read");
     return { command: s.command, payload: s.payload, ...(s.afterMs ? { afterMs: s.afterMs } : {}) };
   });
+}
+
+/** Whether it lets a guest into the show by voice (v0.4.46 row 92), which only a hand begins. */
+export const letsIn = (s: RoutineStep): boolean => s.command === "guest.backstage" && s.payload["backstage"] === false;
+
+/** Refuses one that would begin by itself and let a guest in: it would be refused on the air. */
+export function wellBegun(r: Pick<Routine, "steps" | "when">): void {
+  const at = r.when ? r.steps.findIndex(letsIn) : -1;
+  if (at >= 0) throw new CpError("E_BAD_PAYLOAD", `step ${at + 1}, guest.backstage: a routine that begins by itself lets nobody in`);
 }
 
 /** `routines` with one more, its number the lowest that is free: it is the key's, and a deck's. */
@@ -189,7 +199,7 @@ export class Routines {
       }
       if (run.over) return;
       const id = ruleId(routine.id);
-      const did = await execute({ command: s.command, payload: s.payload, actor: id, auditEvent: "routine.step", detail: { routineId: routine.id, step: step + 1, by }, cause: { chain: [id] }, wanted: () => !run.over });
+      const did = await execute({ command: s.command, payload: s.payload, actor: id, auditEvent: "routine.step", detail: { routineId: routine.id, step: step + 1, by }, cause: { chain: [id] }, begun: by, wanted: () => !run.over });
       if (run.over) return;
       if (!did.ok) {
         desk.stopped.set(routine.id, { step, why: did.message });

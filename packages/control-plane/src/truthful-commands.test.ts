@@ -346,6 +346,7 @@ function makeShowDeps(): { deps: DispatchDeps; bridge: MockRenderBridge; state: 
   state.guests.set("G1", {
     guestId: "G1",
     layout: "full",
+    letIn: false,
     muted: false,
     returnConfig: { mode: "programMinusSelf", includeOtherGuests: true },
   });

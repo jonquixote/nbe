@@ -53,6 +53,8 @@ final class LiveLevelsTests: XCTestCase {
         l.heard(.init(busPeakDbfs: ["mic": -6]), at: at(0))
         XCTAssertEqual(l.now(mic), .sound(bus: "mic", dbfs: -6))
         XCTAssertEqual(l.now(.sound(bus: "guest:g1", dbfs: -33)), .sound(bus: "guest:g1", dbfs: -33))
+        l.heard(.init(busPeakDbfs: ["mic": -6, "guestIn:g1": -12]), at: at(0))
+        XCTAssertEqual(l.now(.unheard(bus: "guestIn:g1", dbfs: -40)), .unheard(bus: "guestIn:g1", dbfs: -12), "a voice nobody else hears, too")
         XCTAssertEqual(l.now(.on(.red)), .on(.red), "a line that is no sound's stays as it is")
         XCTAssertEqual(l.bars([0.1]), TopBar.buses.map { $0 == "mic" ? 0.9 : 0 })
         l.expire(now: at(LiveLevels.stale))
