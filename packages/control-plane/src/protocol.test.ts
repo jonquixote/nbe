@@ -123,6 +123,7 @@ const SAMPLE_PAYLOADS: Record<string, unknown> = {
   "audio.analyzer.set": { active: true },
   "guest.mute": { guestId: "remote_1", muted: true },
   "guest.backstage": { guestId: "remote_1", backstage: false },
+  "guest.message": { guestId: "remote_1", text: "Please wrap up" },
   "audio.talkback": { on: true, guestId: "remote_1" },
   "guest.connect": { guestId: "remote_1", whipUrl: "https://example.test/remote_1/whip" },
   "guest.disconnect": { guestId: "remote_1" },

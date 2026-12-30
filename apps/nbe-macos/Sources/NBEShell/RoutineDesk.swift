@@ -143,6 +143,9 @@ public enum RoutineDesk {
         case "audio.duck": return on("enabled") == false ? "Music back up" : "Music down"
         case "guest.mute": return "\(guest(text("guestId") ?? "", inputs)) \(on("muted") == false ? "open" : "muted")"
         case "guest.backstage": return on("backstage") == false ? "Let \(guest(text("guestId") ?? "", inputs)) in" : "\(guest(text("guestId") ?? "", inputs)) backstage"
+        case "guest.message":
+            let who = guest(text("guestId") ?? "", inputs), words = text("text") ?? ""
+            return words.isEmpty ? "Nothing on \(who)\u{2019}s screen" : "To \(who): \(words)"
         case "marker.add": return "Mark this moment"
         case "record.start": return "Start recording"
         default: return s.command

@@ -49,6 +49,8 @@ final class RoutineDeskTests: XCTestCase {
         XCTAssertEqual(words(.guestMute(guestId: "g1", muted: true)), "Ana muted")
         XCTAssertEqual(words(.guestBackstage(guestId: "g1", backstage: false)), "Let Ana in")
         XCTAssertEqual(words(.guestBackstage(guestId: "g1", backstage: true)), "Ana backstage")
+        XCTAssertEqual(words(.guestMessage(guestId: "g1", text: "Please wrap up")), "To Ana: Please wrap up")
+        XCTAssertEqual(words(.guestMessage(guestId: "g1", text: "")), "Nothing on Ana\u{2019}s screen")
         XCTAssertEqual(words(.tickerSource(.rss)), "Ticker: the news")
         XCTAssertEqual(words(.tickerSet(.paused(true))), "Ticker stands")
         XCTAssertEqual(words(.recordStart(outputId: nil)), "Start recording")

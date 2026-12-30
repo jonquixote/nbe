@@ -214,6 +214,9 @@ struct InputRowView: View {
             if let bus = row.fader {
                 FaderView(model: model, bus: bus, title: row.name).padding(.leading, 29)
             }
+            if row.kind == .guest, row.fader != nil {
+                GuestWordsField(model: model, guestId: String(row.id.dropFirst("guest:".count)), name: row.name).padding(.leading, 29)
+            }
             if let device = row.device, let (words, trouble) = InputDevices.note(device) {
                 Text(words).font(.system(size: 10.5, weight: .medium)).foregroundStyle(trouble ? Color.core(.orange) : Color.faint)
                     .fixedSize(horizontal: false, vertical: true)
@@ -307,6 +310,17 @@ struct InputRowView: View {
                 let back = ShellCommand.guestBackstage(guestId: g, backstage: true)
                 Button("Send Backstage: Nobody Hears Them") { model.run(back) }
                     .disabled(!model.may(back) || model.status.viewSources?.contains(row.id) == true)
+                Divider()
+            }
+            if row.fader != nil {
+                Menu("Words for \(row.name)\u{2019}s Screen") {
+                    GuestCards(model: model, guestId: g)
+                    if GuestWords.now(g, status: model.status) != nil {
+                        Divider()
+                        Button("Take It Off Their Screen") { model.run(GuestWords.away(g)) }
+                    }
+                }
+                .disabled(!model.may(GuestWords.away(g)))
                 Divider()
             }
         }
@@ -587,6 +601,72 @@ struct GuestHeardKey: View {
                 if !Task.isCancelled { turning = nil }
             }
         }
+    }
+}
+
+/// The cards of a menu, each sent by its press (v0.4.46 row 93).
+struct GuestCards: View {
+    @ObservedObject var model: ShellModel
+    let guestId: String
+
+    var body: some View {
+        ForEach(GuestWords.cards, id: \.self) { card in
+            Button(card) { if let go = GuestWords.send(card, to: guestId) { model.run(go) } }
+        }
+    }
+}
+
+/// What stands on a guest's own page, and what can be put there (v0.4.46 row
+/// 93): a press opens the cards, one more sends one, and they are read at once.
+struct GuestWordsField: View {
+    @ObservedObject var model: ShellModel
+    let guestId: String
+    let name: String
+    @State private var writes = false
+    @State private var draft = ""
+
+    var body: some View {
+        let now = GuestWords.now(guestId, status: model.status)
+        HStack(spacing: 4) {
+            Menu {
+                GuestCards(model: model, guestId: guestId)
+                Divider()
+                Button("Write Something Else\u{2026}") { draft = now.map { GuestWords.cards.contains($0) ? "" : $0 } ?? ""; writes = true }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.bubble").font(.system(size: 10)).foregroundStyle(Color.faint)
+                    Text(now ?? "Words for \(name)\u{2019}s screen").font(.system(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(now == nil ? Color.faint : Color.etched)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color.faint)
+                }
+                .padding(.horizontal, 9).frame(height: 24)
+                .background(Slot()).contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .help(now.map { "On \(name)\u{2019}s screen: \($0)" } ?? "What you choose is on \(name)\u{2019}s own screen at once. The viewers do not see it")
+            .popover(isPresented: $writes, arrowEdge: .trailing) { writing.padding(14).frame(width: 320) }
+            if now != nil {
+                Button { model.run(GuestWords.away(guestId)) } label: {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.faint).frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Take it off \(name)\u{2019}s screen").accessibilityLabel("Take it off \(name)\u{2019}s screen")
+            }
+        }
+        .disabled(!model.may(GuestWords.away(guestId)))
+    }
+
+    private var writing: some View {
+        HStack(spacing: 8) {
+            TextField("Words for \(name)\u{2019}s screen", text: $draft).font(.system(size: 13)).glassField().onSubmit(sendDraft)
+            Button(action: sendDraft) { KeyWord("SEND") }
+                .buttonStyle(BoardButtonStyle(role: .next, lit: false)).disabled(GuestWords.send(draft, to: guestId) == nil)
+        }
+    }
+
+    private func sendDraft() {
+        if let go = GuestWords.send(draft, to: guestId) { model.run(go) }
+        writes = false
     }
 }
 

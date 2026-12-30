@@ -334,6 +334,8 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
         public let displayName: String?
         public let muted: Bool
         public let letIn: Bool?
+        /// v0.4.46 row 93: what stands on their page from the operator.
+        public let message: String?
     }
 
     public var showState: String?

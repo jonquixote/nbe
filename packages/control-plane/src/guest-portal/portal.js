@@ -11,7 +11,30 @@
 // A refused link (401) is final: the page says so and stops. It never
 // retries a refusal, because every publish attempt the media server admits
 // spends one of the link's uses. A network failure is retried, backing off.
+//
+// Once they are in, the page asks where they stand (v0.4.46 row 93) and says
+// it large: whether the viewers see and hear them, whether they may be next,
+// and what the operator writes to them.
 "use strict";
+
+// What a guest is told of where they stand; `mic`: they have not muted
+// themselves; `camera`: they send a picture and not a voice alone.
+function standWords(stand, mic, camera) {
+  const see = camera ? "The viewers see you" : "The viewers see your name";
+  const talk = !stand.talk ? "" : "The show is talking to you alone. " +
+    (!mic ? "You have muted yourself: unmute to answer."
+      : stand.heard ? "The viewers still hear what you say." : "Only the show hears your answer.");
+  if (stand.air) {
+    const text = !stand.heard ? see + ". The show has muted you: they do not hear you."
+      : !mic ? see + ". You have muted yourself: they do not hear you."
+        : camera ? "The viewers see and hear you." : see + " and hear you.";
+    return { kind: "air", title: "YOU ARE ON THE AIR", text, talk };
+  }
+  if (stand.heard && !mic) return { kind: "air", title: "YOU ARE IN THE SHOW", text: "You have muted yourself: nobody hears you.", talk };
+  if (stand.heard) return { kind: "air", title: "THE VIEWERS HEAR YOU", text: stand.next ? "They do not see you yet: you may be next." : "They do not see you now.", talk };
+  if (stand.next) return { kind: "next", title: "STAND BY", text: "You may be next. Nobody hears you yet.", talk };
+  return { kind: "", title: "BACKSTAGE", text: (stand.muted ? "Nobody hears you." : "Nobody hears you yet.") + " You hear the show.", talk };
+}
 
 (() => {
   const API = "/nbe/v0.3/guest";
@@ -64,12 +87,96 @@
     return r;
   }
 
-  function dead(message) {
+  // The page's last words: nothing of it goes on, the camera least of all.
+  function end(message, kind) {
     leaving = true;
     stop();
-    $("ready").hidden = true;
-    $("live").hidden = true;
-    status(message || (wasIn ? OVER : DEAD), "bad");
+    if (stream) for (const t of stream.getTracks()) t.stop();
+    if (awake) awake.release().catch(() => {});
+    for (const id of ["ready", "live", "me", "stand", "message"]) $(id).hidden = true;
+    $("title").hidden = wasIn;
+    $("status").hidden = false;
+    document.title = wasIn ? "Your call is over" : "Join the show";
+    status(message, kind);
+  }
+
+  function dead(message) {
+    end(message || (wasIn ? OVER : DEAD), "bad");
+  }
+
+  // Where the guest stands, as the show last said; not while the call is down.
+  let stand = null;
+  function paint() {
+    if (leaving) return;
+    const on = stand !== null && pub !== null && pub.connectionState === "connected";
+    $("stand").hidden = !on;
+    $("status").hidden = on;
+    if (!on) {
+      document.title = "Join the show";
+      return;
+    }
+    const w = standWords(stand, micOn, stream.getVideoTracks().length > 0);
+    $("stand").className = "stand " + w.kind;
+    for (const [id, text] of [["where", w.title], ["why", w.text], ["talk", w.talk]]) {
+      if ($(id).textContent !== text) $(id).textContent = text;
+    }
+    $("talk").hidden = w.talk === "";
+    document.title = w.title;
+  }
+
+  function told(message) {
+    const box = $("message");
+    const isNew = message !== null && (box.hidden || $("words").textContent !== message);
+    box.hidden = message === null;
+    $("words").textContent = message || "";
+    if (!isNew) return;
+    // The motion begins again only for a class that has been away.
+    box.classList.remove("new");
+    void box.offsetWidth;
+    box.classList.add("new");
+    if (navigator.vibrate) navigator.vibrate(80);
+  }
+
+  // Asks for as long as they are in: each question is answered when what the
+  // page knows is not so any more, and at the latest after half a minute.
+  let watching = false;
+  async function watch() {
+    if (watching) return;
+    watching = true;
+    let tag = "";
+    let wait = 1000;
+    while (!leaving) {
+      try {
+        const r = await fetch(API + "/" + guestId + "/stand?was=" + encodeURIComponent(tag), { headers: auth, cache: "no-store" });
+        if (leaving) return;
+        if (r.status === 410) return dead(OVER);
+        if (!r.ok) throw new Error("no answer");
+        stand = await r.json();
+        if (leaving) return;
+        tag = stand.tag;
+        wait = 1000;
+        told(stand.message);
+        paint();
+      } catch {
+        // Better nothing than what may not be so any more.
+        stand = null;
+        tag = "";
+        paint();
+        await new Promise((next) => setTimeout(next, wait));
+        wait = Math.min(wait * 2, 10000);
+      }
+    }
+  }
+
+  // A phone that goes dark stops its camera.
+  let awake = null;
+  async function stayAwake() {
+    if (leaving || !navigator.wakeLock || document.visibilityState !== "visible") return;
+    try {
+      awake = await navigator.wakeLock.request("screen");
+    } catch {
+      awake = null;
+    }
   }
 
   // H.264 (constrained baseline first) then VP8: what the show can decode.
@@ -134,10 +241,11 @@
     }
     pc.addEventListener("connectionstatechange", () => {
       if (pc !== pub || leaving) return;
+      paint();
       if (pc.connectionState === "connected") {
         retryMs = 2000;
         wasIn = true;
-        status("You are connected. The operator puts you on air.", "good");
+        status("You are connected.", "good");
       } else if (pc.connectionState === "failed") {
         reconnect();
       } else if (pc.connectionState === "disconnected") {
@@ -195,6 +303,7 @@
     if (reconnecting || leaving) return;
     reconnecting = true;
     stop();
+    paint();
     status("Connection lost. Reconnecting…", "bad");
     const wait = retryMs;
     retryMs = Math.min(retryMs * 2, 15000);
@@ -247,11 +356,31 @@
         ...(micId ? { deviceId: { exact: micId } } : {}),
       },
     });
+    for (const t of stream.getAudioTracks()) t.enabled = micOn;
     $("self").srcObject = stream;
     const seen = stream.getVideoTracks().length > 0;
     $("self").hidden = !seen;
     $("unseen").hidden = seen;
     meter();
+  }
+
+  // Another camera or microphone. In the show it takes the other's place in the
+  // call; one that does not open leaves the ones before it.
+  let using = [];
+  async function change() {
+    const wanted = [$("camera").value, $("microphone").value];
+    try {
+      await open(...wanted);
+      using = wanted;
+    } catch {
+      await open(...using).catch(() => {});
+      [$("camera").value, $("microphone").value] = using;
+    }
+    if (pub === null) return;
+    for (const sender of pub.getSenders()) {
+      const track = sender.track && stream.getTracks().find((t) => t.kind === sender.track.kind);
+      if (track) await sender.replaceTrack(track).catch(() => {});
+    }
   }
 
   let meterCtx = null;
@@ -314,8 +443,10 @@
       status("Your microphone could not be opened. Allow it for this page, then reload.", "bad");
       return;
     }
-    $("camera").addEventListener("change", () => open($("camera").value, $("microphone").value).catch(() => {}));
-    $("microphone").addEventListener("change", () => open($("camera").value, $("microphone").value).catch(() => {}));
+    using = [$("camera").value, $("microphone").value];
+    $("camera").addEventListener("change", change);
+    $("microphone").addEventListener("change", change);
+    $("me").hidden = false;
     $("ready").hidden = false;
     status(ready);
   }
@@ -327,6 +458,13 @@
       await publish();
       $("ready").hidden = true;
       $("live").hidden = false;
+      $("title").hidden = true;
+      $("devices").open = false;
+      // What the call was made with, a picture or none, it keeps.
+      if (stream.getVideoTracks().length === 0) $("camera").disabled = true;
+      else for (const o of [...$("camera").options]) if (o.value === NONE) o.remove();
+      watch();
+      stayAwake();
       await listen();
     } catch (e) {
       if (e instanceof Refused) return dead();
@@ -339,15 +477,17 @@
     micOn = !micOn;
     for (const t of stream.getAudioTracks()) t.enabled = micOn;
     $("mute").textContent = micOn ? "MUTE MY MIC" : "UNMUTE MY MIC";
+    $("mute").className = micOn ? "" : "on";
+    paint();
   });
 
   $("leave").addEventListener("click", () => {
-    leaving = true;
-    stop();
-    if (stream) for (const t of stream.getTracks()) t.stop();
     sessionStorage.removeItem("nbe-guest");
-    $("live").hidden = true;
-    status("You have left the show. Thank you.", "good");
+    end("You have left the show. Thank you.", "good");
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (wasIn) stayAwake();
   });
 
   window.addEventListener("pagehide", () => {

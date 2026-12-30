@@ -739,6 +739,8 @@ export const CommandPayloadSchemas = {
   // v0.4.46 row 92: heard by the viewers and the other guests, or by nobody
   // but whoever talks to them.
   "guest.backstage": z.object({ guestId: id, backstage: z.boolean() }).strict(),
+  // v0.4.46 row 93: words to a guest, on their own page; "" takes them away.
+  "guest.message": z.object({ guestId: id, text: z.string().max(200) }).strict(),
   // v0.4.46 row 11: the operator's microphone talks to one guest, or to
   // every guest when none is named, off the air; `on: false` ends it.
   "audio.talkback": z.object({ on: z.boolean(), guestId: id.optional() }).strict(),

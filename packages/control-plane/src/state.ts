@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename, join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
+import type { Stand } from "./guest-stand.js";
 import {
   DUMPED_MAX,
   LIVE_CUES_MAX,
@@ -443,6 +444,8 @@ export interface GuestState {
   muted: boolean;
   /** v0.4.46 row 92: the viewers and the other guests hear them. Until then they are backstage. */
   letIn: boolean;
+  /** v0.4.46 row 93: what the operator wrote to them, on their page until it is taken away. */
+  message?: string | undefined;
   placeholderAssetId?: string | undefined;
   returnConfig: {
     mode: "programMinusSelf" | "producerMix" | "mute";
@@ -2010,6 +2013,21 @@ export class ControlPlaneState {
     return Object.fromEntries([...this.doors()].filter(([id, now]) => (before.get(id) ?? false) !== now));
   }
 
+  /** What the guest's own page says (v0.4.46 row 93): of themselves, and nothing else of the show. */
+  guestStand(guestId: string): Stand {
+    const g = this.guests.get(guestId);
+    const muted = g !== undefined && (g.muted || [`guest:${guestId}`, "master"].some((bus) => this.audioBuses.get(bus)?.muted === true));
+    const air = !this.fallbackActive && !this.ftbActive && this.isOnView(guestId);
+    return {
+      air,
+      next: !air && this.guestsSeenIn(this.previewItem).some((s) => s.guestId === guestId),
+      heard: g?.letIn === true && !muted,
+      muted,
+      talk: this.talkback !== null && (this.talkback.guestId === null || this.talkback.guestId === guestId),
+      message: g?.message ?? null,
+    };
+  }
+
   /** Whether the viewers see the guest now. */
   isOnView(guestId: string): boolean {
     return this.guestsSeenIn(this.viewItem).some((g) => g.guestId === guestId);
@@ -3252,6 +3270,15 @@ export class ControlPlaneState {
     if (!live) this.streamLiveSinceMs = null;
   }
 
+  /**
+   * The snapshot for `GET /status`, which asks for no token: without what the
+   * operator wrote to a guest (v0.4.46 row 93). It goes to who has signed in.
+   */
+  publicStatus(renderNode?: Parameters<ControlPlaneState["statusSnapshot"]>[0]): Record<string, unknown> {
+    const all = this.statusSnapshot(renderNode);
+    return { ...all, guests: (all["guests"] as Array<Record<string, unknown>>).map(({ message: _, ...g }) => g) };
+  }
+
   statusSnapshot(
     renderNode: { connected: boolean; clockState: string; lastAppliedStateVersion: number | null } = {
       connected: false,
@@ -3289,7 +3316,7 @@ export class ControlPlaneState {
       audioBuses: Object.fromEntries([...this.audioBuses].map(([bus, b]) => [bus, { muted: b.muted, gainDb: b.gainDb ?? null }])),
       // v0.4.46 row 17: the library's own level in each item that sets one.
       libraryLevels: Object.fromEntries(this.libraryLevels),
-      guests: [...this.guests.values()].map((g) => ({ guestId: g.guestId, displayName: g.displayName ?? null, muted: g.muted, letIn: g.letIn })),
+      guests: [...this.guests.values()].map((g) => ({ guestId: g.guestId, displayName: g.displayName ?? null, muted: g.muted, letIn: g.letIn, message: g.message ?? null })),
       visibleOverlays: Array.from(this.visibleOverlays),
       fallbackActive: this.fallbackActive,
       // The operator's view (2026-12-01): STARTING until the engine reports

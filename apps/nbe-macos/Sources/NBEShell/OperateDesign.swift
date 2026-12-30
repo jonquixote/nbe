@@ -842,6 +842,8 @@ public enum Inputs {
             let backstage = state?.letIn == false && !waits
             if word == "connected" { word = state?.letIn == true ? "in the show" : backstage ? "backstage" : "here" }
             if backstage, muted { word = "backstage, muted" }
+            // What is left on their screen is seen from here too.
+            if let reads = state?.message, !waits { word += ", reads \u{201C}\(reads)\u{201D}" }
             rows.append(InputRow(id: source, kind: .guest, name: name, detail: word, role: role,
                                  level: peak[backstage ? InputRow.arriving(source) : source] ?? nil, muted: muted, waits: waits, backstage: backstage, defaultName: plain,
                                  fader: state == nil || waits ? nil : source))
@@ -884,8 +886,8 @@ public enum InputFold {
         case .microphone: return (narrow ? 85 : line) + 22 + (row.device == nil ? 0 : 30) + note
         case .camera: return line + note
         case .guest where row.waits: return (narrow ? 82 : line) + (link ? 21 : 0)
-        // Counted with the keys under the name, where a long name puts them.
-        case .guest: return line + (row.fader == nil ? 0 : 56)
+        // Beside the name there is room for every key, the longest too, from here.
+        case .guest: return line + (row.fader == nil ? 0 : width < 390 ? 86 : 54)
         // Nothing open has no sound, and one key.
         case .page: return line + 33 + (row.role == .done ? 0 : narrow ? 64 : 33)
         case .screen: return line + (row.role == .done ? 0 : 33)

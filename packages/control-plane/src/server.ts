@@ -3,6 +3,7 @@
 //! Companion speaks the §5.4/§16 WS bus; the HTTP listener is §10.4's health
 //! endpoint, full stop. No second transport.
 
+import { StandWatch } from "./guest-stand.js";
 import { guestPortalConfig, handleGuestPortal, isGuestPortalPath, type GuestPortalConfig } from "./guest-portal.js";
 import { GuestCalls } from "./guest-calls.js";
 import { linkTokenId, mediaAuthDecision, RefusalAudit, REFUSAL_WINDOW_MS, type MediaAuthDecision, type MediaAuthRequest } from "./guest-links.js";
@@ -1552,6 +1553,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     }
   }
 
+  /** v0.4.46 row 93: the guests' pages that wait to hear that they stand elsewhere. */
+  const stands = new StandWatch((guestId) => state.guestStand(guestId));
+
   /** SPEC §5.4.1: one stateChange frame per accepted command, to observers. */
   function broadcastStateChange(stateVersion: number, changed: string[]): void {
     const frame = {
@@ -1565,6 +1569,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       if (client.closed || client.render !== null) continue; // render nodes get directives, not state frames
       client.push(frame);
     }
+    stands.changed();
     emitItemStatus();
   }
 
@@ -1701,7 +1706,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     }
     if (req.method === "GET" && req.url === `${WS_PATH}/status`) {
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ v: PROTOCOL_VERSION, ok: true, ...state.statusSnapshot(renderNodeStatus()) }));
+      res.end(JSON.stringify({ v: PROTOCOL_VERSION, ok: true, ...state.publicStatus(renderNodeStatus()) }));
       return;
     }
     res.statusCode = 404;
@@ -2423,7 +2428,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   // only, never the control socket, `/status` or the media server's hook.
   let guestHttp: Server | null = null;
   if (opts.guestListen !== undefined) {
-    const portalDeps = { links: state.guestLinks, config: opts.guestPortal ?? guestPortalConfig({}), audit, refusals: new RefusalAudit() };
+    const portalDeps = { links: state.guestLinks, stands, config: opts.guestPortal ?? guestPortalConfig({}), audit, refusals: new RefusalAudit() };
     const portal = createServer((req: IncomingMessage, res: ServerResponse) => {
       const pathname = new URL(req.url ?? "", "http://localhost").pathname;
       if (!isGuestPortalPath(pathname)) {

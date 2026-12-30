@@ -65,6 +65,7 @@
     "audio.analyzer.set": {},
     "guest.mute": { "deferred": ["audioLevel"] },
     "guest.backstage": { "note": "a show may not run it" },
+    "guest.message": { "note": "a show may not run it" },
     "audio.talkback": { "deferred": ["audioLevel"], "note": "v0.4.46 row 11: the mic leaves the program while it talks to the guests; who it talks to is no field a rule names" },
     "element.toggle": {},
     "element.set": {},

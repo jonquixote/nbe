@@ -1225,6 +1225,7 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["guest.connect", { guestId: "g1", whipUrl: "https://guest.invalid/g1/whip" }],
     ["guest.mute", { guestId: "g1", muted: true }],
     ["guest.backstage", { guestId: "g1", backstage: false }],
+    ["guest.message", { guestId: "g1", text: "Please wrap up" }],
     // v0.4.46 row 11: talk to a guest, then stop.
     ["audio.talkback", { on: true, guestId: "g1" }],
     ["audio.talkback", { on: false }],

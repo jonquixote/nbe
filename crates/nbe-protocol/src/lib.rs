@@ -314,6 +314,7 @@ pub mod command {
         "audio.talkback",
         "guest.mute",
         "guest.backstage",
+        "guest.message",
         // 16.9 guest
         "guest.connect",
         "guest.disconnect",

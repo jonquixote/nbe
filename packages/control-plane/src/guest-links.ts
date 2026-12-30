@@ -152,6 +152,20 @@ export class GuestLinks {
     return e !== undefined && !e.revoked && e.guestId === guestId;
   }
 
+  /**
+   * Whether the page holding `token` may be told where its guest stands
+   * (v0.4.46 row 93): "in" while a call came in with that link, "over" once it
+   * has been withdrawn, "no" for anything else. Only from where the call came
+   * from, as everything else a used link is good for.
+   */
+  holds(token: string, guestId: string, ip: string): "in" | "over" | "no" {
+    const v = this.verify(token);
+    const e = v.ok ? this.ledger.get(v.claims.jti) : undefined;
+    if (!v.ok || e === undefined || e.guestId !== guestId || e.boundIp !== ip) return "no";
+    if (e.revoked) return "over";
+    return [...this.calls.values()].includes(v.claims.jti) ? "in" : "no";
+  }
+
   private forgetCalls(jti: string): void {
     for (const [id, by] of this.calls) if (by === jti) this.calls.delete(id);
   }

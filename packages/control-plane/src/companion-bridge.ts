@@ -184,7 +184,7 @@ export function packageBindings(packageDir: string): ControlBinding[] {
  * §16.14): a show can come from anyone, and a key can be labelled anything.
  * Preflight refuses such a show; a bridge started with one has no such key.
  */
-const NOT_FOR_A_SHOW: ReadonlySet<string> = new Set(["input.set", "guest.backstage", "webcam.set", "stream.place.set", "chat.set", "ticker.feed.set", "routine.set", "routine.remove", "routine.watch"]);
+const NOT_FOR_A_SHOW: ReadonlySet<string> = new Set(["input.set", "guest.backstage", "guest.message", "webcam.set", "stream.place.set", "chat.set", "ticker.feed.set", "routine.set", "routine.remove", "routine.watch"]);
 function ofAnyShow(b: ControlBinding): boolean {
   const payload = (b.payload ?? {}) as Record<string, unknown>;
   if (NOT_FOR_A_SHOW.has(b.action)) return false;

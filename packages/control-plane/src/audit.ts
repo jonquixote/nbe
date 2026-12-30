@@ -146,6 +146,8 @@ export const ON_AIR_COMMANDS: ReadonlySet<string> = new Set([
   "guest.mute",
   // v0.4.46 row 92: letting a guest in, or out, must not wait on it either.
   "guest.backstage",
+  // v0.4.46 row 93.
+  "guest.message",
   // v0.4.46 row 11: talkback takes the mic off the air; ending it must not
   // wait on the audit disk.
   "audio.talkback",

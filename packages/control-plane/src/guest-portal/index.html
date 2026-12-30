@@ -11,19 +11,33 @@
 </head>
 <body>
 <main>
-  <h1>Join the show</h1>
+  <h1 id="title">Join the show</h1>
   <p id="status" class="status" role="status" aria-live="polite">Getting ready…</p>
-  <section id="ready" hidden>
+  <section id="stand" class="stand" aria-live="assertive" hidden>
+    <strong id="where"></strong>
+    <span id="why"></span>
+    <span id="talk" class="talk" hidden></span>
+  </section>
+  <section id="message" class="message" aria-live="assertive" hidden>
+    <span>FROM THE SHOW</span>
+    <strong id="words"></strong>
+  </section>
+  <section id="me" hidden>
     <video id="self" class="self" autoplay muted playsinline></video>
     <p id="unseen" class="unseen" hidden>The viewers see your name and hear your voice.</p>
     <div class="meter" aria-hidden="true"><div id="level" class="level"></div></div>
-    <label>Camera <select id="camera"></select></label>
-    <label>Microphone <select id="microphone"></select></label>
+    <details id="devices" open>
+      <summary>Camera and microphone</summary>
+      <label>Camera <select id="camera"></select></label>
+      <label>Microphone <select id="microphone"></select></label>
+    </details>
+  </section>
+  <section id="ready" hidden>
     <p class="hint">Wear headphones: you will hear the show, and the show must not hear itself through you.</p>
     <button id="join" class="go" type="button">JOIN</button>
   </section>
   <section id="live" hidden>
-    <p class="hint">You will hear the show here, without yourself. The operator puts you on air.</p>
+    <p class="hint">You hear the show here, without yourself.</p>
     <audio id="ret" autoplay></audio>
     <button id="mute" type="button">MUTE MY MIC</button>
     <button id="leave" class="stop" type="button">LEAVE</button>

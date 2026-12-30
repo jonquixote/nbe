@@ -48,6 +48,7 @@ export const STEPS: ReadonlySet<string> = new Set<CommandName>([
   "audio.duck",
   "guest.mute",
   "guest.backstage",
+  "guest.message",
   "marker.add",
   "record.start",
 ]);

@@ -760,7 +760,9 @@ Mac's screen, though, so it can be in the picture of a screen you show.
 A guest joins from a web browser with one link: no app, no password. They
 see themselves, choose their camera and microphone, press **JOIN**, and hear
 the show without their own voice (headphones, so the show does not hear
-itself through them).
+itself through them). From then on their page says, large, where they stand:
+**BACKSTAGE**, **STAND BY** when the scene in the Preview shows them, and
+**YOU ARE ON THE AIR**.
 
 1. In **INPUTS**, press **INVITE** on the guest's row. The show waits for them
    from then on, and their invite is copied: paste it into a message to them.
@@ -787,6 +789,11 @@ itself through them).
    - **LET IN** on their row lets them speak before they are seen, or without
      being seen at all. Once they are in, **MUTE** is there instead.
    - **Send Backstage** is under the three dots on their name.
+   - **Words for their screen**: right-click their name and choose a card
+     ("Please wrap up", "Stand by, you are next"), and it is on their own page.
+     Their row says what they read until you take it off. The viewers do not
+     see it. With their row open, the same is under their level, and there you
+     can write words of your own.
 5. An invite lasts an hour. Each join and each reconnect uses one of its 20;
    opening or reloading the page does not. Once the guest has joined, the
    invite works only from where they joined, so a forwarded copy is useless.

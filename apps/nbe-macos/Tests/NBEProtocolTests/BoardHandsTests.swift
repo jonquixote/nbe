@@ -1797,6 +1797,26 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.last, .guestMute(guestId: "g1", muted: true))
     }
 
+    /// Row 93: a card on the guest's own screen in two presses, the row says
+    /// that it is there, and it comes off again.
+    func testACardIsHeldUpToAGuest() throws {
+        let name = CGPoint(x: 60, y: try input("guest:g1").y - 6), menu = "Words for Ana\u{2019}s Screen"
+        try choose("Please wrap up", from: menu, at: name)
+        XCTAssertEqual(model.fixtureSent, [.guestMessage(guestId: "g1", text: "Please wrap up")])
+        model.status.guests = [try JSONDecoder().decode(StatusSnapshot.Guest.self, from: Data(#"{"guestId":"g1","displayName":"Ana","muted":false,"letIn":true,"message":"Please wrap up"}"#.utf8))]
+        turn(0.3)
+        picture("words")
+        let away = ShellCommand.guestMessage(guestId: "g1", text: "")
+        try choose("Take It Off Their Screen", from: menu, at: name)
+        XCTAssertEqual(model.fixtureSent.dropFirst(), [away])
+        // Opened, the row has what stands there under the level, with a cross.
+        click(CGPoint(x: layout.side - 20, y: name.y + 6))
+        turn(0.4)
+        picture("words-open")
+        click(CGPoint(x: layout.side - 23, y: name.y + 68))
+        XCTAssertEqual(model.fixtureSent.dropFirst(2), [away])
+    }
+
     /// Row 88: a page's background goes by a press on its row, and comes back.
     func testAPagesBackgroundIsTakenAwayByOnePress() throws {
         click(CGPoint(x: layout.side - 20, y: try input("browser:web").y))

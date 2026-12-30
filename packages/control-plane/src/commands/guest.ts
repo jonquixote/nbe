@@ -85,6 +85,18 @@ export function guestHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
     },
   });
 
+  // v0.4.46 row 93: words to a guest, which only their own page shows.
+  reg.set("guest.message", {
+    forward: false,
+    handler: (ctx, payload): HandlerOutput => {
+      if (ctx.byRule && !ctx.begun) throw new CpError("E_AUTH", "a guest is written to by the operator: a rule may not");
+      const guest = mustGuest(ctxStateOf(ctx), String(payload.guestId));
+      // eslint-disable-next-line no-control-regex
+      guest.message = String(payload.text).replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim() || undefined;
+      return {};
+    },
+  });
+
   // SPEC v0.4.44 row 1: the engine draws a guest where its scene's element
   // puts it, and has no route for a layout or a placeholder. Both answered
   // ok and forwarded a directive the engine acknowledged and ignored. An

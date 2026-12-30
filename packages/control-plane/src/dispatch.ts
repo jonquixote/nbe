@@ -260,6 +260,7 @@ const OPERATOR_COMMANDS = new Set([
   "audio.talkback",
   "guest.mute",
   "guest.backstage",
+  "guest.message",
   "guest.setLayout",
   "guest.placeholder",
   "guest.configureReturn",

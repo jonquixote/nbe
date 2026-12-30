@@ -99,7 +99,7 @@ final class OperateControlsTests: XCTestCase {
             .tickerOverride(items: [.init("One"), .init("Two")]), .tickerSource(.mixed), .tickerSkip(id: "a:1", skipped: true), .tickerSet(.speed(nil)),
             .tickerFeedSet(url: "https://example.com/rss"), .tickerRefresh,
             .guestConnect(guestId: "g1", whipUrl: GuestJoin.whipURL(guestId: "g1", port: 8889)),
-            .guestDisconnect(guestId: "g1"), .guestMute(guestId: "g1", muted: true), .guestBackstage(guestId: "g1", backstage: true), .guestLink(guestId: "g1"),
+            .guestDisconnect(guestId: "g1"), .guestMute(guestId: "g1", muted: true), .guestBackstage(guestId: "g1", backstage: true), .guestMessage(guestId: "g1", text: "Please wrap up"), .guestLink(guestId: "g1"),
             .breakingHide, .graphicHide(templateId: "tpl_name"),
         ]
         commands += [GraphicControl.show(nameTpl, values: ["name": "Alex", "role": "Studio"]),

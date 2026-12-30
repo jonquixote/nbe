@@ -16,6 +16,9 @@
 //!   whether the link is good, spending nothing (`GuestLinks.inspect`), its
 //!   posture, and the ICE servers for it. A dead link answers 401 and the
 //!   page says so and stops: it never retries a refusal.
+//! - `GET /nbe/v0.3/guest/<id>/stand?was=<tag>` (the same header): whether
+//!   the viewers see and hear them, and the operator's words to them
+//!   (`guest-stand.ts`), once they are in. An invite withdrawn answers 410.
 //! - `POST /nbe/v0.3/guest/<id>/whip`: the guest's WHIP offer, passed to the
 //!   media server's `<id>/whip` with the link (its admission hook spends a
 //!   use and binds the link to the guest's address) and the guest's address
@@ -44,11 +47,12 @@ import { readFileSync } from "node:fs";
 
 import type { AuditLog } from "./audit.js";
 import { REFUSAL_WINDOW_MS, RefusalAudit, returnPath, type GuestLinks, type LinkPosture } from "./guest-links.js";
+import type { StandWatch } from "./guest-stand.js";
 
 export const GUEST_PAGE = "/guest";
 export const GUEST_API = "/nbe/v0.3/guest";
 
-const API_RE = /^\/nbe\/v0\.3\/guest\/([A-Za-z0-9_-]{1,64})\/(config|whip|return)(?:\/([A-Za-z0-9_-]{1,128}))?$/;
+const API_RE = /^\/nbe\/v0\.3\/guest\/([A-Za-z0-9_-]{1,64})\/(config|stand|whip|return)(?:\/([A-Za-z0-9_-]{1,128}))?$/;
 
 /** An SDP offer is at most this long. */
 export const GUEST_BODY_MAX = 64 * 1024;
@@ -70,6 +74,8 @@ export interface GuestPortalConfig {
 
 export interface GuestPortalDeps {
   links: GuestLinks;
+  /** Where each guest stands (v0.4.46 row 93). */
+  stands: StandWatch;
   config: GuestPortalConfig;
   audit: AuditLog;
   /** Test seam; the global fetch by default. */
@@ -227,7 +233,7 @@ export async function handleGuestPortal(req: IncomingMessage, res: ServerRespons
     return reply(res, 404);
   }
   const guestId = route[1]!;
-  const kind = route[2] as "config" | "whip" | "return";
+  const kind = route[2] as "config" | "stand" | "whip" | "return";
   const session = route[3];
   // No link was ever issued for this guest: nothing to ask the media server.
   if (!deps.links.isGuestPath(guestId)) {
@@ -236,7 +242,7 @@ export async function handleGuestPortal(req: IncomingMessage, res: ServerRespons
   }
   if (req.method === "OPTIONS") {
     req.resume();
-    return reply(res, 204, undefined, { allow: kind === "config" ? "GET" : session === undefined ? "POST" : "PATCH, DELETE" });
+    return reply(res, 204, undefined, { allow: kind === "config" || kind === "stand" ? "GET" : session === undefined ? "POST" : "PATCH, DELETE" });
   }
   const token = bearerOf(req);
   const ip = guestAddress(req, deps.config.trustForwardedFor);
@@ -283,6 +289,25 @@ export async function handleGuestPortal(req: IncomingMessage, res: ServerRespons
     };
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify(body));
+    return;
+  }
+
+  if (kind === "stand") {
+    req.resume();
+    if (req.method !== "GET" || session !== undefined) return reply(res, 405, undefined, { allow: "GET" });
+    const held = token === undefined ? "no" : deps.links.holds(token, guestId, ip);
+    if (held === "over") return reply(res, 410, "the call is over");
+    if (held === "no") {
+      record("rejected", "where the guest stands is told to who is in the show by this link");
+      return reply(res, 401, "no call came in with this link", { "www-authenticate": "Bearer" });
+    }
+    const was = new URL(req.url ?? "", "http://localhost").searchParams.get("was");
+    const stand = await deps.stands.ask(guestId, was, (then) => res.once("close", then));
+    if (res.destroyed) return;
+    // Dropped while it waited: the answer is that, not where nobody stands.
+    if (deps.links.holds(token!, guestId, ip) === "over") return reply(res, 410, "the call is over");
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+    res.end(JSON.stringify(stand));
     return;
   }
 

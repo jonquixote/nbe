@@ -27,15 +27,10 @@ final class InputFoldTests: XCTestCase {
     /// they do take, in the narrowest column and the operator's.
     func testARowIsAsHighAsItIsCounted() {
         XCTAssertEqual(rows.map(\.id), ["mic", "camera:main", "guest:g1", "guest:g2", "guest:g3", "browser:web", "sound:4"])
-        for width in [262.0, 385] {
+        for width in [262.0, 340, 390, 402] {
             for row in rows {
                 let takes = height(row, .whole, width: width), counted = InputFold.height(row, width: width)
-                if row.kind == .guest, row.fader != nil, width > 300 {
-                    // Beside a short name there is room for the keys: a long one has them under it.
-                    XCTAssertEqual(takes, counted - 32, accuracy: 4, "\(row.id) at \(width)")
-                } else {
-                    XCTAssertEqual(takes, counted, accuracy: 4, "\(row.id) at \(width)")
-                }
+                XCTAssertEqual(takes, counted, accuracy: 4, "\(row.id) at \(width)")
                 if row.kind == .microphone { continue }
                 XCTAssertEqual(height(row, .line, width: width), InputFold.line, accuracy: 4, "\(row.id) as a line at \(width)")
                 // Where the arrow takes the keys' room, they go under the name.

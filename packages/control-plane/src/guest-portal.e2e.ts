@@ -220,7 +220,7 @@ function listener(name: string, url: string, token: string): ChildProcess {
   return run(MEDIAMTX, [conf]);
 }
 
-const portalUrl = (t: Server, guestId: string, route: "whip" | "return") => `http://127.0.0.1:${portOf(t)}/nbe/v0.3/guest/${guestId}/${route}`;
+const portalUrl = (t: Server, guestId: string, route: "whip" | "return" | "stand") => `http://127.0.0.1:${portOf(t)}/nbe/v0.3/guest/${guestId}/${route}`;
 const guestAnswers: string[] = [];
 const strangerAnswers: string[] = [];
 
@@ -292,6 +292,16 @@ test("a guest's publish through the portal reaches their path, and the media ser
   assert.equal(r.code, 0, `reading g1 back: ${r.stderr}`);
   assert.ok((r.stdout.match(/^0,/gm) ?? []).length >= 30, "frames of the guest's picture arrived");
   assert.match(logs.get(mtx)!.join(""), new RegExp(`\\[session \\w+\\] created by ${GUEST_IP.replaceAll(".", "\\.")}:`), "MediaMTX's own log names the guest's address");
+});
+
+test("[93] the guest is told where they stand once their call is in, and the stranger with their link is not", async () => {
+  const stand = (tunnel: Server) => fetch(portalUrl(tunnel, "g1", "stand"), { headers: { authorization: `Bearer ${token}` } });
+  const mine = await stand(guestTunnel);
+  assert.equal(mine.status, 200);
+  const { tag, ...says } = (await mine.json()) as Record<string, unknown>;
+  assert.deepEqual(says, { air: false, next: false, heard: false, muted: false, talk: false, message: null });
+  assert.match(String(tag), /^[\w-]{12}$/);
+  assert.equal((await stand(strangerTunnel)).status, 401);
 });
 
 test("the stranger with the guest's link is refused at the hook and reaches nothing", async () => {
