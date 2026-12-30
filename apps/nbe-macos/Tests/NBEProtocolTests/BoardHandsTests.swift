@@ -2216,7 +2216,7 @@ final class BoardHandsTests: XCTestCase {
         key("w")
         XCTAssertEqual(model.fixtureSent, [])
         XCTAssertGreaterThan(light(in: CGRect(x: layout.previewFrame.minX, y: layout.tilesFrame.minY - 32, width: 200, height: 24)).r, 0.8, "said over the scenes")
-        XCTAssertEqual(opens(slotAt(1)), ["Media", "Sounds", "Routines", "Overlays", "Scenes"], "no graphic is kept yet")
+        XCTAssertEqual(opens(slotAt(1)).filter { !$0.isEmpty }, ["Find by Name\u{2026}", "Media", "Sounds", "Routines", "Overlays", "Scenes"], "no graphic is kept yet")
         XCTAssertEqual(model.slots[1], nil)
     }
 
@@ -2249,6 +2249,73 @@ final class BoardHandsTests: XCTestCase {
         drag(from: library(80, 28), to: slotAt(0))
         XCTAssertEqual(model.slots[0], .sound("hit_soft"))
         XCTAssertEqual(model.fixtureSent, [], "carried, not played")
+    }
+
+    // MARK: By its name (v0.4.46 row 82)
+
+    func testSomethingIsFoundByAFewLettersAndGoesOnAKeyOrIntoThePreview() {
+        key("/")
+        turn(0.3)
+        XCTAssertTrue(window.firstResponder is NSText, "ready to type")
+        picture("find")
+        type("hit")
+        picture("find-hit")
+        XCTAssertEqual(model.slots, Array(repeating: nil, count: 8), "nothing before Return")
+        type("\r")
+        turn(0.2)
+        XCTAssertEqual(model.slots[0], .sound("hit_soft"), "on the first key that is empty")
+        XCTAssertTrue(window.firstResponder is NSText, "and the next can be typed")
+        picture("find-next")
+        type("bug\r")
+        turn(0.2)
+        XCTAssertEqual(model.slots[1], .overlay("bug"))
+        XCTAssertEqual(model.fixtureSent, [], "nothing is played and nothing goes on the air")
+        // A scene, by its number, waits in the Preview; the search is done.
+        type("5\r")
+        turn(0.3)
+        XCTAssertEqual(model.fixtureSent, [.previewSet(itemRef: "C1")])
+        XCTAssertFalse(window.firstResponder is NSText, "the board has its keys again")
+        let sent = model.fixtureSent.count
+        key("/", after: 1)
+        turn(0.3)
+        type("open")
+        picture("find-open")
+        type("\t")
+        picture("find-tab")
+        key("\u{1b}")
+        turn(0.3)
+        XCTAssertFalse(window.firstResponder is NSText)
+        XCTAssertEqual(model.fixtureSent.count, sent, "Escape changes nothing")
+        key("s", after: 0.2)
+        XCTAssertEqual(model.fixtureSent.count, sent + 1, "Escape, then S: the slate, at once")
+    }
+
+    func testASlotsOwnMenuLooksForWhatGoesOnThatKey() throws {
+        pickUp("A2", to: slotAt(5))
+        mouse(.leftMouseUp, slotAt(5))
+        turn()
+        XCTAssertEqual(model.slots[5], .scene("A2"))
+        try choose("Find by Name\u{2026}", from: "Change To", at: slotAt(5))
+        turn(0.3)
+        XCTAssertTrue(window.firstResponder is NSText)
+        type("leaf")
+        picture("find-slot")
+        type("\r")
+        turn(0.3)
+        XCTAssertEqual(model.slots[5], .media("leaf"), "a picture too: it was looked for this key")
+        XCTAssertEqual(model.fixtureSent, [])
+        XCTAssertFalse(window.firstResponder is NSText, "done")
+    }
+
+    func testWithThePreviewOffWhatIsFoundGoesOnAKey() {
+        turnThePreviewOff()
+        let sent = model.fixtureSent.count
+        model.findInShow()
+        turn(0.3)
+        type("leaf\r")
+        turn(0.3)
+        XCTAssertEqual(model.slots[0], .media("leaf"))
+        XCTAssertEqual(model.fixtureSent.count, sent, "nothing on the air")
     }
 
     func testGAndCOnTheKeyboard() {

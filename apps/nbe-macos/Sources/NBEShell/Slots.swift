@@ -371,7 +371,12 @@ public struct TypingGuard: Equatable, Sendable {
             self.typed = now
             return false
         }
-        guard key.isLetter else { return true }
+        guard key.isLetter else {
+            // What comes after it is a name, from the first letter on: its
+            // field may not have the keyboard yet.
+            if key == .find { typed = now }
+            return true
+        }
         defer { letter = now }
         return letter.map { now - $0 >= Self.burst } ?? true
     }
@@ -380,7 +385,7 @@ public struct TypingGuard: Equatable, Sendable {
 extension BoardKey {
     var isLetter: Bool {
         switch self {
-        case .scene, .next, .escape: false
+        case .scene, .next, .find, .escape: false
         case .breaking, .story, .mute, .slate, .slot, .graphic, .clear: true
         }
     }

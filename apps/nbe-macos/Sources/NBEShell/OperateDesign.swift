@@ -218,6 +218,8 @@ public enum SceneClick: Equatable, Sendable {
 /// - B: breaking news (v0.4.46 row 35): its headline is typed where the
 ///   scenes are;
 /// - T: a story is told (row 68), in the same place;
+/// - /: something is looked for by its name (row 82), for a key or for the
+///   Preview;
 /// - Escape: an armed stop stands down.
 /// Stops have no key: they arm and fire by hand. A key held down does not
 /// repeat, keys with Command, Control or Option belong to the menus, and
@@ -237,6 +239,8 @@ public enum BoardKey: Hashable, Sendable {
     case slot(Int)
     case graphic
     case clear
+    /// Something of the show by its name (v0.4.46 row 82).
+    case find
     case escape
 
     public static func of(characters: String?, isRepeat: Bool, menuModifier: Bool) -> BoardKey? {
@@ -249,6 +253,7 @@ public enum BoardKey: Hashable, Sendable {
         case "m", "M": return .mute
         case "g", "G": return .graphic
         case "c", "C": return .clear
+        case "/": return .find
         case "\u{1b}": return .escape
         case "0": return .scene(9)
         default:
@@ -285,6 +290,8 @@ public enum KeyAction: Equatable, Sendable {
     case slot(Int)
     case graphic
     case clear
+    /// Open the place a name is typed.
+    case find
     /// Nothing, and why, for the board to say.
     case nothing(String)
 
@@ -307,6 +314,8 @@ public enum KeyAction: Equatable, Sendable {
             return .graphic
         case .clear:
             return .clear
+        case .find:
+            return show == nil ? .nothing("Open a show first") : .find
         case .breaking:
             if let not = Breaking.not(show) { return .nothing(not) }
             return may(.rundownAdd(.scene(""), before: nil)) ? .breaking : .nothing("A scene cannot be added now")
