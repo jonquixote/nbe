@@ -20,7 +20,22 @@ use std::collections::HashMap;
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
+    /// Laid out as [`crate::decode::Layout::Rgba8`] is: each colour with its
+    /// transparency in it.
     pub rgba: Vec<u8>,
+}
+
+impl From<image::RgbaImage> for DecodedImage {
+    fn from(image: image::RgbaImage) -> Self {
+        let (width, height) = image.dimensions();
+        let mut rgba = image.into_raw();
+        crate::decode::premultiply(rgba.as_chunks_mut::<4>().0);
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
 }
 
 /// Why [`DecodedImage::read_within`] gave none.
@@ -70,23 +85,14 @@ impl DecodedImage {
             .decode()
             .map_err(|_| ReadImageError::NotAnImage)?
             .to_rgba8();
-        Ok(Self {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        })
+        Ok(rgba.into())
     }
 
     /// Decode image bytes. Returns None when the bytes are not a usable image
     /// — the caller substitutes a generated slate and logs.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let img = image::load_from_memory(bytes).ok()?;
-        let rgba = img.to_rgba8();
-        Some(Self {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        })
+        Some(img.to_rgba8().into())
     }
 }
 

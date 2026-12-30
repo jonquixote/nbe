@@ -515,6 +515,13 @@ you see:
   after its last picture is the key at the foot of its open row: **THEN STOPS**
   and stays on that picture, **THEN HIDES** and is gone, or **THEN REPEATS**.
 
+  **Videos and animations you can see through.** One whose file has a clear
+  background keeps it: a DJ loop, a logo that turns, an animated title. What is
+  under it in the scene shows through, with clean edges. Drop it on the board
+  like any other video. It has to be a kind that can be clear: **ProRes 4444**,
+  or **HEVC with alpha** as Apple's own tools write it. A picture is a **PNG**.
+  An animated GIF or a WebM is not read yet.
+
   **A picture over your shoulder.** In the scene's list press **+ ADD**, then
   **Over the Shoulder**: words alone, or any video or picture. It stands
   beside you in a frame, on the side where nothing else is, and its headline

@@ -85,17 +85,17 @@ public enum MediaFiles {
             return try place("\(base).\(file.pathExtension.lowercased())", in: folder) { try FileManager.default.copyItem(at: file, to: $0) }
         case .video:
             let plan = try await plan(file)
-            let name = base + (plan == .lighter ? "-1080.mp4" : plan == .rewrap ? ".mov" : ".\(file.pathExtension.lowercased())")
+            let name = base + (plan == .lighter ? "-1080.mp4" : plan == .lighterGlass ? "-1080.mov" : plan == .rewrap ? ".mov" : ".\(file.pathExtension.lowercased())")
             if FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) { return name }
             switch plan {
             case .asIs:
                 try hasRoom(for: Int64(size), from: file, in: folder)
                 // On the same disk this is a clone: at once, and no room taken.
                 return try place(name, in: folder) { try FileManager.default.copyItem(at: file, to: $0) }
-            case .rewrap, .lighter:
+            case .rewrap, .lighter, .lighterGlass:
                 let part = part(of: name, in: folder)
                 defer { try? FileManager.default.removeItem(at: part) }
-                try await export(file, to: part, lighter: plan == .lighter, room: { try hasRoom(for: $0, from: nil, in: folder) }, slow: slow)
+                try await export(file, to: part, as: plan, room: { try hasRoom(for: $0, from: nil, in: folder) }, slow: slow)
                 return try settle(part, as: name, in: folder)
             }
         }
@@ -199,7 +199,8 @@ public enum MediaFiles {
         return try? await pictures.image(at: at).image
     }
 
-    enum Plan: Equatable { case asIs, rewrap, lighter }
+    /// `lighterGlass`: lighter, and as see-through as it was (v0.4.46 row 87).
+    enum Plan: Equatable { case asIs, rewrap, lighter, lighterGlass }
 
     /// How a video goes in: as it is; in another wrapping, when only that is
     /// strange to the show; or the View's size, when this Mac would have to
@@ -211,8 +212,12 @@ public enum MediaFiles {
               let (size, formats) = try? await track.load(.naturalSize, .formatDescriptions), let format = formats.first
         else { throw MediaRefusal(words: "\(file.lastPathComponent) is not a video this Mac can play. Save it as .mp4 or .mov") }
         guard !locked else { throw MediaRefusal(words: "\(file.lastPathComponent) is copy-protected, and cannot be shown") }
-        if max(size.width, size.height) > view.width || min(size.width, size.height) > view.height, !inHardware(format) { return .lighter }
+        if max(size.width, size.height) > view.width || min(size.width, size.height) > view.height, !inHardware(format) { return seenThrough(format) ? .lighterGlass : .lighter }
         return ["mp4", "mov", "m4v"].contains(file.pathExtension.lowercased()) ? .asIs : .rewrap
+    }
+
+    static func seenThrough(_ format: CMFormatDescription) -> Bool {
+        CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? Bool ?? false
     }
 
     /// Whether this Mac's video hardware takes it: asked by opening one.
@@ -226,12 +231,16 @@ public enum MediaFiles {
         return status == noErr
     }
 
-    static func export(_ file: URL, to: URL, lighter: Bool, room: (Int64) throws -> Void,
+    static func export(_ file: URL, to: URL, as plan: Plan, room: (Int64) throws -> Void,
                                slow: @escaping @Sendable (Double) -> Void) async throws {
-        let preset = lighter ? AVAssetExportPreset1920x1080 : AVAssetExportPresetPassthrough
+        let preset = switch plan {
+        case .asIs, .rewrap: AVAssetExportPresetPassthrough
+        case .lighter: AVAssetExportPreset1920x1080
+        case .lighterGlass: AVAssetExportPresetHEVC1920x1080WithAlpha
+        }
         guard let session = AVAssetExportSession(asset: AVURLAsset(url: file), presetName: preset) else { throw cannot(file) }
         session.outputURL = to
-        session.outputFileType = lighter ? .mp4 : .mov
+        session.outputFileType = plan == .lighter ? .mp4 : .mov
         if let bytes = try? await session.estimatedOutputFileLengthInBytes { try room(bytes) }
         let exporting = Exporting(session: session)
         let watch = Task {

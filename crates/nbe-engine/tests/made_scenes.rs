@@ -503,6 +503,42 @@ async fn a_file_is_whole_in_the_middle_of_its_box() {
     assert!(!e.has_scene("scene-x") && !e.has_scene("storm"));
 }
 
+/// v0.4.46 row 87: a video of either kind and a picture, each with nothing on
+/// the left and half of a yellow on the right, over blue.
+#[tokio::test]
+async fn what_is_seen_through_in_a_file_is_seen_through_in_the_show() {
+    let mut e = Engine::new(json!({})).await;
+    let glass = image::RgbaImage::from_fn(64, 36, |x, _| {
+        image::Rgba(if x < 32 { [0; 4] } else { [255, 255, 0, 128] })
+    });
+    let png = e.dir.path().join("glass.png");
+    glass.save(&png).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/media");
+    for (file, kind) in [
+        (fixtures.join("half_straight.mov"), "video"),
+        (fixtures.join("half_premultiplied.mov"), "video"),
+        (png, "image"),
+    ] {
+        let id = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let shown = json!({ "id": "glass", "kind": "clip", "assetId": id, "z": 1 });
+        e.change(&Changed {
+            media: vec![json!({ "id": id, "file": file, "kind": kind })],
+            ..made(vec![fill("fill", "#0000ff", 0), shown])
+        })
+        .await;
+        e.settled().await;
+        e.cut("scene-x-item").await;
+        // Half way over the edge between them there is a quarter of the
+        // yellow, and nothing of the black that a file has where it is clear.
+        let [left, right, edge] = e.view([LEFT, RIGHT, (0.5, 0.5)]).await;
+        let near = |a: Px, b: Px| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 14);
+        assert!(near(left, BLUE), "{id}: {left:?}");
+        assert!(near(right, [128, 128, 127]), "{id}: {right:?}");
+        assert!(near(edge, [66, 66, 189]), "{id}: {edge:?}");
+        e.cut("A").await;
+    }
+}
+
 #[tokio::test]
 async fn a_files_own_scene_takes_something_more() {
     let mut e = Engine::new(json!({})).await;

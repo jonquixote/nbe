@@ -49,9 +49,9 @@ struct LayerUniform {
     /// The size of the picture in a 4:2:0 frame's texture, whose texels are
     /// not its colours ([`crate::gpu::luma_size`]); zero for every other.
     /// Read off the texture where the uniforms are written, so no layer has
-    /// to say it. The third is 1 for a picture made of others, whose colours
-    /// have its transparency in them already ([`COMPOSED`]). The fourth is 1
-    /// for a line of a chart, which `key` says the rest of ([`lined`]).
+    /// to say it. The third is 1 for a picture whose colours have its
+    /// transparency in them already ([`COMPOSED`]). The fourth is 1 for a line
+    /// of a chart, which `key` says the rest of ([`lined`]).
     luma: [f32; 4],
     /// The wall that is taken out of the picture, how, and the part of the
     /// picture that is kept at all ([`crate::key::Key::told`]). All zero takes
@@ -95,7 +95,10 @@ impl LayerUniform {
 /// No 4:2:0 frame.
 const NO_LUMA: [f32; 4] = [0.0; 4];
 
-/// A picture drawn here first, on nothing (v0.4.46 row 60).
+/// A picture drawn here first, on nothing (v0.4.46 row 60), or one of a file
+/// (row 87), which is so on the card for its edges: half way from a colour to
+/// nothing there is half of the colour, and not half way to the black that a
+/// file has where nothing is seen.
 const COMPOSED: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
 
 /// A line of a chart (§7.20): its texture is its numbers
@@ -2822,7 +2825,10 @@ impl RenderLoop {
         if show_fallback {
             draws.list.push(Draw::new(
                 self.fallback_tex.clone(),
-                LayerUniform::plain([1.0, 1.0, 1.0, 1.0], crate::scene::FULL_RECT),
+                LayerUniform {
+                    luma: COMPOSED,
+                    ..LayerUniform::plain([1.0, 1.0, 1.0, 1.0], crate::scene::FULL_RECT)
+                },
             ));
         } else {
             for bus_scene in self.scene_for(bus, frame) {
@@ -3427,6 +3433,7 @@ impl RenderLoop {
             let (rect, uv) = placed(area, size, (VIEW_W, VIEW_H), slides.fill);
             let how = LayerUniform {
                 uv,
+                luma: COMPOSED,
                 ..LayerUniform::plain([1.0, 1.0, 1.0, opacity], rect)
             };
             Some(Draw::new(tex.clone(), how))
@@ -3815,6 +3822,10 @@ impl RenderLoop {
             // v0.4.46 row 58: the part of the picture that is shown.
             _ => layer.crop,
         };
+        let luma = match &layer.source {
+            LayerSource::Image(_) | LayerSource::Video { .. } => COMPOSED,
+            _ => NO_LUMA,
+        };
         // Words and a colour have no picture to do anything to.
         let (key, effects) = match (&layer.source, &layer.key) {
             (LayerSource::Text(_) | LayerSource::Solid(_), _) => (NO_KEY, Effects::NONE),
@@ -3825,6 +3836,7 @@ impl RenderLoop {
             tex,
             LayerUniform {
                 uv,
+                luma,
                 key,
                 effects: effects.told(),
                 ..LayerUniform::plain(color, rect)

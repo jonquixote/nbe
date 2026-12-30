@@ -148,6 +148,30 @@ fn it_starts_at_any_frame() {
     }
 }
 
+/// Left nothing, right half of a yellow (v0.4.46 row 87). ProRes 4444 has
+/// that as a yellow, HEVC as half the light, and each says so.
+#[test]
+fn a_see_through_file_stays_so_and_its_colours_have_it_in_them() {
+    for name in ["half_straight.mov", "half_premultiplied.mov"] {
+        let mut as_it_is = DecodeSession::open(&media(name)).expect("opens");
+        let mut dropped = DecodeSession::open_normalized(&media(name), HOUSE, 0).expect("opens");
+        assert_eq!(dropped.length_frames(), Some(15), "{name}: half a second");
+        for s in [&mut as_it_is, &mut dropped] {
+            let f = s.next_frame().expect("decodes").expect("a frame");
+            assert_eq!(f.layout, Layout::Rgba8, "{name}");
+            let at = |x: u32| {
+                let i = ((f.height / 2 * f.width + f.width * x / 4) * 4) as usize;
+                [0, 1, 2, 3].map(|c| f.pixels[i + c])
+            };
+            let near = |got: [u8; 4], want: [u8; 4]| {
+                got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 14)
+            };
+            assert!(near(at(1), [0; 4]), "{name}: {:?}", at(1));
+            assert!(near(at(3), [127, 127, 0, 127]), "{name}: {:?}", at(3));
+        }
+    }
+}
+
 #[test]
 fn a_small_picture_keeps_its_size() {
     let mut s = DecodeSession::open_normalized(&media("cadence_12.mp4"), HOUSE, 0).expect("opens");
