@@ -922,9 +922,23 @@ when a lower third or the ticker is at the foot.
   even in one that was written after it.
 - With a **delay**, a caption is on the picture it belongs to. With none, one
   that is written while you speak comes late.
-- What is said has to be written by someone: today that is the captions a show
-  brings with its items. Your recording has the same ones beside it, in a
-  `.vtt` file.
+- Your recording has the same captions beside it, in a `.vtt` file.
+
+**What you say, written down as you say it:** the key with the microphone,
+beside CC. It is off until you press it, and stays as you left it. The first
+time, fetch what it needs (about 90 MB, once):
+
+```
+~/.nbe/bin/nbe-latest fetch-scribe
+```
+
+- It runs on this Mac, and nothing you say leaves it.
+- It hears your microphone as your audience does: nothing while you are muted
+  or talk to a guest alone, and no guest, clip or web page.
+- **Gold**: it hears you. Open KEYS to read the last words it wrote. **Orange**:
+  it stopped, and is being started again, or it is not on this Mac. The show
+  goes on as it was either way.
+- It will get words wrong, names above all. A DUMP takes its words too.
 
 A `~/.nbe/stream-url` file from before still works: it is the Custom key until
 you give Custom an address on the board.

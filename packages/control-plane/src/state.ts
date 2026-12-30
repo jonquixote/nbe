@@ -42,6 +42,7 @@ import {
   type EngineHelloFrame,
   type ErrorCode,
   type DevicesFrame,
+  type HeardFrame,
   type InputSetting,
   type MediaReport,
   type ResyncViewItemEnd,
@@ -59,6 +60,7 @@ import {
   type Crop,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
+import { Captioner, type SaidCue } from "./heard.js";
 import { mediaFolder, openFolder, type MediaKind } from "./media.js";
 import { BOX_FIXED_KINDS } from "./package.js";
 import { ALWAYS, framesOf, isSwitch, ofPreset, SWITCHES, type Switch, type SwitchKind } from "./transitions.js";
@@ -1057,7 +1059,30 @@ export class ControlPlaneState {
   liveCaptions: LiveCue[] = [];
 
   /** v0.4.46 row 83: whether the captions go out in the stream. The operator's, of no show. */
-  captionsOut: CaptionsOut = { on: false, at: "foot" };
+  captionsOut: CaptionsOut = { on: false, at: "foot", hear: false };
+  /** How it is with what writes down what is said, as the render node says (v0.4.46 row 85). */
+  hears: HeardFrame["hears"] = "off";
+  /** Whether it is news. */
+  noteHears(hears: HeardFrame["hears"]): boolean {
+    const news = hears !== this.hears;
+    this.hears = hears;
+    return news;
+  }
+  private readonly captioner = new Captioner();
+
+  /**
+   * Words the render node heard: the captions that are whole with them. None
+   * while there is nothing for one to be beside, neither a take nor a stream.
+   */
+  captionsHeard(frame: HeardFrame): SaidCue[] {
+    if (!this.captionsOut.hear || this.showState !== "RUNNING") {
+      this.captioner.forget();
+      return [];
+    }
+    const over = frame.pause || frame.hears !== "on";
+    const whole = this.captioner.hear(frame.words, over, this.pkg?.houseRate ?? 30);
+    return this.outputsActive() ? whole : [];
+  }
   /** What the operator dumped, of this show. */
   private dumped: Stretch[] = [];
 
@@ -1075,6 +1100,11 @@ export class ControlPlaneState {
 
   private wasDumped(cue: LiveCue): boolean {
     return this.dumped.some((d) => saidIn(cue, d, this.pkg?.houseRate ?? 30));
+  }
+
+  /** A caption, for the live file while a stream runs; when it was said, or now. */
+  captionSaid(said: Omit<LiveCue, "frame">): void {
+    if (streamActive(this.streamState)) this.addLiveCaption({ frame: said.words?.[0]?.frame ?? this.estimatedMasterFrame(), ...said });
   }
 
   addLiveCaption(cue: LiveCue): void {
@@ -3155,8 +3185,9 @@ export class ControlPlaneState {
       talkback: this.talkback === null ? null : { guestId: this.talkback.guestId },
       // v0.4.46 row 14: how far behind the audience is (0: live, or no stream).
       streamDelaySeconds: this.streamState === "live" ? this.streamDelaySeconds : 0,
-      // v0.4.46 row 83: whether the captions go out in the stream.
-      captions: { ...this.captionsOut },
+      // v0.4.46 row 83: whether the captions go out in the stream; row 85: and
+      // how it is with what writes down what is said.
+      captions: { ...this.captionsOut, hears: this.hears },
       // Board v2: the live sources on the View and in the Preview, and the
       // buses' and guests' mutes (an open mic in the View's scene is on air).
       viewSources: this.sourcesOf(this.viewItem),

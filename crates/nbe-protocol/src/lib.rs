@@ -1679,6 +1679,26 @@ pub enum EngineFrame {
     /// every change, and after every resync.
     #[serde(rename = "clips")]
     Clips { v: String, clips: Vec<ClipReport> },
+    /// What was said into the microphone since the last one (SPEC v0.4.46 row
+    /// 85), and how it is with what writes it down: `off`, `missing`,
+    /// `starting`, `on` or `stopped`.
+    #[serde(rename = "heard")]
+    Heard {
+        v: String,
+        hears: String,
+        words: Vec<HeardWord>,
+        /// Whoever spoke has stopped for a moment.
+        pause: bool,
+    },
+}
+
+/// One word, and when it was said, in master frames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeardWord {
+    pub word: String,
+    pub frame: u64,
+    pub frames: u64,
 }
 
 /// Since when a clip plays, and for how long (§12.8.2), in

@@ -257,6 +257,8 @@ pub struct AudioDriver {
     attached_tap: Option<Arc<crate::record::AudioTap>>,
     /// The stream tap currently attached to the graph.
     attached_stream_tap: Option<Arc<crate::record::AudioTap>>,
+    /// And where the microphone goes to be written down.
+    attached_voice_tap: Option<Arc<crate::record::AudioTap>>,
     /// Peaks accumulating inside the current meter window.
     window_peaks: BTreeMap<String, f64>,
     /// Peaks not yet handed to the `audioLevels` frame: empty except where
@@ -332,6 +334,7 @@ impl AudioDriver {
             library_generation: (u64::MAX, 0),
             attached_tap: None,
             attached_stream_tap: None,
+            attached_voice_tap: None,
             window_peaks: BTreeMap::new(),
             unhanded_levels: BTreeMap::new(),
             window_blocks: 0,
@@ -540,8 +543,9 @@ impl AudioDriver {
         }
     }
 
-    /// Attach/detach the live stream's tap (`state.stream_tap`), the record
-    /// tap's discipline: pointer-compared once per cycle.
+    /// Attach/detach the live stream's tap (`state.stream_tap`) and the
+    /// microphone's (`state.voice_tap`), the record tap's discipline:
+    /// pointer-compared once per cycle.
     fn sync_stream_tap(&mut self) {
         let wanted = self.state.stream_tap.locked().clone();
         if tap_changed(&self.attached_stream_tap, &wanted) {
@@ -550,6 +554,11 @@ impl AudioDriver {
                 None => self.graph.clear_stream_tap(),
             }
             self.attached_stream_tap = wanted;
+        }
+        let wanted = self.state.voice_tap.locked().clone();
+        if tap_changed(&self.attached_voice_tap, &wanted) {
+            self.graph.set_voice_tap(wanted.clone());
+            self.attached_voice_tap = wanted;
         }
     }
 

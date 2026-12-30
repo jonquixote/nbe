@@ -871,11 +871,12 @@ export const CommandPayloadSchemas = {
         .optional(),
     })
     .strict(),
-  // v0.4.46 row 83: whether the captions go out in the stream, and where they stand.
+  // v0.4.46 row 83: whether the captions go out in the stream, and where they
+  // stand; row 85: whether what the operator says is written down for them.
   "captions.set": z
-    .object({ on: z.boolean().optional(), at: z.enum(["foot", "top"]).optional() })
+    .object({ on: z.boolean().optional(), at: z.enum(["foot", "top"]).optional(), hear: z.boolean().optional() })
     .strict()
-    .refine((p) => p.on !== undefined || p.at !== undefined, { message: "captions.set needs on or at" }),
+    .refine((p) => Object.values(p).some((v) => v !== undefined), { message: "captions.set needs on, at or hear" }),
 
   // 16.12 plugin
   "plugin.reload": z.object({ pluginId: id }).strict(),
@@ -1594,6 +1595,25 @@ export const ClipsFrameSchema = z
 export type ClipReport = z.infer<typeof ClipsFrameSchema>["clips"][number];
 
 /**
+ * SPEC v0.4.46 row 85: what was said into the microphone since the last one,
+ * each word with the master frames it was said in, and how it is with what
+ * writes it down. `pause`: whoever spoke has stopped for a moment.
+ */
+export const HeardFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("heard"),
+    hears: z.enum(["off", "missing", "starting", "on", "stopped"]),
+    words: z.array(
+      z.object({ word: z.string().min(1).max(32), frame: z.number().int().nonnegative().safe(), frames: z.number().int().positive().max(3600) }).strict(),
+    ),
+    pause: z.boolean(),
+  })
+  .strict();
+export type HeardFrame = z.infer<typeof HeardFrameSchema>;
+export type HeardWord = HeardFrame["words"][number];
+
+/**
  * Review4 step 7a (the user's ruling of 2026-11-16 23:45): `engineHello`'s
  * package, the load identity §5.9.4's resync compares. Mirrored by
  * `nbe_protocol::HelloPackage` (the mirror audit reads this block).
@@ -1678,6 +1698,7 @@ export const EngineFrameSchema = z.union([
     MediaReportFrameSchema,
     SlidesFrameSchema,
     ClipsFrameSchema,
+    HeardFrameSchema,
     DevicesFrameSchema,
     EngineHelloFrameSchema,
   ]),

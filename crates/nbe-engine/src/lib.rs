@@ -34,6 +34,7 @@ pub mod frame;
 pub mod gpu;
 pub mod graphics;
 pub mod guest;
+pub mod hear;
 pub mod key;
 pub mod limiter;
 pub mod live;

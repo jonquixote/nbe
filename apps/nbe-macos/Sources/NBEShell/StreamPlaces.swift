@@ -136,6 +136,33 @@ public enum StreamPlaces {
             : "Send the show's captions in the stream, for viewers to turn on. YouTube has to be told before the broadcast: see KEYS"
     }
 
+    // MARK: Captions of what is said (v0.4.46 row 85)
+
+    public enum Hearing: Equatable, Sendable {
+        case off, starting, on
+        /// It ended and is started again, or it is not on this Mac.
+        case trouble(String)
+    }
+
+    public static func hearing(_ captions: StatusSnapshot.Captions, running: Bool) -> Hearing {
+        guard captions.hear == true else { return .off }
+        return switch captions.hears {
+        case "on": .on
+        case "missing": .trouble("It is not on this Mac yet. Fetch it once, in Terminal: ~/.nbe/bin/nbe-latest fetch-scribe")
+        case "stopped": .trouble("It stopped, and is being started again. The show goes on without its captions")
+        default: running ? .starting : .on
+        }
+    }
+
+    public static func hearingHelp(_ hearing: Hearing) -> String {
+        switch hearing {
+        case .off: "Write down what you say, for the captions. It stays on this Mac"
+        case .starting: "It is getting ready to hear you"
+        case .on: "What you say becomes captions, in the stream and beside the recording. Press to stop. KEYS shows the last words"
+        case .trouble(let why): why
+        }
+    }
+
     // MARK: Trouble
 
     /// Each place that is not taking the stream, in the notices; the others
@@ -167,5 +194,23 @@ public enum StreamPlaces {
         case "lost": return "The connection to \(own ? "your server" : name) was lost. It is tried again and again."
         default: return nil
         }
+    }
+}
+
+/// The last words that were written down, for a line or two of the board.
+@MainActor
+public final class Spoken: ObservableObject {
+    public nonisolated static let letters = 90
+    @Published public private(set) var words = ""
+
+    public init() {}
+
+    public func heard(_ frame: HeardFrame) { words = Self.after(words, frame.words.map(\.word)) }
+
+    nonisolated static func after(_ before: String, _ more: [String]) -> String {
+        let all = ([before] + more).filter { !$0.isEmpty }.joined(separator: " ")
+        guard all.count > letters else { return all }
+        let tail = all.suffix(letters)
+        return String(tail.firstIndex(of: " ").map { tail[tail.index(after: $0)...] } ?? tail)
     }
 }

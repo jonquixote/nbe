@@ -353,7 +353,12 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
     public struct Captions: Codable, Equatable, Sendable {
         public var on: Bool
         public var at: String
-        public init(on: Bool, at: String) { self.on = on; self.at = at }
+        /// v0.4.46 row 85: whether what the operator says is written down for
+        /// them, and how it is with what writes it: "off", "missing" (it is
+        /// not on this Mac), "starting", "on" or "stopped".
+        public var hear: Bool?
+        public var hears: String?
+        public init(on: Bool, at: String, hear: Bool? = nil, hears: String? = nil) { (self.on, self.at, self.hear, self.hears) = (on, at, hear, hears) }
     }
     public var captions: Captions?
     /// The live sources each bus's item puts on air (`camera:<id>`, `guest:<id>`).

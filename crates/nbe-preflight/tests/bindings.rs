@@ -175,6 +175,8 @@ fn a_shows_key_may_not_do_what_its_rules_may_not() {
             { "id": "k-start", "action": "stream.start", "payload": { "delaySeconds": 5 } },
             { "id": "k-hear", "action": "browser.control", "payload": { "browserId": "w", "action": "hear" } },
             { "id": "k-choose", "action": "browser.control", "payload": { "browserId": "w", "action": "choose" } },
+            { "id": "k-pen", "action": "captions.set", "payload": { "hear": true } },
+            { "id": "k-captions", "action": "captions.set", "payload": { "on": true } },
             { "id": "k-reload", "action": "browser.control", "payload": { "browserId": "w", "action": "reload" } },
         ]),
     );
@@ -193,13 +195,14 @@ fn a_shows_key_may_not_do_what_its_rules_may_not() {
         ("k-elsewhere", "not say where it goes"),
         ("k-hear", "may not ask for a page to be heard"),
         ("k-choose", "may not ask which window the show has"),
+        ("k-pen", "may not say whether the operator is written down"),
     ] {
         assert!(
             errors.iter().any(|e| e.contains(id) && e.contains(why)),
             "{id}: {errors:?}"
         );
     }
-    for id in ["k-start", "k-reload"] {
+    for id in ["k-start", "k-reload", "k-captions"] {
         assert!(
             !errors.iter().any(|e| e.contains(id)),
             "{id} it may: {errors:?}"

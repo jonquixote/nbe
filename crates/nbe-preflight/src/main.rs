@@ -381,16 +381,22 @@ const NOT_FOR_A_SHOW: &[&str] = &[
     "routine.watch",
 ];
 
+/// What is the operator's alone in a command that a show may use otherwise.
 /// Asking macOS to let a web page be heard (v0.4.46 row 45), or which window
-/// of this Mac the show has (row 50), puts its question on the operator's
-/// screen: theirs alone too, though a show may steer a page. What is asked.
-fn asks_macos(action: &str, value: Option<&serde_json::Value>) -> Option<&'static str> {
-    if action != "browser.control" {
-        return None;
-    }
-    match value.and_then(|v| v.as_str()) {
-        Some("hear") => Some("for a page to be heard"),
-        Some("choose") => Some("which window the show has"),
+/// of this Mac the show has (row 50), puts its question on their screen,
+/// though a show may steer a page. And whether what they say is written down
+/// (row 85) is not for a show to say, though it may have captions.
+fn theirs_alone<'a>(
+    action: &str,
+    payload: impl Fn(&str) -> Option<&'a serde_json::Value>,
+) -> Option<&'static str> {
+    match action {
+        "browser.control" => match payload("action").and_then(|v| v.as_str()) {
+            Some("hear") => Some("ask for a page to be heard"),
+            Some("choose") => Some("ask which window the show has"),
+            _ => None,
+        },
+        "captions.set" => payload("hear").map(|_| "say whether the operator is written down"),
         _ => None,
     }
 }
@@ -803,10 +809,10 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
             ));
             continue;
         }
-        if let Some(what) = asks_macos(action, payload.and_then(|p| p.get("action"))) {
+        if let Some(what) = theirs_alone(action, |key| payload.and_then(|p| p.get(key))) {
             had_errors = true;
             report.push_error(format!(
-                "automationRule: automation rule `{}`: a rule may not ask {what} (SPEC §16.9a)",
+                "automationRule: automation rule `{}`: a rule may not {what} (SPEC §16.9a, §16.11)",
                 rule.id
             ));
             continue;
@@ -1195,12 +1201,11 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                     "invalidBinding: binding \"{id}\": a show's key may start the stream, but not say where it goes (SPEC §16.14)"
                 ));
             }
-            if let Some(what) = canonical
-                .and_then(|a| asks_macos(a, binding.get("payload").and_then(|p| p.get("action"))))
-            {
+            let payload = |key: &str| binding.get("payload").and_then(|p| p.get(key));
+            if let Some(what) = canonical.and_then(|a| theirs_alone(a, payload)) {
                 had_errors = true;
                 report.push_error(format!(
-                    "invalidBinding: binding \"{id}\": a show's key may not ask {what} (SPEC §16.9a)"
+                    "invalidBinding: binding \"{id}\": a show's key may not {what} (SPEC §16.9a, §16.11)"
                 ));
             }
             // Absent payload counts as `{}`: required keys are required.

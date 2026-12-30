@@ -2303,7 +2303,7 @@ final class BoardHandsTests: XCTestCase {
     // MARK: Captions in the stream (v0.4.46 row 83)
 
     func testCaptionsAreOneKeyBesideTheStreamsOwn() {
-        let cc = CGPoint(x: size.width - 83, y: 127), side = CGPoint(x: size.width - 124, y: 127)
+        let cc = CGPoint(x: size.width - 83, y: 127), side = CGPoint(x: size.width - 158, y: 127)
         click(cc)
         XCTAssertEqual(model.fixtureSent, [.captionsSet(on: true)])
         click(side)
@@ -2320,6 +2320,26 @@ final class BoardHandsTests: XCTestCase {
         click(cc)
         XCTAssertEqual(model.fixtureSent.last, .captionsSet(on: false), "the key stays where it is")
         XCTAssertEqual(model.fixtureSent.count, 4)
+    }
+
+    /// Row 85: what is said is written down by one press, and the key says
+    /// whether it is heard.
+    func testWhatISayIsWrittenDownByOneKey() {
+        // `body`: of the key, beside its picture and clear of its bright edge.
+        let mic = CGPoint(x: size.width - 118, y: 127), body = CGRect(x: mic.x - 11, y: mic.y + 4, width: 3, height: 3)
+        click(mic)
+        XCTAssertEqual(model.fixtureSent, [.captionsSet(hear: true)])
+        model.status.captions = .init(on: true, at: "foot", hear: true, hears: "on")
+        turn(0.2)
+        picture("captions-hear")
+        let gold = light(in: body)
+        XCTAssertGreaterThan(gold.r, gold.b + 0.2, "\(gold)")
+        model.status.captions = .init(on: true, at: "foot", hear: true, hears: "stopped")
+        turn(0.2)
+        picture("captions-hear-stopped")
+        XCTAssertLessThan(light(in: body).g, gold.g - 0.08, "it needs a look")
+        click(mic)
+        XCTAssertEqual(model.fixtureSent.last, .captionsSet(hear: false), "the key stays where it is")
     }
 
     // MARK: By its name (v0.4.46 row 82)

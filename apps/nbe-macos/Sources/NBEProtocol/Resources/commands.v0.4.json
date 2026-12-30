@@ -716,6 +716,14 @@
                 "top"
               ]
             }
+          },
+          "hear": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
           }
         },
         "strict": true

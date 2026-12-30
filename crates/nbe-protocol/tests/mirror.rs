@@ -1034,6 +1034,44 @@ fn rust_and_typescript_agree_on_the_clips_fields() {
     }
 }
 
+/// v0.4.46 row 85: the `heard` frame as it travels, and the TypeScript schema
+/// that reads it.
+#[test]
+fn rust_and_typescript_agree_on_the_heard_fields() {
+    let value = serde_json::to_value(EngineFrame::Heard {
+        v: PROTOCOL_VERSION.into(),
+        hears: "on".into(),
+        words: vec![nbe_protocol::HeardWord {
+            word: "Good".into(),
+            frame: 900,
+            frames: 9,
+        }],
+        pause: true,
+    })
+    .unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": PROTOCOL_VERSION, "kind": "heard", "hears": "on", "pause": true,
+            "words": [{"word": "Good", "frame": 900, "frames": 9}]})
+    );
+    let ts = ts_protocol();
+    let start = ts
+        .find("HeardFrameSchema = z")
+        .expect("TypeScript has a HeardFrameSchema");
+    let end = ts[start..].find("\n  .strict()").expect("it terminates");
+    let block = &ts[start..start + end];
+    let (frame, word) = (value.as_object().unwrap(), value["words"][0].as_object());
+    for field in frame.keys().chain(word.unwrap().keys()) {
+        assert!(
+            block.contains(&format!("{field}:")),
+            "TypeScript heard has no `{field}` field"
+        );
+    }
+    for state in ["off", "missing", "starting", "on", "stopped"] {
+        assert!(block.contains(&format!("\"{state}\"")), "nor `{state}`");
+    }
+}
+
 /// v0.4.46 row 39: the `devices` frame as it travels, and the TypeScript
 /// schema that reads it.
 #[test]

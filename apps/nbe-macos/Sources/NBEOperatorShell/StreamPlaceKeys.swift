@@ -44,20 +44,42 @@ struct StreamPlaceKeys: View {
 }
 
 /// Whether the captions go out in the stream (v0.4.46 row 83), and, once they
-/// do, whether they stand at the foot of the picture or clear of what is there.
+/// do, whether they stand at the foot of the picture or clear of what is there;
+/// and whether what the operator says is one of them (row 85).
 struct CaptionKeys: View {
     @ObservedObject var model: ShellModel
     let captions: StatusSnapshot.Captions
+    let running: Bool
 
     var body: some View {
+        let hearing = StreamPlaces.hearing(captions, running: running)
         if captions.on {
             let top = captions.at == "top"
             key(top ? "TOP" : "FOOT", .captionsSet(at: top ? "foot" : "top"), .neutral, lit: false)
                 .help(top ? "The captions stand at the top of the picture. Press to put them at its foot" : "The captions stand at the foot of the picture. Press to put them at its top, clear of a lower third and the ticker")
         }
+        // The two that switch keep their places.
+        Button { model.run(.captionsSet(hear: captions.hear != true)) } label: {
+            // As high as the words beside it: the picture is higher than a line.
+            Text("CC").font(.system(size: 10.5, weight: .semibold)).hidden().frame(width: 20).overlay {
+                Image(systemName: hearing == .off ? "waveform" : "waveform.badge.mic").font(.system(size: 12, weight: .semibold))
+                    .opacity(hearing == .starting ? 0.55 : 1)
+            }
+            .padding(.vertical, 5).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: role(hearing), lit: hearing != .off)).disabled(!model.may(.captionsSet(hear: true)))
+        .help(StreamPlaces.hearingHelp(hearing)).accessibilityLabel("Captions of what I say, \(captions.hear == true ? "on" : "off")")
         key("CC", .captionsSet(on: !captions.on), captions.on ? .onAir : .neutral, lit: captions.on)
             .help(StreamPlaces.captionsHelp(captions))
             .accessibilityLabel("Captions in the stream, \(captions.on ? "on" : "off")")
+    }
+
+    private func role(_ hearing: StreamPlaces.Hearing) -> BoardRole {
+        switch hearing {
+        case .off: .neutral
+        case .starting, .on: .onAir
+        case .trouble: .warning
+        }
     }
 
     private func key(_ title: String, _ command: ShellCommand, _ role: BoardRole, lit: Bool) -> some View {
@@ -65,6 +87,18 @@ struct CaptionKeys: View {
             Text(title).font(.system(size: 10.5, weight: .semibold)).tracking(0.3).padding(.horizontal, 2).padding(.vertical, 5).contentShape(Rectangle())
         }
         .buttonStyle(BoardButtonStyle(role: role, lit: lit)).disabled(!model.may(command))
+    }
+}
+
+/// The last words that were written down of what the operator says.
+private struct SaidLine: View {
+    @ObservedObject var spoken: Spoken
+
+    var body: some View {
+        let none = spoken.words.isEmpty
+        Text(none ? "Nothing yet. It hears your microphone while the show runs" : spoken.words)
+            .font(.system(size: 12)).foregroundStyle(none ? Color.faint : Color.etched)
+            .lineLimit(3).frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading)
     }
 }
 
@@ -80,6 +114,12 @@ struct StreamKeyFields: View {
         VStack(alignment: .leading, spacing: 14) {
             Plate("STREAM KEYS")
             ForEach(lines) { Row(model: model, line: $0, streaming: streaming, note: StreamPlaces.captionsNote($0.id, captions)) }
+            if captions?.hear == true {
+                VStack(alignment: .leading, spacing: 5) {
+                    Plate("WHAT YOU SAID")
+                    SaidLine(spoken: model.spoken)
+                }
+            }
         }
         .padding(14).frame(width: 340, alignment: .leading)
     }

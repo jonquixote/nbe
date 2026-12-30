@@ -283,7 +283,7 @@ impl DirectiveHandler {
             "stream.place.set" => self.on_stream_places(d)?,
             "marker.add" => self.on_marker_add(d)?,
             "caption.cue" => self.on_caption_cue(d)?,
-            "captions.set" => crate::record::captions::set_in_stream(read(d)?),
+            "captions.set" => self.set_captions(read(d)?),
             "snapshot.recall" => self.on_recall(d)?,
             "graphic.show" => self.on_graphic_show(d).await?,
             "graphic.update" => self.on_graphic_update(d).await?,
@@ -359,9 +359,25 @@ impl DirectiveHandler {
         // exactly once per applied directive. WU8 ordering note: record.stop
         // finalizes its file INSIDE its handler above, so this ack is only
         // observable after the file + sidecar are complete.
+        self.hear_as_wanted();
         self.state.set_last_applied(d.state_version);
         self.ack(d.state_version);
         Ok(())
+    }
+
+    /// `captions.set`, and a resync's `captions`.
+    fn set_captions(&self, how: crate::record::captions::InStream) {
+        crate::record::captions::set_in_stream(how);
+        self.state.hearing.locked().wanted = how.hear;
+    }
+
+    /// v0.4.46 row 85: what is said is written down while the show runs. A
+    /// start, a stop, a resync and the operator's word each may change that.
+    fn hear_as_wanted(&self) {
+        let (runs, rate) = (self.state.is_running(), self.state.house_rate());
+        let mut desk = self.state.hearing.locked();
+        let tap = desk.sync(runs, rate, crate::hear::scribe_program);
+        *self.state.voice_tap.locked() = tap;
     }
 
     fn on_show_load(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
@@ -3024,7 +3040,7 @@ impl DirectiveHandler {
         let ticker = read_given::<GivenTicker>(d, "ticker")?;
         // v0.4.46 row 83: and whether the captions go out in the stream.
         if let Some(how) = read_given(d, "captions")? {
-            crate::record::captions::set_in_stream(how);
+            self.set_captions(how);
         }
         let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
         // v0.4.46 row 38: the faders and the mutes, and the library's level in
@@ -3289,6 +3305,7 @@ impl DirectiveHandler {
                 })
             };
             self.state.clips.locked().told();
+            self.state.hearing.locked().news.locked().tell_again();
             if let Some(audio) = audio {
                 self.refresh_item_audio(audio);
             }

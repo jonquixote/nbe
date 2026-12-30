@@ -743,6 +743,9 @@ public final class ShellModel: ObservableObject {
         case .chat(let c):
             contact.received(at: Date())
             heard(c)
+        case .heard(let h):
+            contact.received(at: Date())
+            spoken.heard(h)
         case .itemStatus:
             // v0.4.21 row 1: an item the render node ended, or found MISSING
             // or in ERROR, sends no stateChange; this frame is the only word.
@@ -751,6 +754,11 @@ public final class ShellModel: ObservableObject {
         case .response, .unknown: break
         }
     }
+
+    /// The last of what the operator said, as it was written down for the
+    /// captions (v0.4.46 row 85). By itself: a word is no reason to draw the
+    /// whole board anew.
+    public let spoken = Spoken()
 
     func heard(_ frame: ChatFrame) {
         let new = chat.heard(frame) && !readingChat

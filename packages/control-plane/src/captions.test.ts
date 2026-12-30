@@ -158,22 +158,25 @@ test("what was dumped is in no caption, not in one that comes later either; what
 test("the captions go out in the stream when the operator says so, and it is kept: over a show, in the status, and in what a render node is told", async () => {
   const { deps, state, bridge } = makeDeps();
   const set = (payload: Record<string, unknown>) => run(deps, payload, "operator", "captions.set");
-  assert.deepEqual(state.statusSnapshot()["captions"], { on: false, at: "foot" });
+  assert.deepEqual(state.statusSnapshot()["captions"], { on: false, at: "foot", hear: false, hears: "off" });
   await set({ on: true });
   await set({ at: "top" });
+  await set({ hear: true });
   assert.deepEqual(
     bridge.drain().filter((d) => d.command === "captions.set").map((d) => d.payload),
     [
-      { on: true, at: "foot" },
-      { on: true, at: "top" },
+      { on: true, at: "foot", hear: false },
+      { on: true, at: "top", hear: false },
+      { on: true, at: "top", hear: true },
     ],
   );
   state.loadPackage(pkgInfo());
-  for (const said of [state.statusSnapshot()["captions"], state.resyncSnapshot()["captions"], captionsOutOf(journalOf(state)["captionsOut"])]) {
-    assert.deepEqual(said, { on: true, at: "top" });
+  assert.deepEqual(state.statusSnapshot()["captions"], { on: true, at: "top", hear: true, hears: "off" });
+  for (const said of [state.resyncSnapshot()["captions"], captionsOutOf(journalOf(state)["captionsOut"])]) {
+    assert.deepEqual(said, { on: true, at: "top", hear: true });
   }
-  assert.deepEqual([null, "on", { on: 1, at: "left" }].map(captionsOutOf), Array(3).fill({ on: false, at: "foot" }), "a journal that does not read");
-  await assert.rejects(set({}), /captions.set needs on or at/);
+  assert.deepEqual([null, "on", { on: 1, at: "left" }].map(captionsOutOf), Array(3).fill({ on: false, at: "foot", hear: false }), "a journal that does not read");
+  await assert.rejects(set({}), /captions.set needs on, at or hear/);
   await assert.rejects(run(deps, { on: false }, "viewer", "captions.set"), (e: Error) => (e as { code?: string }).code === "E_AUTH");
 });
 

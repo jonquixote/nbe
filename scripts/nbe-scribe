@@ -1,0 +1,6 @@
+#!/bin/bash
+# What writes down what is said (SPEC v0.4.46 row 85): scripts/nbe-scribe.py on
+# what `scripts/nbe fetch-scribe` has put on this Mac. The engine starts it
+# (NBE_SCRIBE_BIN) and ends it.
+home=${NBE_HOME:-$HOME/.nbe}/scribe
+exec "$home/venv/bin/python" -I "$(cd "$(dirname "$0")" && pwd)/nbe-scribe.py" "$home/model"

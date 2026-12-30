@@ -37,12 +37,14 @@ export interface CaptionsOut {
   on: boolean;
   /** At the foot of the picture, or at its top, clear of a lower third and a ticker. */
   at: "foot" | "top";
+  /** What the operator says is written down for them (v0.4.46 row 85). */
+  hear: boolean;
 }
 
 /** What a journal says of it; as it begins when that does not read. */
 export function captionsOutOf(v: unknown): CaptionsOut {
-  const { on, at } = (v ?? {}) as Partial<CaptionsOut>;
-  return { on: on === true, at: at === "top" ? "top" : "foot" };
+  const { on, at, hear } = (v ?? {}) as Partial<CaptionsOut>;
+  return { on: on === true, at: at === "top" ? "top" : "foot", hear: hear === true };
 }
 
 /** Frames that never reached the audience: from the first up to the second. */

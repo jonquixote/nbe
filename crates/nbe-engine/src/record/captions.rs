@@ -228,6 +228,9 @@ pub struct InStream {
     pub on: bool,
     #[serde(default)]
     pub at: Stand,
+    /// What the operator says is written down (v0.4.46 row 85).
+    #[serde(default)]
+    pub hear: bool,
 }
 
 /// The stream's side of the store.
@@ -259,6 +262,7 @@ impl Live {
             how: InStream {
                 on: false,
                 at: Stand::Foot,
+                hear: false,
             },
             cues: VecDeque::new(),
             sent: 0,
