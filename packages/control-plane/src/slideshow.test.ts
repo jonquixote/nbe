@@ -160,7 +160,8 @@ test("what is not a slideshow, or no picture, is refused, and nothing changes", 
   await assert.rejects(set("TRIP", [{ id: "trip", children: ["trip"] }]), code("E_BAD_PAYLOAD", /not a group/));
   await assert.rejects(trip([{ assetId: "film" }]), code("E_BAD_PAYLOAD", /film is not a picture$/));
   await assert.rejects(trip([{ assetId: "gone" }]), code("E_NOT_FOUND"));
-  await assert.rejects(trip([{ file: "storm-1.mp4", name: "Storm" }]), code("E_BAD_PAYLOAD", /pictures, not videos/));
+  await assert.rejects(trip([{ file: "storm-1.mp4", name: "Storm" }]), code("E_BAD_PAYLOAD", /shows pictures, and nothing else/));
+  await assert.rejects(trip([{ file: "ships-1.csv", name: "Ships" }]), code("E_BAD_PAYLOAD", /shows pictures, and nothing else/));
   await assert.rejects(trip([{ file: "four-1.png", name: "Four" }]), code("E_NOT_FOUND"));
   await assert.rejects(trip([]), code("E_BAD_PAYLOAD"));
   await assert.rejects(set("HOST", [{ slides: { seconds: 3 } }]), code("E_BAD_PAYLOAD"), "a new one has pictures");

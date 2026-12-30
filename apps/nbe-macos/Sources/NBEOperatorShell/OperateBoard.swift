@@ -328,7 +328,7 @@ struct OperateBoard: View {
 
     private func put(in part: Int, _ files: [URL]) {
         guard let what = Slideshow.given(files).map(Story.Chosen.files).first(where: { story.takes($0, at: part) }) else {
-            return say(files.first.flatMap { MediaFiles.kind($0) == .picture ? "This part of the story has to be a video" : nil } ?? "That is no video or picture")
+            return say(files.first.flatMap { [.picture, .chart].contains(MediaFiles.kind($0)) ? "This part of the story has to be a video" : nil } ?? "That is no video, picture or chart")
         }
         story.put(what, at: part)
     }

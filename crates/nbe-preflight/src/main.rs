@@ -377,7 +377,7 @@ fn asks_macos(action: &str, value: Option<&serde_json::Value>) -> Option<&'stati
 /// sound is not there, and the rest of the show is as written. Without a font
 /// the words would be other than they were set, and without its slate a show
 /// has nothing to fall back to.
-const CAN_BE_MISSING: &[&str] = &["video", "alphaVideo", "image", "audio"];
+const CAN_BE_MISSING: &[&str] = &["video", "alphaVideo", "image", "audio", "chart"];
 
 /// Assumption 17 runtime parity: `resolveCommand` accepts `program.*` and
 /// `layer.*` deprecated aliases, so preflight must too — a binding the bus
@@ -499,6 +499,19 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                 }
             }
 
+            // SPEC §7.20: a chart that cannot be read would air as nothing.
+            let mut chart = None;
+            if exists && kind.as_deref() == Some("chart") {
+                let file = package_path.join(source.unwrap_or_default());
+                match nbe_core::chart::ChartData::read(&file) {
+                    Ok(data) => chart = Some(data.facts()),
+                    Err(why) => {
+                        had_errors = true;
+                        report.push_error(format!("chart: asset \"{id}\" is no chart: {why}"));
+                    }
+                }
+            }
+
             let is_video = matches!(kind.as_deref(), Some("video") | Some("alphaVideo"));
             if exists && is_video {
                 let path = package_path.join(source.unwrap_or_default());
@@ -591,6 +604,7 @@ fn run(package_path: &Path, house_rate: Option<u32>) -> Result<(PreflightReport,
                 width: decoded.width,
                 height: decoded.height,
                 duration_frames: decoded.duration_frames,
+                chart,
                 ..Default::default()
             });
         }

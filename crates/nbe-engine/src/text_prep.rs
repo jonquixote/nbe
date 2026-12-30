@@ -19,6 +19,7 @@
 //! ([`key_for`] over [`spec_for`]), so the two sides cannot disagree about
 //! which pixels a string needs.
 
+use crate::chart::Sheet;
 use crate::text::{FontBook, TextRaster, TextRefusal, TextSpec};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -55,6 +56,84 @@ pub struct PreparedText {
     pub size_px: f32,
     /// How many were made before it.
     made: u64,
+}
+
+/// What a frame (§7.19) or a chart (§7.20) says, which is made before it is
+/// seen.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    Line(crate::frame::Line),
+    /// The letters of a chart in `scene`: none for one that is in an overlay.
+    Sheet {
+        scene: String,
+        sheet: Sheet,
+    },
+}
+
+impl Said {
+    /// The scene its element is in; none for one that is in an overlay.
+    pub fn scene(&self) -> &str {
+        match self {
+            Self::Line(line) => line.scene(),
+            Self::Sheet { scene, .. } => scene,
+        }
+    }
+}
+
+/// The letters of a chart, ready to draw.
+#[derive(Debug, Clone)]
+pub struct PreparedSheet {
+    pub tex: wgpu::Texture,
+    /// How much of its height is the chart's box.
+    pub part: f32,
+    /// It is the one that was asked for, and not one of the same chart at
+    /// another size.
+    pub own: bool,
+}
+
+/// The sheets there are.
+#[derive(Default)]
+struct Sheets {
+    made: Vec<Made>,
+    /// The last one asked for of each chart: a box in the hand has another
+    /// size thirty times a second, and only the last of them is worth making.
+    asked: HashMap<u64, u64>,
+    turn: u64,
+}
+
+struct Made {
+    like: u64,
+    key: u64,
+    tex: wgpu::Texture,
+    part: f32,
+    bytes: u64,
+    /// When it was last drawn, or made.
+    used: u64,
+}
+
+/// What they may take on the card, and how many stay whatever they take: the
+/// two of one that is on its way, on two monitors.
+const SHEETS_BYTES: u64 = 96 << 20;
+const SHEETS_LEAST: usize = 4;
+
+impl Sheets {
+    fn take_in(&mut self, sheet: &Sheet, tex: wgpu::Texture) {
+        self.turn += 1;
+        self.made.push(Made {
+            like: sheet.like,
+            key: sheet.key,
+            tex,
+            part: sheet.high as f32 / sheet.deep as f32,
+            bytes: u64::from(sheet.wide) * u64::from(sheet.deep) * 4,
+            used: self.turn,
+        });
+        while self.made.len() > SHEETS_LEAST
+            && self.made.iter().map(|m| m.bytes).sum::<u64>() > SHEETS_BYTES
+        {
+            let oldest = (0..self.made.len()).min_by_key(|i| self.made[*i].used);
+            self.made.swap_remove(oldest.unwrap_or(0));
+        }
+    }
 }
 
 /// How many of the words of one frame stay here, the newest: on the way from
@@ -148,18 +227,26 @@ enum Msg {
     Job {
         key: String,
         element_id: String,
+        what: What,
+        done: Option<mpsc::SyncSender<PrepOutcome>>,
+    },
+}
+
+enum What {
+    Text {
         spec: TextSpec,
         scroll: bool,
         /// The words of a frame: they are drawn from here ([`LINES_KEPT`]).
         stays: bool,
-        done: Option<mpsc::SyncSender<PrepOutcome>>,
     },
+    Sheet(Sheet),
 }
 
 /// The worker and the textures it has made.
 pub struct TextPrep {
     tx: Mutex<mpsc::Sender<Msg>>,
     ready: Arc<Mutex<HashMap<String, PreparedText>>>,
+    sheets: Arc<Mutex<Sheets>>,
     pending: Arc<Mutex<HashSet<String>>>,
     view_w: AtomicU32,
     view_h: AtomicU32,
@@ -193,6 +280,7 @@ impl TextPrep {
     pub fn spawn(device: wgpu::Device, queue: wgpu::Queue, view_w: u32, view_h: u32) -> Arc<Self> {
         let (tx, rx) = mpsc::channel::<Msg>();
         let ready: Arc<Mutex<HashMap<String, PreparedText>>> = Arc::default();
+        let sheets: Arc<Mutex<Sheets>> = Arc::default();
         let pending: Arc<Mutex<HashSet<String>>> = Arc::default();
         let shaped_total = Arc::new(AtomicU64::new(0));
         let refused: Arc<Mutex<HashSet<String>>> = Arc::default();
@@ -201,6 +289,7 @@ impl TextPrep {
         let injected_panic_next_job = Arc::new(AtomicBool::new(false));
         {
             let ready = ready.clone();
+            let sheets = sheets.clone();
             let pending = pending.clone();
             let shaped_total = shaped_total.clone();
             let refused = refused.clone();
@@ -223,14 +312,13 @@ impl TextPrep {
                                 faces = new_faces;
                                 book = FontBook::from_packaged(faces.clone());
                                 lock(&ready).clear();
+                                lock(&sheets).made.clear();
                                 lock(&refused).clear();
                             }
                             Msg::Job {
                                 key,
                                 element_id,
-                                spec,
-                                scroll,
-                                stays,
+                                what,
                                 done,
                             } => {
                                 // One job cannot take the worker down: a panic
@@ -242,17 +330,27 @@ impl TextPrep {
                                         if injected.swap(false, Ordering::SeqCst) {
                                             panic!("injected text-prep panic (test seam)");
                                         }
-                                        prepare_one(
-                                            &device,
-                                            &queue,
-                                            &mut book,
-                                            &ready,
-                                            &shaped_total,
-                                            &key,
-                                            &element_id,
-                                            &spec,
-                                            scroll,
-                                        )
+                                        match &what {
+                                            What::Text { spec, scroll, .. } => prepare_one(
+                                                &device,
+                                                &queue,
+                                                &mut book,
+                                                &ready,
+                                                &shaped_total,
+                                                &key,
+                                                &element_id,
+                                                spec,
+                                                *scroll,
+                                            ),
+                                            What::Sheet(sheet) => prepare_sheet(
+                                                &device,
+                                                &queue,
+                                                &mut book,
+                                                &sheets,
+                                                sheet,
+                                                done.is_some(),
+                                            ),
+                                        }
                                     },
                                 ));
                                 let outcome = match ran {
@@ -274,7 +372,7 @@ impl TextPrep {
                                     lock(&refused).insert(key.clone());
                                     tracing::warn!(element = %element_id, reason = %why, "text prep: refused");
                                 }
-                                if stays {
+                                if matches!(what, What::Text { stays: true, .. }) {
                                     keep_newest(&mut lock(&ready), &element_id);
                                 }
                                 lock(&pending).remove(&key);
@@ -290,6 +388,7 @@ impl TextPrep {
         Arc::new(Self {
             tx: Mutex::new(tx),
             ready,
+            sheets,
             pending,
             view_w: AtomicU32::new(view_w),
             view_h: AtomicU32::new(view_h),
@@ -362,17 +461,46 @@ impl TextPrep {
         if lock(&self.ready).contains_key(&key) || lock(&self.refused).contains(&key) {
             return;
         }
+        let what = What::Text {
+            spec,
+            scroll,
+            stays,
+        };
+        self.ask_for(key, element_id, what);
+    }
+
+    fn ask_for(&self, key: String, element_id: &str, what: What) {
         if !lock(&self.pending).insert(key.clone()) {
             return;
         }
         let _ = lock(&self.tx).send(Msg::Job {
             key,
             element_id: element_id.to_string(),
-            spec,
-            scroll,
-            stays,
+            what,
             done: None,
         });
+    }
+
+    /// The same of what a frame or a chart says.
+    pub fn request_said(&self, said: &Said) {
+        match said {
+            Said::Line(line) => self.request_line(line),
+            Said::Sheet { sheet, .. } => self.request_sheet(sheet),
+        }
+    }
+
+    fn request_sheet(&self, sheet: &Sheet) {
+        let key = sheet_key(sheet);
+        {
+            let mut sheets = lock(&self.sheets);
+            if sheets.made.iter().any(|m| m.key == sheet.key) {
+                return;
+            }
+            sheets.asked.insert(sheet.like, sheet.key);
+        }
+        if !lock(&self.refused).contains(&key) {
+            self.ask_for(key, "a chart", What::Sheet(sheet.clone()));
+        }
     }
 
     /// Prepare a texture and wait until it exists (or `timeout` passes).
@@ -415,6 +543,19 @@ impl TextPrep {
         self.prepare_spec(&line.id, key, spec, (false, true), timeout)
     }
 
+    /// [`Self::prepare_line`] of what a frame or a chart says.
+    pub fn prepare_said(&self, said: &Said, timeout: Duration) -> PrepOutcome {
+        let sheet = match said {
+            Said::Line(line) => return self.prepare_line(line, timeout),
+            Said::Sheet { sheet, .. } => sheet,
+        };
+        if lock(&self.sheets).made.iter().any(|m| m.key == sheet.key) {
+            return PrepOutcome::Ready;
+        }
+        let what = What::Sheet(sheet.clone());
+        self.wait_for(sheet_key(sheet), "a chart", what, timeout)
+    }
+
     fn prepare_spec(
         &self,
         element_id: &str,
@@ -426,15 +567,28 @@ impl TextPrep {
         if lock(&self.ready).contains_key(&key) {
             return PrepOutcome::Ready;
         }
+        let what = What::Text {
+            spec,
+            scroll,
+            stays,
+        };
+        self.wait_for(key, element_id, what, timeout)
+    }
+
+    fn wait_for(
+        &self,
+        key: String,
+        element_id: &str,
+        what: What,
+        timeout: Duration,
+    ) -> PrepOutcome {
         let (done_tx, done_rx) = mpsc::sync_channel(1);
         lock(&self.pending).insert(key.clone());
         if lock(&self.tx)
             .send(Msg::Job {
                 key,
                 element_id: element_id.to_string(),
-                spec,
-                scroll,
-                stays,
+                what,
                 done: Some(done_tx),
             })
             .is_err()
@@ -465,6 +619,34 @@ impl TextPrep {
         before.map(|(_, p)| p).max_by_key(|p| p.made).cloned()
     }
 
+    /// The letters of a chart as they are to be drawn; until they are made,
+    /// which they are asked for, those of the same chart at another size.
+    pub fn sheet(&self, sheet: &Sheet) -> Option<PreparedSheet> {
+        let find = |own: bool| {
+            let mut sheets = lock(&self.sheets);
+            sheets.turn += 1;
+            let turn = sheets.turn;
+            let is = |m: &&mut Made| {
+                if own {
+                    m.key == sheet.key
+                } else {
+                    m.like == sheet.like
+                }
+            };
+            let made = sheets.made.iter_mut().filter(is).max_by_key(|m| m.used)?;
+            made.used = turn;
+            Some(PreparedSheet {
+                tex: made.tex.clone(),
+                part: made.part,
+                own,
+            })
+        };
+        find(true).or_else(|| {
+            self.request_sheet(sheet);
+            find(false)
+        })
+    }
+
     /// Hand a prepared texture over to the render loop's own cache, removing
     /// it here, so a stream of clock faces or ticker overrides does not
     /// accumulate textures in two places.
@@ -487,6 +669,37 @@ fn keep_newest(ready: &mut HashMap<String, PreparedText>, id: &str) {
         let first = made[n];
         ready.retain(|k, p| p.made >= first || !k.starts_with(&own));
     }
+}
+
+fn sheet_key(sheet: &Sheet) -> String {
+    format!("chart|{:016x}", sheet.key)
+}
+
+/// The letters of a chart, all of them in one picture. One that nobody waits
+/// for is not made when another of the same chart has been asked for since.
+fn prepare_sheet(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    book: &mut FontBook,
+    sheets: &Mutex<Sheets>,
+    sheet: &Sheet,
+    waited_for: bool,
+) -> PrepOutcome {
+    {
+        let sheets = lock(sheets);
+        if sheets.made.iter().any(|m| m.key == sheet.key) {
+            return PrepOutcome::Ready;
+        }
+        if !waited_for && sheets.asked.get(&sheet.like) != Some(&sheet.key) {
+            return PrepOutcome::TimedOut;
+        }
+    }
+    let rgba = sheet.raster(book);
+    match make_texture_checked(device, queue, sheet.wide, sheet.deep, &rgba, "chart") {
+        Ok(tex) => lock(sheets).take_in(sheet, tex),
+        Err(why) => return PrepOutcome::Refused(why),
+    }
+    PrepOutcome::Ready
 }
 
 /// One job: shape, check, make the texture inside an error scope, upload.

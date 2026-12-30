@@ -2,7 +2,7 @@ import NBEProtocol
 import NBEShell
 import SwiftUI
 
-/// The library's Media side (v0.4.46 row 64): the show's videos and pictures.
+/// The library's Media side (v0.4.46 row 64): the show's videos, pictures and charts.
 /// A press puts one where a press on a scene's tile puts that scene; carried,
 /// it goes wherever a camera or a guest can be carried. `MediaLibrary` decides,
 /// this draws.
@@ -23,7 +23,7 @@ struct MediaPane: View {
         let tiles = MediaLibrary.tiles(model.show, rate: boardRate)
         Group {
             if tiles.isEmpty {
-                Text("No videos or pictures yet. Drop them here from the Finder.")
+                Text("Nothing here yet. Drop videos, pictures and charts here from the Finder.")
                     .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
             } else {
                 GeometryReader { g in grid(tiles, g.size) }
@@ -95,7 +95,8 @@ struct MediaPane: View {
     }
 }
 
-/// A video's or a picture's own look, small and whole; its kind until that is read.
+/// A video's or a picture's own look, small and whole; its kind until that is
+/// read, and of a chart, whose look is made where it is shown.
 private struct MediaPicture: View {
     let tile: MediaLibrary.Tile
     @State private var image: CGImage?
@@ -106,7 +107,8 @@ private struct MediaPicture: View {
             if let image {
                 Image(decorative: image, scale: 1).resizable().interpolation(.medium).aspectRatio(contentMode: .fit)
             } else {
-                Image(systemName: tile.isVideo ? "film.fill" : "photo.fill").font(.system(size: 15)).foregroundStyle(Color.faint)
+                Image(systemName: tile.kind == .chart ? ChartLook.symbol : tile.isVideo ? "film.fill" : "photo.fill")
+                    .font(.system(size: tile.kind == .chart ? 22 : 15)).foregroundStyle(Color.faint)
             }
             if !tile.isWell {
                 Color.black.opacity(0.5)
@@ -120,7 +122,7 @@ private struct MediaPicture: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous)).padding([.horizontal, .top], 5)
         .task(id: "\(tile.path ?? "")\(tile.state)") {
-            guard let path = tile.path else { return }
+            guard let path = tile.path, tile.kind != .chart else { return }
             image = tile.isVideo ? await SmallPictures.of(video: path) : await SmallPictures.of(path)
         }
     }

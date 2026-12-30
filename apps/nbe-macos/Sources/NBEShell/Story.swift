@@ -62,7 +62,7 @@ public struct Story: Equatable, Sendable {
     /// What one part of a story shows.
     public enum Shows: String, CaseIterable, Equatable, Sendable, Identifiable {
         case you
-        /// A video or a picture you talk over.
+        /// A video, a picture or a chart you talk over.
         case over
         /// A video in which somebody speaks.
         case speaks
@@ -95,7 +95,7 @@ public struct Story: Equatable, Sendable {
         }
 
         public var takesFiles: Bool { self == .over || self == .speaks || self == .report }
-        /// A picture says nothing and plays nothing: only what you talk over
+        /// A picture and a chart say nothing and play nothing: only what you talk over
         /// can be one.
         public var takesPictures: Bool { self == .over }
         /// Somebody else is seen in it, whose name is shown.
@@ -104,7 +104,7 @@ public struct Story: Equatable, Sendable {
 
     /// What was chosen for a part: something the show has, or files of the Mac.
     public enum Chosen: Equatable, Sendable {
-        case has(AddSource, video: Bool)
+        case has(AddSource, MediaFiles.Kind)
         case files(Slideshow.Given)
 
         public var name: String {
@@ -115,13 +115,14 @@ public struct Story: Equatable, Sendable {
             }
         }
 
-        var isVideo: Bool {
+        var kind: MediaFiles.Kind {
             switch self {
-            case .has(_, let video): video
-            case .files(.one(let file)): MediaFiles.kind(file) == .video
-            case .files(.slideshow): false
+            case .has(_, let kind): kind
+            case .files(.one(let file)): MediaFiles.kind(file) ?? .picture
+            case .files(.slideshow): .picture
             }
         }
+        var isVideo: Bool { kind == .video }
     }
 
     /// One part, as it is put together.
@@ -229,7 +230,7 @@ public struct Story: Equatable, Sendable {
     /// What it still needs, for the board to say; nil when it is whole.
     public var missing: String? {
         if let part = parts.first(where: { !Self.isWhole($0) }) {
-            return part.shows == .over ? "Choose the video or the picture first" : part.shows == .report ? "Choose the report first" : "Choose the video they speak in first"
+            return part.shows == .over ? "Choose the video, the picture or the chart first" : part.shows == .report ? "Choose the report first" : "Choose the video they speak in first"
         }
         return shape.allSatisfy { $0 == .you } && Self.said(headline).isEmpty ? "Type a headline first" : nil
     }
@@ -274,19 +275,19 @@ public struct Story: Equatable, Sendable {
         switch (source.kind, parts[part].shows) {
         case (.guest, .both), (.guest, .guest): next.guest = source.source
         case (.media, _):
-            guard next.put(.has(source, video: Self.isVideo(source, show)), at: part) else { return nil }
+            guard next.put(.has(source, Self.kind(source, show)), at: part) else { return nil }
         default: return nil
         }
         return next
     }
 
-    static func isVideo(_ source: AddSource, _ show: ShowStateView?) -> Bool {
-        MediaLibrary.tiles(show, rate: 1).first { $0.id == source.source }?.isVideo == true
+    static func kind(_ source: AddSource, _ show: ShowStateView?) -> MediaFiles.Kind {
+        MediaLibrary.tiles(show, rate: 1).first { $0.id == source.source }?.kind ?? .picture
     }
 
     /// What the show has that can be that part.
     public func choices(at part: Int, show: ShowStateView?) -> [AddSource] {
-        MediaLibrary.sources(show).filter { takes(.has($0, video: Self.isVideo($0, show)), at: part) }
+        MediaLibrary.sources(show).filter { takes(.has($0, Self.kind($0, show)), at: part) }
     }
 
     /// The files of the Mac it needs in the show's media folder, by part.
@@ -320,8 +321,12 @@ public struct Story: Equatable, Sendable {
                     scenes.append(.made(name: title("You"), [.source(.camera, you, box: nil)], graphic: graphic))
                 }
             case .over:
-                let video = part.chosen?.isVideo == true
-                scenes.append(.made(name: title(video ? "Video" : "Picture"), [video ? .quiet(content!) : content!], graphic: nil))
+                let what = switch part.chosen?.kind {
+                case .video: "Video"
+                case .chart: "Chart"
+                default: "Picture"
+                }
+                scenes.append(.made(name: title(what), [part.chosen?.isVideo == true ? .quiet(content!) : content!], graphic: nil))
             case .speaks:
                 let speaker = Self.said(part.name.split(separator: ",").first.map(String.init) ?? "")
                 scenes.append(.made(name: title(speaker.isEmpty ? "They speak" : speaker), [content!], graphic: named))

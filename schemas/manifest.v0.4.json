@@ -444,6 +444,7 @@
             "alphaVideo",
             "audio",
             "image",
+            "chart",
             "font",
             "rss",
             "wasm",
@@ -471,7 +472,9 @@
             "svg",
             "ttf",
             "otf",
-            "rss"
+            "rss",
+            "json",
+            "csv"
           ]
         },
         "cadence": {
@@ -853,6 +856,33 @@
         }
       }
     },
+    "Chart": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "look": {
+          "enum": [
+            "panels",
+            "combined"
+          ],
+          "default": "panels"
+        },
+        "lines": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "default": null
+        }
+      }
+    },
     "Effects": {
       "type": "object",
       "additionalProperties": false,
@@ -1071,6 +1101,7 @@
             "group",
             "slideshow",
             "card",
+            "chart",
             "plugin"
           ]
         },
@@ -1130,6 +1161,9 @@
         },
         "frame": {
           "$ref": "#/$defs/Frame"
+        },
+        "chart": {
+          "$ref": "#/$defs/Chart"
         },
         "audio": {
           "$ref": "#/$defs/LayerAudio"
@@ -1308,6 +1342,27 @@
             "required": [
               "frame"
             ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "chart"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "assetId"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "chart"
+              ]
+            }
           }
         },
         {

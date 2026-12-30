@@ -100,7 +100,7 @@ test("the library has every video and picture but the slate and what transitions
 test("a file put into the show is in it too, after the show's own", async () => {
   const { run, view, folder } = board();
   await run("rundown.add", { file: "fire-1.mp4", name: "Fire", beforeItemId: null });
-  assert.deepEqual(view().media.at(-1), { id: "media-fire", name: "Fire", kind: "video", state: "loading", path: join(folder, "fire-1.mp4"), durationFrames: null, shape: null });
+  assert.deepEqual(view().media.at(-1), { id: "media-fire", name: "Fire", kind: "video", state: "loading", path: join(folder, "fire-1.mp4"), durationFrames: null, shape: null, chart: null });
 });
 
 test("a scene of one of the show's clips plays it, and is as long as it", async () => {

@@ -129,6 +129,9 @@ let madeItem = "";
 /** The item of the scene that is a slideshow (row 62). */
 let slideshowItem = "";
 let shoulderItem = "";
+/** The two scenes with the one chart, and the lines the board is told of (row 70). */
+let chartItems: string[] = [];
+let chartLines: string[] = [];
 /** Without two of its files: what START says, what a press of each gets, and what the show has once they are found. */
 const without: Record<string, unknown> = {};
 /** The inputs' devices during the show, and what a choice of none there is got. */
@@ -139,9 +142,9 @@ const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
 };
 
-async function take(item: string, transition: "cut" | "mix" | "wipe" = "cut"): Promise<void> {
+async function take(item: string, transition: "cut" | "mix" | "wipe" | "move" = "cut"): Promise<void> {
   await run("preview.set", { itemRef: item });
-  await run("view.take", { transition, ...(transition === "mix" ? { durationFrames: 15 } : {}) });
+  await run("view.take", { transition, ...(transition === "mix" || transition === "move" ? { durationFrames: 15 } : {}) });
   const end = Date.now() + 5000;
   while (state.viewItem !== item && Date.now() < end) await sleep(50);
   takes.push({ item, onAir: state.viewItem === item });
@@ -533,6 +536,39 @@ before(async () => {
   mark("allOfIt");
   await sleep(500);
 
+  // v0.4.46 row 70: a table dropped in, over the host's shoulder in panels;
+  // then a MOVE to the same chart over the whole screen, its lines together.
+  const rows = Array.from({ length: 41 }, (_, i) => `${1980 + i},${20 + i},${(50 - i) * 100}`);
+  writeFileSync(join(state.mediaFolder()!, "ships-1.csv"), ["# title: Ships of the harbour", "# label: Made-up numbers", "Year,Calling (ships),Cargo (tons)", ...rows].join("\n"));
+  const ships = { file: "ships-1.csv", name: "Ships" };
+  const charted = await send("rundown.add", {
+    scenes: [
+      {
+        name: "Ships",
+        elements: [
+          { source: { kind: "camera", id: "main" } },
+          { ...ships, box: { x: 0.5, y: 0.15, w: 0.45, h: 0.6 }, frame: { panel: "#000000", opacity: 1, heading: "Fewer tons" } },
+        ],
+      },
+      { name: "Ships, all", elements: [{ ...ships, chart: { look: "combined" } }] },
+    ],
+    beforeItemId: "C1",
+  });
+  assert.equal(charted["status"], "ok", `rundown.add of a chart: ${JSON.stringify(charted)}`);
+  chartItems = (charted["data"] as { itemIds: string[] }).itemIds;
+  const drawn = Date.now();
+  while ((state.showStateView() as { files: Array<{ state: string }> }).files.some((f) => f.state !== "ready") && Date.now() < drawn + 10_000) await sleep(20);
+  const known = (state.showStateView() as { media: Array<{ id: string; chart?: { lines: Array<{ name: string }> } }> }).media.find((m) => m.id === "media-ships");
+  chartLines = known?.chart?.lines.map((l) => l.name) ?? [];
+  await take(chartItems[0]!);
+  await sleep(2500);
+  mark("panels");
+  await sleep(400);
+  await take(chartItems[1]!, "move");
+  await sleep(1500);
+  mark("together");
+  await sleep(500);
+
   // v0.4.46 row 44: found in the middle of the show, both by one press, under
   // names of their own.
   without["clip"] = errorOf(await send("view.cut", { itemRef: "C2" }))?.code;
@@ -613,12 +649,12 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // transition switch its preset's length.
   // v0.4.46 row 23: and the elements the inspector lists, as they air: nothing
   // has been changed yet, so each is as the show declares it.
-  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; effects: unknown; sound: unknown; frame: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
+  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; effects: unknown; sound: unknown; frame: unknown; chart: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
   const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null; elements: SceneElement[] }> }).scenes;
   const scene = (id: string) => {
     const s = scenes.find((s) => s.id === id);
-    for (const { visible, opacity, box, crop, wall, effects, sound, frame, entrance, declared, ...e } of s?.elements ?? []) {
-      assert.deepEqual({ visible, opacity, box, crop, wall, effects, sound, frame, entrance }, declared, `${id}'s ${e.id}`);
+    for (const { visible, opacity, box, crop, wall, effects, sound, frame, chart, entrance, declared, ...e } of s?.elements ?? []) {
+      assert.deepEqual({ visible, opacity, box, crop, wall, effects, sound, frame, chart, entrance }, declared, `${id}'s ${e.id}`);
       assert.deepEqual([e.changedHere, e.changedEverywhere], [[], []], `${id}'s ${e.id}`);
     }
     return s && { name: s.name, elements: s.elements.map((e) => `${e.kind} ${e.id}`) };
@@ -650,7 +686,7 @@ test("a clip staged on the Preview waits until played, and the engine applies th
 
 test("each take puts its rundown item on air", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.equal(takes.length, 16, `sixteen takes: ${JSON.stringify(takes)}`);
+  assert.equal(takes.length, 18, `eighteen takes: ${JSON.stringify(takes)}`);
   assert.deepEqual(takes.filter((k) => !k.onAir), [], `items never reported on air: ${JSON.stringify(takes)}`);
 });
 
@@ -697,7 +733,7 @@ for (const name of ["name", "headline", "breaking"]) {
 
 test("a scene added with a breaking banner airs next with the banner on it, and the banner goes by itself (v0.4.46 rows 34, 35)", (t) => {
   if (skipReason) return t.skip(skipReason);
-  assert.deepEqual(state.rundownPlan()?.order.slice(-10), [breakingItem, droppedItem, ...storyItems, madeItem, slideshowItem, shoulderItem, "C1", "C2"], "straight after the scene it broke into");
+  assert.deepEqual(state.rundownPlan()?.order.slice(-12), [breakingItem, droppedItem, ...storyItems, madeItem, slideshowItem, shoulderItem, ...chartItems, "C1", "C2"], "straight after the scene it broke into");
   // The same loop from its own start, so compared within the one airing.
   const alone = at("sceneAlone");
   const n = changed(frame(at("withScene", alone)), frame(alone));
@@ -845,6 +881,32 @@ test("a picture is over the host's shoulder in a frame, its headline changes the
   const words = part(box, (x, y) => px(seen[0]!, x, y).reduce((sum, v, k) => sum + Math.abs(v - px(seen[1]!, x, y)[k]!), 0) > 120);
   assert.ok(words > 0.003 && words < 0.2, `its words are others and no more than they: ${words}`);
   assert.ok(much(seen[2]!, 1) > 0.5 && much(seen[2]!, 1, [0.05, 0.3, 0.4, 0.2]) > 0.9, `all of the screen: ${much(seen[2]!, 1)}`);
+});
+
+test("a table dropped in is a chart over the host's shoulder, and a MOVE takes it over the whole screen (v0.4.46 row 70)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual(chartLines, ["Calling", "Cargo"]);
+  // Each has a colour of its own in both, the first blue.
+  const orange = ([r, g, b]: [number, number, number]) => r > g + 50 && r > b + 80;
+  const blue = ([r, g, b]: [number, number, number]) => b > r + 80 && b > g + 40;
+  /** How many of the columns from `x` on, `w` wide, have some of a colour in them. */
+  const across = (f: Buffer, is: typeof blue, x: number, w: number) => {
+    let n = 0;
+    for (let i = Math.round(x * W); i < Math.round((x + w) * W); i++) {
+      for (let y = Math.round(0.16 * H); y < Math.round(0.74 * H); y++) {
+        if (is(px(f, i, y))) {
+          n++;
+          break;
+        }
+      }
+    }
+    return n / Math.round(w * W);
+  };
+  const [panels, together] = [frame(at("panels")), frame(at("together"))];
+  const [left, right] = [across(panels, blue, 0.5, 0.225), across(panels, orange, 0.725, 0.225)];
+  assert.ok(left > 0.5 && right > 0.5, `its lines side by side in the box: ${left}, ${right}`);
+  assert.ok(across(panels, orange, 0.5, 0.225) + across(panels, blue, 0.725, 0.225) < 0.05, "each in its own panel");
+  assert.ok(across(together, orange, 0.1, 0.8) > 0.85 && across(together, blue, 0.1, 0.8) > 0.85, `both over the whole screen: ${[orange, blue].map((c) => across(together, c, 0.1, 0.8)).join()}`);
 });
 
 test("a show without two of its files is started all the same, and airs them once they are found (v0.4.46 row 44)", (t) => {

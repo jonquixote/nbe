@@ -52,7 +52,8 @@ struct LayerUniform {
     /// not its colours ([`crate::gpu::luma_size`]); zero for every other.
     /// Read off the texture where the uniforms are written, so no layer has
     /// to say it. The third is 1 for a picture made of others, whose colours
-    /// have its transparency in them already ([`COMPOSED`]).
+    /// have its transparency in them already ([`COMPOSED`]). The fourth is 1
+    /// for a line of a chart, which `key` says the rest of ([`lined`]).
     luma: [f32; 4],
     /// The wall that is taken out of the picture, how, and the part of the
     /// picture that is kept at all ([`crate::key::Key::told`]). All zero takes
@@ -99,12 +100,54 @@ const NO_LUMA: [f32; 4] = [0.0; 4];
 /// A picture drawn here first, on nothing (v0.4.46 row 60).
 const COMPOSED: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
 
+/// A line of a chart (§7.20): its texture is its numbers
+/// ([`crate::chart::Strip`]).
+const LINED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// The most draws a chart is one by one. One with more is drawn together
+/// first: a bus has [`MAX_LAYERS`] for everything on it.
+const CHART_DRAWS: usize = 40;
+
+/// How long the lines of a chart take to run from its first place to its last
+/// when it comes on the View.
+const CHART_SECONDS: f32 = 1.6;
+
 /// No wall.
 const NO_KEY: [[f32; 4]; 3] = [[0.0; 4]; 3];
 
 /// The kind of opening (`mask`) of a picture that another one comes in the
 /// place of: as much of it is left as that one does not take yet.
 const LEAVES: f32 = 7.0;
+
+/// How a line of a chart is drawn whose numbers run in `on`, in parts of the
+/// target; `by` is a pixel of its plan in parts of the target's height, `come`
+/// how far it has come, and `long` how long it is, in the same. The shader's
+/// `lined` reads it.
+fn lined(
+    on: [f32; 4],
+    line: &crate::chart::Line,
+    by: f32,
+    (come, long): (f32, f32),
+) -> LayerUniform {
+    let half = line.thick * by / 2.0;
+    // As far round it as it is wide, and a soft edge.
+    let more = half + 2.0 / PREVIEW_H as f32;
+    let across = more * VIEW_H as f32 / VIEW_W as f32;
+    let [x, y, w, h] = on;
+    let round = [x - across, y - more, w + 2.0 * across, h + 2.0 * more];
+    let [r, g, b] = line.color;
+    let pieces = if line.on < 1.0 && line.every > 0.0 {
+        long / (line.every * by)
+    } else {
+        0.0
+    };
+    let whole = if pieces > 0.0 { line.on } else { 1.0 };
+    LayerUniform {
+        luma: LINED,
+        key: [on, [half, come, whole, pieces], [long, 0.0, 0.0, 0.0]],
+        ..LayerUniform::plain([r, g, b, line.alpha], round)
+    }
+}
 
 /// The part of the target both let a layer cover.
 fn both(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -841,6 +884,11 @@ pub struct RenderLoop {
     /// Uploaded image textures by asset id; rebuilt when the package
     /// generation changes, never per frame.
     textures: HashMap<String, wgpu::Texture>,
+    /// The lines of each chart, by line and then case (§7.20).
+    strips: HashMap<String, Vec<wgpu::Texture>>,
+    /// Since when each chart is on the View, and when it was last drawn there:
+    /// it comes once, and not again with a cut or a Move to another scene.
+    charts_up: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Uploaded video ring buffers by asset id (SPEC §12.7). Built at load
     /// time; the render loop only indexes into them — except under ladder
     /// rung 2, which sheds off-air rings and re-acquires them on demand.
@@ -1072,6 +1120,8 @@ impl RenderLoop {
             state,
             watchdog,
             textures: HashMap::new(),
+            strips: HashMap::new(),
+            charts_up: Default::default(),
             video_rings: HashMap::new(),
             loop_cache_events: Vec::new(),
             fallback_tex,
@@ -1174,6 +1224,8 @@ impl RenderLoop {
         }
         self.loaded_generation = generation;
         self.textures.clear();
+        self.strips.clear();
+        self.charts_up.borrow_mut().clear();
         // A new package means new faces and stale pixels. Both are rebuilt at
         // this boundary and never during a frame.
         {
@@ -1201,6 +1253,11 @@ impl RenderLoop {
                     let tex = self.gpu.make_texture(img.width, img.height, asset_id);
                     self.gpu.upload_rgba(&tex, img.width, img.height, &img.rgba);
                     self.textures.insert(asset_id.clone(), tex);
+                }
+                for (asset_id, data) in &index.charts {
+                    let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+                    let strips = crate::media::strips_on_card(device, queue, data);
+                    self.strips.insert(asset_id.clone(), strips);
                 }
             }
         }
@@ -1284,9 +1341,14 @@ impl RenderLoop {
                     self.textures.insert(id, picture);
                     let _ = landed.send(());
                 }
+                Landing::Chart { id, strips, landed } => {
+                    self.strips.insert(id, strips);
+                    let _ = landed.send(());
+                }
                 Landing::Gone(id) => {
                     self.video_rings.remove(&id);
                     self.textures.remove(&id);
+                    self.strips.remove(&id);
                 }
             }
         }
@@ -3020,7 +3082,7 @@ impl RenderLoop {
                 ..layer.clone()
             };
             let first = draws.list.len();
-            self.push_picture(bus, &picture, 1.0, Some(look.whole), clock, draws);
+            self.push_picture(bus, &picture, 1.0, Some(look), clock, draws);
             for d in &mut draws.list[first..] {
                 cut(d, 0.0, 0.0);
             }
@@ -3073,17 +3135,18 @@ impl RenderLoop {
         Some(Draw::new(words.tex, how))
     }
 
-    /// A layer without its frame. `whole`: it is in one, and is as large there
-    /// as it goes: all of it is seen (1), or it fills its place (0).
+    /// A layer without its frame. `look` is that of the one it is in: it is as
+    /// large there as it goes, all of it is seen or it fills its place.
     fn push_picture(
         &self,
         bus: Bus,
         layer: &Layer,
         alpha: f32,
-        whole: Option<f32>,
+        look: Option<&crate::frame::Look>,
         clock: Clock,
         draws: &mut Draws,
     ) {
+        let whole = look.map(|l| l.whole);
         let Some(d) = (match &layer.source {
             LayerSource::Slides {
                 scene,
@@ -3095,6 +3158,22 @@ impl RenderLoop {
                 let rate = self.house_rate;
                 let shown = self.state.slides.locked().shown(of, at, slides, rate);
                 self.slides(layer, alpha, slides, &shown, &mut draws.list);
+                return;
+            }
+            LayerSource::Chart {
+                asset_id,
+                data,
+                seen,
+            } => {
+                let come = self.chart_come(bus, asset_id, clock.frame);
+                let under = look.map_or([0.0; 4], |l| l.ground);
+                self.charted(
+                    bus,
+                    layer,
+                    (asset_id, data, seen, under),
+                    (alpha, come),
+                    draws,
+                );
                 return;
             }
             LayerSource::Together { layers, .. } => self
@@ -3177,6 +3256,161 @@ impl RenderLoop {
         }
         list.extend(from);
         list.extend(now);
+    }
+
+    /// How far the lines of a chart have come at `frame`: on the View they run
+    /// from the first place to the last once it is there. In the Preview they
+    /// are as they will be.
+    fn chart_come(&self, bus: Bus, asset_id: &str, frame: u64) -> f32 {
+        if bus != Bus::View {
+            return 1.0;
+        }
+        let mut up = self.charts_up.borrow_mut();
+        let there = up.entry(asset_id.to_string()).or_insert((frame, frame));
+        // A frame that was not drawn in time is no reason to begin again, and
+        // the frames of a show that started again are not those before it.
+        const MISSED: u64 = 15;
+        if frame < there.0 || frame > there.1 + MISSED {
+            *there = (frame, frame);
+        }
+        there.1 = frame;
+        let gone = (frame - there.0) as f32 / (CHART_SECONDS * self.house_rate.max(1) as f32);
+        let p = gone.min(1.0);
+        p * p * (3.0 - 2.0 * p)
+    }
+
+    /// A chart (§7.20) in its layer's box, the lowest first: its ground when it
+    /// has no frame, its letters and axes, its lines, and the dots on them.
+    /// `come` is how far the lines are, `under` the ground of its frame.
+    fn charted(
+        &self,
+        bus: Bus,
+        layer: &Layer,
+        (asset_id, data, seen, under): (&str, &crate::chart::Data, &crate::chart::Seen, [f32; 4]),
+        (alpha, come): (f32, f32),
+        draws: &mut Draws,
+    ) {
+        use crate::frame::part_of;
+        let place = layer.rect;
+        if !(place[2] > 0.0 && place[3] > 0.0) {
+            return;
+        }
+        let drawn = seen.drawn(|shape| data.plan(shape));
+        // Its pixels are those of the box it was worked out for.
+        let by = place[3] / drawn.high.max(1e-6) / VIEW_H as f32;
+        let mut parts = Vec::new();
+        let fill = |color: [f32; 4], rect: [f32; 4]| {
+            Draw::new(self.white.clone(), LayerUniform::plain(color, rect))
+        };
+        // Its own ground, and its frame's under it: between a frame and none
+        // there is as much ground as of the two that are, and one colour.
+        let own = drawn.ground;
+        let ground: [f32; 4] = match under[3] > 0.0 {
+            true => std::array::from_fn(|i| under[i] + (crate::chart::GROUND[i] - under[i]) * own),
+            false => crate::chart::GROUND,
+        };
+        if own > 0.0 {
+            let was = (under[3] / (1.0 - own).max(1e-3)).min(1.0);
+            let whole = was + (1.0 - was) * own;
+            let much = 1.0 - (1.0 - whole) / (1.0 - under[3]).max(1e-3);
+            parts.push(fill(
+                [ground[0], ground[1], ground[2], much.clamp(0.0, 1.0)],
+                place,
+            ));
+        }
+        // The one it goes to is asked for as soon as it sets out.
+        let sheets: Vec<_> = drawn
+            .sheets
+            .iter()
+            .map(|(plan, shape, _)| self.text_prep.sheet(&data.sheet_of(plan, shape)))
+            .collect();
+        for ((plan, _, much), sheet) in drawn.sheets.iter().zip(&sheets) {
+            let Some(sheet) = sheet.as_ref().filter(|_| *much > 0.0) else {
+                continue;
+            };
+            let rect = self.on_pixels(place, [plan.wide, plan.high]);
+            let how = LayerUniform {
+                uv: [0.0, 0.0, 1.0, sheet.part],
+                ..LayerUniform::plain([1.0, 1.0, 1.0, *much], rect)
+            };
+            parts.push(Draw::new(sheet.tex.clone(), how));
+        }
+        let strips = self.strips.get(asset_id);
+        for line in &drawn.lines {
+            let at = data.strip_of(line);
+            let Some(tex) = strips.and_then(|s| s.get(at)) else {
+                continue;
+            };
+            let on = part_of(place, line.place);
+            let long = data.strips()[at].long * on[2] * VIEW_W as f32 / VIEW_H as f32;
+            parts.push(Draw::new(tex.clone(), lined(on, line, by, (come, long))));
+        }
+        let shape = VIEW_H as f32 / VIEW_W as f32;
+        for dot in &drawn.dots {
+            // It comes when its line has come to it.
+            let there = ((come - dot.along) / 0.04 + 1.0).clamp(0.0, 1.0);
+            let there = if come >= 1.0 { 1.0 } else { there };
+            let much = dot.alpha * there;
+            let [x, y] = [
+                place[0] + dot.at[0] * place[2],
+                place[1] + dot.at[1] * place[3],
+            ];
+            let round = |color: [f32; 4], half: f32| {
+                let (w, h) = (half * shape, half);
+                let mut d = fill(color, [x - w, y - h, 2.0 * w, 2.0 * h]);
+                d.how.effects[1][3] = 1.0;
+                d
+            };
+            // The ring is what is under it.
+            let ring = [ground[0], ground[1], ground[2], much];
+            let [r, g, b] = dot.color;
+            if much > 0.0 {
+                parts.push(round(ring, (dot.round + dot.ring) * by));
+                parts.push(round([r, g, b, much], dot.round * by));
+            }
+            // What it says is a piece of the sheet: of another one, of another
+            // size, that would be something else.
+            let made = sheets.get(dot.sheet).and_then(Option::as_ref);
+            let said = dot.said * there;
+            if let Some(made) = made.filter(|made| made.own && said > 0.0) {
+                let size = |i: usize, all: u32| (dot.piece[i] * all as f32).round() as u32;
+                let size = [size(2, made.tex.width()), size(3, made.tex.height())];
+                let there = self.on_pixels(part_of(place, dot.place), size);
+                let how = LayerUniform {
+                    uv: dot.piece,
+                    ..LayerUniform::plain([1.0, 1.0, 1.0, said], there)
+                };
+                parts.push(Draw::new(made.tex.clone(), how));
+            }
+        }
+        let opacity = layer.opacity * alpha;
+        if (opacity < 1.0 && parts.len() > 1) || parts.len() > CHART_DRAWS {
+            if let Some(canvas) = self.on_canvas(bus, &mut parts, draws) {
+                let how = LayerUniform {
+                    luma: COMPOSED,
+                    ..LayerUniform::plain([1.0, 1.0, 1.0, opacity], crate::scene::FULL_RECT)
+                };
+                draws.list.push(Draw::new(canvas, how));
+                return;
+            }
+        }
+        for mut d in parts {
+            d.how.color[3] *= opacity;
+            draws.list.push(d);
+        }
+    }
+
+    /// `rect`, on whole pixels of the View where a picture of this size is as
+    /// large there as it is.
+    fn on_pixels(&self, rect: [f32; 4], size: [u32; 2]) -> [f32; 4] {
+        let view = [VIEW_W as f32, VIEW_H as f32];
+        let as_large = |i: usize| (rect[i + 2] * view[i] - size[i] as f32).abs() < 1.0;
+        if !(as_large(0) && as_large(1)) {
+            return rect;
+        }
+        let at = |i: usize| (rect[i] * view[i]).round() / view[i];
+        let long = |i: usize| size[i] as f32 / view[i];
+        [at(0), at(1), long(0), long(1)]
     }
 
     /// `layers` drawn together first, on nothing: `layer` shows that as one
@@ -3272,8 +3506,10 @@ impl RenderLoop {
             _ => layer.rect,
         };
         let (tex, mut color) = match &layer.source {
-            // Drawn by `together`, and by `slides`.
-            LayerSource::Together { .. } | LayerSource::Slides { .. } => return None,
+            // Drawn by `together`, by `slides` and by `charted`.
+            LayerSource::Together { .. }
+            | LayerSource::Slides { .. }
+            | LayerSource::Chart { .. } => return None,
             LayerSource::Solid(c) => (self.white.clone(), *c),
             // Text is drawn from a raster produced off the frame path. The
             // colour is already baked into the raster's own pixels, so the
@@ -4100,7 +4336,8 @@ struct Params {
   rect: vec4<f32>,
   uv: vec4<f32>,
   clip: vec4<f32>,
-  // A 4:2:0 frame's size; and 1 for a picture made of others.
+  // A 4:2:0 frame's size; 1 for a picture made of others; and 1 for a line of
+  // a chart, of which the next three say something else (`lined`).
   luma: vec4<f32>,
   // The wall's hue, how bright it is, and 1 to take it out by the one, 2 by
   // the other; then where it is gone, where all is kept, how much of its light
@@ -4359,6 +4596,78 @@ fn left(at: vec2<f32>) -> f32 {
   return (1.0 - p.shape.y) / (1.0 - over);
 }
 
+// A point of a line of a chart: how high it is, 0 to 1, or less than 0 where
+// there is none; and how far along the line.
+fn point(i: i32) -> vec2<f32> {
+  let t = round(textureLoad(tex, vec2<i32>(i, 0), 0) * 255.0);
+  let high = t.r * 256.0 + t.g;
+  return vec2<f32>(select(high / 65534.0, -1.0, high > 65534.5), (t.b * 256.0 + t.a) / 65535.0);
+}
+
+// How much of a line of a chart is at a place (SPEC 7.20). `wall` is where its
+// numbers run, from the first to the last and from the highest to the lowest;
+// `how` half its width, how far it has come, how much of it there is where it is
+// broken, and into how many pieces.
+fn lined(at: vec2<f32>, pixel: f32) -> f32 {
+  let shape = vec2<f32>(16.0 / 9.0, 1.0);
+  let size = p.wall.zw * shape;
+  let here = (at - p.wall.xy) * shape;
+  let last = i32(textureDimensions(tex).x) - 1;
+  let step = size.x / f32(last);
+  let far = p.how.x + pixel;
+  let i = i32(floor(here.x / step));
+  let each = clamp(i32(ceil(far / step)), 1, 23);
+  // Most of its box it is nowhere near.
+  let mid = clamp(i, 0, last);
+  var ends = textureLoad(tex, vec2<i32>(mid, 1), 0).rg;
+  if (each > 7) {
+    let a = textureLoad(tex, vec2<i32>(max(mid - 16, 0), 1), 0).rg;
+    let b = textureLoad(tex, vec2<i32>(min(mid + 16, last), 1), 0).rg;
+    ends = vec2<f32>(min(ends.x, min(a.x, b.x)), max(ends.y, max(a.y, b.y)));
+  }
+  if (here.y < (1.0 - ends.y) * size.y - far || here.y > (1.0 - ends.x) * size.y + far) {
+    return 0.0;
+  }
+  let first = clamp(i - each, 0, last);
+  var a = point(first);
+  var was = vec2<f32>(f32(first) * step, (1.0 - a.x) * size.y);
+  var near = 1.0e9;
+  var along = 0.0;
+  if (a.x >= 0.0) {
+    near = distance(here, was);
+    along = a.y;
+  }
+  for (var j = first + 1; j <= min(i + each + 1, last); j++) {
+    let b = point(j);
+    let next = vec2<f32>(f32(j) * step, (1.0 - b.x) * size.y);
+    if (b.x >= 0.0) {
+      var t = 1.0;
+      if (a.x >= 0.0) {
+        let way = next - was;
+        t = clamp(dot(here - was, way) / dot(way, way), 0.0, 1.0);
+      }
+      let d = distance(here, select(next, mix(was, next, t), a.x >= 0.0));
+      if (d < near) {
+        near = d;
+        along = select(b.y, mix(a.y, b.y, t), a.x >= 0.0);
+      }
+    }
+    a = b;
+    was = next;
+  }
+  var much = clamp((p.how.x - near) / pixel + 0.5, 0.0, 1.0);
+  if (p.how.y < 1.0) {
+    much = much * clamp((p.how.y * size.x - here.x) / pixel + 0.5, 0.0, 1.0);
+  }
+  if (p.how.z < 1.0) {
+    // From the middle of the nearest piece, in pieces.
+    let off = abs(fract(along * p.how.w - 0.5 * p.how.z + 0.5) - 0.5);
+    let soft = pixel * p.how.w / p.matte.x;
+    much = much * clamp((0.5 * p.how.z - off) / soft + 0.5, 0.0, 1.0);
+  }
+  return much;
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   // Sampled first: a texture sample needs uniform control flow, and so does
@@ -4372,7 +4681,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   if (p.blur.z > 0.0) {
     c = plain(blurred(in.uv));
   }
-  if (p.wall.w > 0.0) {
+  if (p.luma.w > 0.0) {
+    c = vec4<f32>(1.0, 1.0, 1.0, lined(in.at, pixel));
+  } else if (p.wall.w > 0.0) {
     c = keyed(c, in.uv);
   }
   if (p.edges.z > 0.0) {

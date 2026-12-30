@@ -45,11 +45,11 @@ const SceneGraphicSchema = z
 export type SceneGraphic = z.infer<typeof SceneGraphicSchema>;
 
 /** A file in the show: its id, which is its scene's, its element's and its asset's too; its name in the media folder; and what the operator calls it. */
-const ShowMediaSchema = z.object({ id: itemId, file: z.string().regex(MEDIA_FILE), name: z.string().min(1).max(200), kind: z.enum(["video", "image"]) }).strict();
+const ShowMediaSchema = z.object({ id: itemId, file: z.string().regex(MEDIA_FILE), name: z.string().min(1).max(200), kind: z.enum(["video", "image", "chart"]) }).strict();
 export type ShowMedia = z.infer<typeof ShowMediaSchema>;
 
 /** A file in the place of one the package is without (row 44), by the asset's own id. */
-const FoundFileSchema = z.object({ id: itemId, file: z.string().refine((f) => MEDIA_FILE.test(f) || SOUND_FILE.test(f)), name: z.string().min(1).max(200), kind: z.enum(["video", "image", "audio"]) }).strict();
+const FoundFileSchema = z.object({ id: itemId, file: z.string().refine((f) => MEDIA_FILE.test(f) || SOUND_FILE.test(f)), name: z.string().min(1).max(200), kind: z.enum(["video", "image", "chart", "audio"]) }).strict();
 export type FoundFile = z.infer<typeof FoundFileSchema>;
 
 /** As journaled. The lists are bounded as a manifest's are not: a plan is made by hand. */
@@ -75,6 +75,8 @@ export const ADDED_MAX = 200;
 export const VIDEOS_MAX = 40;
 /** And pictures, each of which stays there whole: enough for a slideshow of as many as it may have, and the show's others (row 62). */
 export const PICTURES_MAX = SLIDES_MAX + 50;
+/** And charts, which are small, and drawn as they are needed (row 70). */
+export const CHARTS_MAX = 40;
 /** The most graphics one show's items may have been given: the render node keeps each one's picture ready. */
 export const GRAPHICS_MAX = 200;
 
@@ -139,10 +141,13 @@ export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templ
   };
 }
 
+/** What an element that shows a file of this kind is. */
+const showing = (kind: ShowMedia["kind"]) => (kind === "chart" ? { kind: "chart" } : { kind: "clip", still: kind === "image" });
+
 /** The package's scenes, and each file's own: the picture by itself. */
 export function withFiles(scenes: WrittenScenes, media: readonly ShowMedia[]): WrittenScenes {
   if (media.length === 0) return scenes;
-  return new Map([...scenes, ...media.map((m) => [m.id, { name: m.name, elements: [{ id: m.id, kind: "clip", z: 0, assetId: m.id, still: m.kind === "image" }] }] as const)]);
+  return new Map([...scenes, ...media.map((m) => [m.id, { name: m.name, elements: [{ id: m.id, ...showing(m.kind), z: 0, assetId: m.id }] }] as const)]);
 }
 
 /**
@@ -256,7 +261,7 @@ export function withMedia(plan: RundownPlan, pkg: Declared, file: string, name: 
   const has = plan.media.find((m) => m.file === file);
   if (has) return { plan, sceneId: has.id };
   const kind = pictureKind(file);
-  const [most, what] = kind === "image" ? [PICTURES_MAX, "pictures"] : [VIDEOS_MAX, "videos"];
+  const [most, what] = kind === "image" ? [PICTURES_MAX, "pictures"] : kind === "chart" ? [CHARTS_MAX, "charts"] : [VIDEOS_MAX, "videos"];
   if (plan.media.filter((m) => m.kind === kind).length >= most) {
     throw new CpError("E_FORBIDDEN_STATE", `the show already has ${most} ${what} put into it: remove some first`);
   }

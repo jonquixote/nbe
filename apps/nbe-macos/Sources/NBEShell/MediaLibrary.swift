@@ -3,18 +3,19 @@ import Foundation
 import NBEProtocol
 
 /// The library's Media side (v0.4.46 row 64): the show's own videos and
-/// pictures and the files put into it, each a small picture to press or to
+/// pictures and charts, and the files put into it, each a small picture to press or to
 /// carry. The view only draws it.
 public enum MediaLibrary {
     public struct Tile: Equatable, Identifiable, Sendable {
         /// Its asset.
         public let id: String
         public let name: String
-        public let isVideo: Bool
+        public let kind: MediaFiles.Kind
+        public var isVideo: Bool { kind == .video }
         /// Where it is on this Mac.
         public let path: String?
         public let state: String
-        /// How long a video is, "0:12".
+        /// How long a video is, "0:12", or how much a chart shows, "4 lines".
         public let length: String?
 
         /// What goes into a scene.
@@ -35,8 +36,8 @@ public enum MediaLibrary {
 
     public static func tiles(_ show: ShowStateView?, rate: Int) -> [Tile] {
         (show?.media ?? []).map { m in
-            Tile(id: m.id, name: m.name ?? SoundName.of(m.id), isVideo: m.kind == "video", path: m.path, state: m.state,
-                 length: m.durationFrames.map { BoardTime.clock(max(1, Int((Double($0) / Double(max(1, rate))).rounded()))) })
+            Tile(id: m.id, name: m.name ?? SoundName.of(m.id), kind: MediaFiles.kind(m.kind), path: m.path, state: m.state,
+                 length: m.chart.map { ChartLook.count($0.lines.count) } ?? m.durationFrames.map { BoardTime.clock(max(1, Int((Double($0) / Double(max(1, rate))).rounded()))) })
         }
     }
 

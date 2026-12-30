@@ -10,6 +10,7 @@ final class StoryTests: XCTestCase {
     private let show: ShowStateView = {
         var s = Fixture.show
         s.set(scene: "SCN_HOST", name: nil, elements: [.source(.camera, "main", box: nil), .source(.media, "leaf", box: .full)])
+        s.media = (s.media ?? []) + [.init(id: "world", kind: "chart", chart: .init(title: "The world", lines: [.init(id: "people", name: "People")], cases: ["People"]))]
         return s
     }()
 
@@ -44,11 +45,11 @@ final class StoryTests: XCTestCase {
         var story = Story(.said)
         story.headline = "Fire"
         story.parts[2].name = "Ana Ruiz, harbour master"
-        XCTAssertEqual(story.missing, "Choose the video or the picture first")
-        XCTAssertTrue(story.put(.has(has("field_report"), video: true), at: 1))
+        XCTAssertEqual(story.missing, "Choose the video, the picture or the chart first")
+        XCTAssertTrue(story.put(.has(has("field_report"), .video), at: 1))
         XCTAssertEqual(story.missing, "Choose the video they speak in first")
-        XCTAssertFalse(story.put(.has(has("leaf"), video: false), at: 2), "a picture says nothing")
-        XCTAssertTrue(story.put(.has(has("open_titles"), video: true), at: 2))
+        XCTAssertFalse(story.put(.has(has("leaf"), .picture), at: 2), "a picture says nothing")
+        XCTAssertTrue(story.put(.has(has("open_titles"), .video), at: 2))
         XCTAssertEqual(scenes(story), [
             .has("SCN_HOST", graphic: headline("Fire")),
             .made(name: "Video: Fire", [.quiet(.source(.media, "field_report", box: nil))], graphic: nil),
@@ -64,18 +65,22 @@ final class StoryTests: XCTestCase {
     func testAPictureIsTalkedOverAndAReportIsAVideo() {
         var story = Story(.over)
         story.headline = "Map"
-        XCTAssertTrue(story.put(.has(has("leaf"), video: false), at: 1))
+        XCTAssertTrue(story.put(.has(has("leaf"), .picture), at: 1))
         XCTAssertEqual(scenes(story)?.last, .made(name: "Picture: Map", [.source(.media, "leaf", box: nil)], graphic: nil), "a picture has no sound to turn off")
+        XCTAssertTrue(story.put(.has(has("world"), .chart), at: 1))
+        XCTAssertEqual(scenes(story)?.last, .made(name: "Chart: Map", [.source(.media, "world", box: nil)], graphic: nil))
+        XCTAssertFalse(Story(.report).takes(.has(has("world"), .chart), at: 1), "a chart is no report")
+        story.put(.has(has("leaf"), .picture), at: 1)
         story.begin(.report)
         XCTAssertEqual(story.missing, "Choose the report first", "a picture is no report")
-        story.put(.has(has("field_report"), video: true), at: 1)
+        story.put(.has(has("field_report"), .video), at: 1)
         story.begin(.over)
         XCTAssertNil(story.missing, "what was chosen stays where it can be shown")
         XCTAssertEqual(scenes(story)?.last, .made(name: "Video: Map", [.quiet(.source(.media, "field_report", box: nil))], graphic: nil))
         story.begin(.report)
         XCTAssertEqual(story.choices(at: 1, show: show).map(\.source), ["open_titles", "studio_loop", "field_report"])
         story.begin(.over)
-        XCTAssertEqual(story.choices(at: 1, show: show).map(\.source), ["open_titles", "studio_loop", "field_report", "leaf"])
+        XCTAssertEqual(story.choices(at: 1, show: show).map(\.source), ["open_titles", "studio_loop", "field_report", "leaf", "world"])
         XCTAssertEqual(story.choices(at: 0, show: show), [])
     }
 
@@ -123,16 +128,16 @@ final class StoryTests: XCTestCase {
         var story = Story(.said)
         XCTAssertEqual(story.title, "Video, They Speak")
         story.headline = "Fire"
-        story.put(.has(has("field_report"), video: true), at: 1)
-        story.put(.has(has("open_titles"), video: true), at: 2)
+        story.put(.has(has("field_report"), .video), at: 1)
+        story.put(.has(has("open_titles"), .video), at: 2)
         story.parts[2].name = "Ana Ruiz"
         story.add(.over, after: 2)
         story.add(.speaks, after: 3)
         XCTAssertEqual(story.shape, [.you, .over, .speaks, .over, .speaks])
         XCTAssertEqual(story.title, "Your Own Shape")
-        XCTAssertEqual(story.missing, "Choose the video or the picture first", "a new part is empty")
-        story.put(.has(has("leaf"), video: false), at: 3)
-        story.put(.has(has("studio_loop"), video: true), at: 4)
+        XCTAssertEqual(story.missing, "Choose the video, the picture or the chart first", "a new part is empty")
+        story.put(.has(has("leaf"), .picture), at: 3)
+        story.put(.has(has("studio_loop"), .video), at: 4)
         story.parts[4].name = "Bo Lind, fire chief"
         XCTAssertTrue(story.has(roomFor: .you))
         XCTAssertFalse(story.has(roomFor: .speaks), "its name would need a place too")
@@ -150,7 +155,7 @@ final class StoryTests: XCTestCase {
         story.takeOut(0)
         XCTAssertEqual(story.shape, [.you], "a story has one part at least")
         story = Story(.over)
-        story.put(.has(has("field_report"), video: true), at: 1)
+        story.put(.has(has("field_report"), .video), at: 1)
         story.takeOut(0)
         XCTAssertNil(story.missing)
         XCTAssertEqual(scenes(story), [.made(name: "Video", [.quiet(.source(.media, "field_report", box: nil))], graphic: nil)])

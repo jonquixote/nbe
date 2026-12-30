@@ -13,9 +13,9 @@ import SwiftUI
 @MainActor
 final class ElementHands: ObservableObject {
     @Published var place = InspectedScene.Place.next
-    @Published var picked: PickedElement? { didSet { if picked != oldValue { dial = .solid } } }
+    @Published var picked: PickedElement? { didSet { if picked != oldValue { dial = nil } } }
     /// What the fader of its row is on (row 66).
-    @Published var dial = RowDial.solid
+    @Published var dial: RowDial?
     /// A row of the Scene list in the hand, and files over the list (v0.4.46
     /// row 37).
     let lifting = RowDragFeed()
@@ -45,7 +45,7 @@ final class ElementHands: ObservableObject {
         let open = UserDefaults.standard.string(forKey: "fixture.open")?.split(separator: "/").map(String.init) ?? []
         if open.count == 2 { picked = PickedElement(scene: open[0], element: open[1]) }
         let on = UserDefaults.standard.string(forKey: "fixture.dial")
-        dial = on.flatMap(ShowStateView.Effect.init).map(RowDial.effect) ?? on.flatMap(FramePart.init).map(RowDial.frame) ?? .solid
+        dial = on.flatMap(ShowStateView.Effect.init).map(RowDial.effect) ?? on.flatMap(FramePart.init).map(RowDial.frame)
     }
 
     /// Escape: the picture in the hand goes back to where it was. True when
@@ -136,7 +136,7 @@ struct ElementHandsView: View {
             hands.drag = drag
             hands.put = nil
             // On a monitor it is this scene's picture that moves, and no other's.
-            let crops = ElementGrip.Part.edges.contains(grip.part) && row.wears == nil
+            let crops = ElementGrip.Part.edges.contains(grip.part) && !row.fills
             hands.send = { model.setElement(ElementInspector.put($0, crop: crops ? $1 : nil, row, in: scene, everyScene: false)) }
         }
         // A press that has not gone anywhere is a click.

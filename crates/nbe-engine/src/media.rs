@@ -18,7 +18,7 @@ use crate::lock::LockExt;
 use crate::render::{VIEW_H, VIEW_W};
 use crate::scene::{DecodedImage, ReadImageError};
 use crate::video::VideoAsset;
-use nbe_protocol::{MediaBox, MediaReport, MediaState};
+use nbe_protocol::{ChartFacts, ChartLine, MediaBox, MediaReport, MediaState};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -52,6 +52,8 @@ const ROOM: f64 = 0.9;
 pub enum MediaKind {
     Video,
     Image,
+    /// A file of numbers (§7.20).
+    Chart,
     /// Only in the place of a sound the package was loaded without (row 44).
     Audio,
 }
@@ -62,7 +64,16 @@ impl MediaKind {
         match self {
             Self::Video => "video",
             Self::Image => "image",
+            Self::Chart => "chart",
             Self::Audio => "audio",
+        }
+    }
+
+    /// The kind of the element that shows it in a scene of its own.
+    pub fn element(self) -> &'static str {
+        match self {
+            Self::Chart => "chart",
+            _ => "clip",
         }
     }
 }
@@ -84,7 +95,22 @@ fn report(id: &str, state: MediaState) -> MediaReport {
         transform: None,
         duration_frames: None,
         has_audio: false,
+        chart: None,
         reason: None,
+    }
+}
+
+/// What there is to choose of a chart, as the board is told it.
+fn facts(data: &nbe_core::chart::ChartData) -> ChartFacts {
+    let facts = data.facts();
+    let line = |l: nbe_core::chart::ChartLine| ChartLine {
+        id: l.id,
+        name: l.name,
+    };
+    ChartFacts {
+        title: facts.title,
+        lines: facts.lines.into_iter().map(line).collect(),
+        cases: facts.cases,
     }
 }
 
@@ -245,6 +271,12 @@ pub enum Landing {
         picture: wgpu::Texture,
         landed: Sender<()>,
     },
+    /// The lines of a chart ([`crate::chart::Strip`]).
+    Chart {
+        id: String,
+        strips: Vec<wgpu::Texture>,
+        landed: Sender<()>,
+    },
     Gone(String),
 }
 
@@ -298,6 +330,7 @@ impl Media {
 pub enum Picture {
     Clip(Box<VideoAsset>),
     Still(DecodedImage),
+    Chart(crate::chart::Data),
     /// A sound has none.
     None,
 }
@@ -307,7 +340,8 @@ pub struct Prepared {
     pub picture: Picture,
     pub sound: Option<Arc<Vec<f32>>>,
     pub report: MediaReport,
-    /// Its pictures on the card: the head and the window, or the one still.
+    /// Its pictures on the card: the head and the window, the one still, or the
+    /// lines of a chart.
     /// Empty with no card, and then the render loop's first sync uploads it.
     pub textures: Vec<wgpu::Texture>,
 }
@@ -338,6 +372,11 @@ pub fn prepare(
                 })?;
             ready.transform = Some(fitted(img.width, img.height));
             (Picture::Still(img), None, Vec::new())
+        }
+        MediaKind::Chart => {
+            let data = nbe_core::chart::ChartData::read(&given.file)?;
+            ready.chart = Some(facts(&data));
+            (Picture::Chart(data.into()), None, Vec::new())
         }
         MediaKind::Audio => {
             let sound = nbe_decode::decode_audio(&given.file).map_err(|e| {
@@ -386,6 +425,7 @@ pub fn prepare(
     if let Some((device, queue)) = card {
         match &picture {
             Picture::None => {}
+            Picture::Chart(data) => textures = strips_on_card(device, queue, data),
             Picture::Still(img) => {
                 let bytes = u64::from(img.width) * u64::from(img.height) * 4;
                 room_for(device, bytes)?;
@@ -421,6 +461,31 @@ pub fn prepare(
         report: ready,
         textures,
     })
+}
+
+/// The lines of a chart, a few kilobytes each.
+pub fn strips_on_card(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    data: &crate::chart::Data,
+) -> Vec<wgpu::Texture> {
+    let strips = data.strips().iter();
+    strips
+        .map(|s| {
+            let tex = make_texture(device, s.wide, 2, "chart line");
+            queue.write_texture(
+                tex.as_image_copy(),
+                &s.texels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(s.wide * 4),
+                    rows_per_image: Some(2),
+                },
+                tex.size(),
+            );
+            tex
+        })
+        .collect()
 }
 
 /// Where a picture goes in the View: as large as it fits, in the middle. One

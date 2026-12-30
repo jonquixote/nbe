@@ -78,6 +78,7 @@ public enum RunningOrder {
         case "wall": "Background of"
         case "effects": "Look of"
         case "frame": "Frame of"
+        case "chart": "Look of"
         case "sound": "Sound of"
         case "opacity": "Fade"
         case "show": "Show"

@@ -103,6 +103,7 @@ fn preflight_report_shape_matches_spec_19_2() {
                 integrated_lufs: Some(-16.1),
                 true_peak_dbtp: Some(-1.7),
             }),
+            chart: None,
         }],
         loops: vec![nbe_core::LoopReport {
             asset_id: "globe_loop".into(),

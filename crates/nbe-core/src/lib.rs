@@ -3,6 +3,7 @@
 
 pub mod automation;
 pub mod automation_effects;
+pub mod chart;
 pub mod manifest;
 pub mod preflight;
 pub mod scene_graph;

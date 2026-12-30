@@ -40,7 +40,7 @@ const TEXT: f32 = 0.68;
 const TEXT_MOST_OF: f32 = 0.95;
 /// As much of the View's foot as no words are put in: a ticker's place. What
 /// they are on goes on to the box's own foot.
-const FOOT: f32 = 0.08;
+pub const FOOT: f32 = 0.08;
 /// The least width for its height of a box that has its words beside its picture.
 const WIDE: f32 = 1.45;
 
@@ -70,13 +70,14 @@ impl Look {
         whole: 0.0,
     };
 
-    /// Nothing of it, in its colours: what it comes out of.
+    /// Nothing of it, in its colours: what it comes out of. Its band has no
+    /// height there, and so is as much of one as long as there is any of it.
     fn gone(self) -> Self {
         let none = |[r, g, b, _]: [f32; 4]| [r, g, b, 0.0];
         Self {
             edge: none(self.edge),
             ground: none(self.ground),
-            band: none(self.band),
+            band: self.band,
             round: 0.0,
             shadow: 0.0,
             whole: self.whole,
@@ -312,8 +313,13 @@ fn letter(c: char) -> f32 {
     }
 }
 
+/// How wide `words` are on one line, for the height of their letters.
+pub(crate) fn wide(words: &str) -> f32 {
+    words.chars().map(letter).sum()
+}
+
 /// How many lines `words` are, on lines as wide as `room` letters are high.
-fn lines(words: &str, room: f32) -> usize {
+pub(crate) fn lines(words: &str, room: f32) -> usize {
     let mut count = 0;
     for line in words.lines() {
         count += 1;
@@ -457,10 +463,14 @@ impl Frame {
     }
 }
 
+/// Whether what is read on this ground is to be dark.
+pub(crate) fn is_light([r, g, b, much]: [f32; 4]) -> bool {
+    (0.2126 * r + 0.7152 * g + 0.0722 * b) * much > 0.55
+}
+
 /// White, or near black where the ground under it is light.
-fn read_on([r, g, b, much]: [f32; 4]) -> [f32; 4] {
-    let light = (0.2126 * r + 0.7152 * g + 0.0722 * b) * much;
-    if light > 0.55 {
+fn read_on(ground: [f32; 4]) -> [f32; 4] {
+    if is_light(ground) {
         [0.05, 0.06, 0.08, 1.0]
     } else {
         [1.0; 4]

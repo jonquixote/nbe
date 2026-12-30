@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { basename, dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
 
-import { CpError } from "./protocol.js";
+import { CpError, type ChartFacts } from "./protocol.js";
 import { parseRules } from "./automation.js";
 import type { Manifest, Item, Scene, Asset } from "./generated/manifest-schema.js";
 import type { ElementBox, MissingAsset, OwnMedia, PackageInfo, PackageItem, PackageElement } from "./state.js";
@@ -406,7 +406,7 @@ export interface PreflightReportShape {
   /** v0.4.46 row 44: each file the package names and does not have. */
   missing?: Array<{ id: string; kind: string; source: string }>;
   /** What it measured of each file. */
-  assets?: Array<{ id: string; width?: number | null; height?: number | null; durationFrames?: number | null; frameRate?: number | null }>;
+  assets?: Array<{ id: string; width?: number | null; height?: number | null; durationFrames?: number | null; frameRate?: number | null; chart?: ChartFacts | null }>;
   /** Nothing is wrong but those, and the show can be opened without them. */
   canOpen?: boolean;
 }
@@ -583,8 +583,8 @@ function shapeOf(across: number, down: number): ElementBox {
 }
 
 /**
- * What the package has to put into a scene (v0.4.46 row 64): its videos and its
- * pictures, but for the slate and what its transitions are made of. Preflight
+ * What the package has to put into a scene (v0.4.46 row 64): its videos, its
+ * pictures and its charts, but for the slate and what its transitions are made of. Preflight
  * holds a video to the show's own size, so only a still has a shape to keep.
  */
 function ownMedia(manifest: Manifest, report: PreflightReportShape | null): Map<string, OwnMedia> {
@@ -599,13 +599,15 @@ function ownMedia(manifest: Manifest, report: PreflightReportShape | null): Map<
     } else if (a.kind === "video" || a.kind === "alphaVideo") {
       const frames = m?.durationFrames && m.frameRate ? Math.round((m.durationFrames * frameRate) / m.frameRate) : undefined;
       out.set(a.id, a.loop === undefined ? { is: "clip", frames } : { is: "loop" });
+    } else if (a.kind === "chart") {
+      out.set(a.id, { is: "chart", chart: m?.chart ?? undefined });
     }
   }
   return out;
 }
 
 /** The kinds of file a show can be opened without: preflight's `CAN_BE_MISSING`. */
-const CAN_BE_MISSING: ReadonlySet<string> = new Set(["video", "alphaVideo", "image", "audio"]);
+const CAN_BE_MISSING: ReadonlySet<string> = new Set(["video", "alphaVideo", "image", "audio", "chart"]);
 
 /** The files the package names and does not have (v0.4.46 row 44), as they are now. */
 function missingAssets(packagePath: string, assets: readonly Asset[]): Map<string, MissingAsset> {

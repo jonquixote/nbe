@@ -43,9 +43,9 @@ final class FileDragTests: XCTestCase {
         XCTAssertEqual(drag(files("Storm surge.mp4")).title, "Storm surge")
         XCTAssertEqual(drag(files("Storm.mp4", "Map.heic", "notes.txt")).title, "Storm and 1 more")
         XCTAssertNil(drag(files("Storm.mp4", "notes.txt")).cannot, "what can go in goes in")
-        XCTAssertEqual(drag(files("notes.txt")).title, "notes.txt cannot be shown: drop a video or a picture")
-        XCTAssertEqual(drag(files("a.txt", "b.pdf")).cannot, "None of these is a video or a picture")
-        XCTAssertEqual(drag([]).title, "A video or a picture", "from an app that gives no file yet")
+        XCTAssertEqual(drag(files("notes.txt")).title, "notes.txt cannot be shown: drop a video, a picture or a chart")
+        XCTAssertEqual(drag(files("a.txt", "b.pdf")).cannot, "None of these is a video, a picture or a chart")
+        XCTAssertEqual(drag([]).title, "A video, a picture or a chart", "from an app that gives no file yet")
         XCTAssertEqual(FileDrag(files: files("notes.txt"), at: at(layout.viewFrame)).target(in: layout, show: show(6), viewItem: nil, previewItem: nil, previewOn: true), .nowhere)
     }
 

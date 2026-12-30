@@ -95,8 +95,8 @@ public struct ElementDrag: Equatable, Sendable {
     /// The part of the picture that was shown.
     public let shown: ShowStateView.Crop
     let start: CGPoint
-    /// It is in a frame (row 69): its box has any shape, and an edge moves a
-    /// side of the box, for the picture fills the place it is given.
+    /// It is in a frame (row 69), or a chart (row 70): its box has any shape,
+    /// and an edge moves a side of the box, for it fills the place it is given.
     let anyShape: Bool
     /// The lines it comes to rest on: the frame's edges, its margins (those
     /// of `BoxPreset`) and middle, and the other pictures' edges and middles.
@@ -108,7 +108,7 @@ public struct ElementDrag: Equatable, Sendable {
         self.grip = grip
         from = row.box
         shown = row.crop
-        anyShape = row.wears != nil
+        anyShape = row.fills
         self.start = start
         // What goes along with it is no line to rest on: what is in it, and
         // the groups it is in.

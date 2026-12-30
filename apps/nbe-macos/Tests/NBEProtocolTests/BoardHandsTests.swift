@@ -368,7 +368,7 @@ final class BoardHandsTests: XCTestCase {
     }
 
     private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?, crop: ShowStateView.Crop?)] {
-        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
+        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _, _, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
     }
 
     private func turnThePreviewOff() {
@@ -1324,7 +1324,7 @@ final class BoardHandsTests: XCTestCase {
         picture("blur")
         let y = row(0).y + 31
         drag(from: CGPoint(x: 87, y: y), to: CGPoint(x: 147, y: y))
-        guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
+        guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertEqual(Array(blur.keys), [.blur])
@@ -1336,7 +1336,7 @@ final class BoardHandsTests: XCTestCase {
         picture("warmth")
         let before = model.fixtureSent.count
         drag(from: CGPoint(x: 147, y: y), to: CGPoint(x: 117, y: y))
-        guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _, _) = model.fixtureSent.last else {
+        guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _, _, _) = model.fixtureSent.last else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertLessThan(try XCTUnwrap(warmth[.warmth]), -0.2)
@@ -1350,7 +1350,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("speaker")
         let last = { (m: ShellModel) -> (String, String?, SoundChange)? in
-            guard case .elementSet(let id, let scope, nil, nil, nil, nil, nil, nil, let sound?, nil, nil, nil)? = m.fixtureSent.last else { return nil }
+            guard case .elementSet(let id, let scope, nil, nil, nil, nil, nil, nil, let sound?, nil, nil, nil, nil)? = m.fixtureSent.last else { return nil }
             return (id, scope, sound)
         }
         // The list is 250 to 480 wide: the speaker stands before the arrow.
@@ -1421,7 +1421,7 @@ final class BoardHandsTests: XCTestCase {
         picture("frame-typed")
         XCTAssertEqual(model.fixtureSent, [], "not while it is typed")
         type("\r")
-        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let first?, nil) = try XCTUnwrap(model.fixtureSent.last) else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let first?, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertTrue(first.heading?.contains(" today") == true, "\(first)")
         XCTAssertNil(first.text, "the other line is as it was")
         let before = model.fixtureSent.count
@@ -1431,7 +1431,7 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.count, before, "from one line to the other it is still being typed")
         window.makeFirstResponder(nil)
         turn(0.2)
-        guard case .elementSet(_, _, _, _, _, _, _, _, _, _, let then?, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet(_, _, _, _, _, _, _, _, _, _, let then?, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertTrue(then.text?.contains("New") == true, "\(then)")
     }
 
@@ -1445,7 +1445,7 @@ final class BoardHandsTests: XCTestCase {
         // Under the words: the fader, then the places.
         let fader = row.y + 15 + 8 + 26 + 8 + 38 + 8 + 9
         drag(from: CGPoint(x: 290, y: fader), to: CGPoint(x: 200, y: fader))
-        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let panel?, nil)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let panel?, nil, nil)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertLessThan(try XCTUnwrap(panel.opacity), 0.9)
         XCTAssertEqual(panel, .init(opacity: panel.opacity))
         try choose("Band Under the Headline", from: "Colors and Edges", at: row)
@@ -1453,6 +1453,40 @@ final class BoardHandsTests: XCTestCase {
         picture("frame-band")
         click(CGPoint(x: 85, y: fader + 9 + 8 + 13 + 13 + 8 + 14))
         XCTAssertEqual(model.fixtureSent.last, .elementSet(elementId: "asset-leaf", scope: "SCN_GUEST", box: .full, over: ElementInspector.boxGlide), "\(model.fixtureSent.suffix(1))")
+    }
+
+    /// Row 70: a chart's lines are keys on its row, and how it is shown two
+    /// keys under them.
+    func testAChartsLinesAreKeysOnItsRowAndItIsShownInOneOrInPanels() throws {
+        let row = sceneList()
+        let lines = [("people", "World population"), ("industry", "Factory and industry output"), ("left", "Non-renewable resources left"), ("pollution", "Long-lasting pollution")]
+        model.show?.media?.append(.init(id: "world", kind: "chart", chart: .init(title: "The world", lines: lines.map { .init(id: $0.0, name: $0.1) }, cases: ["As usual", "Double"])))
+        model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest"), .framed(.source(.media, "world", box: BoxPreset.topRight.framed), .init(look: FrameLook.first))])
+        turn(0.3)
+        click(row(0))
+        turn(0.4)
+        picture("chart")
+        let chart = { (m: ShellModel) -> ChartChange? in
+            guard case .elementSet("asset-world", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, nil, let chart?, _)? = m.fixtureSent.last else { return nil }
+            return chart
+        }
+        let keys = row(0).y + 15 + 8 + 14
+        click(CGPoint(x: 40, y: keys))
+        XCTAssertEqual(chart(model), .init(lines: .only(["industry", "left", "pollution"])), "\(model.fixtureSent)")
+        try choose("Show Only Long-lasting pollution", at: CGPoint(x: 300, y: keys))
+        XCTAssertEqual(chart(model), .init(lines: .only(["pollution"])))
+        // Under the two lines of its frame's words, before how solid it is.
+        let shown = keys + 14 + 8 + 26 + 8 + 38 + 8 + 9
+        click(CGPoint(x: 300, y: shown))
+        XCTAssertEqual(chart(model), .init(look: .combined))
+        click(CGPoint(x: 150, y: shown))
+        XCTAssertEqual(chart(model), .init(look: .panels))
+        try choose("How Solid", from: "Colors and Edges", at: row(0))
+        turn(0.3)
+        picture("chart-solid")
+        drag(from: CGPoint(x: 290, y: shown), to: CGPoint(x: 200, y: shown))
+        guard case .elementSet("asset-world", "SCN_GUEST", nil, let solid?, nil, nil, nil, nil, nil, nil, nil, nil, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent.suffix(1))") }
+        XCTAssertLessThan(solid, 0.9)
     }
 
     /// On the air a line half typed stays on the board.

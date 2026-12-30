@@ -53,7 +53,7 @@ function loaded(): ControlPlaneState {
 }
 
 /** All of a picture, with what is behind it (v0.4.46 rows 57 and 58), that comes and goes as most do (row 65). */
-const AS_SHOT = { crop: { u: 0, v: 0, w: 1, h: 1 }, wall: null, effects: {}, sound: null, frame: null, entrance: { kind: "fade", durationFrames: 9 } };
+const AS_SHOT = { crop: { u: 0, v: 0, w: 1, h: 1 }, wall: null, effects: {}, sound: null, frame: null, chart: null, entrance: { kind: "fade", durationFrames: 9 } };
 
 test("a scene's elements, top first: higher z, and at the same z the later declared", () => {
   const v = loaded().sceneElementsView("S");

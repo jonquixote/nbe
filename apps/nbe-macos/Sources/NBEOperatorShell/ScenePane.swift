@@ -132,9 +132,9 @@ struct ScenePane: View {
                         }
                         if !row.canHave.isEmpty || row.wears != nil {
                             Menu(row.sound == nil ? "Colors and Edges" : "Sound, Colors and Edges") {
-                                DialMenu(row: row, low: false, dial: Binding(get: { open == row.id ? hands.dial : nil }, set: { dial in
+                                DialMenu(row: row, low: false, dial: Binding(get: { open == row.id ? ElementInspector.on(hands.dial, row, low: false) : nil }, set: { dial in
                                     hands.picked = PickedElement(scene: scene.id, element: row.id)
-                                    hands.dial = dial ?? .solid
+                                    hands.dial = dial
                                 }))
                             }
                             Divider()
@@ -341,7 +341,7 @@ struct ElementRowView: View {
     let row: ElementRow
     let scene: InspectedScene
     @Binding var everyScene: Bool
-    @Binding var dial: RowDial
+    @Binding var dial: RowDial?
     let isOpen: Bool
     /// A low window: how solid it is and what goes of it take turns on a line.
     let low: Bool
@@ -439,13 +439,16 @@ struct ElementRowView: View {
     }
 
     /// Two lines that take turns in a low window: the other one is up.
-    private var turned: Bool { low && (dial == .background || dial == .slides) }
+    private var turned: Bool { ElementInspector.on(dial, row, low: low).isBelow }
 
     private func controls(_ may: Bool, _ steps: Slideshow.Now?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let slides = row.slides {
                 SlideStrip(model: model, feed: sliding, row: row, slides: slides, now: steps ?? .away, scene: scene, rows: rows,
                            add: { FileDropping.pictures("for \(row.name)", join) })
+            }
+            if row.chart != nil, ChartLook.lines(row).count > 1 {
+                ChartLines(model: model, row: row, scene: scene, everyScene: everyScene).disabled(!may).opacity(may ? 1 : 0.5)
             }
             if let worn = row.wears {
                 FrameWords(worn: worn, live: scene.live, name: row.name, typing: frames.typing == row.id, typed: { frames.typing = nil }) { heading, text in
@@ -470,6 +473,14 @@ struct ElementRowView: View {
                 HStack(spacing: 8) {
                     if low { label(.slides) }
                     SlideSettings(model: model, settings: Slideshow.settings(row, rows: rows, in: scene), height: low ? 18 : 26)
+                }
+            }
+            if row.chart != nil, !low || turned {
+                HStack(spacing: 8) {
+                    if low { label(.chart) } else {
+                        Text(RowDial.chart.word).font(.system(size: 11)).foregroundStyle(Color.faint).frame(width: Self.words, alignment: .leading)
+                    }
+                    ChartLooks(model: model, row: row, scene: scene, everyScene: everyScene, height: low ? 18 : 26)
                 }
             }
             if row.movable {
@@ -532,15 +543,8 @@ struct ElementRowView: View {
         .padding(.leading, 8)
     }
 
-    /// What the fader is on: never what this row has none of.
-    private var word: RowDial {
-        switch dial {
-        case .effect(let e) where row.canHave.contains(e): dial
-        case .frame where row.wears != nil: dial
-        case .sound where row.sound != nil: dial
-        default: .solid
-        }
-    }
+    /// What the fader is on.
+    private var word: RowDial { ElementInspector.on(dial, row, low: low) }
 
     @ViewBuilder private var fader: some View {
         if case .effect(let e) = word {
@@ -566,7 +570,7 @@ struct ElementRowView: View {
         let word = Text(on.word).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1).fixedSize()
         if ElementInspector.dials(row, low: low).joined().contains(where: { $0 != on }) {
             Menu {
-                DialMenu(row: row, low: low, dial: Binding(get: { on }, set: { dial = $0 ?? .solid }))
+                DialMenu(row: row, low: low, dial: Binding(get: { on }, set: { dial = $0 }))
             } label: {
                 HStack(spacing: 2) {
                     word

@@ -90,6 +90,7 @@ pub struct Look {
     pub crop: [f32; 4],
     pub effects: Effects,
     pub frame: Option<Shape>,
+    pub chart: Option<crate::chart::Seen>,
 }
 
 impl Look {
@@ -100,6 +101,10 @@ impl Look {
             crop: layer.crop,
             effects: layer.effects,
             frame: layer.frame.as_ref().map(|f| f.shape),
+            chart: match &layer.source {
+                LayerSource::Chart { seen, .. } => Some(*seen),
+                _ => None,
+            },
         }
     }
 
@@ -108,6 +113,9 @@ impl Look {
         layer.effects = self.effects;
         if let (Some(f), Some(shape)) = (&mut layer.frame, self.frame) {
             f.shape = shape;
+        }
+        if let (LayerSource::Chart { seen, .. }, Some(now)) = (&mut layer.source, self.chart) {
+            *seen = now;
         }
     }
 
@@ -208,6 +216,7 @@ impl Move {
             crop: all(self.from.crop, to.crop),
             effects: self.from.effects.toward(to.effects, eased),
             frame: Shape::between(self.from.frame, to.frame, (self.from.rect, to.rect), eased),
+            chart: crate::chart::Seen::between(self.from.chart, to.chart, eased),
         })
     }
 }
@@ -350,7 +359,9 @@ impl Before {
     pub fn shows(&self, id: &str) -> bool {
         fn has(layer: &Layer, id: &str) -> bool {
             match &layer.source {
-                LayerSource::Image(a) | LayerSource::Video { asset_id: a, .. } => a == id,
+                LayerSource::Image(a)
+                | LayerSource::Video { asset_id: a, .. }
+                | LayerSource::Chart { asset_id: a, .. } => a == id,
                 LayerSource::Slides { slides, .. } => slides.asset_ids.iter().any(|a| a == id),
                 LayerSource::Together { layers, .. } => layers.iter().any(|l| has(l, id)),
                 LayerSource::Solid(_) | LayerSource::Text(_) | LayerSource::Live { .. } => false,
