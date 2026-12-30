@@ -86,6 +86,7 @@ public enum RunningOrder {
         case "place": "Move"
         case "crop": "Crop"
         case "entrance": "Entrance of"
+        case "atEnd": "End of"
         case "wall": "Background of"
         case "effects": "Look of"
         case "frame": "Frame of"

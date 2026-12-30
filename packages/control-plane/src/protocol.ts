@@ -403,6 +403,10 @@ export type Effects = z.infer<typeof effectsSchema>;
 const entranceShape = { kind: z.enum(["cut", "fade", "slide", "grow"]), durationFrames: z.number().int().min(1).max(600) };
 export type Entrance = z.infer<z.ZodObject<typeof entranceShape>>;
 
+/** v0.4.46 row 84, §12.8.2: what a clip does after its last picture. */
+export const AtEndSchema = z.enum(["stay", "hide", "again"]);
+export type AtEnd = z.infer<typeof AtEndSchema>;
+
 /**
  * SPEC v0.4.44 row 5: what `element.toggle` and `element.set` changed on an
  * element, as the control plane keeps it, journals it and sends it in
@@ -427,6 +431,7 @@ export const ElementPatchSchema = z
     frame: someOfAFrame.optional(),
     chart: someOfAChart.optional(),
     entrance: z.object(entranceShape).strict().optional(),
+    atEnd: AtEndSchema.optional(),
   })
   .strict();
 export type ElementPatch = z.infer<typeof ElementPatchSchema>;
@@ -593,6 +598,7 @@ export const CommandPayloadSchemas = {
           frame: someOfAFrame.optional(),
           chart: someOfAChart.optional(),
           entrance: z.object(entranceShape).partial().strict().optional(),
+          atEnd: AtEndSchema.optional(),
         })
         .strict(),
       // v0.4.46 row 65: how long it takes to go to its new place.
@@ -1571,6 +1577,23 @@ export const SlidesFrameSchema = z
 export type SlidesReport = z.infer<typeof SlidesFrameSchema>["slides"][number];
 
 /**
+ * SPEC v0.4.46 row 84: every clip on the View that ends, the whole set: the
+ * master frame of its first picture, and how many house frames it lasts. Sent
+ * at each change and after a resync, and not when one is over: that is to be
+ * reckoned. No `sceneId`: an overlay's.
+ */
+export const ClipsFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("clips"),
+    clips: z.array(
+      z.object({ sceneId: z.string().optional(), elementId: z.string(), sinceFrame: z.number().int().nonnegative().safe(), frames: z.number().int().nonnegative().safe() }).strict(),
+    ),
+  })
+  .strict();
+export type ClipReport = z.infer<typeof ClipsFrameSchema>["clips"][number];
+
+/**
  * Review4 step 7a (the user's ruling of 2026-11-16 23:45): `engineHello`'s
  * package, the load identity §5.9.4's resync compares. Mirrored by
  * `nbe_protocol::HelloPackage` (the mirror audit reads this block).
@@ -1654,6 +1677,7 @@ export const EngineFrameSchema = z.union([
     AudioLevelsFrameSchema,
     MediaReportFrameSchema,
     SlidesFrameSchema,
+    ClipsFrameSchema,
     DevicesFrameSchema,
     EngineHelloFrameSchema,
   ]),

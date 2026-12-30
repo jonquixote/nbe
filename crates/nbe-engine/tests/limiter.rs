@@ -126,9 +126,9 @@ fn longest_flat_run(x: &[f64]) -> usize {
 
 fn pcm(samples: Vec<f32>) -> Vec<Source> {
     vec![Source::Pcm {
+        round: Some((samples.len() / CHANNELS) as u64),
         samples: Arc::new(samples),
         t0: 0,
-        looping: true,
         gain: 1.0.into(),
     }]
 }
@@ -338,7 +338,7 @@ fn below_the_ceiling_the_output_is_the_input_delayed_bit_for_bit() {
             vec![Source::Pcm {
                 samples: Arc::new(input.clone()),
                 t0: 0,
-                looping: false,
+                round: None,
                 gain: 1.0.into(),
             }],
         );
@@ -470,7 +470,7 @@ fn a_hot_left_channel_reduces_the_right_by_the_same_gain() {
         vec![Source::Pcm {
             samples: Arc::new(input.clone()),
             t0: 0,
-            looping: false,
+            round: None,
             gain: 1.0.into(),
         }],
     );
@@ -511,7 +511,7 @@ fn the_reported_latency_is_the_delay_every_sample_takes() {
         vec![Source::Pcm {
             samples: Arc::new(s),
             t0: 0,
-            looping: false,
+            round: None,
             gain: 1.0.into(),
         }],
     );

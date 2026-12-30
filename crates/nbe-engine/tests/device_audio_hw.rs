@@ -91,6 +91,7 @@ fn take(state: &EngineState, t0: u64, looping: bool) {
                 bus: "clip".into(),
                 gain_db: 0.0,
                 looping,
+                ..Default::default()
             }],
             t0,
             mode: "cut".into(),

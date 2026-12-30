@@ -1189,6 +1189,15 @@
         "entrance": {
           "$ref": "#/$defs/Entrance"
         },
+        "atEnd": {
+          "description": "What a clip does after its last picture (SPEC 12.8.2): that picture stays, the clip is seen no more until it is shown again, or it plays again from its first.",
+          "enum": [
+            "stay",
+            "hide",
+            "again"
+          ],
+          "default": "stay"
+        },
         "enterAnimation": {
           "$ref": "#/$defs/Animation"
         },
@@ -1197,6 +1206,20 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": [
+              "atEnd"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "clip"
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {

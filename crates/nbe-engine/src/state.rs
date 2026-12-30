@@ -220,6 +220,8 @@ pub struct EngineState {
     /// Where each slideshow is (v0.4.46 row 62). The render loop asks once a
     /// frame for each one it draws; a `slides.step` takes one on.
     pub slides: Mutex<crate::slides::Walks>,
+    /// Which clips are on the View, and since when (v0.4.46 row 84).
+    pub clips: Mutex<crate::clips::OnAir>,
     /// Decoded video assets for the loaded package (Prompt 05).
     pub video: Mutex<crate::video::VideoLibrary>,
     /// The decode-session pool; its counts are what telemetry reports.
@@ -595,6 +597,7 @@ impl EngineState {
             transition: Mutex::new(None),
             sting: Mutex::new(None),
             slides: Mutex::default(),
+            clips: Mutex::default(),
             video: Mutex::new(crate::video::VideoLibrary::default()),
             sessions: crate::video::SessionPool::new(),
             dropped_frames_total: AtomicU64::new(0),

@@ -31,6 +31,8 @@ import {
   PLAIN_SLIDES,
   type Slides,
   type SlidesReport,
+  type AtEnd,
+  type ClipReport,
   ElementPatchSchema,
   ResyncPackageSchema,
   ResyncViewItemEndSchema,
@@ -198,6 +200,8 @@ export interface PackageElement {
   slides?: (Partial<Slides> & Pick<Slides, "assetIds">) | undefined;
   /** v0.4.46 row 65: how it comes and goes, or the length its older animations have. */
   entrance?: (Partial<Entrance> & Pick<Entrance, "kind">) | undefined;
+  /** v0.4.46 row 84: what a clip does after its last picture. */
+  atEnd?: AtEnd | undefined;
   enterAnimation?: { durationFrames?: number | undefined } | undefined;
   exitAnimation?: { durationFrames?: number | undefined } | undefined;
 }
@@ -266,6 +270,10 @@ const IMAGE_FILE = /\.(png|jpe?g|webp)$/i;
 /** An element whose file can have sound of its own: a video, not a picture. */
 const hasSound = (e: PackageElement, assets: ReadonlyMap<string, string>): boolean =>
   (e.kind === "clip" || e.kind === "videoLoop") && e.still !== true && !IMAGE_FILE.test(assets.get(e.assetId ?? "") ?? "");
+
+/** Whether `e` is a video that comes to an end (row 84): a loop goes round, and a picture stays. */
+const hasAnEnd = (e: PackageElement, pkg: Pick<PackageInfo, "assets" | "media">): boolean =>
+  e.kind === "clip" && e.still !== true && (pkg.media?.get(e.assetId ?? "")?.is ?? "clip") === "clip" && !IMAGE_FILE.test(pkg.assets.get(e.assetId ?? "") ?? "");
 /** The effects that do anything (SPEC §7.18): one at 0 is none. */
 export function whatIsSet(effects: Effects | undefined): Effects {
   return Object.fromEntries(Object.entries(effects ?? {}).filter(([, much]) => much !== 0));
@@ -332,7 +340,9 @@ export interface SceneElementView {
   boxFixed: boolean;
   /** How a slideshow goes, and its pictures in their order, each with where it is on this Mac (row 62); null for what is none. */
   slides: (Omit<Slides, "assetIds"> & { pictures: Array<{ id: string; name: string; state: MissingFile["state"]; path: string }> }) | null;
-  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance">;
+  /** What a clip does after its last picture (row 84); null for what has none. */
+  atEnd: AtEnd | null;
+  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance" | "atEnd">;
   /** The fields this scene's own change holds, and those the change to every element with the id holds. */
   changedHere: string[];
   changedEverywhere: string[];
@@ -487,7 +497,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "routine" | "routineOff" | "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
+  did: "routine" | "routineOff" | "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance" | "atEnd" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -1020,6 +1030,9 @@ export class ControlPlaneState {
   private mediaReports: ReadonlyMap<string, MediaReport> = new Map();
   /** v0.4.46 row 62: which picture each slideshow is at that is on the View or in the Preview. */
   private slidesAt: readonly SlidesReport[] = [];
+
+  /** v0.4.46 row 84: which clips are on the View, and since when. */
+  private clipsOnAir: readonly ClipReport[] = [];
   /** What can be undone and redone (`edit.undo`, `edit.redo`), the latest last. Of this run. */
   private undoList: Edit[] = [];
   private redoList: Edit[] = [];
@@ -1197,6 +1210,11 @@ export class ControlPlaneState {
    * field by field, and one left changing nothing is dropped.
    */
   patchElement(elementId: string, patch: ElementPatch, sceneId?: string): void {
+    this.layPatch(elementId, patch, sceneId);
+    if (patch.atEnd !== undefined) this.layPlan();
+  }
+
+  private layPatch(elementId: string, patch: ElementPatch, sceneId?: string): void {
     if (sceneId !== undefined) {
       const key = scenePatchKey(sceneId, elementId);
       this.elementPatches.set(key, laidOver(this.elementPatches.get(key), patch));
@@ -1289,6 +1307,7 @@ export class ControlPlaneState {
           frame: frameOf(e),
           chart: chartOf(e),
           entrance: entranceAs(e, this.pkg!.houseRate),
+          atEnd: hasAnEnd(e, this.pkg!) ? (e.atEnd ?? "stay") : null,
         };
         const transform = own.transform ?? all.transform;
         const source: SceneElementView["source"] = e.cameraId !== undefined
@@ -1322,6 +1341,7 @@ export class ControlPlaneState {
           frame: frameOf(e, all.frame, own.frame),
           chart: chartOf(e, all.chart, own.chart),
           entrance: own.entrance ?? all.entrance ?? declared.entrance,
+          atEnd: declared.atEnd && (own.atEnd ?? all.atEnd ?? declared.atEnd),
           boxFixed: e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind),
           slides: this.slidesView(e),
           declared,
@@ -1360,6 +1380,14 @@ export class ControlPlaneState {
     const of = scope === undefined ? [...[...pkg.scenes.values()].map((s) => s.elements), ...(pkg.overlayElements?.values() ?? [])] : [pkg.scenes.get(scope)?.elements ?? []];
     const named = of.flat().filter((e) => e.id === elementId);
     return named.some((e) => hasSound(e, pkg.assets)) && !named.some((e) => ["camera", "guest", "browser"].includes(e.kind));
+  }
+
+  /** Whether every element with this id, or the one scene `scope` has, is a video that ends (v0.4.46 row 84). */
+  isClip(elementId: string, scope?: string): boolean {
+    const pkg = this.requirePackage();
+    const of = scope === undefined ? [...[...pkg.scenes.values()].map((s) => s.elements), ...(pkg.overlayElements?.values() ?? [])] : [pkg.scenes.get(scope)?.elements ?? []];
+    const named = of.flat().filter((e) => e.id === elementId);
+    return named.length > 0 && named.every((e) => hasAnEnd(e, pkg));
   }
 
   /** What an element of the show is, or the one scene `scope` has. */
@@ -1515,6 +1543,9 @@ export class ControlPlaneState {
       // Row 62: which picture each slideshow is at that is on the View or in
       // the Preview, as the render node says.
       slides: this.slidesAt.map(({ on, sceneId, elementId, assetId }) => ({ on, sceneId: sceneId ?? null, elementId, assetId: assetId ?? null })),
+      // Row 84: since which master frame each clip on the View plays, and how
+      // many house frames it lasts, as the render node says.
+      clips: this.clipsOnAir.map(({ sceneId, ...c }) => ({ sceneId: sceneId ?? null, ...c })),
       pictures: pkg ? this.pictures() : null,
       // v0.4.46 row 37: a guest who is connected stays in the list when the
       // last scene that shows them is changed, and a page that is open too:
@@ -1970,6 +2001,8 @@ export class ControlPlaneState {
       // v0.4.46 row 62: a render node that starts anew has each slideshow on
       // the View at the picture it was at.
       slides: this.slidesAt.filter((s) => s.on === "view").map(({ on: _, ...s }) => s),
+      // Row 84: and each clip on it plays on from where it was.
+      clips: this.clipsOnAir,
       fallbackActive: this.fallbackActive,
       // SPEC §5.9.4, §7.16 (v0.4.20 row 1): a resynced render node lands at
       // the faded state at once, with no ramp.
@@ -2077,6 +2110,7 @@ export class ControlPlaneState {
       crop: () => all !== undefined && declared.every((e) => isDeepStrictEqual(cropOf(e.transform?.crop), cropOf(patch.crop))),
       chromaKey: () => all !== undefined && patch.chromaKey?.enabled === false && declared.every((e) => e.chromaKey?.enabled !== true),
       entrance: () => all !== undefined && declared.every((e) => isDeepStrictEqual(entranceAs(e, this.pkg!.houseRate), patch.entrance)),
+      atEnd: () => all !== undefined && declared.every((e) => (e.atEnd ?? "stay") === patch.atEnd),
     };
     // One that was not written is 0, of a sound, on, of a frame, not there, and of a chart, plain.
     const plain: Record<(typeof IN_PARTS)[number], Record<string, unknown>> = { effects: {}, audio: { muted: false }, frame: NO_FRAME, chart: PLAIN_CHART };
@@ -2122,10 +2156,12 @@ export class ControlPlaneState {
       if (frames !== undefined) lengths.set(m.id, frames);
     }
     const changed = plan?.scenes ?? [];
-    // A scene made on the board is as long as the clip it lies on, if any.
+    // A scene made on the board is as long as the clip it lies on, if any,
+    // and one that plays again has no end (row 84).
     for (const s of changed) {
       const e = s.made ? s.elements[0] : undefined;
       if (!e || !("source" in e) || e.source.kind !== "media" || e.box) continue;
+      if ((this.elementPatches.get(scenePatchKey(s.id, e.id)) ?? this.elementPatches.get(e.id))?.atEnd === "again") continue;
       const frames = report(e.source)?.durationFrames ?? (e.source.own === "clip" ? pkg.media?.get(e.source.id)?.frames : undefined);
       if (frames !== undefined) lengths.set(s.id, frames);
     }
@@ -2265,6 +2301,25 @@ export class ControlPlaneState {
     if (JSON.stringify(slides) === JSON.stringify(this.slidesAt)) return false;
     this.slidesAt = slides;
     return true;
+  }
+
+  /** Which clips the render node says are on the View, and since when; whether it is news. */
+  noteClips(clips: readonly ClipReport[]): boolean {
+    if (JSON.stringify(clips) === JSON.stringify(this.clipsOnAir)) return false;
+    this.clipsOnAir = clips;
+    return true;
+  }
+
+  /**
+   * Whether clip `elementId`, in scene `sceneId` or in every one, has played
+   * to its end on the View and gone, as it is to (row 84). It is on, and there
+   * is nothing of it to be seen: who shows it again wants it to play.
+   */
+  hasGoneAtItsEnd(elementId: string, sceneId?: string): boolean {
+    const its = this.clipsOnAir.filter((c) => c.elementId === elementId && c.sceneId !== undefined && (sceneId === undefined || c.sceneId === sceneId));
+    const now = this.estimatedMasterFrame();
+    const gone = (c: ClipReport) => now >= c.sinceFrame + c.frames && this.sceneElementsView(c.sceneId!).find((e) => e.id === elementId)?.atEnd === "hide";
+    return its.length > 0 && its.every(gone);
   }
 
   /** What the render node says of this Mac's cameras and microphones; whether it is news. */
@@ -2467,6 +2522,7 @@ export class ControlPlaneState {
       : patch.frame ? "frame"
       : patch.chart ? "chart"
       : patch.entrance ? "entrance"
+      : patch.atEnd ? "atEnd"
       : patch.opacity !== undefined ? "opacity"
       : patch.visible ? "show" : "hide";
     this.noteEdit({ did, itemId: null, elementId, sceneId: sceneId ?? null, before, after: this.patchesNow(keys), at: Date.now() });
@@ -2492,6 +2548,7 @@ export class ControlPlaneState {
       if (patch === null) this.elementPatches.delete(key);
       else this.elementPatches.set(key, patch);
     }
+    this.layPlan();
     this.keepByHand(side.patches.map(([key]) => key));
   }
 
@@ -2764,6 +2821,7 @@ export class ControlPlaneState {
     this.written = { scenes: pkg.scenes, elements: pkg.elements, assets: pkg.assets, browsers: pkg.browsers ?? new Map() };
     this.mediaReports = new Map();
     this.slidesAt = [];
+    this.clipsOnAir = [];
     this.undoList = [];
     this.redoList = [];
     const kept = this.rundownPlans.get(pkg.showId);
@@ -2782,6 +2840,7 @@ export class ControlPlaneState {
     // Each element as the package has it, but for what was changed by hand
     // the last time (v0.4.46 row 37), of what the show still has.
     this.elementPatches = new Map(Object.entries(this.rundownPlan()!.patches).filter(([key]) => this.hasPatched(key)));
+    this.layPlan();
     this.keepByHand([]);
     this.takeGraphicsDown();
     if (this.tickerShow !== pkg.showId) this.setTicker({ ...asWrittenTicker(), tickerNews: this.tickerNews }, pkg.showId);
@@ -2874,6 +2933,7 @@ export class ControlPlaneState {
       const parsed = ElementPatchSchema.safeParse(patch);
       if (parsed.success && this.hasPatched(id)) this.elementPatches.set(id, parsed.data);
     }
+    this.layPlan();
     this.breakingVisible = j.breakingVisible === true;
     this.ftbActive = j.ftbActive === true;
     this.breakingFields = (j.breakingFields ?? null) as typeof this.breakingFields;
@@ -2936,6 +2996,7 @@ export class ControlPlaneState {
     this.written = { scenes: new Map(), elements: new Map(), assets: new Map(), browsers: new Map() };
     this.mediaReports = new Map();
     this.slidesAt = [];
+    this.clipsOnAir = [];
     this.undoList = [];
     this.redoList = [];
     this.showState = "UNLOADED";

@@ -183,6 +183,13 @@ impl VideoAsset {
         self.frames.first().map_or(Layout::Rgba8, |f| f.layout)
     }
 
+    /// How many samples a clip's pictures last at its nominal rate, the one
+    /// they are shown at. `None` for a loop, and for a clip whose end nothing
+    /// says.
+    pub fn clip_samples(&self) -> Option<u64> {
+        samples_of(self.clip.as_ref()?.length_frames, self.source_frame_rate)
+    }
+
     /// The frame to show for a source index, honouring the ring (SPEC §12.7).
     /// Beyond the resident window a streamed loop holds its last available
     /// frame rather than blocking the render thread (SPEC §12.8).
@@ -208,6 +215,22 @@ pub struct ClipStream {
     /// renderer takes them on its first upload. A re-acquire after rung 2
     /// finds this empty, and the read-ahead re-primes the window (§10.5).
     pub prime: Vec<DecodedFrame>,
+}
+
+/// The length of a clip whose file does not say how long it is (rule 5).
+const NO_KNOWN_END: u64 = u64::MAX;
+
+/// A clip's length as something to reckon with and to tell others: `None`
+/// when its file does not say, or says more than any file holds (2^40
+/// pictures are a thousand years of them).
+pub fn known_end(length_frames: u64) -> Option<u64> {
+    (length_frames <= 1 << 40).then_some(length_frames)
+}
+
+/// How long `length_frames` pictures sound, at their own rate.
+fn samples_of(length_frames: u64, rate: f32) -> Option<u64> {
+    let rate = (rate.round() as u64).max(1);
+    Some(known_end(length_frames)? * u64::from(crate::audio::SAMPLE_RATE) / rate)
 }
 
 /// Every video asset the loaded package needs.
@@ -371,7 +394,7 @@ pub fn load_video_asset(
                         asset = %asset_id,
                         "clip has no duration in its metadata; its end is the item's"
                     );
-                    u64::MAX
+                    NO_KNOWN_END
                 }
             };
             Some(ClipStream {
@@ -483,6 +506,17 @@ pub fn load_dropped_clip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.4.46 row 84: it is told to others and multiplied by the sample rate.
+    #[test]
+    fn a_clip_whose_file_does_not_say_how_long_it_is_has_no_known_end() {
+        assert_eq!(known_end(150), Some(150));
+        assert_eq!(samples_of(150, 29.97), Some(5 * 48_000));
+        assert!(samples_of(1 << 40, 0.0).is_some());
+        for unsaid in [NO_KNOWN_END, (1 << 40) + 1] {
+            assert_eq!((known_end(unsaid), samples_of(unsaid, 30.0)), (None, None));
+        }
+    }
 
     #[test]
     fn the_pool_caps_sessions_and_counts_refusals() {

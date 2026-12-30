@@ -998,6 +998,42 @@ fn rust_and_typescript_agree_on_the_slides_fields() {
     }
 }
 
+/// v0.4.46 row 84: the `clips` frame as it travels, and the TypeScript schema
+/// that reads it.
+#[test]
+fn rust_and_typescript_agree_on_the_clips_fields() {
+    let since = |scene: Option<&str>| nbe_protocol::ClipReport {
+        scene_id: scene.map(str::to_string),
+        element_id: "report".into(),
+        since_frame: 900,
+        frames: 150,
+    };
+    let value = serde_json::to_value(EngineFrame::Clips {
+        v: PROTOCOL_VERSION.into(),
+        clips: vec![since(Some("S1")), since(None)],
+    })
+    .unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"v": PROTOCOL_VERSION, "kind": "clips", "clips": [
+            {"sceneId": "S1", "elementId": "report", "sinceFrame": 900, "frames": 150},
+            {"elementId": "report", "sinceFrame": 900, "frames": 150},
+        ]})
+    );
+    let ts = ts_protocol();
+    let start = ts
+        .find("ClipsFrameSchema = z")
+        .expect("TypeScript has a ClipsFrameSchema");
+    let end = ts[start..].find("\n  .strict()").expect("it terminates");
+    let block = &ts[start..start + end];
+    for field in value["clips"][0].as_object().unwrap().keys() {
+        assert!(
+            block.contains(&format!("{field}:")),
+            "TypeScript clips has no `{field}` field"
+        );
+    }
+}
+
 /// v0.4.46 row 39: the `devices` frame as it travels, and the TypeScript
 /// schema that reads it.
 #[test]

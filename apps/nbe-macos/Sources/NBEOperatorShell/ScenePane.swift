@@ -303,10 +303,12 @@ struct ReachSwitch: View {
     var not: String?
     let this: String
     let all: String
+    /// In a narrow row, beside more keys.
+    var short = false
 
     var body: some View {
         HStack(spacing: 0) {
-            key("THIS SCENE", lit: !every, help: this) { every = false }
+            key(short ? "HERE" : "THIS SCENE", lit: !every, help: this) { every = false }
             key("EVERY SCENE", lit: every, help: not ?? all) { every = true }.disabled(not != nil)
         }
         .fixedSize()
@@ -466,22 +468,26 @@ struct ElementRowView: View {
 
     /// `steps`: where a slideshow is.
     private func row(steps: Slideshow.Now?) -> some View {
-        let eye = ElementInspector.eye(row, in: scene, everyScene: everyScene)
+        let plays = ClipPlay.now(row, in: scene, show: model.show, masterFrame: model.telemetry.masterClockFrame, rate: boardRate)
+        // One that is over and gone is on for the show: the hand sees nothing
+        // of it, and wants it back.
+        let seen = row.visible && !ClipPlay.gone(row, plays)
+        let eye = seen || !row.visible ? ElementInspector.eye(row, in: scene, everyScene: everyScene) : ClipPlay.again(row, in: scene)
         let may = model.may(eye)
-        let detail = row.slides.map { Slideshow.words(steps ?? .away, $0) } ?? row.detail
+        let detail = row.slides.map { Slideshow.words(steps ?? .away, $0) } ?? plays.map(ClipPlay.words) ?? row.detail
         // One that is on a monitor says where it is between its keys.
         let stepped = steps.map { $0 != .away } ?? false
         let speaker = ElementInspector.speaker(row, in: scene, everyScene: everyScene)
         // Its own keys stand between its name and the arrow.
-        let apart = stepped || speaker != nil
+        let apart = stepped || speaker != nil || plays == .over
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Button { model.setElement(eye) } label: {
-                    Mark(row.visible ? "eye.fill" : "eye.slash", size: 12.5, strength: row.visible ? 1 : 0.6)
+                    Mark(seen ? "eye.fill" : "eye.slash", size: 12.5, strength: seen ? 1 : 0.6)
                         .frame(width: 30, height: ElementInspector.rowHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).disabled(!may)
-                .help(row.visible ? "Hide \(row.name)" : "Show \(row.name)")
+                .help(seen ? "Hide \(row.name)" : "Show \(row.name)")
                 if let renamed {
                     Mark(row.symbol, size: 12, strength: 0.8).frame(width: 18)
                     NameField(name: row.name, size: 12.5, done: renamed).frame(height: ElementInspector.rowHeight)
@@ -489,7 +495,7 @@ struct ElementRowView: View {
                     HStack(spacing: 7) {
                         Mark(row.symbol, size: 12, strength: 0.8).frame(width: 18)
                         Text(row.name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color.etched).lineLimit(1)
-                        if !stepped { Text(detail).font(.system(size: 11)).foregroundStyle(Color.faint).lineLimit(1) }
+                        if !stepped { Text(detail).font(.system(size: 11)).monospacedDigit().foregroundStyle(Color.faint).lineLimit(1) }
                         Spacer(minLength: 0)
                         if !stepped {
                             if row.changed {
@@ -504,6 +510,14 @@ struct ElementRowView: View {
                 .modifier(lift)
                 .help(isOpen ? "Close \(row.name)" : "Change \(row.name). Drag it over or under another, or right-click for more")
                 if stepped { SlideStepper(model: model, row: row, words: detail, scene: scene) }
+                if plays == .over {
+                    let again = ClipPlay.again(row, in: scene)
+                    Button { model.run(again) } label: {
+                        Image(systemName: "play.fill").font(.system(size: 10.5, weight: .bold)).frame(width: 26, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: .onAir, lit: false, acts: true, inset: 0))
+                    .disabled(!model.may(again)).help("Play \(row.name) again from the start").accessibilityLabel("Play \(row.name) again")
+                }
                 if let speaker {
                     let heard = ElementInspector.loudness(row) > 0
                     Button { model.setElement(speaker) } label: {
@@ -520,7 +534,7 @@ struct ElementRowView: View {
                 }
                 }
             }
-            .opacity(row.visible ? 1 : 0.6)
+            .opacity(seen ? 1 : 0.6)
             if isOpen { controls(may, steps) }
         }
         .padding(.trailing, 6).padding(.bottom, isOpen ? 11 : 0)
@@ -643,27 +657,42 @@ struct ElementRowView: View {
                     }
                 }
             }
-            HStack(spacing: 6) {
-                ReachSwitch(every: $everyScene, not: everyLocked ? LiveLock.elsewhere : nil,
-                            this: "What you change here changes in this scene alone", all: "What you change here changes in every scene that has it")
-                Spacer(minLength: 0)
-                let back = ElementInspector.asPlanned(row, in: scene)
-                Button { if let back { model.setElement(back) } } label: {
-                    KeyWord("RESET")
-                }
-                .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
-                .disabled(back == nil || !may)
-                .help("Put \(row.name) back the way the show has it, in this scene").accessibilityLabel("Reset \(row.name)")
-                Button { model.run(takeOut) } label: {
-                    Image(systemName: "xmark").font(.system(size: 11)).frame(width: 14, height: 26).contentShape(Rectangle())
-                }
+            ViewThatFits(in: .horizontal) {
+                foot()
+                foot(marks: true)
+                foot(marks: true, short: true)
+            }
+        }
+        .padding(.leading, 8)
+    }
+
+    /// What concerns all of it: how far a change reaches, what a video does at
+    /// its end, and the two that undo.
+    private func foot(marks: Bool = false, short: Bool = false) -> some View {
+        HStack(spacing: short ? 5 : 6) {
+            ReachSwitch(every: $everyScene, not: everyLocked ? LiveLock.elsewhere : nil,
+                        this: "What you change here changes in this scene alone", all: "What you change here changes in every scene that has it", short: short)
+            if let ends = ClipPlay.setting(row, in: scene, everyScene: everyScene) {
+                SlideSettings(model: model, settings: [ends], height: 26).frame(width: short ? 58 : 86)
+            }
+            Spacer(minLength: 0)
+            let back = ElementInspector.asPlanned(row, in: scene)
+            Button { if let back { model.setElement(back) } } label: {
+                if marks { mark("arrow.uturn.backward") } else { KeyWord("RESET") }
+            }
+            .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
+            .disabled(!(back.map(model.may) ?? false))
+            .help("Put \(row.name) back the way the show has it, in this scene").accessibilityLabel("Reset \(row.name)")
+            Button { model.run(takeOut) } label: { mark("xmark") }
                 .buttonStyle(BoardButtonStyle(role: scene.live ? .live : .neutral, lit: false))
                 .disabled(!model.may(takeOut))
                 .help("Take \(row.name) out of \(scene.name)")
                 .accessibilityLabel("Take \(row.name) out")
-            }
         }
-        .padding(.leading, 8)
+    }
+
+    private func mark(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 11)).frame(width: 14, height: 26).contentShape(Rectangle())
     }
 
     /// What the fader is on.

@@ -500,6 +500,14 @@ you see:
   fader down until your voice is well over it. It is for
   this scene alone, so the same video can be heard in the next one.
 
+  **A video plays from its start each time you show it.** Leave one in a scene
+  with its eye shut, and press the eye when you come to it: it begins there and
+  then, with its sound. In the Preview it waits on its first picture. While it
+  is on the air its row says how much is left, **0:12 left**, and **over** when
+  it has ended; a **▶** is beside it then, and plays it once more. What it does
+  after its last picture is the key at the foot of its open row: **THEN STOPS**
+  and stays on that picture, **THEN HIDES** and is gone, or **THEN REPEATS**.
+
   **A picture over your shoulder.** In the scene's list press **+ ADD**, then
   **Over the Shoulder**: words alone, or any video or picture. It stands
   beside you in a frame, on the side where nothing else is, and its headline

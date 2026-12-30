@@ -1456,6 +1456,19 @@
                     },
                     "strict": true
                   }
+                },
+                "atEnd": {
+                  "required": false,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "string",
+                    "enum": [
+                      "stay",
+                      "hide",
+                      "again"
+                    ]
+                  }
                 }
               },
               "strict": true

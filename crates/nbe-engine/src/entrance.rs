@@ -344,14 +344,29 @@ struct Place {
 pub struct Showing {
     pub items: Vec<String>,
     pub overlays: Vec<String>,
+    /// For how many frames the clock of a clip has stood still on each bus.
+    pub held: [u64; 2],
     /// `None` while the clock stands: what is changed is there then.
     pub now: Option<u64>,
+}
+
+impl Showing {
+    /// What is switched on now begins with the next frame.
+    pub(crate) fn next(&self) -> crate::clips::Began {
+        crate::clips::Began {
+            at: self.now.map_or(0, |f| f + 1),
+            held: self.held,
+        }
+    }
 }
 
 /// What was drawn before a change ([`PackageIndex::before`]).
 pub struct Before {
     frame: u64,
     places: Vec<Place>,
+    /// What was asked for, and the videos that were switched on in it.
+    pub(crate) showing: Showing,
+    pub(crate) on: Vec<crate::clips::On>,
 }
 
 impl Before {
@@ -370,6 +385,14 @@ impl Before {
         let mut layers = self.places.iter().flat_map(|p| &p.layers);
         layers.any(|(_, l)| has(l, id))
     }
+
+    /// `element` of `scene` was not there: it comes.
+    pub(crate) fn without(&mut self, scene: Option<&str>, element: &str) {
+        let its = |p: &&mut Place| p.scene.as_deref() == scene;
+        for p in self.places.iter_mut().filter(its) {
+            p.elements.remove(element);
+        }
+    }
 }
 
 impl PackageIndex {
@@ -386,6 +409,8 @@ impl PackageIndex {
             return Before {
                 frame: 0,
                 places: Vec::new(),
+                showing: Showing::default(),
+                on: Vec::new(),
             };
         };
         let mut scenes: Vec<&str> = Vec::new();
@@ -410,6 +435,8 @@ impl PackageIndex {
         Before {
             frame,
             places: of_scenes.chain(of_overlays).collect(),
+            showing: showing.clone(),
+            on: self.switched_on(showing),
         }
     }
 
@@ -492,6 +519,7 @@ impl PackageIndex {
         if before.places.is_empty() {
             return;
         }
+        self.begin(&before);
         let now = before.frame;
         self.moves.forget(now);
         for was in &before.places {
@@ -661,6 +689,7 @@ mod tests {
             items: vec!["I".into()],
             overlays: vec!["O".into()],
             now: Some(now),
+            ..Showing::default()
         });
         how(index);
         index.soften(before, over, RATE);

@@ -17,6 +17,7 @@ pub mod awake;
 pub mod belt;
 pub mod channel;
 pub mod chart;
+pub mod clips;
 pub mod clock;
 pub mod compressor;
 pub mod devices;

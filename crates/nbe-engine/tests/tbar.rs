@@ -449,6 +449,7 @@ async fn a_stopped_scene_comes_back_stopped_and_a_failed_one_silent() {
         bus: "clip".into(),
         gain_db: 0.0,
         looping: true,
+        ..Default::default()
     };
     state
         .item_audio

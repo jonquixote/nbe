@@ -109,7 +109,7 @@ impl Show {
         vec![Source::Pcm {
             samples,
             t0: frame as u64,
-            looping: false,
+            round: None,
             gain: 1.0.into(),
         }]
     }

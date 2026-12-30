@@ -389,7 +389,8 @@ pub enum Source {
         samples: std::sync::Arc<Vec<f32>>,
         /// The master frame this source went on air (SPEC §12.1's `t0`).
         t0: u64,
-        looping: bool,
+        /// After how many samples it begins again; `None`: it plays once.
+        round: Option<u64>,
         /// Linear gain: the element's `audio.gainDb` (the device-audio design
         /// record, D4; U2), or the one its scene was given (v0.4.46 row 67).
         /// 1.0 for a source no element declares.
@@ -434,13 +435,13 @@ impl Source {
                 Source::Pcm {
                     samples: a,
                     t0: from_a,
-                    looping: round_a,
+                    round: round_a,
                     ..
                 },
                 Source::Pcm {
                     samples: b,
                     t0: from_b,
-                    looping: round_b,
+                    round: round_b,
                     ..
                 },
             ) => std::sync::Arc::ptr_eq(a, b) && from_a == from_b && round_a == round_b,
@@ -1977,7 +1978,7 @@ fn render_sources(
             Source::Pcm {
                 samples,
                 t0,
-                looping,
+                round,
                 gain,
             } => {
                 // SPEC §8.9: the read offset comes from the master clock and
@@ -1987,18 +1988,16 @@ fn render_sources(
                 let t0_samples = *t0 as i64 * SAMPLE_RATE as i64 / house_rate.max(1) as i64;
                 let start = base_sample - t0_samples;
                 let total = samples.len() as i64;
-                if total == 0 {
+                if total == 0 || *round == Some(0) {
                     continue;
                 }
                 for f in 0..frames {
                     let pos = start + f as i64;
-                    let idx = if *looping {
-                        (pos * CHANNELS as i64).rem_euclid(total)
-                    } else if pos < 0 || pos * CHANNELS as i64 >= total {
+                    let pos = round.map_or(pos, |n| pos.rem_euclid(n as i64));
+                    let idx = pos * CHANNELS as i64;
+                    if !(0..total).contains(&idx) {
                         continue;
-                    } else {
-                        pos * CHANNELS as i64
-                    };
+                    }
                     let gain = gain.at(base_sample + f as i64);
                     for c in 0..CHANNELS {
                         let i = (idx + c as i64) as usize % samples.len();

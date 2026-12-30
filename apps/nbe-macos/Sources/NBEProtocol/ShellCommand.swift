@@ -48,7 +48,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// (row 65), or at once.
     case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil,
                     crop: ShowStateView.Crop? = nil, wall: WallChange? = nil, effects: [ShowStateView.Effect: Double]? = nil,
-                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, frame: FrameChange? = nil, chart: ChartChange? = nil, over: Int? = nil)
+                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, frame: FrameChange? = nil, chart: ChartChange? = nil,
+                    atEnd: ShowStateView.AtEnd? = nil, over: Int? = nil)
     /// v0.4.46 row 62: a slideshow one picture on or back, or to one of them,
     /// in the scene `scope` where that is on a monitor.
     case slidesStep(elementId: String, scope: String? = nil, SlidesStep)
@@ -541,7 +542,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// `element.set`'s: what is named, and nothing else.
     private static func changing(
         _ id: String, _ scope: String?, _ visible: Bool?, _ opacity: Double?, _ box: ShowStateView.Box?, _ crop: ShowStateView.Crop?, _ wall: WallChange?,
-        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ frame: FrameChange?, _ chart: ChartChange?, _ over: Int?
+        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ frame: FrameChange?, _ chart: ChartChange?,
+        _ atEnd: ShowStateView.AtEnd?, _ over: Int?
     ) -> [String: JSONValue] {
         var patch: [String: JSONValue] = [:]
         if let visible { patch["visible"] = .bool(visible) }
@@ -561,6 +563,7 @@ public enum ShellCommand: Equatable, Sendable {
         if let entrance { patch["entrance"] = .object(entrance.json) }
         if let frame { patch["frame"] = .object(frame.json) }
         if let chart { patch["chart"] = .object(chart.json) }
+        if let atEnd { patch["atEnd"] = .string(atEnd.rawValue) }
         var payload: [String: JSONValue] = ["elementId": .string(id), "patch": .object(patch)]
         if let scope { payload["scope"] = .string(scope) }
         if let over { payload["overFrames"] = .number(Double(over)) }
@@ -668,8 +671,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
-        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let frame, let chart, let over):
-            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, frame, chart, over)
+        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let frame, let chart, let atEnd, let over):
+            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, frame, chart, atEnd, over)
         case .slidesStep(let id, let scope, let step):
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
@@ -735,6 +738,7 @@ public enum ShellCommand: Equatable, Sendable {
         .elementSet(elementId: "clip", scope: "SCN_STORM", sound: .init(gainDb: -6, muted: false)),
         .elementSet(elementId: "clip", scope: "SCN_STORM", frame: .init(width: 0.2, band: .color("#c8102e"), heading: "The harbour reopens")),
         .elementSet(elementId: "clip", scope: nil, frame: .init(.none)),
+        .elementSet(elementId: "clip", scope: "SCN_STORM", atEnd: .again),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),

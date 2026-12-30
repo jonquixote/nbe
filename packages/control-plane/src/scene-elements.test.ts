@@ -53,7 +53,7 @@ function loaded(): ControlPlaneState {
 }
 
 /** All of a picture, with what is behind it (v0.4.46 rows 57 and 58), that comes and goes as most do (row 65). */
-const AS_SHOT = { crop: { u: 0, v: 0, w: 1, h: 1 }, wall: null, effects: {}, sound: null, frame: null, chart: null, entrance: { kind: "fade", durationFrames: 9 } };
+const AS_SHOT = { crop: { u: 0, v: 0, w: 1, h: 1 }, wall: null, effects: {}, sound: null, frame: null, chart: null, entrance: { kind: "fade", durationFrames: 9 }, atEnd: null };
 
 test("a scene's elements, top first: higher z, and at the same z the later declared", () => {
   const v = loaded().sceneElementsView("S");
@@ -71,7 +71,7 @@ test("each says where it comes from, and its declaration with the manifest's def
   assert.deepEqual(byId.get("bg")!.source, { kind: "template", id: "TPL" });
   assert.equal(byId.get("plain")!.source, null);
   assert.deepEqual(byId.get("cam")!.declared, { ...AS_SHOT, visible: true, opacity: 1, box: { x: 0.5, y: 0, w: 0.5, h: 1 } });
-  assert.deepEqual(byId.get("logo")!.declared, { ...AS_SHOT, sound: { gainDb: 0, muted: false }, visible: false, opacity: 0.8, box: { x: 0, y: 0, w: 1, h: 1 } });
+  assert.deepEqual(byId.get("logo")!.declared, { ...AS_SHOT, sound: { gainDb: 0, muted: false }, atEnd: "stay", visible: false, opacity: 0.8, box: { x: 0, y: 0, w: 1, h: 1 } });
   assert.equal(byId.get("bg")!.boxFixed, true, "a graphic's box is fixed");
   assert.equal(byId.get("cam")!.boxFixed, false);
   const cam = byId.get("cam")!;

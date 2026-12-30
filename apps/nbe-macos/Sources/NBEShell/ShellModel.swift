@@ -566,7 +566,7 @@ public final class ShellModel: ObservableObject {
 
     /// An element under the hand (v0.4.46 row 23), by itself and its scope.
     public func setElement(_ command: ShellCommand) {
-        guard case .elementSet(let id, let scope, _, _, _, _, _, _, _, _, _, _, _) = command else { return run(command) }
+        guard case .elementSet(let id, let scope, _, _, _, _, _, _, _, _, _, _, _, _) = command else { return run(command) }
         // Words let go of by a press on another key are sent with that press:
         // the one must not take the other's place.
         hold("element/\(scope ?? "")/\(id)/\(command.changes)", command)
@@ -724,7 +724,7 @@ public final class ShellModel: ObservableObject {
     private nonisolated static let drawnFrom: Set<String> = [
         "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages", "guests",
         "devices", "inputSettings", "webcam", "streamPlaces",
-        "previewPlaying", "visibleOverlays", "slides", "routines", "automationHold", "engine:adopted",
+        "previewPlaying", "visibleOverlays", "slides", "clips", "routines", "automationHold", "engine:adopted",
     ]
 
     func fold(_ frame: InboundFrame) {

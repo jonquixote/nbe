@@ -60,7 +60,7 @@ final class ChartLookTests: XCTestCase {
         XCTAssertNil(ElementInspector.asPlanned(row(), in: scene))
         let together = row(.init(look: .combined))
         XCTAssertTrue(together.changed)
-        guard case .elementSet("asset-world", scene.id, _, _, _, _, _, _, _, _, nil, let back?, _)? = ElementInspector.asPlanned(together, in: scene) else { return XCTFail("not back") }
+        guard case .elementSet("asset-world", scene.id, _, _, _, _, _, _, _, _, nil, let back?, _, _)? = ElementInspector.asPlanned(together, in: scene) else { return XCTFail("not back") }
         XCTAssertEqual(back, .init(.init()))
     }
 

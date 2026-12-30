@@ -731,6 +731,11 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         }
     }
 
+    /// What a video does after its last picture (v0.4.46 row 84).
+    public enum AtEnd: String, Decodable, Sendable, CaseIterable {
+        case stay, hide, again
+    }
+
     /// v0.4.46 row 23: one element of a scene as it airs in that scene.
     public struct SceneElement: Decodable, Equatable, Sendable, Identifiable {
         public struct Source: Decodable, Equatable, Sendable {
@@ -754,8 +759,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             public let entrance: Entrance?
             public let frame: Frame?
             public let chart: Chart?
+            public let atEnd: AtEnd?
             public init(visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil, effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil,
-                        frame: Frame? = nil, chart: Chart? = nil) {
+                        frame: Frame? = nil, chart: Chart? = nil, atEnd: AtEnd? = nil) {
                 self.visible = visible
                 self.opacity = opacity
                 self.box = box
@@ -766,11 +772,12 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
                 self.entrance = entrance
                 self.frame = frame
                 self.chart = chart
+                self.atEnd = atEnd
             }
             /// Seen, all of it, at `box`, and it comes and goes as most do:
             /// as anything put in a scene is.
-            init(_ box: Box, sound: Sound? = nil, frame: Frame? = nil, chart: Chart? = nil) {
-                self.init(visible: true, opacity: 1, box: box, sound: sound, entrance: .init(kind: .fade, durationFrames: 9), frame: frame, chart: chart)
+            init(_ box: Box, sound: Sound? = nil, frame: Frame? = nil, chart: Chart? = nil, atEnd: AtEnd? = nil) {
+                self.init(visible: true, opacity: 1, box: box, sound: sound, entrance: .init(kind: .fade, durationFrames: 9), frame: frame, chart: chart, atEnd: atEnd)
             }
         }
         public let id: String
@@ -797,13 +804,16 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public private(set) var frame: Frame?
         /// How it is shown, where it is a chart (v0.4.46 row 70).
         public let chart: Chart?
+        /// What a video does after its last picture (v0.4.46 row 84); nil for
+        /// what has none.
+        public let atEnd: AtEnd?
         public private(set) var declared: Declared
         /// The fields this scene's own change holds, and those the change to
         /// every element with the id holds.
         public let changedHere: [String]
         public let changedEverywhere: [String]
         public init(id: String, kind: String, source: Source?, group: String? = nil, visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil,
-                    effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil, frame: Frame? = nil, chart: Chart? = nil, boxFixed: Bool, declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
+                    effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil, frame: Frame? = nil, chart: Chart? = nil, atEnd: AtEnd? = nil, boxFixed: Bool, declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
             self.id = id
             self.kind = kind
             self.source = source
@@ -818,6 +828,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.entrance = entrance
             self.frame = frame
             self.chart = chart
+            self.atEnd = atEnd
             self.boxFixed = boxFixed
             self.declared = declared
             self.changedHere = changedHere
@@ -835,7 +846,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public func wearing(_ frame: Frame) -> SceneElement {
             var e = self
             let d = declared
-            (e.frame, e.declared) = (frame, .init(visible: d.visible, opacity: d.opacity, box: d.box, crop: d.crop, wall: d.wall, effects: d.effects, sound: d.sound, entrance: d.entrance, frame: frame, chart: d.chart))
+            (e.frame, e.declared) = (frame, .init(visible: d.visible, opacity: d.opacity, box: d.box, crop: d.crop, wall: d.wall, effects: d.effects, sound: d.sound, entrance: d.entrance, frame: frame, chart: d.chart, atEnd: d.atEnd))
             return e
         }
 
@@ -917,6 +928,24 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.sceneId = sceneId
             self.elementId = elementId
             self.assetId = assetId
+        }
+    }
+
+    /// Which videos are on the View, and since when, as the render node says
+    /// (v0.4.46 row 84).
+    public var clips: [ClipOnAir]?
+    public struct ClipOnAir: Decodable, Equatable, Sendable {
+        /// The scene it is of; nil of one over the scenes.
+        public let sceneId: String?
+        public let elementId: String
+        /// The master frame of its first picture, and how many it lasts.
+        public let sinceFrame: Int
+        public let frames: Int
+        public init(sceneId: String?, elementId: String, sinceFrame: Int, frames: Int) {
+            self.sceneId = sceneId
+            self.elementId = elementId
+            self.sinceFrame = sinceFrame
+            self.frames = frames
         }
     }
 
@@ -1034,9 +1063,10 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             let made = { (kind: String, source: String, asset: String, box: Box?) in
                 let is_ = files?.first { $0.id == asset }?.kind ?? Self.kind(asset)
                 let chart = kind == "clip" && is_ == "chart"
-                let at = Declared(box ?? .full, sound: kind == "clip" && is_ == "video" ? .init(gainDb: 0, muted: quiet) : nil, chart: chart ? Chart() : nil)
+                let video = kind == "clip" && is_ == "video"
+                let at = Declared(box ?? .full, sound: video ? .init(gainDb: 0, muted: quiet) : nil, chart: chart ? Chart() : nil, atEnd: video ? .stay : nil)
                 return SceneElement(id: "\(source)-\(asset)", kind: chart ? "chart" : kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, sound: at.sound, entrance: at.entrance,
-                                    chart: at.chart, boxFixed: false, declared: at)
+                                    chart: at.chart, atEnd: at.atEnd, boxFixed: false, declared: at)
             }
             let element: SceneElement? = switch content {
             case .has(let e), .holds(let e, _): was.elements?.first { $0.id == e }?.within(groups[e])
