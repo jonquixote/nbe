@@ -6,6 +6,7 @@
 //! master-clock frames. Nothing here touches disk, network, or the control
 //! plane channel (SPEC §7.13) — decode and upload happen at `show.load`.
 
+use crate::clips::{house_frames, AtEnd, Play};
 use crate::decode::{DecodedFrame, Normalized};
 use crate::effects::Effects;
 use crate::gpu::Gpu;
@@ -48,9 +49,9 @@ struct LayerUniform {
     /// The size of the picture in a 4:2:0 frame's texture, whose texels are
     /// not its colours ([`crate::gpu::luma_size`]); zero for every other.
     /// Read off the texture where the uniforms are written, so no layer has
-    /// to say it. The third is 1 for a picture made of others, whose colours
-    /// have its transparency in them already ([`COMPOSED`]). The fourth is 1
-    /// for a line of a chart, which `key` says the rest of ([`lined`]).
+    /// to say it. The third is 1 for a picture whose colours have its
+    /// transparency in them already ([`COMPOSED`]). The fourth is 1 for a line
+    /// of a chart, which `key` says the rest of ([`lined`]).
     luma: [f32; 4],
     /// The wall that is taken out of the picture, how, and the part of the
     /// picture that is kept at all ([`crate::key::Key::told`]). All zero takes
@@ -94,7 +95,10 @@ impl LayerUniform {
 /// No 4:2:0 frame.
 const NO_LUMA: [f32; 4] = [0.0; 4];
 
-/// A picture drawn here first, on nothing (v0.4.46 row 60).
+/// A picture drawn here first, on nothing (v0.4.46 row 60), or one of a file
+/// (row 87), which is so on the card for its edges: half way from a colour to
+/// nothing there is half of the colour, and not half way to the black that a
+/// file has where nothing is seen.
 const COMPOSED: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
 
 /// A line of a chart (§7.20): its texture is its numbers
@@ -235,6 +239,7 @@ struct Clock {
     frame: u64,
     t0: u64,
     clip_t0: u64,
+    held: u64,
 }
 
 /// One bus's contribution to a frame: what to draw, how opaque, and the
@@ -247,6 +252,9 @@ pub struct BusScene {
     /// clip waits on its cue (`PreviewCue`, v0.4.46 row 4). Live inputs and
     /// looping clips read `t0`.
     pub clip_t0: u64,
+    /// For how many frames that clock has stood still: `clip_t0` has gone on
+    /// with them.
+    pub held: u64,
     /// The part of the frame it covers (a wipe's incoming item, an
     /// interrupted wipe's frozen layer), `[x0, y0, x1, y1]` normalised;
     /// `None` covers the whole frame (v0.4.43 row 1).
@@ -256,17 +264,46 @@ pub struct BusScene {
 }
 
 impl BusScene {
-    /// The `t0` a video layer reads.
-    fn layer_t0(&self, looping: bool) -> u64 {
-        self.clock(0).of(looping)
-    }
-
     fn clock(&self, frame: u64) -> Clock {
         Clock {
             frame,
             t0: self.t0,
             clip_t0: self.clip_t0,
+            held: self.held,
         }
+    }
+}
+
+/// A video in what a bus shows: which, and how it reads its file.
+struct ShownVideo {
+    bus: Bus,
+    asset_id: String,
+    /// It begins again after its last picture.
+    goes_round: bool,
+    since: u64,
+    /// Its clock stands.
+    held: bool,
+    play: Play,
+}
+
+impl ShownVideo {
+    fn all(scene: &ResolvedScene, bus: Bus, clock: Clock) -> Vec<Self> {
+        let of = |(layer, _): (&Layer, _)| match &layer.source {
+            LayerSource::Video {
+                asset_id,
+                looping,
+                play,
+            } => Some(Self {
+                bus,
+                asset_id: asset_id.clone(),
+                goes_round: *looping || play.at_end == AtEnd::Again,
+                since: clock.of(bus, *looping, play),
+                held: clock.held > 0,
+                play: play.clone(),
+            }),
+            _ => None,
+        };
+        scene.pictures().into_iter().filter_map(of).collect()
     }
 }
 
@@ -299,15 +336,18 @@ impl Clock {
             frame,
             t0,
             clip_t0: t0,
+            held: 0,
         }
     }
 
-    /// The `t0` a video reads.
-    fn of(self, looping: bool) -> u64 {
+    /// The `t0` a video reads, in this showing of it. A loop runs on where a
+    /// clip waits on its cue, and stops only where all of its scene does.
+    fn of(self, bus: Bus, looping: bool, play: &Play) -> u64 {
         if looping {
-            self.t0
+            let held = self.held.saturating_sub(self.clip_t0 - self.t0);
+            play.since(bus, self.t0, held)
         } else {
-            self.clip_t0
+            play.since(bus, self.clip_t0, self.held)
         }
     }
 }
@@ -1493,22 +1533,24 @@ impl RenderLoop {
         let walk_started = Instant::now();
         let mut wanted: HashMap<String, u64> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
-        let mut shown: Vec<(Bus, String, bool, u64)> = Vec::new();
+        let mut shown: Vec<ShownVideo> = Vec::new();
         for bus in [Bus::View, Bus::Preview] {
             for bus_scene in self.scene_for(bus, frame) {
-                for (layer, _) in bus_scene.scene.pictures() {
-                    if let LayerSource::Video { asset_id, looping } = &layer.source {
-                        let t0 = bus_scene.layer_t0(*looping);
-                        shown.push((bus, asset_id.clone(), *looping, t0));
-                    }
-                }
+                let clock = bus_scene.clock(frame);
+                shown.extend(ShownVideo::all(&bus_scene.scene, bus, clock));
             }
         }
         // An overlay's loop is streamed when its file was found (row 44).
-        for (asset_id, looping, t0) in self.overlay_videos(frame) {
-            shown.push((Bus::View, asset_id, looping, t0));
-        }
-        for (bus, asset_id, looping, t0) in shown {
+        shown.extend(self.overlay_videos(frame));
+        self.note_on_air(&shown);
+        for ShownVideo {
+            bus,
+            asset_id,
+            goes_round: looping,
+            since: t0,
+            ..
+        } in shown
+        {
             if wanted.contains_key(&asset_id) {
                 continue;
             }
@@ -2327,6 +2369,7 @@ impl RenderLoop {
                     source: LayerSource::Video {
                         asset_id: sting.asset_id,
                         looping: false,
+                        play: Play::default(),
                     },
                     rect: crate::scene::FULL_RECT,
                     crop: crate::scene::FULL_RECT,
@@ -2341,6 +2384,7 @@ impl RenderLoop {
             alpha: 1.0,
             t0: sting.start_frame,
             clip_t0: sting.start_frame,
+            held: 0,
             clip: None,
             mask: None,
         })
@@ -2359,13 +2403,14 @@ impl RenderLoop {
             // Preview has its own `t0` — the frame its item was armed. Pinning
             // it to 0 made an armed clip preview as black once the master clock
             // passed the clip's own length.
+            let t0 = snapshot.preview_item_start_frame;
+            let clip_t0 = snapshot.preview_cue.clip_t0(t0, frame);
             return vec![BusScene {
                 scene: index.resolve_at(snapshot.preview_item.as_deref(), at),
                 alpha: 1.0,
-                t0: snapshot.preview_item_start_frame,
-                clip_t0: snapshot
-                    .preview_cue
-                    .clip_t0(snapshot.preview_item_start_frame, frame),
+                t0,
+                clip_t0,
+                held: clip_t0 - t0,
                 clip: None,
                 mask: None,
             }];
@@ -2379,6 +2424,7 @@ impl RenderLoop {
                     alpha: 1.0,
                     t0: t.from_t0(frame),
                     clip_t0: t.from_t0(frame),
+                    held: t.from_held(frame),
                     clip: None,
                     mask: None,
                 }]
@@ -2394,6 +2440,10 @@ impl RenderLoop {
                     .into_iter()
                     .map(|(layer, side)| {
                         let t0 = t.move_t0(side, frame);
+                        let held = match side {
+                            crate::scene::MoveSide::From => t.from_held(frame),
+                            crate::scene::MoveSide::To => 0,
+                        };
                         BusScene {
                             scene: ResolvedScene {
                                 layers: vec![layer],
@@ -2401,6 +2451,7 @@ impl RenderLoop {
                             alpha: 1.0,
                             t0,
                             clip_t0: t0,
+                            held,
                             clip: None,
                             mask: None,
                         }
@@ -2431,6 +2482,7 @@ impl RenderLoop {
                         alpha: 1.0,
                         t0: t.from_t0(frame),
                         clip_t0: t.from_t0(frame),
+                        held: t.from_held(frame),
                         clip: outgoing.and_then(its),
                         mask: None,
                     });
@@ -2440,6 +2492,7 @@ impl RenderLoop {
                     alpha: 1.0,
                     t0: t.start_frame,
                     clip_t0: t.start_frame,
+                    held: 0,
                     clip: its(incoming),
                     mask: None,
                 });
@@ -2459,6 +2512,7 @@ impl RenderLoop {
                             alpha: 1.0,
                             t0: t.from_t0(frame),
                             clip_t0: t.from_t0(frame),
+                            held: t.from_held(frame),
                             clip: None,
                             mask: None,
                         });
@@ -2470,6 +2524,7 @@ impl RenderLoop {
                         alpha: colour,
                         t0: t.start_frame,
                         clip_t0: t.start_frame,
+                        held: 0,
                         clip: None,
                         mask: None,
                     });
@@ -2480,6 +2535,7 @@ impl RenderLoop {
                         alpha: incoming,
                         t0: t.start_frame,
                         clip_t0: t.start_frame,
+                        held: 0,
                         clip: None,
                         mask: None,
                     });
@@ -2506,6 +2562,7 @@ impl RenderLoop {
                             alpha: f.alpha,
                             t0: f.t0,
                             clip_t0: f.t0,
+                            held: 0,
                             clip: f.clip,
                             mask: f.mask.clone(),
                         });
@@ -2517,6 +2574,7 @@ impl RenderLoop {
                         alpha: 1.0,
                         t0: t.from_t0(frame),
                         clip_t0: t.from_t0(frame),
+                        held: t.from_held(frame),
                         clip: None,
                         mask: None,
                     });
@@ -2526,6 +2584,7 @@ impl RenderLoop {
                     alpha,
                     t0: t.start_frame,
                     clip_t0: t.start_frame,
+                    held: 0,
                     clip,
                     mask,
                 });
@@ -2536,17 +2595,19 @@ impl RenderLoop {
                 // it showed at the stop. Sliding its `t0` forward with the
                 // master clock keeps every source index (§12.1: a function of
                 // `frame - t0`) where it was at the stop frame.
-                let mut t0 = snapshot.view_item_start_frame;
+                let mut held = 0;
                 if let Some((item, at)) = self.state.view_hold.locked().as_ref() {
-                    if snapshot.view_item.as_deref() == Some(item.as_str()) && frame > *at {
-                        t0 += frame - *at;
+                    if snapshot.view_item.as_deref() == Some(item.as_str()) {
+                        held = frame.saturating_sub(*at);
                     }
                 }
+                let t0 = snapshot.view_item_start_frame + held;
                 vec![BusScene {
                     scene: index.resolve_at(snapshot.view_item.as_deref(), at),
                     alpha: 1.0,
                     t0,
                     clip_t0: t0,
+                    held,
                     clip: None,
                     mask: None,
                 }]
@@ -2764,7 +2825,10 @@ impl RenderLoop {
         if show_fallback {
             draws.list.push(Draw::new(
                 self.fallback_tex.clone(),
-                LayerUniform::plain([1.0, 1.0, 1.0, 1.0], crate::scene::FULL_RECT),
+                LayerUniform {
+                    luma: COMPOSED,
+                    ..LayerUniform::plain([1.0, 1.0, 1.0, 1.0], crate::scene::FULL_RECT)
+                },
             ));
         } else {
             for bus_scene in self.scene_for(bus, frame) {
@@ -3092,12 +3156,74 @@ impl RenderLoop {
                 }
                 alpha * up
             }
-            _ => alpha,
+            _ => alpha * self.left_of(bus, layer, clock),
         };
+        if alpha <= 0.0 {
+            return;
+        }
         match &layer.frame {
             Some(f) => self.framed(bus, layer, f, alpha, clock, draws),
             None => self.push_picture(bus, layer, alpha, None, clock, draws),
         }
+    }
+
+    /// How much there is to be seen on the View of a clip that goes at its end
+    /// (§12.8.2), and of the frame it is in: less from its last picture on.
+    fn left_of(&self, bus: Bus, layer: &Layer, clock: Clock) -> f32 {
+        let LayerSource::Video {
+            asset_id,
+            looping: false,
+            play,
+        } = &layer.source
+        else {
+            return 1.0;
+        };
+        if bus != Bus::View || play.at_end != AtEnd::Hide {
+            return 1.0;
+        }
+        let Some(lasts) = self.lasts(asset_id) else {
+            return 1.0;
+        };
+        let past = clock
+            .frame
+            .checked_sub(clock.of(bus, false, play).saturating_add(lasts));
+        past.map_or(1.0, |past| play.left_after(past, self.house_rate))
+    }
+
+    /// How many frames of the house a clip lasts, if its file says.
+    fn lasts(&self, asset_id: &str) -> Option<u64> {
+        let ring = self.video_rings.get(asset_id)?;
+        let length = crate::video::known_end(ring.clip.as_ref()?.length)?;
+        Some(house_frames(
+            length,
+            ring.source_frame_rate,
+            self.house_rate,
+        ))
+    }
+
+    /// Every clip on the View that ends, for whoever asks how much is left of
+    /// it. A scene that is stopped says nothing new: its clips stand still.
+    fn note_on_air(&self, shown: &[ShownVideo]) {
+        let view = || shown.iter().filter(|v| v.bus == Bus::View);
+        if view().any(|v| v.held) {
+            return;
+        }
+        let mut now: Vec<crate::clips::At> = Vec::new();
+        for v in view().filter(|v| !v.goes_round && !v.play.element.is_empty()) {
+            let Some(frames) = self.lasts(&v.asset_id) else {
+                continue;
+            };
+            let at = crate::clips::At {
+                scene: v.play.scene.clone(),
+                element: v.play.element.clone(),
+                since: v.since,
+                frames,
+            };
+            // In a transition from a scene to itself the one that comes.
+            now.retain(|a| (&a.scene, &a.element) != (&at.scene, &at.element));
+            now.push(at);
+        }
+        self.state.clips.locked().is(now);
     }
 
     /// A picture in its frame (§7.19), the lowest first: its shadow, the
@@ -3307,6 +3433,7 @@ impl RenderLoop {
             let (rect, uv) = placed(area, size, (VIEW_W, VIEW_H), slides.fill);
             let how = LayerUniform {
                 uv,
+                luma: COMPOSED,
                 ..LayerUniform::plain([1.0, 1.0, 1.0, opacity], rect)
             };
             Some(Draw::new(tex.clone(), how))
@@ -3618,16 +3745,21 @@ impl RenderLoop {
             // Preview (rule 5, `clip_index_on`).
             // A file found for a missing loop is streamed too, and goes round
             // (v0.4.46 row 44).
-            LayerSource::Video { asset_id, looping }
-                if self
-                    .video_rings
-                    .get(asset_id)
-                    .is_some_and(|r| r.clip.is_some()) =>
+            LayerSource::Video {
+                asset_id,
+                looping,
+                play,
+            } if self
+                .video_rings
+                .get(asset_id)
+                .is_some_and(|r| r.clip.is_some()) =>
             {
                 let ring = self.video_rings.get(asset_id)?;
                 let clip = ring.clip.as_ref()?;
                 let rates = (ring.source_frame_rate, self.house_rate);
-                let i = clip.index_on(bus, *looping, (frame, clock.of(*looping)), rates)?;
+                let since = clock.of(bus, *looping, play);
+                let again = *looping || play.at_end == AtEnd::Again;
+                let i = clip.index_on(bus, again, (frame, since), rates)?;
                 let shown = if clip.resident(i) {
                     i
                 } else {
@@ -3646,9 +3778,13 @@ impl RenderLoop {
                     [1.0, 1.0, 1.0, 1.0],
                 )
             }
-            LayerSource::Video { asset_id, looping } => {
+            LayerSource::Video {
+                asset_id,
+                looping,
+                play,
+            } => {
                 let ring = self.video_rings.get(asset_id)?;
-                let t0 = clock.of(*looping);
+                let t0 = clock.of(bus, *looping, play);
                 // SPEC §12.1: source frame is a function of the master clock
                 // AND the frame this item went on air. Passing 0 here reads a
                 // clip taken at master frame N from source frame N.
@@ -3686,6 +3822,10 @@ impl RenderLoop {
             // v0.4.46 row 58: the part of the picture that is shown.
             _ => layer.crop,
         };
+        let luma = match &layer.source {
+            LayerSource::Image(_) | LayerSource::Video { .. } => COMPOSED,
+            _ => NO_LUMA,
+        };
         // Words and a colour have no picture to do anything to.
         let (key, effects) = match (&layer.source, &layer.key) {
             (LayerSource::Text(_) | LayerSource::Solid(_), _) => (NO_KEY, Effects::NONE),
@@ -3696,6 +3836,7 @@ impl RenderLoop {
             tex,
             LayerUniform {
                 uv,
+                luma,
                 key,
                 effects: effects.told(),
                 ..LayerUniform::plain(color, rect)
@@ -3737,7 +3878,7 @@ impl RenderLoop {
 
     /// The videos the overlays on air show: each one's asset, whether it
     /// loops, and the frame it reads from.
-    fn overlay_videos(&self, frame: u64) -> Vec<(String, bool, u64)> {
+    fn overlay_videos(&self, frame: u64) -> Vec<ShownVideo> {
         let on_air: Vec<(String, u64)> = {
             let overlays = self.state.overlays.locked();
             overlays
@@ -3754,11 +3895,8 @@ impl RenderLoop {
         };
         let mut videos = Vec::new();
         for (id, t0) in on_air {
-            for (layer, _) in index.resolve_overlay_at(&id, Some(frame)).pictures() {
-                if let LayerSource::Video { asset_id, looping } = &layer.source {
-                    videos.push((asset_id.clone(), *looping, t0));
-                }
-            }
+            let scene = index.resolve_overlay_at(&id, Some(frame));
+            videos.extend(ShownVideo::all(&scene, Bus::View, Clock::from(frame, t0)));
         }
         videos
     }

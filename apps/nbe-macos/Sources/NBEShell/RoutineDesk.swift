@@ -130,7 +130,8 @@ public enum RoutineDesk {
         case "ticker.set": return on("paused").map { $0 ? "Ticker stands" : "Ticker goes on" } ?? "Ticker: how it goes"
         case "captions.set":
             let at = text("at").map { $0 == "top" ? "at the top" : "at the foot" }
-            return "Captions " + [on("on").map { $0 ? "on" : "off" }, at].compactMap { $0 }.joined(separator: ", ")
+            let hear = on("hear").map { $0 ? "of what I say" : "without what I say" }
+            return "Captions " + [on("on").map { $0 ? "on" : "off" }, at, hear].compactMap { $0 }.joined(separator: ", ")
         case "soundboard.play": return "Sound: \(SoundName.of(text("assetId") ?? ""))"
         case "soundboard.stop": return "Stop \(text("assetId").map(SoundName.of) ?? "a sound")"
         case "soundboard.stopAll": return "Every sound stops"

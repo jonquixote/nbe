@@ -1675,6 +1675,45 @@ pub enum EngineFrame {
         v: String,
         slides: Vec<SlidesReport>,
     },
+    /// Every clip on the View that ends (SPEC v0.4.46 row 84): sent whole at
+    /// every change, and after every resync.
+    #[serde(rename = "clips")]
+    Clips { v: String, clips: Vec<ClipReport> },
+    /// What was said into the microphone since the last one (SPEC v0.4.46 row
+    /// 85), and how it is with what writes it down: `off`, `missing`,
+    /// `starting`, `on` or `stopped`.
+    #[serde(rename = "heard")]
+    Heard {
+        v: String,
+        hears: String,
+        words: Vec<HeardWord>,
+        /// Whoever spoke has stopped for a moment.
+        pause: bool,
+    },
+}
+
+/// One word, and when it was said, in master frames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeardWord {
+    pub word: String,
+    pub frame: u64,
+    pub frames: u64,
+}
+
+/// Since when a clip plays, and for how long (§12.8.2), in
+/// [`EngineFrame::Clips`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipReport {
+    /// The scene it is of; none for an overlay's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+    pub element_id: String,
+    /// The master frame that shows its first picture.
+    pub since_frame: u64,
+    /// How many frames of the house it lasts.
+    pub frames: u64,
 }
 
 /// Which picture of a slideshow is there (§7.17), in [`EngineFrame::Slides`].

@@ -101,6 +101,17 @@ public struct LevelsFrame: Decodable, Equatable, Sendable {
     }
 }
 
+/// A server-push `heard` frame (v0.4.46 row 85), to a client that subscribed
+/// with `levels`: the words the operator has just said, as they were written.
+public struct HeardFrame: Decodable, Equatable, Sendable {
+    public struct Word: Decodable, Equatable, Sendable {
+        public let word: String
+        public let frame: Int
+    }
+    public let words: [Word]
+    public let pause: Bool
+}
+
 /// A server-push `chat` frame (v0.4.46 row 48), to a client that subscribed
 /// with `chat`: what the viewers wrote and what a moderator took away.
 public struct ChatFrame: Decodable, Equatable, Sendable {
@@ -188,6 +199,7 @@ public enum InboundFrame: Equatable, Sendable {
     case itemStatus(ItemStatusFrame)
     case levels(LevelsFrame)
     case chat(ChatFrame)
+    case heard(HeardFrame)
     /// A server-initiated frame of a kind this shell does not read yet.
     case unknown(kind: String)
 
@@ -202,6 +214,7 @@ public enum InboundFrame: Equatable, Sendable {
         case "itemStatus"?: return .itemStatus(try JSONDecoder().decode(ItemStatusFrame.self, from: data))
         case "levels"?: return .levels(try JSONDecoder().decode(LevelsFrame.self, from: data))
         case "chat"?: return .chat(try JSONDecoder().decode(ChatFrame.self, from: data))
+        case "heard"?: return .heard(try JSONDecoder().decode(HeardFrame.self, from: data))
         case let kind?: return .unknown(kind: kind)
         case nil:
             throw DecodingError.dataCorrupted(

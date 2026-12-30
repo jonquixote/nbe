@@ -220,6 +220,8 @@ pub struct EngineState {
     /// Where each slideshow is (v0.4.46 row 62). The render loop asks once a
     /// frame for each one it draws; a `slides.step` takes one on.
     pub slides: Mutex<crate::slides::Walks>,
+    /// Which clips are on the View, and since when (v0.4.46 row 84).
+    pub clips: Mutex<crate::clips::OnAir>,
     /// Decoded video assets for the loaded package (Prompt 05).
     pub video: Mutex<crate::video::VideoLibrary>,
     /// The decode-session pool; its counts are what telemetry reports.
@@ -408,6 +410,10 @@ pub struct EngineState {
     /// the live graph by the audio driver beside the record tap, drained by
     /// the stream thread. `None` while Idle; cleared on every stop path.
     pub stream_tap: Mutex<Option<Arc<crate::record::AudioTap>>>,
+    /// What writes down what is said (v0.4.46 row 85), and where the
+    /// microphone goes for it: attached by the audio driver as the two above.
+    pub hearing: Mutex<crate::hear::Desk>,
+    pub voice_tap: Mutex<Option<Arc<crate::record::AudioTap>>>,
     /// Accumulated record-feed cost in milliseconds (loop-updated, off the
     /// render budget by construction; observable to tests, no wire/telemetry
     /// change).
@@ -595,6 +601,7 @@ impl EngineState {
             transition: Mutex::new(None),
             sting: Mutex::new(None),
             slides: Mutex::default(),
+            clips: Mutex::default(),
             video: Mutex::new(crate::video::VideoLibrary::default()),
             sessions: crate::video::SessionPool::new(),
             dropped_frames_total: AtomicU64::new(0),
@@ -653,6 +660,8 @@ impl EngineState {
             record_session: Mutex::new(None),
             record_tap: Mutex::new(None),
             stream_tap: Mutex::new(None),
+            hearing: Mutex::default(),
+            voice_tap: Mutex::new(None),
             record_tap_ms: Mutex::new(0.0),
             record_tap_selection: Mutex::new(None),
             record_clean: std::sync::atomic::AtomicBool::new(false),

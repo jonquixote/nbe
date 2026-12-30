@@ -73,7 +73,8 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const elementId = String(payload.elementId);
       ctx.state.requireElement(elementId);
       const scope = sceneScope(ctx.state, elementId, payload.scope);
-      const visible = (payload.visible as boolean | undefined) ?? !ctx.state.elementVisible(elementId, scope);
+      // A clip that went at its end (row 84) is shown again, and plays.
+      const visible = (payload.visible as boolean | undefined) ?? (!ctx.state.elementVisible(elementId, scope) || ctx.state.hasGoneAtItsEnd(elementId, scope));
       change(ctx, elementId, { visible }, scope);
       const at = scope === undefined ? {} : { scope };
       return {
@@ -109,6 +110,9 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       }
       if (rest.chart !== undefined && kind !== "chart") {
         throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is no chart. Nothing changed`);
+      }
+      if (rest.atEnd !== undefined && !ctx.state.isClip(elementId, scope)) {
+        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is no video that ends. Nothing changed`);
       }
       if (rest.frame !== undefined && kind === "group") {
         throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is a group: what is in it has a frame, each its own. Nothing changed`);

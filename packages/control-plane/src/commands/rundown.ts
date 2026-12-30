@@ -140,7 +140,8 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const put = plan.media.find((m) => m.id === id);
       return put ? { kind: "media", id, ...(put.kind === "chart" && { own: "chart" }) } : state.ownMedia(id);
     };
-    return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), media) };
+    const isVideo = ({ kind, id, own }: Source): boolean => kind === "media" && (own ? own === "clip" || own === "loop" : plan.media.find((m) => m.id === id)?.kind === "video");
+    return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), media, isVideo) };
   };
   /** A graphic as a command carries it: from a template of the loaded show. */
   const graphicOf = (state: ControlPlaneState, given: Record<string, unknown>): Omit<SceneGraphic, "itemId"> => {

@@ -344,14 +344,29 @@ struct Place {
 pub struct Showing {
     pub items: Vec<String>,
     pub overlays: Vec<String>,
+    /// For how many frames the clock of a clip has stood still on each bus.
+    pub held: [u64; 2],
     /// `None` while the clock stands: what is changed is there then.
     pub now: Option<u64>,
+}
+
+impl Showing {
+    /// What is switched on now begins with the next frame.
+    pub(crate) fn next(&self) -> crate::clips::Began {
+        crate::clips::Began {
+            at: self.now.map_or(0, |f| f + 1),
+            held: self.held,
+        }
+    }
 }
 
 /// What was drawn before a change ([`PackageIndex::before`]).
 pub struct Before {
     frame: u64,
     places: Vec<Place>,
+    /// What was asked for, and the videos that were switched on in it.
+    pub(crate) showing: Showing,
+    pub(crate) on: Vec<crate::clips::On>,
 }
 
 impl Before {
@@ -370,6 +385,14 @@ impl Before {
         let mut layers = self.places.iter().flat_map(|p| &p.layers);
         layers.any(|(_, l)| has(l, id))
     }
+
+    /// `element` of `scene` was not there: it comes.
+    pub(crate) fn without(&mut self, scene: Option<&str>, element: &str) {
+        let its = |p: &&mut Place| p.scene.as_deref() == scene;
+        for p in self.places.iter_mut().filter(its) {
+            p.elements.remove(element);
+        }
+    }
 }
 
 impl PackageIndex {
@@ -386,6 +409,8 @@ impl PackageIndex {
             return Before {
                 frame: 0,
                 places: Vec::new(),
+                showing: Showing::default(),
+                on: Vec::new(),
             };
         };
         let mut scenes: Vec<&str> = Vec::new();
@@ -410,6 +435,8 @@ impl PackageIndex {
         Before {
             frame,
             places: of_scenes.chain(of_overlays).collect(),
+            showing: showing.clone(),
+            on: self.switched_on(showing),
         }
     }
 
@@ -492,6 +519,7 @@ impl PackageIndex {
         if before.places.is_empty() {
             return;
         }
+        self.begin(&before);
         let now = before.frame;
         self.moves.forget(now);
         for was in &before.places {
@@ -661,6 +689,7 @@ mod tests {
             items: vec!["I".into()],
             overlays: vec!["O".into()],
             now: Some(now),
+            ..Showing::default()
         });
         how(index);
         index.soften(before, over, RATE);
@@ -999,6 +1028,28 @@ mod tests {
         let rect = |id| look(&index, 200, id).unwrap().rect;
         assert_eq!(rect("bare"), [0.625, 0.0, 0.25, 0.5]);
         assert_eq!(rect("framed"), [0.5, 0.0, 0.5, 0.5]);
+    }
+
+    /// What is behind somebody (row 86): nothing of its place is left.
+    #[test]
+    fn a_picture_that_fills_covers_its_place() {
+        let mut index = show(vec![]);
+        index.add_media("clip-1", crate::media::MediaKind::Video);
+        let file = |id: &str, fill: bool| json!({ "id": id, "kind": "clip", "assetId": "clip-1", "z": 0, "fill": fill });
+        put(
+            &mut index,
+            100,
+            vec![file("whole", false), file("fills", true)],
+        );
+        // Half as wide as the View; then half as high.
+        for (shape, covers) in [
+            ([0.25, 0.0, 0.5, 1.0], [0.0, -0.5, 1.0, 2.0]),
+            ([0.0, 0.25, 1.0, 0.5], [-0.5, 0.0, 2.0, 1.0]),
+        ] {
+            index.place_media("clip-1", shape, false);
+            let rect = |id| look(&index, 200, id).unwrap().rect;
+            assert_eq!([rect("whole"), rect("fills")], [shape, covers]);
+        }
     }
 
     #[test]

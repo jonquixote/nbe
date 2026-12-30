@@ -77,6 +77,26 @@ final class StreamPlacesTests: XCTestCase {
         XCTAssertTrue(ShellModel.sent(.streamStart(outputId: nil, delaySeconds: 7)).contains("delaySeconds"))
     }
 
+    /// v0.4.46 row 85: what the operator says, written down while they say it.
+    func testTheMicrophoneKeySaysHowItIs() throws {
+        func hearing(_ hear: Bool?, _ hears: String?, running: Bool = true) -> StreamPlaces.Hearing {
+            StreamPlaces.hearing(.init(on: true, at: "foot", hear: hear, hears: hears), running: running)
+        }
+        XCTAssertEqual([hearing(nil, nil), hearing(false, "off")], [.off, .off], "off until it is pressed")
+        XCTAssertEqual([hearing(true, "starting"), hearing(true, "off"), hearing(true, "on")], [.starting, .starting, .on])
+        XCTAssertEqual(hearing(true, "off", running: false), .on, "it waits for the show")
+        guard case .trouble(let missing) = hearing(true, "missing"), case .trouble(let stopped) = hearing(true, "stopped") else { return XCTFail("both say so") }
+        XCTAssertTrue(missing.contains("fetch-scribe"), "and what to do about it")
+        XCTAssertTrue(stopped.contains("The show goes on"))
+        XCTAssertEqual(ShellCommand.captionsSet(hear: true).payload, ["hear": .bool(true)], "the captions themselves stay as they are")
+        let frame = try InboundFrame.decode(Data(#"{"v":"0.3","kind":"heard","hears":"on","words":[{"word":"Good","frame":300,"frames":9}],"pause":false}"#.utf8))
+        guard case .heard(let heard) = frame else { return XCTFail("\(frame)") }
+        XCTAssertEqual(heard.words.map(\.word), ["Good"])
+        XCTAssertEqual(Spoken.after("", ["Good", "evening."]), "Good evening.")
+        let long = Spoken.after(String(repeating: "word ", count: 30) + "the", ["last"])
+        XCTAssertTrue(long.hasSuffix("word the last") && long.count <= Spoken.letters && long.hasPrefix("word "), long)
+    }
+
     /// v0.4.46 row 83: YouTube takes captions only when it was told before the
     /// broadcast, and nobody but the operator can tell it.
     func testYouTubesOwnSwitchIsSaidWhereItsKeyIs() throws {

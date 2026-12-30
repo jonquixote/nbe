@@ -73,6 +73,9 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     /// say. Words are not drawn again at every size: they do not grow.
     public internal(set) var entrance: ShowStateView.Entrance? = nil
     var grows: Bool { movable }
+    /// What it does after its last picture, where it is a video that has one
+    /// (row 84).
+    public internal(set) var atEnd: ShowStateView.AtEnd? = nil
     /// It airs otherwise than the show's own plan for it in this scene.
     public let changed: Bool
     let declared: ShowStateView.SceneElement.Declared
@@ -87,6 +90,8 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     public internal(set) var facts: ShowStateView.ChartFacts? = nil
     /// Its place can have any shape: it fills it.
     public var fills: Bool { wears != nil || chart != nil }
+    /// The file it shows, by the show's name for it.
+    public internal(set) var asset: String? = nil
     /// Its pictures and how they go, where it is a slideshow (v0.4.46 row 62).
     public internal(set) var slides: ShowStateView.Slides? = nil
     /// Several things of the scene as one (v0.4.46 row 60). Its rows follow it.
@@ -370,7 +375,7 @@ public enum ElementInspector {
             movable: !e.boxFixed,
             changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box
                 || crop != planned || e.wall != e.declared.wall || effects(e.effects) != effects(e.declared.effects) || e.sound != e.declared.sound || e.entrance != e.declared.entrance
-                || (e.frame ?? .none) != (e.declared.frame ?? .none) || e.chart != e.declared.chart,
+                || (e.frame ?? .none) != (e.declared.frame ?? .none) || e.chart != e.declared.chart || e.atEnd != e.declared.atEnd,
             declared: e.declared)
         row.isCard = e.kind == "card"
         row.canWear = row.movable && e.kind != "group" && !row.isCard
@@ -378,12 +383,14 @@ public enum ElementInspector {
         row.hasWall = row.canWear && e.kind != "sceneRef" && e.kind != "slideshow" && e.kind != "chart"
         row.chart = e.chart
         row.facts = e.chart == nil ? nil : show?.media?.first { $0.id == e.source?.id }?.chart
+        row.asset = e.source?.kind == "asset" ? e.source?.id : nil
         row.slides = e.slides
         // In a frame it is the frame's corners that are round.
         row.canHave = !row.movable || row.isCard || e.kind == "slideshow" || e.kind == "chart" ? [] : ShowStateView.Effect.allCases.filter { $0 != .corners || (e.kind != "group" && row.wears == nil) }
         row.effects = effects(e.effects)
         row.sound = e.sound
         row.entrance = e.entrance
+        row.atEnd = e.atEnd
         return row
     }
 
@@ -590,7 +597,8 @@ public enum ElementInspector {
                            sound: row.declared.sound == row.sound ? nil : row.declared.sound.map { .init(gainDb: $0.gainDb, muted: $0.muted) },
                            entrance: row.declared.entrance == row.entrance ? nil : row.declared.entrance.map { .init(kind: $0.kind, durationFrames: $0.durationFrames) },
                            frame: (row.declared.frame ?? .none) == (row.wears ?? .none) ? nil : .init(row.declared.frame ?? .none),
-                           chart: row.declared.chart == row.chart ? nil : row.declared.chart.map { .init($0) }, over: glide)
+                           chart: row.declared.chart == row.chart ? nil : row.declared.chart.map { .init($0) },
+                           atEnd: row.declared.atEnd == row.atEnd ? nil : row.declared.atEnd, over: glide)
     }
 
     // MARK: The room it has

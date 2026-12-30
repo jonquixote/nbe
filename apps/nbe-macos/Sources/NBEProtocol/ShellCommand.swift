@@ -48,7 +48,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// (row 65), or at once.
     case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil,
                     crop: ShowStateView.Crop? = nil, wall: WallChange? = nil, effects: [ShowStateView.Effect: Double]? = nil,
-                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, frame: FrameChange? = nil, chart: ChartChange? = nil, over: Int? = nil)
+                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, frame: FrameChange? = nil, chart: ChartChange? = nil,
+                    atEnd: ShowStateView.AtEnd? = nil, over: Int? = nil)
     /// v0.4.46 row 62: a slideshow one picture on or back, or to one of them,
     /// in the scene `scope` where that is on a monitor.
     case slidesStep(elementId: String, scope: String? = nil, SlidesStep)
@@ -71,8 +72,9 @@ public enum ShellCommand: Equatable, Sendable {
     case tickerSkip(id: String, skipped: Bool)
     case tickerSet(TickerChange)
     /// Whether the captions go out in the stream, and at its top or its foot
-    /// (v0.4.46 row 83); what is nil stays as it is.
-    case captionsSet(on: Bool? = nil, at: String? = nil)
+    /// (v0.4.46 row 83), and whether what the operator says is written down
+    /// for them (row 85); what is nil stays as it is.
+    case captionsSet(on: Bool? = nil, at: String? = nil, hear: Bool? = nil)
     /// A feed that is new is followed with `on` nil.
     case tickerFeedSet(url: String, on: Bool? = nil)
     case tickerFeedRemove(url: String)
@@ -231,6 +233,9 @@ public enum ShellCommand: Equatable, Sendable {
         case slides(String, SlidesChange)
         /// A video that comes with its sound off, to be talked over (row 68).
         case quiet(SceneContent)
+        /// A video or a picture behind somebody (v0.4.46 row 86): it covers the
+        /// whole View, and a video goes round without a sound.
+        case behind(SceneContent, video: Bool)
         /// Something new in a frame (v0.4.46 row 69), and words alone in one.
         case framed(SceneContent, FrameChange)
         case card(FrameChange, box: ShowStateView.Box?)
@@ -245,6 +250,8 @@ public enum ShellCommand: Equatable, Sendable {
             case .slideshow(let pictures, let box): .object(["slides": SlidesChange(pictures: pictures).payload].with(box: box))
             case .slides(let id, let change): .object(["id": .string(id), "slides": change.payload])
             case .quiet(let content): content.payload(with: ["audio": .object(["muted": .bool(true)])])
+            case .behind(let content, let video):
+                content.payload(with: ["fill": .bool(true)].merging(video ? ["audio": .object(["muted": .bool(true)]), "atEnd": .string("again")] : [:]) { a, _ in a })
             case .framed(let content, let frame): content.payload(with: ["frame": .object(frame.json)])
             case .card(let frame, let box): .object(["frame": .object(frame.json)].with(box: box))
             }
@@ -541,7 +548,8 @@ public enum ShellCommand: Equatable, Sendable {
     /// `element.set`'s: what is named, and nothing else.
     private static func changing(
         _ id: String, _ scope: String?, _ visible: Bool?, _ opacity: Double?, _ box: ShowStateView.Box?, _ crop: ShowStateView.Crop?, _ wall: WallChange?,
-        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ frame: FrameChange?, _ chart: ChartChange?, _ over: Int?
+        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ frame: FrameChange?, _ chart: ChartChange?,
+        _ atEnd: ShowStateView.AtEnd?, _ over: Int?
     ) -> [String: JSONValue] {
         var patch: [String: JSONValue] = [:]
         if let visible { patch["visible"] = .bool(visible) }
@@ -561,6 +569,7 @@ public enum ShellCommand: Equatable, Sendable {
         if let entrance { patch["entrance"] = .object(entrance.json) }
         if let frame { patch["frame"] = .object(frame.json) }
         if let chart { patch["chart"] = .object(chart.json) }
+        if let atEnd { patch["atEnd"] = .string(atEnd.rawValue) }
         var payload: [String: JSONValue] = ["elementId": .string(id), "patch": .object(patch)]
         if let scope { payload["scope"] = .string(scope) }
         if let over { payload["overFrames"] = .number(Double(over)) }
@@ -579,8 +588,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["items": .array(items.map(\.json)), "mode": .string(mode.rawValue)]
         case .tickerSource(let source): ["source": .string(source.rawValue)]
         case .tickerSkip(let id, let skipped): ["id": .string(id), "skipped": .bool(skipped)]
-        case .captionsSet(let on, let at):
-            ["on": on.map(JSONValue.bool), "at": at.map(JSONValue.string)].compactMapValues { $0 }
+        case .captionsSet(let on, let at, let hear):
+            ["on": on.map(JSONValue.bool), "at": at.map(JSONValue.string), "hear": hear.map(JSONValue.bool)].compactMapValues { $0 }
         case .tickerSet(let change):
             switch change {
             case .speed(let speed): ["speed": speed.map { .number(Double($0)) } ?? .null]
@@ -668,8 +677,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
-        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let frame, let chart, let over):
-            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, frame, chart, over)
+        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let frame, let chart, let atEnd, let over):
+            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, frame, chart, atEnd, over)
         case .slidesStep(let id, let scope, let step):
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
@@ -735,6 +744,7 @@ public enum ShellCommand: Equatable, Sendable {
         .elementSet(elementId: "clip", scope: "SCN_STORM", sound: .init(gainDb: -6, muted: false)),
         .elementSet(elementId: "clip", scope: "SCN_STORM", frame: .init(width: 0.2, band: .color("#c8102e"), heading: "The harbour reopens")),
         .elementSet(elementId: "clip", scope: nil, frame: .init(.none)),
+        .elementSet(elementId: "clip", scope: "SCN_STORM", atEnd: .again),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
@@ -749,7 +759,7 @@ public enum ShellCommand: Equatable, Sendable {
         .tickerOverride(items: [.init("First story"), .init("Second story", ttlSec: 60)]), .tickerOverride(items: []),
         .tickerOverride(items: [.init("The harbour is shut", breaking: true)], mode: .prepend), .tickerOverride(items: [.init("One more")], mode: .append),
         .tickerSource(.rss), .tickerSkip(id: "feed-1:a", skipped: true), .tickerSkip(id: "feed-1:a", skipped: false),
-        .captionsSet(on: true), .captionsSet(at: "top"), .tickerSet(.speed(6)), .tickerSet(.speed(nil)), .tickerSet(.paused(true)), .tickerSet(.way(.flip)),
+        .captionsSet(on: true), .captionsSet(at: "top"), .captionsSet(hear: true), .tickerSet(.speed(6)), .tickerSet(.speed(nil)), .tickerSet(.paused(true)), .tickerSet(.way(.flip)),
         .tickerFeedSet(url: "https://example.com/rss"), .tickerFeedSet(url: "https://example.com/rss", on: false), .tickerFeedRemove(url: "https://example.com/rss"),
         .tickerRefresh,
         .routineSet(), .routineSet(name: "Go to the break", steps: [.init(.previewSet(itemRef: "B2")), .init(.take(transition: .mix, durationFrames: 15), afterMs: 500)], when: .itself(.init(.clock, at: "20:00"))),
@@ -777,6 +787,7 @@ public enum ShellCommand: Equatable, Sendable {
         ]), before: "A2"),
         .sceneSet(sceneId: "SCN_HOST", name: "Me"),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .source(.media, "media-storm", box: nil), .file("map-1.png", name: "Map", box: .full)]),
+        .sceneSet(sceneId: "SCN_HOST", elements: [.behind(.source(.media, "media-storm", box: nil), video: true), .behind(.file("map-1.png", name: "Map", box: nil), video: false), .has("cam")]),
         .sceneSet(sceneId: "SCN_HOST", elements: [.has("cam"), .has("logo"), .source(.scene, "SCN_TALK", box: nil), .group(["cam", "logo"]), .holds("duo", ["left"])]),
         .sceneSet(sceneId: "SCN_HOST", elements: [
             .has("cam"), .framed(.source(.media, "media-storm", box: nil), .init(corners: 0.1, panel: "#0b1a2e", opacity: 0.9, whole: true)),

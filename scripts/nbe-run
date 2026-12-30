@@ -4,7 +4,7 @@
 #
 #   nbe-stable [up options]      start the show on main, as merged
 #   nbe-latest [up options]      start it on the newest work
-#   either of them check | status | down
+#   either of them check | status | down | fetch-scribe
 #
 # Runs under macOS's bash 3.2.
 set -u
@@ -14,7 +14,7 @@ export NBE_HOME=$home
 build=$(cd "$home/builds/$name" 2>/dev/null && pwd -P) || { echo "nbe-$name: there is no build called $name. Make it with scripts/nbe-build $name" >&2; exit 1; }
 { read -r title; read -r of; read -r commit; read -r made; read -r repo; } < "$build/BUILD"
 cmd=up
-case ${1:-} in up|check|status|down) cmd=$1; shift ;; esac
+case ${1:-} in up|check|status|down|fetch-scribe) cmd=$1; shift ;; esac
 case $name in stable) what="STABLE, main as merged" ;; *) what="LATEST, work in progress" ;; esac
 echo "NBE $what"
 echo "  build ${title#* } of $of"

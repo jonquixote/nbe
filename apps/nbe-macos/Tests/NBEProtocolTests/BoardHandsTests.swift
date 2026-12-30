@@ -20,6 +20,8 @@ final class BoardHandsTests: XCTestCase {
     private var before = false
     /// The words of the menu a click has opened, while a test asks for one.
     private var menuWords: [String]?
+    /// What the hand then takes from it.
+    private var menuPick: String?
     private var menus: NSObjectProtocol?
 
     override func setUp() async throws {
@@ -49,6 +51,10 @@ final class BoardHandsTests: XCTestCase {
             RunLoop.main.perform(inModes: [.eventTracking, .default]) { menu.cancelTrackingWithoutAnimation() }
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if let i = self.menuPick.map(menu.indexOfItem(withTitle:)), i >= 0 {
+                    self.menuPick = nil
+                    RunLoop.main.perform(inModes: [.eventTracking, .default]) { menu.performActionForItem(at: i) }
+                }
                 if self.menuWords == nil { XCTFail("a click opened a menu: \(menu.items.map(\.title))") } else { self.menuWords = menu.items.map(\.title) }
             }
         }
@@ -578,6 +584,14 @@ final class BoardHandsTests: XCTestCase {
         return menuWords ?? []
     }
 
+    /// A key that opens a menu, and `title` taken from it.
+    private func take(_ title: String, at p: CGPoint) {
+        menuPick = title
+        let words = opens(p)
+        XCTAssertNil(menuPick, "\(title) is not in \(words)")
+        menuPick = nil
+    }
+
     /// Row 74: "Choosing the camera took far longer than it should have." Its
     /// name is a field, and any click on it opens the cameras; the row is
     /// carried by its mark, and not by the field.
@@ -691,7 +705,7 @@ final class BoardHandsTests: XCTestCase {
     }
 
     private func boxes() -> [(id: String, scope: String?, box: ShowStateView.Box?, crop: ShowStateView.Crop?)] {
-        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _, _, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
+        model.fixtureSent.compactMap { if case .elementSet(let id, let scope, _, _, let box, let crop, _, _, _, _, _, _, _, _) = $0 { (id, scope, box, crop) } else { nil } }
     }
 
     private func turnThePreviewOff() {
@@ -744,6 +758,42 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(Array(model.fixtureSent[before...]), [.elementSet(elementId: "guest", scope: "SCN_GUEST", wall: .init(enabled: true, color: "green"))])
     }
 
+    /// Row 86: the wall is out, and one key more puts something there.
+    func testAPictureIsPutBehindSomebodyWhereTheWallWas() throws {
+        _ = try mediaTiles()
+        let guest = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements?.first { $0.id == "guest" })
+        model.show?.scenes = model.show?.scenes?.map { s in
+            .init(id: s.id, name: s.name, elements: s.elements?.map { e in e.id == "guest" && s.id == "SCN_GUEST" ? Self.keyed(guest) : e })
+        }
+        click(contents(100, 0))
+        turn(0.3)
+        let line = try open("guest").places - 16 - 8 - 13
+        let behind = CGPoint(x: layout.side - 19 - 30, y: line)
+        picture("behind")
+        XCTAssertEqual(opens(behind).filter { !$0.isEmpty }, ["Behind Ana", "Nothing", "Storm", "Map", "Picture or Video…"], "what is lost cannot be there")
+        let was = try XCTUnwrap(model.show?.scenes?.first { $0.id == "SCN_GUEST" }?.elements).reversed().map(\.id)
+        // The key's body, at its left end, clear of its word and its bright edge.
+        let body = CGRect(x: behind.x - 25, y: line - 2, width: 3, height: 4)
+        XCTAssertLessThan(light(in: body).r, 0.6)
+        take("Storm", at: behind)
+        turn(0.4)
+        XCTAssertGreaterThan(light(in: body).r, 0.8, "gold: something is there")
+        XCTAssertEqual(contents?.elements, ["storm behind, round and round"] + was)
+        picture("behind-there")
+        take("Map", at: behind)
+        turn(0.4)
+        XCTAssertEqual(contents?.elements, ["map behind"] + was, "in the place of the other")
+        take("Nothing", at: behind)
+        turn(0.4)
+        XCTAssertEqual(contents?.elements, was)
+        XCTAssertLessThan(light(in: body).r, 0.6)
+    }
+
+    private static func keyed(_ e: ShowStateView.SceneElement) -> ShowStateView.SceneElement {
+        .init(id: e.id, kind: e.kind, source: e.source, group: e.group, visible: e.visible, opacity: e.opacity, box: e.box, crop: e.crop, wall: .init(color: "green", tolerance: 0.3),
+              effects: e.effects, sound: e.sound, entrance: e.entrance, boxFixed: false, declared: e.declared)
+    }
+
     func testTheViewsPicturesMoveOnlyWithThePreviewOff() throws {
         let start = (0.7, 0.4), end = (0.6, 0.6)
         drag(from: on(layout.viewFrame, start.0, start.1), to: on(layout.viewFrame, end.0, end.1))
@@ -769,7 +819,7 @@ final class BoardHandsTests: XCTestCase {
         click(lock)
         picture("unlocked")
         click(eye)
-        guard case .elementSet(_, "SCN_TWO_SHOT", false, _, _, _, _, _, _, _, _, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet(_, "SCN_TWO_SHOT", false, _, _, _, _, _, _, _, _, _, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
         // A press on its key locks it again.
         let changes = model.fixtureSent.count
         click(onAir)
@@ -1484,6 +1534,8 @@ final class BoardHandsTests: XCTestCase {
             case .slides(let id, let change): "\(id) with \(change.pictures?.map(Self.said).joined(separator: " and ") ?? "its pictures")"
             case .file(let file, let name, let box): "\(name) as \(file.prefix { $0 != "-" })\(box == nil ? "" : " in a corner")"
             case .quiet: "a quiet one"
+            case .behind(.source(_, let id, _), let video): "\(id) behind\(video ? ", round and round" : "")"
+            case .behind: "something behind"
             case .framed(.source(_, let id, _), _): "\(id) in a frame"
             case .framed: "something in a frame"
             case .card: "words"
@@ -1818,13 +1870,13 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("blur")
         drag(from: CGPoint(x: 87, y: y), to: CGPoint(x: 147, y: y))
-        guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
+        guard case .elementSet("camera-main", "SCN_GUEST", nil, nil, nil, nil, nil, let blur?, nil, nil, nil, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertEqual(Array(blur.keys), [.blur])
         XCTAssertGreaterThan(try XCTUnwrap(blur[.blur]), 0.15)
         click(CGPoint(x: layout.side - 40, y: y))
-        guard case .elementSet(_, _, _, _, _, _, _, let none?, _, _, _, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet(_, _, _, _, _, _, _, let none?, _, _, _, _, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertEqual(none, [.blur: 0], "a press on how much puts it back")
         // One that goes both ways stands in the middle until it is moved.
         try choose("Warmth", from: "Colors and Edges", at: row(0))
@@ -1832,7 +1884,7 @@ final class BoardHandsTests: XCTestCase {
         picture("warmth")
         let before = model.fixtureSent.count
         drag(from: CGPoint(x: 160, y: y), to: CGPoint(x: 110, y: y))
-        guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _, _, _) = model.fixtureSent.last else {
+        guard model.fixtureSent.count > before, case .elementSet(_, _, _, _, _, _, _, let warmth?, _, _, _, _, _, _) = model.fixtureSent.last else {
             return XCTFail("\(model.fixtureSent)")
         }
         XCTAssertLessThan(try XCTUnwrap(warmth[.warmth]), -0.2)
@@ -1854,7 +1906,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("speaker")
         let last = { (m: ShellModel) -> (String, String?, SoundChange)? in
-            guard case .elementSet(let id, let scope, nil, nil, nil, nil, nil, nil, let sound?, nil, nil, nil, nil)? = m.fixtureSent.last else { return nil }
+            guard case .elementSet(let id, let scope, nil, nil, nil, nil, nil, nil, let sound?, nil, nil, nil, nil, nil)? = m.fixtureSent.last else { return nil }
             return (id, scope, sound)
         }
         // The list is 250 to 480 wide: the speaker stands before the arrow.
@@ -2094,7 +2146,7 @@ final class BoardHandsTests: XCTestCase {
         picture("frame-typed")
         XCTAssertEqual(model.fixtureSent, [], "not while it is typed")
         type("\r")
-        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let first?, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let first?, nil, nil, nil) = try XCTUnwrap(model.fixtureSent.last) else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertTrue(first.heading?.contains(" today") == true, "\(first)")
         XCTAssertNil(first.text, "the other line is as it was")
         let before = model.fixtureSent.count
@@ -2104,7 +2156,7 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.count, before, "from one line to the other it is still being typed")
         window.makeFirstResponder(nil)
         turn(0.2)
-        guard case .elementSet(_, _, _, _, _, _, _, _, _, _, let then?, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet(_, _, _, _, _, _, _, _, _, _, let then?, _, _, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertTrue(then.text?.contains("New") == true, "\(then)")
     }
 
@@ -2118,7 +2170,7 @@ final class BoardHandsTests: XCTestCase {
         // Under the words: the fader, then the places.
         let leaf = try open("asset-leaf"), fader = leaf.fader
         drag(from: CGPoint(x: 290, y: fader), to: CGPoint(x: 200, y: fader))
-        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let panel?, nil, nil)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
+        guard case .elementSet("asset-leaf", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, let panel?, nil, nil, nil)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertLessThan(try XCTUnwrap(panel.opacity), 0.9)
         XCTAssertEqual(panel, .init(opacity: panel.opacity))
         try choose("Band Under the Headline", from: "Colors and Edges", at: row)
@@ -2126,6 +2178,31 @@ final class BoardHandsTests: XCTestCase {
         picture("frame-band")
         click(CGPoint(x: 85, y: leaf.places))
         XCTAssertEqual(model.fixtureSent.last, .elementSet(elementId: "asset-leaf", scope: "SCN_GUEST", box: .full, over: ElementInspector.boxGlide), "\(model.fixtureSent.suffix(1))")
+    }
+
+    /// Row 84: on the air a video's row says how much is left of it, and then
+    /// has a key that plays it again. What it does at its end is a key too.
+    func testAVideoSaysHowMuchIsLeftAndPlaysAgainByOnePress() throws {
+        let row = sceneList(), id = "asset-open_titles", scene = "SCN_TWO_SHOT"
+        model.show?.set(scene: scene, name: nil, elements: [.has("guest"), .source(.media, "open_titles", box: nil)])
+        turnThePreviewOff()
+        let now = try XCTUnwrap(model.telemetry.masterClockFrame)
+        model.show?.clips = [.init(sceneId: scene, elementId: id, sinceFrame: now - 60, frames: 450)]
+        turn(0.3)
+        picture("clip-left")
+        let again = CGPoint(x: layout.side - 78, y: row(0).y)
+        click(row(0))
+        turn(0.4)
+        picture("clip-open")
+        take("Hide the Video", at: CGPoint(x: 240, y: try open(id, in: scene).plan))
+        XCTAssertEqual(model.fixtureSent, [.elementSet(elementId: id, scope: scene, atEnd: .hide)])
+        click(row(0))
+        model.show?.clips = [.init(sceneId: scene, elementId: id, sinceFrame: now - 450, frames: 450)]
+        turn(0.4)
+        picture("clip-over")
+        click(again)
+        XCTAssertEqual(model.fixtureSent.last, .elementSet(elementId: id, scope: scene, visible: true))
+        XCTAssertEqual(model.fixtureSent.count, 2)
     }
 
     /// Row 70: a chart's lines are keys on its row, and how it is shown two
@@ -2140,7 +2217,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.4)
         picture("chart")
         let chart = { (m: ShellModel) -> ChartChange? in
-            guard case .elementSet("asset-world", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, nil, let chart?, _)? = m.fixtureSent.last else { return nil }
+            guard case .elementSet("asset-world", "SCN_GUEST", nil, nil, nil, nil, nil, nil, nil, nil, nil, let chart?, _, _)? = m.fixtureSent.last else { return nil }
             return chart
         }
         let keys = row(0).y + 15 + 8 + 14
@@ -2158,7 +2235,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.3)
         picture("chart-solid")
         drag(from: CGPoint(x: 290, y: shown), to: CGPoint(x: 200, y: shown))
-        guard case .elementSet("asset-world", "SCN_GUEST", nil, let solid?, nil, nil, nil, nil, nil, nil, nil, nil, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent.suffix(1))") }
+        guard case .elementSet("asset-world", "SCN_GUEST", nil, let solid?, nil, nil, nil, nil, nil, nil, nil, nil, nil, _)? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent.suffix(1))") }
         XCTAssertLessThan(solid, 0.9)
     }
 
@@ -2264,7 +2341,7 @@ final class BoardHandsTests: XCTestCase {
     // MARK: Captions in the stream (v0.4.46 row 83)
 
     func testCaptionsAreOneKeyBesideTheStreamsOwn() {
-        let cc = CGPoint(x: size.width - 83, y: 127), side = CGPoint(x: size.width - 124, y: 127)
+        let cc = CGPoint(x: size.width - 83, y: 127), side = CGPoint(x: size.width - 158, y: 127)
         click(cc)
         XCTAssertEqual(model.fixtureSent, [.captionsSet(on: true)])
         click(side)
@@ -2281,6 +2358,26 @@ final class BoardHandsTests: XCTestCase {
         click(cc)
         XCTAssertEqual(model.fixtureSent.last, .captionsSet(on: false), "the key stays where it is")
         XCTAssertEqual(model.fixtureSent.count, 4)
+    }
+
+    /// Row 85: what is said is written down by one press, and the key says
+    /// whether it is heard.
+    func testWhatISayIsWrittenDownByOneKey() {
+        // `body`: of the key, beside its picture and clear of its bright edge.
+        let mic = CGPoint(x: size.width - 118, y: 127), body = CGRect(x: mic.x - 11, y: mic.y + 4, width: 3, height: 3)
+        click(mic)
+        XCTAssertEqual(model.fixtureSent, [.captionsSet(hear: true)])
+        model.status.captions = .init(on: true, at: "foot", hear: true, hears: "on")
+        turn(0.2)
+        picture("captions-hear")
+        let gold = light(in: body)
+        XCTAssertGreaterThan(gold.r, gold.b + 0.2, "\(gold)")
+        model.status.captions = .init(on: true, at: "foot", hear: true, hears: "stopped")
+        turn(0.2)
+        picture("captions-hear-stopped")
+        XCTAssertLessThan(light(in: body).g, gold.g - 0.08, "it needs a look")
+        click(mic)
+        XCTAssertEqual(model.fixtureSent.last, .captionsSet(hear: false), "the key stays where it is")
     }
 
     // MARK: By its name (v0.4.46 row 82)

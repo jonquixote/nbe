@@ -2272,6 +2272,23 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           // v0.4.46 row 62: a slideshow changes by itself, which is no change
           // of the show either.
           if (state.noteSlides(frame.slides)) broadcastStateChange(state.stateVersion, ["slides"]);
+        } else if (frame.kind === "clips") {
+          // Row 84: nor is a clip that begins.
+          if (state.noteClips(frame.clips)) broadcastStateChange(state.stateVersion, ["clips"]);
+        } else if (frame.kind === "heard") {
+          // Row 85: what the operator said, as captions. A caption is no
+          // change of the show: with a version of its own, one every two
+          // seconds, a key's command would be refused that was sent on what
+          // was seen just before.
+          const { stateVersion } = state;
+          if (state.noteHears(frame.hears)) broadcastStateChange(stateVersion, ["captions"]);
+          for (const cue of state.captionsHeard(frame)) {
+            state.captionSaid(cue);
+            bridge.send({ command: "caption.cue", target: {}, payload: { ...cue }, stateVersion });
+          }
+          // The words themselves, so that one sees they are heard: to a board
+          // with its meters open, of a role that could switch them off.
+          if (frame.words.length > 0) for (const s of clients.values()) if (s.levels && roleAllowed(s.role, "captions.set")) s.push({ ...frame });
         } else if (frame.kind === "audioLevels") {
           // v0.4.46 row 26: a picture of the moment, to whoever asked for it.
           const levels = { ...frame, kind: "levels" };

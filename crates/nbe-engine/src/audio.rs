@@ -389,7 +389,8 @@ pub enum Source {
         samples: std::sync::Arc<Vec<f32>>,
         /// The master frame this source went on air (SPEC §12.1's `t0`).
         t0: u64,
-        looping: bool,
+        /// After how many samples it begins again; `None`: it plays once.
+        round: Option<u64>,
         /// Linear gain: the element's `audio.gainDb` (the device-audio design
         /// record, D4; U2), or the one its scene was given (v0.4.46 row 67).
         /// 1.0 for a source no element declares.
@@ -434,13 +435,13 @@ impl Source {
                 Source::Pcm {
                     samples: a,
                     t0: from_a,
-                    looping: round_a,
+                    round: round_a,
                     ..
                 },
                 Source::Pcm {
                     samples: b,
                     t0: from_b,
-                    looping: round_b,
+                    round: round_b,
                     ..
                 },
             ) => std::sync::Arc::ptr_eq(a, b) && from_a == from_b && round_a == round_b,
@@ -642,6 +643,9 @@ pub struct AudioGraph {
     /// discipline, for the live stream. Same post-master mix, same lock-free
     /// push; a take and a stream each drain their own ring.
     stream_tap: Option<std::sync::Arc<crate::record::AudioTap>>,
+    /// The microphone's bus as it goes on the air (v0.4.46 row 85), in the
+    /// same way: what is said is written down from it.
+    voice_tap: Option<std::sync::Arc<crate::record::AudioTap>>,
     /// The master auto-level (SPEC §8.2 #3, U7), before the compressor. Off
     /// until `show.load`.
     auto_level: crate::autolevel::AutoLevel,
@@ -698,6 +702,7 @@ impl AudioGraph {
             talk_trace_len: 0,
             record_tap: None,
             stream_tap: None,
+            voice_tap: None,
             auto_level: crate::autolevel::AutoLevel::new(),
             compressor: crate::compressor::MasterCompressor::new(
                 crate::compressor::preset("off").expect("off is a preset"),
@@ -813,6 +818,12 @@ impl AudioGraph {
     /// [`Self::set_record_tap`].
     pub fn set_stream_tap(&mut self, tap: std::sync::Arc<crate::record::AudioTap>) {
         self.stream_tap = Some(tap);
+    }
+
+    /// Where the microphone goes to be written down, or nowhere. Control
+    /// thread only, like [`Self::set_record_tap`].
+    pub fn set_voice_tap(&mut self, tap: Option<std::sync::Arc<crate::record::AudioTap>>) {
+        self.voice_tap = tap;
     }
 
     /// Detach the stream tap.
@@ -1372,6 +1383,7 @@ impl AudioGraph {
             rendered_samples,
             record_tap,
             stream_tap,
+            voice_tap,
             auto_level,
             compressor,
             limiter,
@@ -1424,11 +1436,16 @@ impl AudioGraph {
             }
             let bus_sources = sources.get(id);
             let with_voices = *id == BusId::Sfx && !voices.is_empty();
+            let written = voice_tap.as_ref().filter(|_| *id == BusId::Mic);
             if bus_sources.is_none() && !with_voices {
                 // No source, but the ramps still advance.
                 if let Some(bus) = buses.get_mut(id) {
                     bus.advance_silent(frames);
                     bus.power = 0.0;
+                }
+                if let Some(tap) = written {
+                    scratch.fill(0.0);
+                    tap.push_at(scratch, base);
                 }
                 continue;
             }
@@ -1527,15 +1544,18 @@ impl AudioGraph {
                             v
                         };
                     }
-                    if with_voices {
+                    if with_voices || written.is_some() {
                         // The bus's level after its gain, kept in place for
-                        // the voices' line below (scratch is refilled by the
-                        // next bus).
+                        // the voices' line below and for what is written down
+                        // (scratch is refilled by the next bus).
                         scratch[f * CHANNELS + c] = v;
                     }
                 }
             }
             bus.trace_len = if traced { frames } else { 0 };
+            if let Some(tap) = written {
+                tap.push_at(scratch, base);
+            }
 
             if with_voices {
                 // Each voice that peaked in this block: the bus's level at
@@ -1977,7 +1997,7 @@ fn render_sources(
             Source::Pcm {
                 samples,
                 t0,
-                looping,
+                round,
                 gain,
             } => {
                 // SPEC §8.9: the read offset comes from the master clock and
@@ -1987,18 +2007,16 @@ fn render_sources(
                 let t0_samples = *t0 as i64 * SAMPLE_RATE as i64 / house_rate.max(1) as i64;
                 let start = base_sample - t0_samples;
                 let total = samples.len() as i64;
-                if total == 0 {
+                if total == 0 || *round == Some(0) {
                     continue;
                 }
                 for f in 0..frames {
                     let pos = start + f as i64;
-                    let idx = if *looping {
-                        (pos * CHANNELS as i64).rem_euclid(total)
-                    } else if pos < 0 || pos * CHANNELS as i64 >= total {
+                    let pos = round.map_or(pos, |n| pos.rem_euclid(n as i64));
+                    let idx = pos * CHANNELS as i64;
+                    if !(0..total).contains(&idx) {
                         continue;
-                    } else {
-                        pos * CHANNELS as i64
-                    };
+                    }
                     let gain = gain.at(base_sample + f as i64);
                     for c in 0..CHANNELS {
                         let i = (idx + c as i64) as usize % samples.len();

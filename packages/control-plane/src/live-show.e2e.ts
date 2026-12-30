@@ -727,12 +727,12 @@ test("show.getState names what the operating board offers: the guest, the sounds
   // transition switch its preset's length.
   // v0.4.46 row 23: and the elements the inspector lists, as they air: nothing
   // has been changed yet, so each is as the show declares it.
-  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; effects: unknown; sound: unknown; frame: unknown; chart: unknown; entrance: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
+  type SceneElement = { id: string; kind: string; visible: boolean; opacity: number; box: unknown; crop: unknown; wall: unknown; effects: unknown; sound: unknown; frame: unknown; chart: unknown; entrance: unknown; atEnd: unknown; declared: unknown; changedHere: string[]; changedEverywhere: string[] };
   const scenes = (r["data"] as { scenes: Array<{ id: string; name: string | null; elements: SceneElement[] }> }).scenes;
   const scene = (id: string) => {
     const s = scenes.find((s) => s.id === id);
-    for (const { visible, opacity, box, crop, wall, effects, sound, frame, chart, entrance, declared, ...e } of s?.elements ?? []) {
-      assert.deepEqual({ visible, opacity, box, crop, wall, effects, sound, frame, chart, entrance }, declared, `${id}'s ${e.id}`);
+    for (const { visible, opacity, box, crop, wall, effects, sound, frame, chart, entrance, atEnd, declared, ...e } of s?.elements ?? []) {
+      assert.deepEqual({ visible, opacity, box, crop, wall, effects, sound, frame, chart, entrance, atEnd }, declared, `${id}'s ${e.id}`);
       assert.deepEqual([e.changedHere, e.changedEverywhere], [[], []], `${id}'s ${e.id}`);
     }
     return s && { name: s.name, elements: s.elements.map((e) => `${e.kind} ${e.id}`) };
@@ -1047,20 +1047,29 @@ test("the ticker reads a feed: what it says next comes on behind what is on, and
   assert.deepEqual(tickerSaid, ["Lighthouse open again", "Storm closes the coast road until Friday", "New ferry makes its first crossing"]);
   const top = Math.ceil(H * 0.94), end = Math.floor(H * 0.985);
   /** How far the band has gone to the left from `a` to `b`: where the one lies best over the other. */
-  const gone = (a: Buffer, b: Buffer): number => {
+  const gone = (a: Buffer, b: Buffer, most: number): number => {
     let best = { by: -1, off: Infinity };
-    for (let by = 0; by <= 40; by++) {
+    for (let by = 0; by <= most; by++) {
       let off = 0;
-      for (let y = top; y < end; y += 2) for (let x = 0; x < W - 40; x++) off += Math.abs(a[(y * W + x + by) * 3 + 1]! - b[(y * W + x) * 3 + 1]!);
+      for (let y = top; y < end; y += 2) for (let x = 0; x < W - most; x++) off += Math.abs(a[(y * W + x + by) * 3 + 1]! - b[(y * W + x) * 3 + 1]!);
       if (off < best.off) best = { by, off };
     }
     return best.by;
   };
-  // Ten frames are 40 pixels, 20 of these, over the second in which the
-  // headline came; a frame that did not get out in time is the one before it.
+  // Two of these pixels a frame, over the second in which the headline came:
+  // what is breaking comes after it, and goes alone. A frame that did not get
+  // out in time is an older one in its place, behind the others by as much as
+  // the Mac stood still, and those after it are where they belong. So each is
+  // measured from the first; those that are farthest are in time, and there
+  // are some of them before the news and after it. Words that began again, or
+  // went over some, would be on another line from there on.
   const n = at("news");
-  const went = Array.from({ length: 6 }, (_, i) => gone(frame(n + i * 5), frame(n + i * 5 + 10)));
-  assert.ok(went.every((px) => Math.abs(px - 20) <= 4), `the words go on evenly as the news comes in: ${went.join(" ")}`);
+  const first = frame(n);
+  const off = Array.from({ length: 15 }, (_, i) => (i + 1) * 2).map((k) => gone(first, frame(n + k), k * 2 + 40) - k * 2);
+  const inTime = (some: number[]) => some.filter((px) => px >= Math.max(...off) - 2).length;
+  const said = `the words go on evenly as the news comes in: ${off.join(" ")} pixels off`;
+  t.diagnostic(`live show: ${said}`);
+  assert.ok([off.slice(0, 7), off.slice(-7)].every((half) => inTime(half) >= 2), said);
   const red = (f: Buffer) => {
     let is = 0;
     for (let y = top; y < end; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 3; if (f[i]! > 170 && f[i + 1]! < 36) is++; }

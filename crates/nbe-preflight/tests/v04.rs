@@ -144,6 +144,35 @@ fn each_kind_may_carry_its_own_field() {
     }
 }
 
+/// v0.4.46 row 84, §12.8.2: only a clip comes to an end, and there are three
+/// things it can do then.
+#[test]
+fn only_a_clip_says_what_it_does_at_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = package(
+        dir.path(),
+        r#"{ "id": "A1", "kind": "sceneRef", "sceneRef": "SCN" }"#,
+    );
+    let file = root.join("manifest.json");
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let code_of = |kind: &str, at_end: &str| {
+        let mut m = written.clone();
+        let e = &mut m["scenes"][0]["elements"][0];
+        if kind == "clip" {
+            *e = serde_json::json!({ "id": "bg", "kind": "clip", "z": 0, "assetId": "slate" });
+        }
+        e["atEnd"] = at_end.into();
+        std::fs::write(&file, m.to_string()).unwrap();
+        run(&root, &[]).0
+    };
+    for says in ["stay", "hide", "again"] {
+        assert_eq!(code_of("clip", says), 0, "{says}");
+        assert_eq!(code_of("graphic", says), 2, "{says}");
+    }
+    assert_eq!(code_of("clip", "later"), 2);
+}
+
 #[test]
 fn a_well_formed_item_is_not_flagged_as_contradictory() {
     // The other half: the check must not fire on a legitimate package, or it

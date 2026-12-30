@@ -10,6 +10,9 @@
 #   scripts/nbe-build stable|latest   make the command nbe-stable or nbe-latest: a build that is
 #                                ready, from any folder (see there)
 #   scripts/nbe fetch-mediamtx   download the pinned MediaMTX (sha256-verified) into $NBE_HOME/cache
+#   scripts/nbe fetch-scribe     download what writes down what you say, for captions (each file
+#                                by its sha256), into $NBE_HOME/scribe: about 90 MB, no account,
+#                                and nothing you say leaves this Mac
 #
 # up options:
 #   --show DIR        show package (default shows/live_show, the operator's show)
@@ -50,7 +53,7 @@
 # binaries. Fix what they name, or pass --force. Tokens are made fresh for each
 # session in $NBE_HOME/tokens (0600, never printed) and deleted by `down`.
 # Logs stay in $NBE_HOME/run. Environment overrides, mostly for tests:
-#   NBE_HOME, NBE_AUDIO_SINK=null (no sound here), NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_PAGE_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
+#   NBE_HOME, NBE_AUDIO_SINK=null (no sound here), NBE_ENGINE_BIN, NBE_MEDIAMTX_BIN, NBE_BOARD_BIN, NBE_PAGE_BIN, NBE_SCRIBE_BIN, NBE_CP_PORT, NBE_BRIDGE_PORT,
 #   NBE_RTMP_PORT, NBE_RTSP_PORT, NBE_WEBRTC_PORT, NBE_WHEP_PORT, NBE_WHEP_HOST, NBE_GUEST_PORT, NBE_MEDIA_API_PORT,
 #   NBE_DRY_RUN=1 (print what `up` would start; start nothing), NBE_APP_DIR (where `app` puts nbe.app).
 # A guest anywhere (SPEC v0.4.46 row 19): point an https tunnel at the guest
@@ -154,6 +157,12 @@ engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}";
 checker_bin() { printf '%s' "${NBE_PREFLIGHT_BIN:-$REPO/target/release/nbe-preflight}"; }
 # The helper that keeps a web page for the engine (SPEC v0.4.46 row 28).
 page_bin() { printf '%s' "${NBE_PAGE_BIN:-$REPO/apps/nbe-macos/.build/debug/nbe-page}"; }
+# What writes down what is said, for captions (SPEC v0.4.46 row 85): there once
+# `fetch-scribe` has been run.
+scribe_bin() {
+  if [ -n "${NBE_SCRIBE_BIN:-}" ]; then printf '%s' "$NBE_SCRIBE_BIN"
+  elif [ -e "$NBE_HOME/scribe/ready" ]; then printf '%s' "$REPO/scripts/nbe-scribe"; fi
+}
 mediamtx_bin() {
   if [ -n "${NBE_MEDIAMTX_BIN:-}" ]; then printf '%s' "$NBE_MEDIAMTX_BIN"; return; fi
   local onpath; onpath=$(command -v mediamtx 2>/dev/null)
@@ -194,6 +203,35 @@ fetch_mediamtx() {
   trap - INT TERM
   rm -rf "$tmp"
   echo "installed MediaMTX v$MTX_VERSION: $MTX_CACHE/mediamtx ($("$MTX_CACHE/mediamtx" --version 2>/dev/null || echo 'version unknown'))"
+}
+
+# What writes down what is said (SPEC v0.4.46 row 85): a speech runtime, its
+# packages by their digests in nbe-scribe.txt, and a small streaming model for
+# English (Kroko, Banafo; CC BY-SA). `ready` is made last: until then it is not
+# there for `up`.
+fetch_scribe() {
+  local to=$NBE_HOME/scribe model=sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06 tmp
+  local sum=c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/nbe-scribe.XXXXXX") || die "mktemp failed"
+  trap 'rm -rf "$tmp"; exit 130' INT TERM
+  echo "fetching the speech model (57 MB, sha256 pinned)"
+  curl -fsSL -o "$tmp/model.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$model.tar.bz2" \
+    || { rm -rf "$tmp"; die "download of the model failed; nothing installed"; }
+  if ! echo "$sum  $tmp/model.tar.bz2" | shasum -a 256 -c - >/dev/null 2>&1; then
+    rm -rf "$tmp"; die "sha256 mismatch for the model (pinned $sum); refused, nothing installed"
+  fi
+  mkdir "$tmp/model" && tar -xjf "$tmp/model.tar.bz2" -C "$tmp/model" --strip-components 1 && [ -s "$tmp/model/tokens.txt" ] \
+    || { rm -rf "$tmp"; die "the model could not be unpacked; nothing installed"; }
+  rm -rf "$tmp/model/test_wavs"
+  echo "fetching the speech runtime (each package by its sha256)"
+  rm -rf "$to" && mkdir -p "$to" && python3 -m venv "$to/venv" \
+    && "$to/venv/bin/python" -m pip install --quiet --disable-pip-version-check --only-binary :all: --require-hashes -r "$REPO/scripts/nbe-scribe.txt" \
+    && mv "$tmp/model" "$to/model" && "$to/venv/bin/python" -I -c 'import numpy, sherpa_onnx' && : > "$to/ready" \
+    || { rm -rf "$tmp" "$to"; die "the speech runtime could not be installed (Python 3.12 or newer is needed); nothing installed"; }
+  trap - INT TERM
+  rm -rf "$tmp"
+  echo "installed: $to ($(du -sh "$to" | cut -f1)). It writes nothing down until the board asks for it."
+  echo "the model is Kroko's (Banafo), CC BY-SA"
 }
 
 # Whether the engine, or the show checker that goes with it, is older than its
@@ -470,6 +508,7 @@ up() {
       # --lan (SPEC v0.4.42 row 6): the Preview, video only, to MediaMTX on loopback.
       [ "$LAN" = 1 ] && export NBE_PREVIEW_PUBLISH="rtmp://127.0.0.1:$RTMP_PORT/$PREVIEW_PATH"
       if [ -x "$(page_bin)" ]; then export NBE_PAGE_BIN="$(page_bin)"; else unset NBE_PAGE_BIN; fi
+      if [ -x "$(scribe_bin)" ]; then export NBE_SCRIBE_BIN="$(scribe_bin)" NBE_HOME; else unset NBE_SCRIBE_BIN; fi
       [ "$DRY" = 1 ] || export NBE_RENDER_TOKEN="$(cat "$TOK/render.token")"
       start engine 'show.resync applied' "$(engine_bin)" )
   }
@@ -672,6 +711,7 @@ case $cmd in
   status) status ;;
   down) down ;;
   fetch-mediamtx) fetch_mediamtx ;;
+  fetch-scribe) fetch_scribe ;;
   app) make_app ;;
   *) sed -n '2,/^#   --force/p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] && exit 0 || exit 2 ;;
 esac

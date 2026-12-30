@@ -17,7 +17,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, chartSchema, frameSchema, soundSchema, type AskedElement, type ChartPart, type FramePart, type Slides } from "./protocol.js";
+import { AtEndSchema, BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, chartSchema, frameSchema, soundSchema, type AskedElement, type ChartPart, type FramePart, type Slides } from "./protocol.js";
 import type { ElementBox, PackageElement } from "./state.js";
 
 /** As the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
@@ -39,10 +39,10 @@ const frame = frameSchema.partial();
 /** How a chart made here is shown (row 70), as it was said. */
 const chart = chartSchema.partial();
 
-/** An element as scene `of` has it, one made here, a slideshow, a group or words in a frame made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole); `audio`, how a video made part of a story is heard in it (row 68). */
+/** An element as scene `of` has it, one made here, a slideshow, a group or words in a frame made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole, or, as `fill` has it, covering the View); `audio`, how a video made part of a story is heard in it (row 68); `atEnd`, what it does after its last picture (row 86). */
 const SceneElementSchema = z.union([
   z.object({ id, of: id, box: ElementBoxSchema.optional(), children: children.optional(), slides: SlidesSchema.optional() }).strict(),
-  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: frame.optional(), chart: chart.optional() }).strict(),
+  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: frame.optional(), chart: chart.optional(), atEnd: AtEndSchema.optional(), fill: z.literal(true).optional() }).strict(),
   z.object({ id, slides: SlidesSchema, box: ElementBoxSchema.optional(), frame: frame.optional() }).strict(),
   z.object({ id, children }).strict(),
   z.object({ id, frame, box: ElementBoxSchema.optional() }).strict(),
@@ -185,7 +185,7 @@ export function elementsOf(scene: ShowScene, scenes: WrittenScenes): PackageElem
     }
     if ("children" in e) return [{ id: e.id, z, kind: "group", children: e.children }];
     const own = { id: e.id, z, ...(e.box && { transform: e.box }), ...(e.frame && { frame: e.frame }) };
-    if ("source" in e) return [{ ...own, ...(e.audio && { audio: e.audio }), ...(e.chart && { chart: e.chart }), ...declared(e.source) }];
+    if ("source" in e) return [{ ...own, ...(e.audio && { audio: e.audio }), ...(e.chart && { chart: e.chart }), ...(e.atEnd && { atEnd: e.atEnd }), ...(e.fill && { fill: true }), ...declared(e.source) }];
     return [{ ...own, ...("slides" in e ? { kind: "slideshow", slides: e.slides } : { kind: "card" }) }];
   });
   // What was taken out of the scene is in no group of it, and a group with
@@ -253,7 +253,7 @@ const placed = (w: { box?: ElementBox | undefined; frame?: FramePart | undefined
  * show knows its source by, so that a change to it in every scene and a MOVE
  * between two scenes find it; a second one in the same scene, the next free.
  */
-export function asked(want: readonly Wanted[], now: ShowScene | undefined, changed: readonly ShowScene[], scenes: WrittenScenes, media: Media): SceneElement[] {
+export function asked(want: readonly Wanted[], now: ShowScene | undefined, changed: readonly ShowScene[], scenes: WrittenScenes, media: Media, isVideo: (source: Source) => boolean): SceneElement[] {
   // Every element of the show, by its id, and what it shows.
   const known = new Map<string, Array<Source | null>>();
   const know = (e: PackageElement) => known.set(e.id, [...(known.get(e.id) ?? []), sourceOf(e, media)]);
@@ -276,11 +276,15 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
       const isChart = "own" in source && source.own === "chart";
       if (w.audio && isChart) throw new CpError("E_BAD_PAYLOAD", "a chart has no sound");
       if (w.chart && !isChart) throw new CpError("E_BAD_PAYLOAD", `${source.id} is no chart`);
+      if (w.atEnd && !isVideo(source)) throw new CpError("E_BAD_PAYLOAD", "only a video does something after its last picture");
+      if (w.fill && (source.kind !== "media" || isChart || w.box || w.frame)) throw new CpError("E_BAD_PAYLOAD", "a video or a picture covers the whole View, in no box and no frame");
       const byIt = [...known].find(([id, shows]) => !taken.has(id) && shows.some((s) => same(s, w.source)));
       const stem = w.source.kind === "media" ? w.source.id.slice(0, 120) : `${w.source.kind}-${w.source.id}`.slice(0, 120);
       const elementId = byIt?.[0] ?? free(stem);
       taken.add(elementId);
-      out.push({ id: elementId, source, ...(w.audio === undefined ? {} : { audio: w.audio }), ...(w.chart === undefined ? {} : { chart: w.chart }), ...placed(w) });
+      out.push({ id: elementId, source, ...(w.audio === undefined ? {} : { audio: w.audio }), ...(w.chart === undefined ? {} : { chart: w.chart }),
+        // One the show has as a loop goes round by itself.
+        ...(w.atEnd === undefined || ("own" in source && source.own === "loop") ? {} : { atEnd: w.atEnd }), ...(w.fill && { fill: w.fill }), ...placed(w) });
       continue;
     }
     if ("group" in w) {

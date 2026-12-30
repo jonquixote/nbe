@@ -2,7 +2,6 @@
 //! clock. Small state-surface commands grouped here.
 
 import { CpError } from "../protocol.js";
-import { streamActive } from "../state.js";
 import type { CaptionsOut, LiveCue } from "../captions.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 import { resolveTransition, takePayload } from "./view.js";
@@ -164,22 +163,13 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (ctx.state.showState !== "RUNNING") {
         throw new CpError("E_FORBIDDEN_STATE", "show is not running");
       }
-      const streaming = streamActive(ctx.state.streamState);
-      if (ctx.state.recordState !== "recording" && !streaming) {
+      if (!ctx.state.outputsActive()) {
         throw new CpError(
           "E_FORBIDDEN_STATE",
           "no take is recording and no stream is live: a caption is written beside the take or the stream (SPEC §10.6)",
         );
       }
-      if (streaming) {
-        const words = payload.words as LiveCue["words"];
-        ctx.state.addLiveCaption({
-          frame: words?.[0]?.frame ?? ctx.state.estimatedMasterFrame(),
-          text: String(payload.text),
-          durationMs: Number(payload.durationMs),
-          ...(words !== undefined && { words }),
-        });
-      }
+      ctx.state.captionSaid(payload as unknown as Omit<LiveCue, "frame">);
       return {};
     },
   });
@@ -190,6 +180,8 @@ export function stateHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
     forward: false,
     sends: true,
     handler: (ctx, payload): HandlerOutput => {
+      // v0.4.46 row 85: a show can come from anyone, and brings its rules.
+      if (ctx.byRule && payload.hear !== undefined) throw new CpError("E_AUTH", "a rule may not say whether the operator is written down");
       ctx.state.captionsOut = { ...ctx.state.captionsOut, ...(payload as Partial<CaptionsOut>) };
       return { extraDirectives: [{ command: "captions.set", payload: { ...ctx.state.captionsOut } }] };
     },

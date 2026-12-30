@@ -65,6 +65,28 @@ pub fn slides_frame(state: &EngineState) -> Option<nbe_protocol::EngineFrame> {
     })
 }
 
+/// Every clip that is on the View, in the same way (v0.4.46 row 84).
+pub fn clips_frame(state: &EngineState) -> Option<nbe_protocol::EngineFrame> {
+    let now = state.clips.locked().news()?;
+    Some(nbe_protocol::EngineFrame::Clips {
+        v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+        clips: now.into_iter().map(|at| at.report()).collect(),
+    })
+}
+
+/// What was said since the last time, and how it is with what writes it down
+/// (v0.4.46 row 85).
+pub fn heard_frame(state: &EngineState) -> Option<nbe_protocol::EngineFrame> {
+    let news = state.hearing.locked().news.clone();
+    let (hears, words, pause) = news.locked().take()?;
+    Some(nbe_protocol::EngineFrame::Heard {
+        v: nbe_protocol::PROTOCOL_VERSION.to_string(),
+        hears: hears.word().to_string(),
+        words,
+        pause,
+    })
+}
+
 /// Aborts the given tasks when this guard drops. Any exit from `run()` —
 /// clean close, error return, or early return — kills them (Step 1,
 /// Prompt 03c).
@@ -313,6 +335,16 @@ impl RenderChannel {
                     }
                     if let Some(s) =
                         slides_frame(&pump_state).and_then(|f| serde_json::to_string(&f).ok())
+                    {
+                        let _ = out_tx.send(s).await;
+                    }
+                    if let Some(s) =
+                        clips_frame(&pump_state).and_then(|f| serde_json::to_string(&f).ok())
+                    {
+                        let _ = out_tx.send(s).await;
+                    }
+                    if let Some(s) =
+                        heard_frame(&pump_state).and_then(|f| serde_json::to_string(&f).ok())
                     {
                         let _ = out_tx.send(s).await;
                     }

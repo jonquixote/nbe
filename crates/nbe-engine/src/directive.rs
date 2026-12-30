@@ -283,7 +283,7 @@ impl DirectiveHandler {
             "stream.place.set" => self.on_stream_places(d)?,
             "marker.add" => self.on_marker_add(d)?,
             "caption.cue" => self.on_caption_cue(d)?,
-            "captions.set" => crate::record::captions::set_in_stream(read(d)?),
+            "captions.set" => self.set_captions(read(d)?),
             "snapshot.recall" => self.on_recall(d)?,
             "graphic.show" => self.on_graphic_show(d).await?,
             "graphic.update" => self.on_graphic_update(d).await?,
@@ -359,9 +359,25 @@ impl DirectiveHandler {
         // exactly once per applied directive. WU8 ordering note: record.stop
         // finalizes its file INSIDE its handler above, so this ack is only
         // observable after the file + sidecar are complete.
+        self.hear_as_wanted();
         self.state.set_last_applied(d.state_version);
         self.ack(d.state_version);
         Ok(())
+    }
+
+    /// `captions.set`, and a resync's `captions`.
+    fn set_captions(&self, how: crate::record::captions::InStream) {
+        crate::record::captions::set_in_stream(how);
+        self.state.hearing.locked().wanted = how.hear;
+    }
+
+    /// v0.4.46 row 85: what is said is written down while the show runs. A
+    /// start, a stop, a resync and the operator's word each may change that.
+    fn hear_as_wanted(&self) {
+        let (runs, rate) = (self.state.is_running(), self.state.house_rate());
+        let mut desk = self.state.hearing.locked();
+        let tap = desk.sync(runs, rate, crate::hear::scribe_program);
+        *self.state.voice_tap.locked() = tap;
     }
 
     fn on_show_load(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
@@ -486,10 +502,19 @@ impl DirectiveHandler {
                 items.push(t.to_item.clone());
             }
         }
+        // By the next frame, which is the first to show a change.
+        let next = now.map_or(0, |f| f + 1);
+        let stopped = self.state.view_hold.locked().as_ref().map(|(_, at)| *at);
+        let start = self.state.preview_item_start_frame.load(Ordering::SeqCst);
+        let cue = *self.state.preview_cue.locked();
         let overlays = self.state.overlays.locked();
         Showing {
             items,
             overlays: overlays.keys().cloned().collect(),
+            held: [
+                stopped.map_or(0, |at| next.saturating_sub(at)),
+                cue.clip_t0(start, next) - start,
+            ],
             now,
         }
     }
@@ -928,6 +953,8 @@ impl DirectiveHandler {
             // has is uploaded by the render thread itself.
             match picture {
                 Picture::Clip(asset) => {
+                    let lasts = asset.clip_samples();
+                    index.periods.extend(lasts.map(|n| (id.clone(), n)));
                     self.state.video.locked().assets.insert(id.clone(), *asset);
                 }
                 Picture::Still(img) => {
@@ -944,6 +971,7 @@ impl DirectiveHandler {
             };
             index.place_media(id, rect, report.has_audio);
             index.soften(before, None, self.state.house_rate());
+            index.begin_late(id, &showing);
             Self::item_audio_of(index)
         };
         self.ask_for_frames();
@@ -1183,6 +1211,10 @@ impl DirectiveHandler {
         // The files put into the old show go with it (v0.4.46 row 36), before
         // the libraries they are in: one still being prepared finds no show.
         self.state.media.clear();
+        let lasts = |(id, a): (&String, &crate::video::VideoAsset)| {
+            a.clip_samples().map(|n| (id.clone(), n))
+        };
+        index.periods = library.assets.iter().filter_map(lasts).collect();
         *self.state.video.locked() = library;
 
         // SPEC §8.4: soundboard and clip audio are RAM-resident from
@@ -3008,7 +3040,7 @@ impl DirectiveHandler {
         let ticker = read_given::<GivenTicker>(d, "ticker")?;
         // v0.4.46 row 83: and whether the captions go out in the stream.
         if let Some(how) = read_given(d, "captions")? {
-            crate::record::captions::set_in_stream(how);
+            self.set_captions(how);
         }
         let breaking = read_given::<Option<BreakingWords>>(d, "breaking")?;
         // v0.4.46 row 38: the faders and the mutes, and the library's level in
@@ -3021,6 +3053,8 @@ impl DirectiveHandler {
             read_given::<std::collections::BTreeMap<String, GivenGuest>>(d, "guestLevels")?;
         // v0.4.46 row 62: which picture each slideshow on the View was at.
         let slides = read_given::<Vec<GivenSlides>>(d, "slides")?;
+        // v0.4.46 row 84: since when each clip on it had played.
+        let clips = read_given::<Vec<nbe_protocol::ClipReport>>(d, "clips")?;
         // SPEC v0.4.8 row 5: the package identity, also read before anything
         // applies. A load generation with no path refuses the resync.
         let package = nbe_protocol::ResyncPackage::read(serde_json::json!({
@@ -3266,9 +3300,12 @@ impl DirectiveHandler {
                 let mut pkg = self.state.package.locked();
                 pkg.as_mut().map(|index| {
                     index.replace_element_patches(patches);
+                    index.resume_clips(clips.unwrap_or_default());
                     Self::item_audio_of(index)
                 })
             };
+            self.state.clips.locked().told();
+            self.state.hearing.locked().news.locked().tell_again();
             if let Some(audio) = audio {
                 self.refresh_item_audio(audio);
             }
@@ -4068,6 +4105,10 @@ impl DirectiveHandler {
                     Some(format!(
                         "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is no chart; nothing changed"
                     ))
+                } else if patch.at_end.is_some() && named.iter().any(|e| e.kind != "clip") {
+                    Some(format!(
+                        "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is no video that ends; nothing changed"
+                    ))
                 } else if patch.rect.is_some() || patch.crop.is_some() || patch.key.is_some() {
                     named.iter().find(|e| e.box_fixed_on_air()).map(|e| {
                         format!(
@@ -4108,14 +4149,28 @@ impl DirectiveHandler {
                     "{command}: no show package loaded"
                 )));
             };
-            let before = index.before(&showing);
+            let mut before = index.before(&showing);
             index.patch_element(element_id, scope, &patch);
+            if patch.visible == Some(true) {
+                for (scene, element) in self.played_out(scope, element_id) {
+                    index.play_again(&mut before, scene.as_deref(), &element);
+                }
+            }
             index.soften(before, over, self.state.house_rate());
             Self::item_audio_of(index)
         };
         info!(element = element_id, scope, ?patch, "{command} applied");
         self.refresh_item_audio(audio);
         Ok(())
+    }
+
+    /// The clips on the View with this id, in `scope` or in any scene, that
+    /// are over (v0.4.46 row 84): shown once more, they play once more.
+    fn played_out(&self, scope: Option<&str>, element: &str) -> Vec<(Option<String>, String)> {
+        let now = self.state.master_frame().unwrap_or(0);
+        let clips = self.state.clips.locked();
+        let its = clips.of(scope, element).filter(|c| c.is_over(now));
+        its.map(|c| (c.scene.clone(), c.element.clone())).collect()
     }
 
     /// `slides.step` (SPEC §16.5, v0.4.46 row 62): a slideshow goes on, back or

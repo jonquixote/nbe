@@ -334,7 +334,9 @@ test("a show's own key does not choose a microphone or a chat, say where the str
     key("listen", "browser.control", { browserId: "w", action: "hear" }),
     key("look", "browser.control", { browserId: "w", action: "choose" }),
     key("again", "browser.control", { browserId: "w", action: "reload" }),
+    key("pen", "captions.set", { on: true, hear: true }),
+    key("captions", "captions.set", { on: true }),
   ];
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, control: { bindings } }));
-  assert.deepEqual(packageShow(dir).bindings.map((b) => b.id), ["three", "go", "live", "again"]);
+  assert.deepEqual(packageShow(dir).bindings.map((b) => b.id), ["three", "go", "live", "again", "captions"]);
 });

@@ -203,6 +203,11 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
                  "action": { "command": "browser.control", "payload": { "browserId": "w", "action": "choose" } } }"#,
             "rule `eye`: a rule may not ask which window the show has",
         ),
+        (
+            r#"{ "id": "pen", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "captions.set", "payload": { "on": true, "hear": true } } }"#,
+            "rule `pen`: a rule may not say whether the operator is written down",
+        ),
     ] {
         let root = package(dir.path(), rule);
         let (code, report) = run(&root);

@@ -189,6 +189,8 @@ function ofAnyShow(b: ControlBinding): boolean {
   const payload = (b.payload ?? {}) as Record<string, unknown>;
   if (NOT_FOR_A_SHOW.has(b.action)) return false;
   if (b.action === "stream.start") return !("url" in payload);
+  // v0.4.46 row 85: nor whether what the operator says is written down.
+  if (b.action === "captions.set") return !("hear" in payload);
   // v0.4.46 rows 45 and 50: they put macOS's question on the operator's screen.
   return !(b.action === "browser.control" && (payload.action === "hear" || payload.action === "choose"));
 }

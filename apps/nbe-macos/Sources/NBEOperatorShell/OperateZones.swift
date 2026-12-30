@@ -1216,11 +1216,11 @@ struct OutColumn: View {
                     let up = BoardSignals.liveFor(t.streamLiveSince, now: c.date)
                     let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
                     OutLine(role: o.role, word: on ? o.word : "Stream \(o.word.lowercased())",
-                            detail: failure ?? [on ? up : nil, StreamDelay.behind(behind), on ? buffer : nil,
-                                                on ? nil : StreamDelay.finishing(t.streamDrainLeftMs) ?? StreamPlaces.nowhere(places, own: model.show?.streamOwn)].compactMap { $0 }.joined(separator: " · "),
+                            details: failure.map { [$0] } ?? [on ? up : nil, StreamDelay.behind(behind), on ? buffer : nil,
+                                                              on ? nil : StreamDelay.finishing(t.streamDrainLeftMs) ?? StreamPlaces.nowhere(places, own: model.show?.streamOwn)].compactMap { $0 },
                             trouble: failure == nil ? nil : .fault)
                 }
-                if let captions = s.captions { CaptionKeys(model: model, captions: captions) }
+                if let captions = s.captions { CaptionKeys(model: model, captions: captions, running: mayStart) }
                 if places != nil {
                     Button { streamKeys = true } label: {
                         Text("KEYS").font(.system(size: 10.5, weight: .semibold)).tracking(0.3).padding(.horizontal, 2).padding(.vertical, 5).contentShape(Rectangle())
@@ -1559,7 +1559,8 @@ struct NoticeRow: View {
 struct OutLine: View {
     let role: BoardRole
     let word: String
-    let detail: String
+    /// The one that matters most first: where there is no room, the last go.
+    let details: [String]
     var trouble: BoardRole? = nil
 
     private var lamp: Lamp? { role == .neutral || role == .done ? nil : Lamp.of(role) }
@@ -1570,10 +1571,17 @@ struct OutLine: View {
             Text(word).font(.system(size: 14, weight: .semibold)).tracking(0.3)
                 .foregroundStyle(lamp.map(Color.core) ?? Color.etched).lineLimit(1).fixedSize()
             Spacer(minLength: 4)
-            Text(detail).font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(trouble.flatMap(Lamp.of).map(Color.core) ?? Color.faint)
-                .lineLimit(1).minimumScaleFactor(0.6)
+            ViewThatFits(in: .horizontal) {
+                ForEach((1 ... max(details.count, 1)).reversed(), id: \.self) { said($0) }
+                said(1).minimumScaleFactor(0.6)
+            }
         }
-        .help(detail)
+        .help(details.joined(separator: " · "))
+    }
+
+    private func said(_ count: Int) -> some View {
+        Text(details.prefix(count).joined(separator: " · ")).font(.system(size: 10.5, weight: .medium)).monospacedDigit()
+            .foregroundStyle(trouble.flatMap(Lamp.of).map(Color.core) ?? Color.faint).lineLimit(1)
     }
 }
 

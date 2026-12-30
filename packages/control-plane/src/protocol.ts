@@ -281,14 +281,26 @@ export const PLAIN_SLIDES: Omit<Slides, "assetIds"> = { seconds: 5, change: "mix
 const slidesPictures = z.array(z.union([z.object({ assetId: id }).strict(), z.object({ file: mediaFile, name: givenName }).strict()])).min(1).max(SLIDES_MAX);
 const askedSlides = z.object(slidesWay).partial().extend({ pictures: slidesPictures.optional() }).strict();
 export type AskedSlides = z.infer<typeof askedSlides>;
+/** v0.4.46 row 84, §12.8.2: what a clip does after its last picture. */
+export const AtEndSchema = z.enum(["stay", "hide", "again"]);
+export type AtEnd = z.infer<typeof AtEndSchema>;
+/** How something new comes into a scene; of a file (v0.4.46 row 86), also what a video does after its last picture, and `fill`: its picture covers the whole View, and what is too much of it is outside. */
+const asked = {
+  box: ElementBoxSchema.optional(),
+  audio: soundSchema.optional(),
+  frame: someOfAFrame.optional(),
+  chart: someOfAChart.optional(),
+  atEnd: AtEndSchema.optional(),
+  fill: z.literal(true).optional(),
+};
 /** What a command asks to be in a scene: something that is in it now (a group, with these in it from now on; a slideshow, going this way), some of it as one group, a new slideshow, something another scene has, something new, a file of the show's media folder, or (v0.4.46 row 69) words in a frame. What is new may come in a frame. */
 export const AskedElementSchema = z.union([
   z.object({ id, children: inGroup.optional(), slides: askedSlides.optional() }).strict(),
   z.object({ group: inGroup }).strict(),
   z.object({ slides: askedSlides.required({ pictures: true }), box: ElementBoxSchema.optional(), frame: someOfAFrame.optional() }).strict(),
   z.object({ id, of: id }).strict(),
-  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional(), chart: someOfAChart.optional() }).strict(),
-  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional(), chart: someOfAChart.optional() }).strict(),
+  z.object({ source: ElementSourceSchema, ...asked }).strict(),
+  z.object({ file: mediaFile, name: givenName, ...asked }).strict(),
   z.object({ frame: someOfAFrame, box: ElementBoxSchema.optional() }).strict(),
 ]);
 export type AskedElement = z.infer<typeof AskedElementSchema>;
@@ -427,6 +439,7 @@ export const ElementPatchSchema = z
     frame: someOfAFrame.optional(),
     chart: someOfAChart.optional(),
     entrance: z.object(entranceShape).strict().optional(),
+    atEnd: AtEndSchema.optional(),
   })
   .strict();
 export type ElementPatch = z.infer<typeof ElementPatchSchema>;
@@ -593,6 +606,7 @@ export const CommandPayloadSchemas = {
           frame: someOfAFrame.optional(),
           chart: someOfAChart.optional(),
           entrance: z.object(entranceShape).partial().strict().optional(),
+          atEnd: AtEndSchema.optional(),
         })
         .strict(),
       // v0.4.46 row 65: how long it takes to go to its new place.
@@ -865,11 +879,12 @@ export const CommandPayloadSchemas = {
         .optional(),
     })
     .strict(),
-  // v0.4.46 row 83: whether the captions go out in the stream, and where they stand.
+  // v0.4.46 row 83: whether the captions go out in the stream, and where they
+  // stand; row 85: whether what the operator says is written down for them.
   "captions.set": z
-    .object({ on: z.boolean().optional(), at: z.enum(["foot", "top"]).optional() })
+    .object({ on: z.boolean().optional(), at: z.enum(["foot", "top"]).optional(), hear: z.boolean().optional() })
     .strict()
-    .refine((p) => p.on !== undefined || p.at !== undefined, { message: "captions.set needs on or at" }),
+    .refine((p) => Object.values(p).some((v) => v !== undefined), { message: "captions.set needs on, at or hear" }),
 
   // 16.12 plugin
   "plugin.reload": z.object({ pluginId: id }).strict(),
@@ -1571,6 +1586,42 @@ export const SlidesFrameSchema = z
 export type SlidesReport = z.infer<typeof SlidesFrameSchema>["slides"][number];
 
 /**
+ * SPEC v0.4.46 row 84: every clip on the View that ends, the whole set: the
+ * master frame of its first picture, and how many house frames it lasts. Sent
+ * at each change and after a resync, and not when one is over: that is to be
+ * reckoned. No `sceneId`: an overlay's.
+ */
+export const ClipsFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("clips"),
+    clips: z.array(
+      z.object({ sceneId: z.string().optional(), elementId: z.string(), sinceFrame: z.number().int().nonnegative().safe(), frames: z.number().int().nonnegative().safe() }).strict(),
+    ),
+  })
+  .strict();
+export type ClipReport = z.infer<typeof ClipsFrameSchema>["clips"][number];
+
+/**
+ * SPEC v0.4.46 row 85: what was said into the microphone since the last one,
+ * each word with the master frames it was said in, and how it is with what
+ * writes it down. `pause`: whoever spoke has stopped for a moment.
+ */
+export const HeardFrameSchema = z
+  .object({
+    v: z.literal(PROTOCOL_VERSION),
+    kind: z.literal("heard"),
+    hears: z.enum(["off", "missing", "starting", "on", "stopped"]),
+    words: z.array(
+      z.object({ word: z.string().min(1).max(32), frame: z.number().int().nonnegative().safe(), frames: z.number().int().positive().max(3600) }).strict(),
+    ),
+    pause: z.boolean(),
+  })
+  .strict();
+export type HeardFrame = z.infer<typeof HeardFrameSchema>;
+export type HeardWord = HeardFrame["words"][number];
+
+/**
  * Review4 step 7a (the user's ruling of 2026-11-16 23:45): `engineHello`'s
  * package, the load identity §5.9.4's resync compares. Mirrored by
  * `nbe_protocol::HelloPackage` (the mirror audit reads this block).
@@ -1654,6 +1705,8 @@ export const EngineFrameSchema = z.union([
     AudioLevelsFrameSchema,
     MediaReportFrameSchema,
     SlidesFrameSchema,
+    ClipsFrameSchema,
+    HeardFrameSchema,
     DevicesFrameSchema,
     EngineHelloFrameSchema,
   ]),

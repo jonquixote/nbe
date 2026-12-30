@@ -504,8 +504,11 @@ pub fn apply(
                                 .get(&e.asset_id)
                                 .map(|samples| crate::audio::Source::Pcm {
                                     samples: samples.clone(),
-                                    t0,
-                                    looping: e.looping,
+                                    t0: e.began.map_or(t0, |at| at.max(t0)),
+                                    round: e.looping.then(|| {
+                                        let whole = samples.len() / crate::audio::CHANNELS;
+                                        e.period.unwrap_or(whole as u64)
+                                    }),
                                     gain: db_to_linear(e.gain_db).into(),
                                 })
                         })

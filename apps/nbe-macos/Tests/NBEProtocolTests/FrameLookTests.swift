@@ -51,14 +51,14 @@ final class FrameLookTests: XCTestCase {
         XCTAssertNil(FrameChange(look: news).heading, "the look, and none of its words")
 
         // Off, a picture is drawn to its box: it has its own shape again.
-        guard case .elementSet("asset-leaf", scene.id, nil, nil, let place?, nil, nil, nil, nil, nil, let off?, nil, let over?) = ElementInspector.framed(still, show: box, in: scene, everyScene: false) else { return XCTFail("not off") }
+        guard case .elementSet("asset-leaf", scene.id, nil, nil, let place?, nil, nil, nil, nil, nil, let off?, nil, nil, let over?) = ElementInspector.framed(still, show: box, in: scene, everyScene: false) else { return XCTFail("not off") }
         XCTAssertEqual([off, .init(.none)], [.init(.none), .init(.none)])
         XCTAssertEqual(over, ElementInspector.glide)
         XCTAssertTrue(place.isAbout(Box(x: 0.66, y: 0.21, w: 0.3, h: 0.3)), "\(place)")
         // One that is as high as the View and half as wide.
         var tall = box
         tall.media = [.init(id: "leaf", kind: "image", shape: 2)]
-        guard case .elementSet(_, _, _, _, let narrow?, _, _, _, _, _, _, _, _) = ElementInspector.framed(rows(tall)[0], show: tall, in: scene, everyScene: false) else { return XCTFail("not off") }
+        guard case .elementSet(_, _, _, _, let narrow?, _, _, _, _, _, _, _, _, _) = ElementInspector.framed(rows(tall)[0], show: tall, in: scene, everyScene: false) else { return XCTFail("not off") }
         XCTAssertTrue(narrow.isAbout(Box(x: 0.67, y: 0.08, w: 0.28, h: 0.56)), "\(narrow)")
         XCTAssertEqual(ElementInspector.framed(guest, last: news, show: box, in: scene, everyScene: true), .elementSet(elementId: "guest", scope: nil, frame: .init(news)), "and on again as it was, its words too")
     }
@@ -99,7 +99,7 @@ final class FrameLookTests: XCTestCase {
         XCTAssertNil(say("Harbour reopens ", "The first ship is in."))
         XCTAssertEqual(say("Harbour open", "The first ship is in."), sent(.init(heading: "Harbour open")))
         XCTAssertEqual(say("Harbour reopens", ""), sent(.init(text: "")))
-        guard case .elementSet(_, _, _, _, _, _, _, _, _, _, let long?, _, _)? = say(String(repeating: "x", count: 400), "") else { return XCTFail("nothing sent") }
+        guard case .elementSet(_, _, _, _, _, _, _, _, _, _, let long?, _, _, _)? = say(String(repeating: "x", count: 400), "") else { return XCTFail("nothing sent") }
         XCTAssertEqual(long.heading?.count, Frame.headingMost)
     }
 
@@ -148,7 +148,7 @@ final class FrameLookTests: XCTestCase {
         show.scenes = [.init(id: scene.id, name: "Guest", elements: [dressed])]
         let row = rows(show)[0]
         XCTAssertTrue(row.changed)
-        guard case .elementSet("guest", scene.id, _, _, _, _, _, _, _, _, let back?, _, _)? = ElementInspector.asPlanned(row, in: scene) else { return XCTFail("no way back") }
+        guard case .elementSet("guest", scene.id, _, _, _, _, _, _, _, _, let back?, _, _, _)? = ElementInspector.asPlanned(row, in: scene) else { return XCTFail("no way back") }
         XCTAssertEqual(back, .init(Frame.none))
     }
 

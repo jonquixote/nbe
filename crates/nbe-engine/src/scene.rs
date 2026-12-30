@@ -7,6 +7,7 @@
 //! Decoding happens here, at `show.load` time, never in the render loop
 //! (SPEC §7.13).
 
+use crate::clips::{AtEnd, Began, Play};
 use crate::effects::{Effects, Named};
 use crate::entrance::{Entrance, Look};
 use crate::frame::{Frame, Framed, Named as FrameNamed};
@@ -19,7 +20,22 @@ use std::collections::HashMap;
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
+    /// Laid out as [`crate::decode::Layout::Rgba8`] is: each colour with its
+    /// transparency in it.
     pub rgba: Vec<u8>,
+}
+
+impl From<image::RgbaImage> for DecodedImage {
+    fn from(image: image::RgbaImage) -> Self {
+        let (width, height) = image.dimensions();
+        let mut rgba = image.into_raw();
+        crate::decode::premultiply(rgba.as_chunks_mut::<4>().0);
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
 }
 
 /// Why [`DecodedImage::read_within`] gave none.
@@ -69,23 +85,14 @@ impl DecodedImage {
             .decode()
             .map_err(|_| ReadImageError::NotAnImage)?
             .to_rgba8();
-        Ok(Self {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        })
+        Ok(rgba.into())
     }
 
     /// Decode image bytes. Returns None when the bytes are not a usable image
     /// — the caller substitutes a generated slate and logs.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let img = image::load_from_memory(bytes).ok()?;
-        let rgba = img.to_rgba8();
-        Some(Self {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        })
+        Some(img.to_rgba8().into())
     }
 }
 
@@ -103,6 +110,8 @@ pub enum LayerSource {
         asset_id: String,
         /// Whether the element loops (`videoLoop`) or plays once (`clip`).
         looping: bool,
+        /// Which showing of it this is, and what it does at its end.
+        play: Play,
     },
     /// Shaped text, addressed by the element that declares it.
     ///
@@ -422,6 +431,12 @@ pub struct PackageIndex {
     /// own (v0.4.46 row 22). Empty at every load: a new show starts as its
     /// manifest declares it. Read through [`Self::patch_of`], never beside it.
     pub element_patches: HashMap<String, ElementPatch>,
+    /// By scene and element, as a scene's own change is: when each video was
+    /// switched on in a scene that was on already (v0.4.46 row 84). An
+    /// overlay's has no scene.
+    pub(crate) began: HashMap<String, Began>,
+    /// How many samples the pictures of each clip last.
+    pub periods: HashMap<String, u64>,
     /// What a change set on its way ([`crate::entrance`], v0.4.46 row 65).
     pub(crate) moves: crate::entrance::Moves,
 }
@@ -459,6 +474,8 @@ pub struct ElementPatch {
     pub entrance: Option<Entrance>,
     /// How loud its own sound is, and whether it is on (v0.4.46 row 67).
     pub sound: Sound,
+    /// What a clip does after its last picture (v0.4.46 row 84).
+    pub at_end: Option<AtEnd>,
 }
 
 /// What a change says of an element's own sound, each part by itself.
@@ -499,7 +516,8 @@ pub struct PatchRefusal {
 
 impl ElementPatch {
     /// Read a patch as the control plane sends one: `{ visible?, opacity?,
-    /// transform?, crop?, chromaKey?, effects?, entrance?, audio?, frame?, chart? }`: the
+    /// transform?, crop?, chromaKey?, effects?, entrance?, audio?, frame?, chart?,
+    /// atEnd? }`: the
     /// box and the part of the picture in it are two, so that a move leaves
     /// the part as it is.
     pub fn read(v: &serde_json::Value) -> Result<Self, PatchRefusal> {
@@ -535,6 +553,7 @@ impl ElementPatch {
                 "chart" => patch.chart = crate::chart::Named::read(value).map_err(bad)?,
                 "entrance" => patch.entrance = Some(Entrance::read(value).map_err(bad)?),
                 "audio" => patch.sound = Sound::read(value).map_err(bad)?,
+                "atEnd" => patch.at_end = Some(AtEnd::read(value).map_err(bad)?),
                 other => {
                     return Err(bad(format!(
                         "the patch names `{other}`, which no element has"
@@ -560,6 +579,7 @@ impl ElementPatch {
             gain_db: over.sound.gain_db.or(self.sound.gain_db),
             muted: over.sound.muted.or(self.sound.muted),
         };
+        self.at_end = over.at_end.or(self.at_end);
     }
 
     /// This patch without the fields `other` gives: a change to every
@@ -600,6 +620,7 @@ impl ElementPatch {
                 gain_db: self.sound.gain_db.filter(|_| other.sound.gain_db.is_none()),
                 muted: self.sound.muted.filter(|_| other.sound.muted.is_none()),
             },
+            at_end: self.at_end.filter(|_| other.at_end.is_none()),
         }
     }
 
@@ -698,15 +719,22 @@ impl PackageIndex {
 
 /// One source a take plays (the device-audio design record, D4): an
 /// element's asset, on the bus its `audio.bus` declares, at its `gainDb`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ElementAudio {
     pub element_id: String,
     pub asset_id: String,
     /// `clip`, `guest`, `sfx`, `music` or `mic` (`LayerAudio.bus`).
     pub bus: String,
     pub gain_db: f32,
-    /// A `videoLoop` element loops its audio.
+    /// A `videoLoop` element loops its audio, and so does a clip that plays
+    /// again at its end.
     pub looping: bool,
+    /// After how many samples it does, for a clip: with its picture, however
+    /// long its sound is. `None`: after its last.
+    pub period: Option<u64>,
+    /// The frame it was switched on at, in a scene that was on already
+    /// ([`crate::clips::Began`]).
+    pub began: Option<u64>,
 }
 
 /// One element, reduced to what this prompt can draw.
@@ -736,6 +764,9 @@ pub struct ElementSpec {
     /// `fields.backingPadding` ([`backing_padding_of`]), if declared.
     pub backing_padding_px: Option<f32>,
     pub rect: [f32; 4],
+    /// `fill`, of a file put into a scene on the board (v0.4.46 row 86): its
+    /// picture covers its place, and what is too much of it is outside.
+    pub fills: bool,
     /// `transform.crop`: the part of its picture that is shown.
     pub crop: [f32; 4],
     /// `chromaKey` (§7.11), when it is enabled.
@@ -753,6 +784,8 @@ pub struct ElementSpec {
     pub enter_frames: Option<u64>,
     /// `entrance`: how it comes into a scene and leaves it (§7.4).
     pub entrance: Option<Entrance>,
+    /// `atEnd`: what a clip does after its last picture (§12.8.2).
+    pub at_end: AtEnd,
     /// `exitAnimation.durationFrames`, same derivation.
     pub exit_frames: Option<u64>,
     /// The template this element names, if any (§6.5).
@@ -1125,16 +1158,19 @@ impl PackageIndex {
                         asset_id,
                         bus: e.audio_bus.clone(),
                         gain_db,
-                        looping: false,
+                        ..Default::default()
                     });
                 }
                 let asset = e.asset_id.as_deref()?;
+                let again = self.at_end_of(e, scene) == AtEnd::Again;
                 self.asset_can_carry_audio(asset).then(|| ElementAudio {
                     element_id: e.id.clone(),
                     asset_id: asset.to_string(),
                     bus: e.audio_bus.clone(),
                     gain_db,
-                    looping: e.kind == "videoLoop",
+                    looping: e.kind == "videoLoop" || again,
+                    period: self.periods.get(asset).copied().filter(|_| again),
+                    began: self.began(e, scene).map(|b| b.at),
                 })
             })
     }
@@ -1521,7 +1557,7 @@ impl PackageIndex {
     }
 
     /// Put the changed scenes in force, a file's picture whole in the middle
-    /// of its box, silent until the file is ready.
+    /// of its box, or covering it, silent until the file is ready.
     pub fn lay_changed_scenes(&mut self) {
         for (id, scene) in &self.changed_scenes {
             let laid = scene.elements.iter().cloned().map(|mut e| {
@@ -1535,7 +1571,7 @@ impl PackageIndex {
                             // A frame's box is the frame's: the picture
                             // has its place in it (§7.19).
                             if !e.frame.is_there() {
-                                e.rect = fitted_in(e.rect, *shape);
+                                e.rect = placed_in(e.rect, *shape, e.fills);
                             }
                             e.no_sound = !has_audio;
                         }
@@ -1760,16 +1796,18 @@ impl PackageIndex {
         patch
     }
 
+    /// Whether `e` is on, and has its file: seen, unless it is faded away.
+    pub(crate) fn is_switched_on(&self, e: &ElementSpec, scene: Option<&str>) -> bool {
+        self.patch_of(e, scene).visible.unwrap_or(e.visible) && !self.is_taken_back(e)
+    }
+
     /// Whether `e` is on screen at all: visible, and not fully transparent,
     /// as declared or as `element.toggle` / `element.set` left it (v0.4.44
     /// row 5). Fully transparent is not on screen: `visible: false` was
     /// filtered and `opacity: 0` was not, so a transparent element was not
     /// the picture but was the audio. Nor is one whose file was taken back.
     fn shown(&self, e: &ElementSpec, scene: Option<&str>) -> bool {
-        let patch = self.patch_of(e, scene);
-        patch.visible.unwrap_or(e.visible)
-            && patch.opacity.unwrap_or(e.opacity) > 0.0
-            && !self.is_taken_back(e)
+        self.is_switched_on(e, scene) && self.patch_of(e, scene).opacity.unwrap_or(e.opacity) > 0.0
     }
 
     /// What is seen of `e`, drawn in `scene`: where it is to be, or, at a
@@ -1873,6 +1911,20 @@ impl PackageIndex {
             }
         }
         out
+    }
+
+    /// What `e` does after its last picture in `scene`, when it is a clip.
+    pub(crate) fn at_end_of(&self, e: &ElementSpec, scene: Option<&str>) -> AtEnd {
+        match e.kind.as_str() {
+            "clip" => self.patch_of(e, scene).at_end.unwrap_or(e.at_end),
+            _ => AtEnd::Stay,
+        }
+    }
+
+    /// When `e` was switched on in `scene`, which was on already.
+    fn began(&self, e: &ElementSpec, scene: Option<&str>) -> Option<Began> {
+        let key = scene_patch_key(scene.unwrap_or_default(), &e.id);
+        self.began.get(&key).copied()
     }
 
     /// How `e` comes and goes, if anything says so: `entrance`, or the length
@@ -2152,6 +2204,16 @@ impl PackageIndex {
                     Some("video") | Some("alphaVideo") => LayerSource::Video {
                         asset_id: asset.to_string(),
                         looping: e.kind == "videoLoop",
+                        play: Play {
+                            scene: scene.map(str::to_string),
+                            element: e.id.clone(),
+                            began: self.began(e, scene),
+                            at_end: self.at_end_of(e, scene),
+                            leaves_in: self.entrance_of(e, scene).map(|w| match w.kind {
+                                crate::entrance::Kind::Cut => 0,
+                                _ => w.frames_out,
+                            }),
+                        },
                     },
                     _ => return None,
                 }
@@ -2291,6 +2353,7 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
         backing: backing_of(e.get("fields")),
         backing_padding_px: backing_padding_of(e.get("fields")),
         rect: rect_of(e.get("transform")),
+        fills: e.get("fill").and_then(|v| v.as_bool()).unwrap_or(false),
         crop: crop_of(e.get("transform").and_then(|t| t.get("crop"))),
         // Preflight has refused one that does not read.
         key: e.get("chromaKey").and_then(|k| Key::read(k).ok()).flatten(),
@@ -2307,6 +2370,10 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
         opacity,
         // Preflight has refused one that does not read.
         entrance: e.get("entrance").and_then(|v| Entrance::read(v).ok()),
+        at_end: e
+            .get("atEnd")
+            .and_then(|v| AtEnd::read(v).ok())
+            .unwrap_or_default(),
         enter_frames: e
             .get("enterAnimation")
             .and_then(|a| a.get("durationFrames"))
@@ -2396,10 +2463,16 @@ fn clock_of(clock: Option<&serde_json::Value>) -> Option<ClockSpec> {
     })
 }
 
-/// A picture of `shape` (its own box in the whole View) as large as it goes in
-/// `area`, in the middle. The control plane's `fittedIn`.
-fn fitted_in(area: [f32; 4], shape: [f32; 4]) -> [f32; 4] {
-    let scale = (area[2] / shape[2]).min(area[3] / shape[3]);
+/// A picture of `shape` (its own box in the whole View) in the middle of
+/// `area`: as large as it goes in it, or, where it `fills` it, as large as
+/// nothing of `area` is left. The control plane's `placedIn`.
+fn placed_in(area: [f32; 4], shape: [f32; 4], fills: bool) -> [f32; 4] {
+    let (across, up) = (area[2] / shape[2], area[3] / shape[3]);
+    let scale = if fills {
+        across.max(up)
+    } else {
+        across.min(up)
+    };
     if !scale.is_finite() {
         return area;
     }
@@ -3105,7 +3178,12 @@ impl Transition {
     /// The outgoing item's clock at `frame`: its start, which goes on with the
     /// frames once it is stopped, so that every source stays where it was.
     pub fn from_t0(&self, frame: u64) -> u64 {
-        self.from_start_frame + self.from_hold.map_or(0, |at| frame.saturating_sub(at))
+        self.from_start_frame + self.from_held(frame)
+    }
+
+    /// For how many frames it has stood still by then.
+    pub fn from_held(&self, frame: u64) -> u64 {
+        self.from_hold.map_or(0, |at| frame.saturating_sub(at))
     }
 
     /// Progress at `frame`: 0.0 before the start, 1.0 once complete. A cut is

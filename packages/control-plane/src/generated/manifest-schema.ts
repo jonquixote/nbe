@@ -122,6 +122,10 @@ export type Element = {
   children?: Id[];
   slides?: Slides;
   entrance?: Entrance;
+  /**
+   * What a clip does after its last picture (SPEC 12.8.2): that picture stays, the clip is seen no more until it is shown again, or it plays again from its first.
+   */
+  atEnd?: "stay" | "hide" | "again";
   enterAnimation?: Animation;
   exitAnimation?: Animation;
 };

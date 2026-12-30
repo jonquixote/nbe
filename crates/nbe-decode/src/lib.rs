@@ -73,8 +73,14 @@ use objc2_av_foundation::{
     AVMutableVideoCompositionLayerInstruction, AVURLAsset, AVVideoColorPrimaries_ITU_R_709_2,
     AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrix_ITU_R_709_2,
 };
-use objc2_core_foundation::{CGAffineTransform, CGSize};
-use objc2_core_media::{kCMTimePositiveInfinity, kCMTimeZero, CMTime, CMTimeRange};
+use objc2_core_foundation::{CFBoolean, CFString, CGAffineTransform, CGSize};
+use objc2_core_graphics::CGColor;
+use objc2_core_media::{
+    kCMFormatDescriptionAlphaChannelMode_PremultipliedAlpha,
+    kCMFormatDescriptionExtension_AlphaChannelMode,
+    kCMFormatDescriptionExtension_ContainsAlphaChannel, kCMTimePositiveInfinity, kCMTimeZero,
+    CMFormatDescription, CMTime, CMTimeRange,
+};
 use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVReturnSuccess, CVPixelBufferGetBaseAddress,
     CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRow,
@@ -225,7 +231,8 @@ impl DecodeError {
 /// How a frame's bytes lie in [`DecodedFrame::pixels`], always tightly packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
-    /// Four bytes a pixel.
+    /// Four bytes a pixel. A pixel's colour has its transparency in it
+    /// already (it is premultiplied): of half a yellow, half the light.
     Rgba8,
     /// 4:2:0 in BT.709, video range: a byte of luma a pixel, then the chroma
     /// of each two by two of them, `Cb` and `Cr` side by side. One and a half
@@ -276,6 +283,46 @@ pub struct FrameMeta {
     pub width: u32,
     pub height: u32,
     pub pts_seconds: f64,
+}
+
+/// How the pictures of a track are see-through, as its file says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeeThrough {
+    /// Nothing is seen through them.
+    No,
+    /// Their colours are as if there were no transparency (ProRes 4444).
+    Straight,
+    /// Their colours have it in them (HEVC as Apple's tools write it).
+    Premultiplied,
+}
+
+impl SeeThrough {
+    /// What a file that says it is see-through, and not how, is: straight, as
+    /// ProRes 4444 is by its own definition.
+    fn of(track: &AVAssetTrack) -> Self {
+        // SAFETY: the format descriptions of a video track are
+        // CMFormatDescriptions (AVAssetTrack.h), `first` outlives `format`,
+        // and what an extension holds is asked before it is read.
+        unsafe {
+            let Some(first) = track.formatDescriptions().firstObject() else {
+                return Self::No;
+            };
+            let format = &*Retained::as_ptr(&first).cast::<CMFormatDescription>();
+            let says = |key: &CFString| format.extension(key);
+            let clear = says(kCMFormatDescriptionExtension_ContainsAlphaChannel)
+                .is_some_and(|v| v.downcast_ref::<CFBoolean>().is_some_and(|b| b.as_bool()));
+            let how = says(kCMFormatDescriptionExtension_AlphaChannelMode);
+            let within = how.is_some_and(|v| {
+                v.downcast_ref::<CFString>()
+                    .is_some_and(|s| s == kCMFormatDescriptionAlphaChannelMode_PremultipliedAlpha)
+            });
+            match (clear, within) {
+                (false, _) => Self::No,
+                (true, false) => Self::Straight,
+                (true, true) => Self::Premultiplied,
+            }
+        }
+    }
 }
 
 /// What a decode pass learned about an asset. Preflight consumes this
@@ -371,6 +418,9 @@ pub struct DecodeSession {
     started: bool,
     /// What the reader was asked for, and the only thing it may hand back.
     layout: Layout,
+    /// Whether the colours it hands back have yet to be given their
+    /// transparency ([`premultiply`]).
+    straight: bool,
     /// Set by [`Self::open_normalized`]: the clip on the house's grid.
     grid: Option<Grid>,
 }
@@ -456,6 +506,7 @@ impl DecodeSession {
                 next_index: 0,
                 started: false,
                 layout: Layout::Rgba8,
+                straight: SeeThrough::of(&track) == SeeThrough::Straight,
                 grid: None,
             })
         }
@@ -467,7 +518,8 @@ impl DecodeSession {
     /// whatever cadence it was shot at, upright, no larger than the View, in
     /// BT.709 4:2:0 ([`Layout::Nv12`]: a clip dropped into a running show
     /// shares the graphics card with the show's own, and RGBA is 2.7 times
-    /// the memory and the upload). `from` is the first frame that will be
+    /// the memory and the upload). One that is see-through has to be RGBA to
+    /// stay so (v0.4.46 row 87). `from` is the first frame that will be
     /// read, found by time, so starting far into a clip does not decode what
     /// comes before.
     ///
@@ -511,6 +563,12 @@ impl DecodeSession {
             )
             .ok_or_else(|| refused(format!("a picture of {natural:?} cannot be shown")))?;
 
+            let through = SeeThrough::of(&track);
+            let (layout, format) = match through {
+                SeeThrough::No => (Layout::Nv12, PIXEL_FORMAT_420V),
+                _ => (Layout::Rgba8, PIXEL_FORMAT_32BGRA),
+            };
+
             let layer = AVMutableVideoCompositionLayerInstruction::videoCompositionLayerInstructionWithAssetTrack(&track);
             layer.setTransform_atTime(transform, kCMTimeZero);
             let instruction = AVMutableVideoCompositionInstruction::videoCompositionInstruction();
@@ -519,6 +577,12 @@ impl DecodeSession {
                 duration: CMTime::with_seconds(end + 1.0, 600),
             });
             instruction.setLayerInstructions(&NSArray::from_retained_slice(&[layer.into_super()]));
+            if through != SeeThrough::No {
+                // Black, unless it is told otherwise. On nothing at all the
+                // colours come out as the file has them, of either kind. A
+                // colour that is not red, green and blue is passed over.
+                instruction.setBackgroundColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 0.0)));
+            }
 
             let composition = AVMutableVideoComposition::videoComposition();
             composition.setFrameDuration(CMTime::new(1, rate as i32));
@@ -537,7 +601,7 @@ impl DecodeSession {
                 .map_err(|e| refused(describe_ns_error(&e)))?;
             let key: &NSString =
                 &*(kCVPixelBufferPixelFormatTypeKey as *const _ as *const NSString);
-            let value = NSNumber::new_u32(PIXEL_FORMAT_420V);
+            let value = NSNumber::new_u32(format);
             let settings = NSDictionary::from_slices::<NSString>(&[key], &[&*value as &_]);
             let output = AVAssetReaderVideoCompositionOutput::initWithVideoTracks_videoSettings(
                 AVAssetReaderVideoCompositionOutput::alloc(),
@@ -565,7 +629,8 @@ impl DecodeSession {
                 length_frames: Some(length as u64),
                 next_index: from,
                 started: false,
-                layout: Layout::Nv12,
+                layout,
+                straight: through == SeeThrough::Straight,
                 grid: Some(Grid {
                     rate,
                     length: length as u64,
@@ -828,10 +893,12 @@ impl DecodeSession {
                             // BGRA (what we asked the reader for) → RGBA.
                             Layout::Rgba8 => {
                                 let line = line.as_chunks::<4>().0;
-                                for (to, &[b, g, r, a]) in
-                                    into.as_chunks_mut::<4>().0.iter_mut().zip(line)
-                                {
+                                let into = into.as_chunks_mut::<4>().0;
+                                for (to, &[b, g, r, a]) in into.iter_mut().zip(line) {
                                     *to = [r, g, b, a];
+                                }
+                                if self.straight {
+                                    premultiply(into);
                                 }
                             }
                         }
@@ -986,6 +1053,15 @@ pub fn probe_asset(path: &Path, limit: usize) -> Result<AssetProbe, DecodeError>
         measured_frame_rate,
         has_alpha,
     })
+}
+
+/// Puts the transparency of each pixel into its colour ([`Layout::Rgba8`]).
+pub fn premultiply(pixels: &mut [[u8; 4]]) {
+    for [r, g, b, a] in pixels {
+        for c in [r, g, b] {
+            *c = ((u32::from(*c) * u32::from(*a) + 127) / 255) as u8;
+        }
+    }
 }
 
 /// Unlocks a pixel buffer when dropped, so no path between lock and unlock

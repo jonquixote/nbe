@@ -1033,7 +1033,7 @@ fn the_driver_compensates_the_limiters_lookahead() {
         vec![nbe_engine::audio::Source::Pcm {
             samples: Arc::new(impulse),
             t0: 2,
-            looping: false,
+            round: None,
             gain: 1.0.into(),
         }],
     );

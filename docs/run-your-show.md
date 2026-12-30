@@ -481,6 +481,13 @@ you see:
   little less if they begin to go with it. Press the dot again to leave the
   wall in.
 
+  **Put something behind them.** With the wall out, **BEHIND** stands at the
+  end of that line. Press it and pick any picture or video of the show, or
+  **Picture or Video…** for a file of yours. It covers the whole picture,
+  whatever its shape; a video goes round and round, without its sound. Pick
+  another and it takes the first one's place; **Nothing** takes it away. In
+  the scene on the air it is seen at once, so put it there in the Preview.
+
   **Make a picture look right.** Press a name in the Scene list and it opens,
   with all of its settings in sight, each a key with its name; the others wait
   under **3 more** while it needs their room, and the same press closes it. The
@@ -499,6 +506,21 @@ you see:
   should. For something in between, open the row, press **Sound**, and drag the
   fader down until your voice is well over it. It is for
   this scene alone, so the same video can be heard in the next one.
+
+  **A video plays from its start each time you show it.** Leave one in a scene
+  with its eye shut, and press the eye when you come to it: it begins there and
+  then, with its sound. In the Preview it waits on its first picture. While it
+  is on the air its row says how much is left, **0:12 left**, and **over** when
+  it has ended; a **▶** is beside it then, and plays it once more. What it does
+  after its last picture is the key at the foot of its open row: **THEN STOPS**
+  and stays on that picture, **THEN HIDES** and is gone, or **THEN REPEATS**.
+
+  **Videos and animations you can see through.** One whose file has a clear
+  background keeps it: a DJ loop, a logo that turns, an animated title. What is
+  under it in the scene shows through, with clean edges. Drop it on the board
+  like any other video. It has to be a kind that can be clear: **ProRes 4444**,
+  or **HEVC with alpha** as Apple's own tools write it. A picture is a **PNG**.
+  An animated GIF or a WebM is not read yet.
 
   **A picture over your shoulder.** In the scene's list press **+ ADD**, then
   **Over the Shoulder**: words alone, or any video or picture. It stands
@@ -914,9 +936,23 @@ when a lower third or the ticker is at the foot.
   even in one that was written after it.
 - With a **delay**, a caption is on the picture it belongs to. With none, one
   that is written while you speak comes late.
-- What is said has to be written by someone: today that is the captions a show
-  brings with its items. Your recording has the same ones beside it, in a
-  `.vtt` file.
+- Your recording has the same captions beside it, in a `.vtt` file.
+
+**What you say, written down as you say it:** the key with the microphone,
+beside CC. It is off until you press it, and stays as you left it. The first
+time, fetch what it needs (about 90 MB, once):
+
+```
+~/.nbe/bin/nbe-latest fetch-scribe
+```
+
+- It runs on this Mac, and nothing you say leaves it.
+- It hears your microphone as your audience does: nothing while you are muted
+  or talk to a guest alone, and no guest, clip or web page.
+- **Gold**: it hears you. Open KEYS to read the last words it wrote. **Orange**:
+  it stopped, and is being started again, or it is not on this Mac. The show
+  goes on as it was either way.
+- It will get words wrong, names above all. A DUMP takes its words too.
 
 A `~/.nbe/stream-url` file from before still works: it is the Custom key until
 you give Custom an address on the board.

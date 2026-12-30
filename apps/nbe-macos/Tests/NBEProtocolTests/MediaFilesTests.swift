@@ -165,7 +165,7 @@ final class MediaFilesTests: XCTestCase {
         final class Heard: @unchecked Sendable { var parts: [Double] = [] }
         let heard = Heard()
         let to = root.appendingPathComponent("lighter.mp4")
-        try await MediaFiles.export(large, to: to, lighter: true, room: { _ in }, slow: { heard.parts.append($0) })
+        try await MediaFiles.export(large, to: to, as: .lighter, room: { _ in }, slow: { heard.parts.append($0) })
         let made = AVURLAsset(url: to)
         let picture = try await made.loadTracks(withMediaType: .video)[0]
         let (size, turn) = try await picture.load(.naturalSize, .preferredTransform)
@@ -175,6 +175,28 @@ final class MediaFilesTests: XCTestCase {
         let (was, now) = (try await AVURLAsset(url: large).load(.duration).seconds, try await made.load(.duration).seconds)
         XCTAssertEqual(was, now, accuracy: 0.1)
         XCTAssertFalse(heard.parts.isEmpty)
+    }
+
+    /// Row 87: glass made smaller is glass.
+    func testWhatIsSeenThroughStaysSoWhenItIsMadeLighter() async throws {
+        let phone = clips.appendingPathComponent("phone_sideways_720_vfr.mp4")
+        func through(_ file: URL) async throws -> Bool {
+            let track = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)[0]
+            return MediaFiles.seenThrough(try await track.load(.formatDescriptions)[0])
+        }
+        let opaque = try await through(phone)
+        XCTAssertFalse(opaque)
+        for name in ["half_straight.mov", "half_premultiplied.mov"] {
+            let glass = clips.appendingPathComponent(name)
+            let was = try await through(glass)
+            XCTAssertTrue(was, name)
+            let can = await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetHEVC1920x1080WithAlpha, with: AVURLAsset(url: glass), outputFileType: .mov)
+            try XCTSkipUnless(can, "this Mac cannot write a see-through video")
+            let to = root.appendingPathComponent("lighter-\(name)")
+            try await MediaFiles.export(glass, to: to, as: .lighterGlass, room: { _ in }, slow: { _ in })
+            let now = try await through(to)
+            XCTAssertTrue(now, name)
+        }
     }
 
     /// What has to be written anew is written once, whoever drops it again.
@@ -200,14 +222,14 @@ final class MediaFilesTests: XCTestCase {
     func testACopyThatIsStoppedLeavesNothing() async throws {
         let large = clips.appendingPathComponent("phone_sideways_4k_vfr.mp4")
         let to = root.appendingPathComponent("stopped.mp4")
-        let work = Task { try await MediaFiles.export(large, to: to, lighter: true, room: { _ in }, slow: { _ in }) }
+        let work = Task { try await MediaFiles.export(large, to: to, as: .lighter, room: { _ in }, slow: { _ in }) }
         work.cancel()
         do {
             try await work.value
             XCTFail("it went on")
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         do {
-            try await MediaFiles.export(large, to: to, lighter: true, room: { _ in throw MediaRefusal(words: "no room") }, slow: { _ in })
+            try await MediaFiles.export(large, to: to, as: .lighter, room: { _ in throw MediaRefusal(words: "no room") }, slow: { _ in })
             XCTFail("it went on")
         } catch { XCTAssertEqual((error as? MediaRefusal)?.words, "no room") }
     }

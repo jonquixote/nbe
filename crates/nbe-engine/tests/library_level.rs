@@ -191,6 +191,7 @@ fn a_fader_moved_mid_swap_does_not_strand_the_new_source() {
         bus: "music".into(),
         gain_db: 0.0,
         looping: true,
+        ..Default::default()
     };
     apply(&mut g, vec![take("A", vec![music("a")], 0, 0, None)], &lib);
     let (_, f) = render(&mut g, 0, 6);

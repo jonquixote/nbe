@@ -86,6 +86,7 @@ fn clip_element(asset: &str) -> nbe_engine::scene::ElementAudio {
         bus: "clip".into(),
         gain_db: 0.0,
         looping: false,
+        ..Default::default()
     }
 }
 
@@ -731,7 +732,7 @@ fn the_house_rate_is_configuration_not_a_constant() {
         vec![Source::Pcm {
             samples,
             t0: 25,
-            looping: false,
+            round: None,
             gain: 1.0.into(),
         }],
     );
@@ -1955,6 +1956,7 @@ fn element(asset: &str, bus: &str, gain_db: f32, looping: bool) -> nbe_engine::s
         bus: bus.into(),
         gain_db,
         looping,
+        ..Default::default()
     }
 }
 
