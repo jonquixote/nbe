@@ -62,7 +62,7 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(SceneClick.of(item: item("A1", "DONE"), viewItem: "B2", previewItem: nil, previewOn: true, transition: mix),
                        .send([.itemReset(itemId: "A1"), .previewSet(itemRef: "A1")]), "a scene that played is made ready first")
         XCTAssertEqual(SceneClick.of(item: item("B3", "ARMED"), viewItem: "B2", previewItem: "B3", previewOn: true, transition: mix),
-                       .nothing("B3 is in the Preview already"))
+                       .nothing("B3 is in the Preview. PUT ON AIR or the space bar takes it"))
     }
 
     func testWithTheViewAloneAClickGoesToAirWithTheTransitionInForce() {
@@ -171,7 +171,7 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertNil(TransitionSwitches.pair(to: scene(show, "C1"), from: "A1", show: show), "a preset the show does not offer: the switch")
         XCTAssertEqual(TransitionChoice(kind: .wipe, durationFrames: 21, preset: "WIPE").take, .takePreset(preset: "WIPE"),
                        "sent by its preset, which carries the wipe's edge or the sting's clip")
-        XCTAssertEqual(ShellCommand.takePreset(preset: "WIPE").payload, ["preset": .string("WIPE")])
+        XCTAssertEqual(ShellCommand.takePreset(preset: "WIPE").payload, ["preset": .string("WIPE"), "ready": .string("next")])
         XCTAssertEqual(ShellCommand.takePreset(preset: "WIPE").name, "view.take")
         XCTAssertEqual(TransitionChoice(kind: .wipe, durationFrames: 21, preset: "WIPE").label(rate: 30), "WIPE 0.7 s")
         XCTAssertEqual(TransitionChoice(kind: .sting, durationFrames: nil, preset: "STING").label(rate: 30), "STING")
@@ -435,17 +435,17 @@ final class OperateDesignTests: XCTestCase {
         let wipe = TransitionChoice(kind: .wipe, durationFrames: 20)
         XCTAssertEqual(TBar.command(position: 0.3, inForce: mix).name, "view.tbar")
         XCTAssertEqual(TBar.command(position: 0.3, inForce: mix).payload,
-                       ["position": .number(0.3), "transition": .string("mix"), "durationFrames": .number(15)])
+                       ["position": .number(0.3), "transition": .string("mix"), "durationFrames": .number(15), "ready": .string("next")])
         XCTAssertEqual(TBar.command(position: 0.3, inForce: wipe).payload["transition"], .string("wipe"))
         XCTAssertEqual(TBar.command(position: 0.3, inForce: TransitionChoice(kind: .move, durationFrames: 20)).payload["transition"],
                        .string("move"), "the hand holds a move too (v0.4.46 row 18)")
         for kind in [ShellCommand.Transition.slide, .swipe, .dip] {
             XCTAssertEqual(TBar.command(position: 0.3, inForce: TransitionChoice(kind: kind, durationFrames: 24)).payload,
-                           ["position": .number(0.3), "transition": .string(kind.rawValue), "durationFrames": .number(24)],
+                           ["position": .number(0.3), "transition": .string(kind.rawValue), "durationFrames": .number(24), "ready": .string("next")],
                            "the hand holds a \(kind.rawValue) too (v0.4.46 row 20)")
         }
         XCTAssertEqual(TBar.command(position: 0.3, inForce: .cut).payload,
-                       ["position": .number(0.3), "transition": .string("mix")], "a cut cannot be held")
+                       ["position": .number(0.3), "transition": .string("mix"), "ready": .string("next")], "a cut cannot be held")
     }
 
     func testTheBarIsUsableWithThePreviewOnAndSomethingToBringInOrHeld() {

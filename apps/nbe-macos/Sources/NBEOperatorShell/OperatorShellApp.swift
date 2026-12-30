@@ -21,6 +21,9 @@ struct OperatorShellApp: App {
 
     init() {
         Snapshot.ifAsked()
+        // What a click on a scene does is not left over from the last show
+        // (v0.4.46 row 75): the Preview is on until it is turned off.
+        UserDefaults.standard.removeObject(forKey: "operate.previewOn")
         // Run from `swift run`, with no app bundle: become a regular app with
         // a Dock icon and key windows.
         NSApplication.shared.setActivationPolicy(.regular)

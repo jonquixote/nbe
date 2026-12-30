@@ -96,7 +96,7 @@ struct SlideStrip: View {
         }
         .buttonStyle(.plain)
         .opacity(feed.drag?.picture == p.id ? 0.35 : 1)
-        .modifier(Draggable(feed: feed, held: { SlideDrag(picture: p.id, at: $0) }) { drag in
+        .modifier(Draggable(feed: feed, held: { SlideDrag(picture: p.id, at: $0) }, click: { if may { model.run(go) } }) { drag in
             guard let command = Slideshow.move(p.id, to: gap(drag, page), row, rows: rows, in: scene), model.may(command) else { return }
             model.run(command)
         })

@@ -7539,6 +7539,18 @@
             "value": {
               "type": "boolean"
             }
+          },
+          "ready": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "next",
+                "nothing"
+              ]
+            }
           }
         },
         "strict": true
@@ -7620,6 +7632,18 @@
             "nullable": false,
             "value": {
               "type": "boolean"
+            }
+          },
+          "ready": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "next",
+                "nothing"
+              ]
             }
           },
           "transition": {
@@ -7854,6 +7878,18 @@
             "nullable": false,
             "value": {
               "type": "string"
+            }
+          },
+          "ready": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string",
+              "enum": [
+                "next",
+                "nothing"
+              ]
             }
           }
         },

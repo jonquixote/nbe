@@ -124,6 +124,13 @@ export function errorResponse(
 
 const gainDb = z.number().min(-60).max(12);
 const rampMs = z.number().min(5).max(50);
+/**
+ * What is in the Preview once a take has emptied it (v0.4.46 row 75): `next`,
+ * the scene that comes after the one taken and can be shown, else the one that
+ * left the View; `nothing`. Without it a take does as the last one that said,
+ * so that a take by a rule or a deck key leaves the board as its own do.
+ */
+export const ReadySchema = z.enum(["next", "nothing"]);
 /** A wipe's edge direction (v0.4.43 row 1): which way the edge travels. */
 export const WipeDirectionSchema = z.enum(["right", "left", "down", "up"]);
 /** A dip's colour (v0.4.46 row 20): `#rrggbb`. */
@@ -491,6 +498,7 @@ export const CommandPayloadSchemas = {
       // v0.4.46 row 73: also when the camera or the guest that fills the
       // picture is not there, which is refused without it.
       anyway: z.boolean().optional(),
+      ready: ReadySchema.optional(),
       // No default here: an omitted transition takes the preset's kind, and
       // only then "cut" (resolveTransition). A zod default made every
       // preset-only take a cut.
@@ -524,7 +532,7 @@ export const CommandPayloadSchemas = {
         .optional(),
     })
     .strict(),
-  "view.cut": z.object({ itemRef: id, anyway: z.boolean().optional() }).strict(),
+  "view.cut": z.object({ itemRef: id, anyway: z.boolean().optional(), ready: ReadySchema.optional() }).strict(),
   // v0.4.46 row 9: the T-bar. `position` 0 (the top) to 1 (the end); the
   // first move off the top brings the Preview in as a timed take the hand
   // holds (a mix, a wipe; a move since row 18; a slide, a swipe or a dip
@@ -538,6 +546,8 @@ export const CommandPayloadSchemas = {
       durationFrames: z.number().int().min(1).max(600).optional(),
       direction: WipeDirectionSchema.optional(),
       color: DipColorSchema.optional(),
+      // Of the first move, which is the take.
+      ready: ReadySchema.optional(),
     })
     .strict(),
   // v0.4.46 row 73: `on: false` takes the slate off again, and what was on
@@ -1369,6 +1379,9 @@ export const TakeDirectivePayloadSchema = z
     // v0.4.46 row 20: a dip's colour; the engine dips to black when none is
     // named.
     color: DipColorSchema.optional(),
+    // v0.4.46 row 75: the item that is in the Preview from this take on,
+    // cued as `preview.set` cues one.
+    thenPreview: id.optional(),
   })
   .strict();
 export type TakeDirectivePayload = z.infer<typeof TakeDirectivePayloadSchema>;

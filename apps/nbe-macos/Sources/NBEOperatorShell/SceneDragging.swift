@@ -62,24 +62,59 @@ typealias FileDragFeed = DragFeed<FileDrag>
 typealias RowDragFeed = DragFeed<RowDrag>
 typealias SourceDragFeed = DragFeed<SourceDrag>
 
-/// What can be picked up. A press that does not travel is a click still.
+/// What can be picked up. A press that slides and stays on the thing is a
+/// click still (`Slip`; v0.4.46 row 74): `click` does what one does.
 struct Draggable<Held: HeldInHand>: ViewModifier {
     let feed: DragFeed<Held>
     /// Not while its name is being typed: a drag picks letters then.
     var may = true
     let held: (CGPoint) -> Held
+    /// Nil where a click of it does nothing.
+    var click: (() -> Void)?
     let drop: (Held) -> Void
     /// Falls back by itself when the drag ends, or is cut short.
     @GestureState private var inHand = false
+    /// Its own place on the board.
+    @State private var frame = CGRect.zero
+    @State private var began: Date?
+    @State private var carried = false
 
     func body(content: Content) -> some View {
         content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(BoardSpace.name)) } action: { frame = $0 }
             .highPriorityGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named(BoardSpace.name))
                 .updating($inHand) { _, state, _ in state = true }
-                .onChanged { feed.move(held($0.location)) }
-                .onEnded { v in if let end = feed.letGo(at: v.location) { drop(end) } }, including: may ? .all : .subviews)
-            .onChange(of: inHand) { now in if !now { feed.over() } }
+                .onChanged { move($0) }
+                .onEnded { v in
+                    move(v)
+                    let was = carried
+                    rest()
+                    if !was { click?() } else if let end = feed.letGo(at: v.location) { drop(end) }
+                }, including: may ? .all : .subviews)
+            .onChange(of: inHand) { now in
+                if !now {
+                    rest()
+                    feed.over()
+                }
+            }
             .onDisappear { if feed.drag?.what == held(.zero).what { feed.over() } }
+    }
+
+    private func move(_ v: DragGesture.Value) {
+        let since = began ?? v.time
+        began = since
+        carried = Slip.carries(from: v.startLocation, to: v.location, frame: frame, seconds: v.time.timeIntervalSince(since), left: carried)
+        if carried { feed.move(held(v.location)) }
+    }
+
+    private func rest() { (began, carried) = (nil, false) }
+}
+
+/// A click that comes from another window does what it is on (v0.4.46 row 74):
+/// it is not spent on bringing this one forward.
+struct FirstClick: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) { content.allowsWindowActivationEvents(true) } else { content }
     }
 }
 

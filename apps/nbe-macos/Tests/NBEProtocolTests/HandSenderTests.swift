@@ -32,10 +32,12 @@ final class HandSenderTests: XCTestCase {
         XCTAssertGreaterThan(sent.count, 8, "it follows the hand, it does not wait for the end")
         XCTAssertEqual(sent.last, level(-12), "the value the hand stopped on")
 
-        // At rest: the next touch goes at once.
+        // At rest: the next touch goes by itself, no other need follow it. How
+        // soon is the machine's matter: CI's has stood still for longer than
+        // the 20 ms this once gave it.
         let count = sent.count
         hand.move("mic", level(0)) { sent.append($0) }
-        try await Task.sleep(for: .milliseconds(20))
+        for _ in 0..<200 where sent.count == count { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(sent.count, count + 1)
         XCTAssertEqual(sent.last, level(0))
     }

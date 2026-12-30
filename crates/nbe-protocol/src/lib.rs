@@ -597,6 +597,11 @@ pub struct TakePayload {
     /// Carried only with `transition: "dip"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The item that is in the Preview from this take on (v0.4.46 row 75),
+    /// cued as `preview.set` cues one. Absent: a take of what was in the
+    /// Preview leaves it empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then_preview: Option<String>,
 }
 
 /// A take's audio object (§16.2): the mode, its ramp, and a crossfade length

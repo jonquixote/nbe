@@ -95,8 +95,8 @@ struct ChatPane: View {
     }
 
     @ViewBuilder private func row(_ m: ChatFrame.Message, both: Bool, height: Double) -> some View {
-        let viewItem = OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
-        let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
+        let viewItem = model.monitors.view
+        let previewItem = model.ahead.preview
         let since = model.onAirSeconds(rate: boardRate)
         switch ChatGraphic.of(m, show: model.show, letters: letters) {
         case .cannot(let why):
@@ -116,7 +116,8 @@ struct ChatPane: View {
                         if model.using(m, as: page) { model.keepPage(page) }
                     }.disabled(model.graphicPages.contains { $0.id == page.id })
                 }
-                .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) }, drop: { if model.using(m, as: page) { drop($0) } }))
+                .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) },
+                                    click: { if let press, model.may(press), model.using(m, as: page) { model.run(press) } }, drop: { if model.using(m, as: page) { drop($0) } }))
         }
     }
 }

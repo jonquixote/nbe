@@ -88,8 +88,8 @@ final class SlateTests: XCTestCase {
         XCTAssertEqual(of([.cut(itemRef: "A")]), "A")
         XCTAssertNil(of([.previewSet(itemRef: "A")]))
         XCTAssertNil(of([.viewFallback(on: false)]))
-        XCTAssertEqual(ShellCommand.take(transition: .cut, durationFrames: nil).allTheSame.payload, ["transition": .string("cut"), "anyway": .bool(true)])
-        XCTAssertEqual(ShellCommand.cut(itemRef: "A").allTheSame.payload, ["itemRef": .string("A"), "anyway": .bool(true)])
+        XCTAssertEqual(ShellCommand.take(transition: .cut, durationFrames: nil).allTheSame.payload, ["transition": .string("cut"), "anyway": .bool(true), "ready": .string("next")])
+        XCTAssertEqual(ShellCommand.cut(itemRef: "A").allTheSame.payload, ["itemRef": .string("A"), "anyway": .bool(true), "ready": .string("next")])
         XCTAssertEqual(ShellCommand.previewSet(itemRef: "A").allTheSame, .previewSet(itemRef: "A"))
     }
 

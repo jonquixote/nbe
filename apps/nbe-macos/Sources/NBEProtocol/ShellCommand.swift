@@ -640,7 +640,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .previewSet(let ref): ["itemRef": .string(ref)]
         case .previewPlay(let playing): ["playing": .bool(playing)]
         case .viewTbar(let position, let transition, let frames):
-            ["position": .number(position)]
+            Self.airs(["position": .number(position)], false)
                 .merging(transition.map { ["transition": .string($0.rawValue)] } ?? [:]) { a, _ in a }
                 .merging(frames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
         case .viewFallback(let on, let reason): (on ? [:] : ["on": .bool(false)]).merging(reason.map { ["reason": .string($0)] } ?? [:]) { a, _ in a }
@@ -691,8 +691,10 @@ public enum ShellCommand: Equatable, Sendable {
         CommandEnvelope(command: name, payload: payload, baseStateVersion: baseStateVersion)
     }
 
+    /// What puts a scene on air: the next one is in the Preview after it, so
+    /// that a switch always has something to bring in (v0.4.46 row 75).
     private static func airs(_ payload: [String: JSONValue], _ anyway: Bool) -> [String: JSONValue] {
-        anyway ? payload.merging(["anyway": .bool(true)]) { a, _ in a } : payload
+        payload.merging(anyway ? ["anyway": .bool(true), "ready": .string("next")] : ["ready": .string("next")]) { a, _ in a }
     }
 
     /// The same, asked for a second time (v0.4.46 row 73).

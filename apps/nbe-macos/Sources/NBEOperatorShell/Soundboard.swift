@@ -6,9 +6,9 @@ import SwiftUI
 /// The soundboard: a window of its own (v0.4.46 row 12; sheet 2 A10,
 /// "soundboard: modal window"; principle 10 keeps it the one window over the
 /// board while live). It floats above the board, so the show stays in
-/// sight while the hand is on the pads. It takes none of the board's keys:
-/// 1 to 0, Space and Esc act on the board's window alone (`KeyCatcher` hears
-/// that window only), so a key pressed here does nothing it did not say.
+/// sight while the hand is on the pads. The board's keys go on being the
+/// board's while it is in front (row 74; `KeyCatcher`): a key is one key
+/// everywhere, and its pads have none.
 struct SoundboardWindow: View {
     @ObservedObject var model: ShellModel
 
@@ -38,6 +38,7 @@ struct SoundboardWindow: View {
         .frame(minWidth: 420, maxWidth: .infinity, minHeight: 240, maxHeight: .infinity, alignment: .topLeading)
         .background(Ground().ignoresSafeArea())
         .background(FloatAbove())
+        .modifier(FirstClick())
         .environment(\.colorScheme, .dark)
     }
 }

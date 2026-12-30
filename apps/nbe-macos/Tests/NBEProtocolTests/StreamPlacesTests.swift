@@ -69,6 +69,10 @@ final class StreamPlacesTests: XCTestCase {
         model.run(.streamPlaceSet(place: "custom", on: true, key: secret, url: "rtmps://a.example/app/\(secret)"))
         XCTAssertEqual(model.fixtureSent.count, 1)
         XCTAssertTrue(model.log.contains { $0.contains("stream.place.set") && $0.contains("custom") }, "that it was sent is there")
+        model.run(.chatSet(place: "youtube", channel: "@somebody", key: secret))
+        model.run(.tickerFeedSet(url: "https://a.example/rss?key=\(secret)"))
+        model.run(.browserOpen(browserId: "web", url: "https://a.example/?token=\(secret)"))
+        XCTAssertTrue(model.log.contains { $0.contains("chat.set") && $0.contains("@somebody") })
         XCTAssertFalse(model.log.joined().contains(secret))
         XCTAssertTrue(ShellModel.sent(.streamStart(outputId: nil, delaySeconds: 7)).contains("delaySeconds"))
     }

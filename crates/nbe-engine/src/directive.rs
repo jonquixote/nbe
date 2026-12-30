@@ -1600,6 +1600,10 @@ impl DirectiveHandler {
                 *preview = None;
             }
         }
+        // v0.4.46 row 75: the scene that comes after it, in the same moment.
+        if let Some(next) = d.payload.get("thenPreview").and_then(|v| v.as_str()) {
+            self.stage(next);
+        }
         Ok(())
     }
 
@@ -4493,9 +4497,13 @@ impl DirectiveHandler {
     /// `preview.set` (SPEC §16.2): the Preview bus shows the item from the next
     /// frame boundary. Before this the Preview bus moved only on a resync.
     fn on_preview_set(&self, d: &DirectiveFrame) {
-        let Some(item) = d.payload.get("itemRef").and_then(|v| v.as_str()) else {
-            return;
-        };
+        if let Some(item) = d.payload.get("itemRef").and_then(|v| v.as_str()) {
+            self.stage(item);
+        }
+    }
+
+    /// `item` is in the Preview from the next frame boundary.
+    fn stage(&self, item: &str) {
         let start = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
         *self.state.preview_item.locked() = Some(item.to_string());
         self.state

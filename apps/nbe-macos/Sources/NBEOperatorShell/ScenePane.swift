@@ -26,8 +26,8 @@ struct ScenePane: View {
     private struct ListPlace: Equatable { let frame: CGRect, scene: InspectedScene }
 
     var body: some View {
-        let viewItem = OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
-        let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
+        let viewItem = model.monitors.view
+        let previewItem = model.ahead.preview
         let scenes = ElementInspector.scenes(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
         if let scene = ElementInspector.held(scenes, picked: hands.place) {
             let elements = ElementInspector.rows(show: model.show, scene: scene.id, inputs: inputs, names: InputNames.decode(namesJSON), package: model.status.package?.path)
@@ -113,7 +113,9 @@ struct ScenePane: View {
                                        if let name { call(row, name) }
                                        renaming = nil
                                    } : nil,
-                                   lift: Draggable(feed: hands.lifting, held: { RowDrag(element: row.id, at: $0) }) { drag in
+                                   lift: Draggable(feed: hands.lifting, held: { RowDrag(element: row.id, at: $0) }, click: {
+                                       hands.picked = open == row.id ? nil : PickedElement(scene: scene.id, element: row.id)
+                                   }) { drag in
                                        let gap = first + Layers.gap(at: drag.at.y, rows: here.compactMap { frames[$0.id] })
                                        guard near(drag.at, here), let go = Layers.move(row.id, to: gap, rows: elements, in: scene), model.may(go) else { return }
                                        model.run(go)

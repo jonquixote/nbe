@@ -180,7 +180,9 @@ test("[review4 step 7b] a control-plane restart mid-show: the clock never stops,
   assert.ok(await a.server.awaitApplied(await ok(a.admin, "show.load", { packagePath: writePackage() }), 30_000), "show.load applied");
   await ok(a.admin, "show.start");
   await ok(a.admin, "preview.set", { itemRef: "U1" });
-  await ok(a.admin, "view.take");
+  // v0.4.46 row 75: with the take, U2 goes to the Preview of both.
+  await ok(a.admin, "view.take", { ready: "next" });
+  assert.equal(a.state.previewItem, "U2", "the next of the order is in the Preview");
   assert.ok(await until(() => a.state.lastKnownMasterFrame > 0, REPORT_MS), "the engine reports its clock");
   const startFrame = a.state.viewItemStartFrame;
   assert.ok(startFrame !== null);
@@ -196,6 +198,7 @@ test("[review4 step 7b] a control-plane restart mid-show: the clock never stops,
   );
   assert.equal(b.state.showState, "RUNNING");
   assert.equal(b.state.viewItem, "U1");
+  assert.equal(b.state.previewItem, "U2", "the engine staged it with the take");
   // The engine's own start frame, from restart 1's hello. Control plane 1
   // believed `startFrame`: its last known master frame at the take, which
   // moves only with a telemetry tick (1 Hz), so the belief can trail the

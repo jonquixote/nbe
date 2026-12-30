@@ -276,11 +276,12 @@ final class LampsTests: XCTestCase {
         XCTAssertNil(unsaid["Graphics"])
     }
 
-    func testTheShieldIsThePreviewsSwitch() throws {
+    func testTheShieldTurnsThePreviewOnAndNeverOff() throws {
         let on = try XCTUnwrap(cells(previewOn: true)[.safety]), off = try XCTUnwrap(cells(previewOn: false)[.safety])
-        XCTAssertEqual(on.here, .previewSwitch)
+        XCTAssertEqual(on.here, .details)
         XCTAssertEqual(on.line, .bead(.green))
-        XCTAssertEqual(off.line, .bead(.orange), "off: a click goes straight to air, so look")
+        XCTAssertEqual(off.here, .previewOn)
+        XCTAssertEqual(off.line, .on(.red), "off: a click goes straight to air")
         XCTAssertEqual(try cells(slate: Slate(on: true, by: ["held"]))[.safety]?.line, .on(.blue))
     }
 

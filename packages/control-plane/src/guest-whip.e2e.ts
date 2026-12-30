@@ -489,7 +489,9 @@ before(async () => {
   await applied("show.start", { startClock: true });
   await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL });
   await applied("preview.set", { itemRef: "G1" });
-  await applied("view.take", { transition: "cut" });
+  // On air before the first picture, as this file has always measured it. The
+  // scene is the guest alone, so v0.4.46 row 73 asks whether that is meant.
+  await applied("view.take", { transition: "cut", anyway: true });
   await until("the guest's frames", 20_000, (d) => ((guestLine(d)?.["framesIn"] as number) ?? 0) > 60);
   await sleep(500);
 

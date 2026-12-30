@@ -23,6 +23,8 @@ public final class ShellModel: ObservableObject {
     @Published public var connection: Connection = .disconnected
     @Published public var status = StatusSnapshot() {
         didSet {
+            if (status.viewItem, status.previewItem) != (oldValue.viewItem, oldValue.previewItem) { monitors = (status.viewItem, status.previewItem) }
+            if !lane.presses.isEmpty { lane.heard(status.stateVersion) }
             // v0.4.46 row 13: a show's kept graphics come with its package.
             let path = status.package?.path
             if path != oldValue.package?.path {
@@ -32,7 +34,27 @@ public final class ShellModel: ObservableObject {
             }
         }
     }
-    @Published public var telemetry = Telemetry()
+    @Published public var telemetry = Telemetry() {
+        didSet {
+            if (telemetry.viewItem, telemetry.previewItem) != (oldValue.viewItem, oldValue.previewItem) {
+                monitors = (telemetry.viewItem, telemetry.previewItem)
+            }
+        }
+    }
+    /// The scenes on the View and in the Preview, by the newest word of them
+    /// (v0.4.46 row 74). A tick brings them ten times a second and a
+    /// `stateChange` at once: until then the last tick won, and a scene was
+    /// shown where it had been for a moment after each press.
+    public private(set) var monitors: (view: String?, preview: String?) = (nil, nil)
+    /// The presses for them that are not done yet.
+    @Published public private(set) var lane = PressLane()
+    /// The two when every press is done: what the next press is about.
+    public var ahead: (view: String?, preview: String?) { lane.ahead(view: monitors.view, preview: monitors.preview) }
+    /// The scene that is next: in the Preview, or on its way on the air.
+    public var next: String? {
+        let meant = lane.meant
+        return meant == nil || meant == monitors.view ? ahead.preview : meant
+    }
     /// When the show clock's frame in `telemetry` arrived (the board's clock
     /// runs on from it until the next). It moves with `telemetry`, so it does
     /// not redraw the board by itself.
@@ -55,6 +77,14 @@ public final class ShellModel: ObservableObject {
     @Published public var showNote: String?
     /// The last refusal or failure, as the server or the catalog worded it.
     @Published public var lastProblem: String?
+    /// The last press that was refused, to be said where it was made.
+    public struct Refused: Equatable, Sendable {
+        public let command: String
+        public let words: String
+        /// Another one with the same words is news.
+        let number: Int
+    }
+    @Published public private(set) var refused: Refused?
     /// When the newest frame from the control plane was received (build
     /// step 2): past `ContactAge.limit` the NO CONTACT curtain is up, values
     /// are greyed, and no command can be sent. Frames come ten times a second:
@@ -80,9 +110,11 @@ public final class ShellModel: ObservableObject {
     @Published public var fixtureArmed: [ArmedKey] = []
     /// What the sample show was asked to do, oldest first: nothing hears it.
     public private(set) var fixtureSent: [ShellCommand] = []
-    /// Commands sent and not yet answered, by name: each is pending, and is
-    /// not sent again until its answer comes (the operator's double press).
-    @Published public private(set) var inFlight: Set<String> = []
+    /// Commands sent, and not yet answered or not yet seen on the board: the
+    /// same again meanwhile is the same press. Any other is sent, whatever is
+    /// on its way (v0.4.46 row 74): until then every press of the same kind
+    /// was thrown away.
+    @Published public private(set) var inFlight: [ShellCommand] = []
 
     public let catalog: CommandCatalog?
     private var session: ReconnectingSession?
@@ -117,11 +149,13 @@ public final class ShellModel: ObservableObject {
     /// Whether this session's role may issue `command` (the §16.0 matrix, as
     /// exported). A button the role may not press is shown disabled, with why.
     public func may(_ command: ShellCommand) -> Bool {
-        if inFlight.contains(command.name) { return false }
+        if isSent(command) { return false }
         if case .fixture = connection { return !noContact }
         guard case .connected = connection, !noContact else { return false }
         return catalog?[command.name]?.allows(role) ?? false
     }
+
+    private func isSent(_ command: ShellCommand) -> Bool { !command.counts && inFlight.contains(command) }
 
     /// Another show package, in place of the one loaded (v0.4.46 row 27). The
     /// control plane takes a second load only as a reload.
@@ -135,7 +169,7 @@ public final class ShellModel: ObservableObject {
     }
 
     public func why(_ command: ShellCommand) -> String {
-        if inFlight.contains(command.name) { return "\(command.name): pending (sent, no response yet)" }
+        if isSent(command) { return "\(command.name): pending (sent, no response yet)" }
         guard let desc = catalog?[command.name] else { return "\(command.name): not in the catalog" }
         return "\(command.name) — \(desc.roles.joined(separator: ", ")) (this session: \(role.rawValue))"
     }
@@ -333,14 +367,14 @@ public final class ShellModel: ObservableObject {
     /// The log's line for what is sent. Never a stream key, nor an address
     /// that may have one in it (v0.4.46 row 42).
     nonisolated static func sent(_ command: ShellCommand) -> String {
-        let hidden: Set<String> = if case .streamPlaceSet = command { ["key", "url"] } else { [] }
-        let shown = command.payload.filter { !hidden.contains($0.key) }
+        // Of whichever command: an address may carry a key as well.
+        let shown = command.payload.filter { !["key", "url"].contains($0.key) }
         return "→ \(command.name) \(shown.isEmpty ? "" : String(describing: shown))"
     }
 
     public func run(_ command: ShellCommand) {
-        note(Self.sent(command))
         if case .fixture = connection {
+            note(Self.sent(command))
             fixtureSent.append(command)
             switch command {
             case .sceneSet(let scene, let name, let elements): show?.set(scene: scene, name: name, elements: elements)
@@ -350,24 +384,116 @@ public final class ShellModel: ObservableObject {
             }
             return
         }
-        guard let session else { return }
-        guard !inFlight.contains(command.name) else {
+        // Before anything of an older press: what was wanted then is not
+        // wanted over the slate.
+        if case .viewFallback(on: true, _) = command { lane.drop() }
+        if PressLane.takes(command) { return press([command]) }
+        guard let task = sending(command) else { return }
+        Task { _ = await task.value }
+    }
+
+    /// `command` on its way, now, so that two presses leave in their order;
+    /// nil when it is not sent.
+    private func sending(_ command: ShellCommand) -> Task<CommandResponse?, Never>? {
+        guard let session else { return nil }
+        guard !isSent(command) else {
             note("\(command.name) already pending: not sent again")
+            return nil
+        }
+        note(Self.sent(command))
+        inFlight.append(command)
+        return Task {
+            defer { if let i = inFlight.firstIndex(of: command) { inFlight.remove(at: i) } }
+            let r = await answer(command, session)
+            // What the panels draw from show.getState (the rundown's
+            // states, the graphics on air) follows every accepted command.
+            if r?.ok == true, command != .getState { await refreshShow() }
+            return r
+        }
+    }
+
+    private func answer(_ command: ShellCommand, _ session: ReconnectingSession) async -> CommandResponse? {
+        let (r, why) = await ask(command, session)
+        if let why { refuse(command.name, why) }
+        return r
+    }
+
+    /// The answer, and why not where it is a refusal or did not come.
+    private func ask(_ command: ShellCommand, _ session: ReconnectingSession) async -> (CommandResponse?, why: String?) {
+        do {
+            let r = try await session.send(command)
+            note("← \(command.name) \(r.status) sv \(r.stateVersion)")
+            return (r, r.error.map { "\($0.code) \(Refusal.words($0.message, show: show))" })
+        } catch {
+            return (nil, "\(error)")
+        }
+    }
+
+    private func refuse(_ command: String, _ why: String) {
+        let problem = "\(command): \(why)"
+        lastProblem = problem
+        refused = Refused(command: command, words: why.hasPrefix("E_") ? Notices.words(problem) : why, number: (refused?.number ?? 0) + 1)
+    }
+
+    /// One press for the scenes, the View and the Preview: all of `commands`,
+    /// each once the one before is accepted, after the presses before it
+    /// (`PressLane`). Nothing is lost while the show answers the last one.
+    public func press(_ commands: [ShellCommand]) {
+        guard commands.allSatisfy(PressLane.takes) else {
+            if commands.count == 1 { run(commands[0]) } else { Task { await runSequence(commands) } }
             return
         }
-        inFlight.insert(command.name)
-        Task {
-            defer { inFlight.remove(command.name) }
-            do {
-                let r = try await session.send(command)
-                if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
-                note("← \(command.name) \(r.status) sv \(r.stateVersion)")
-                // What the panels draw from show.getState (the rundown's
-                // states, the graphics on air) follows every accepted command.
-                if r.ok, command != .getState { await refreshShow() }
-            } catch {
-                lastProblem = "\(command.name): \(error)"
+        if case .fixture = connection {
+            for c in commands { note(Self.sent(c)) }
+            fixtureSent += commands
+            return
+        }
+        guard session != nil else { return }
+        let items = show?.rundown?.items ?? [], away = Set((telemetry.notThere ?? []).map(\.itemId))
+        guard lane.press(commands, view: monitors.view, preview: monitors.preview, now: Date(), length: length(of: commands),
+                         follows: { RunningOrder.follows($0, left: $1, in: items, away: away) }) else { return note("the same press again: not sent") }
+        nextPress()
+    }
+
+    /// How long the scene that `commands` bring in is coming.
+    private func length(of commands: [ShellCommand]) -> TimeInterval {
+        let frames = commands.map { c -> Int in
+            switch c {
+            case .take(_, let frames, _): frames ?? 0
+            case .takePreset(let id, _): show?.transitions?.first { $0.id == id }?.durationFrames ?? 0
+            default: 0
             }
+        }.max() ?? 0
+        return Double(frames) / 30
+    }
+
+    private func nextPress() {
+        guard let session else { return }
+        let (press, late) = lane.next(now: Date())
+        if late { refuse("preview.set", "The show did not answer in time: press again") }
+        guard let press else { return }
+        Task {
+            var last: CommandResponse?
+            // A scene that has run is made ready again first. By now it may be
+            // ready already: then there is nothing to reset, and the press
+            // goes on; what follows says itself whether it can be done.
+            var reset: String?
+            for c in press.commands {
+                note(Self.sent(c))
+                let (r, why) = await ask(c, session)
+                last = r
+                if r?.ok == true { continue }
+                if case .itemReset = c, r != nil, press.commands.count > 1 {
+                    reset = why
+                    continue
+                }
+                refuse(c.name, reset ?? why ?? "")
+                break
+            }
+            lane.answered(press.id, ok: last?.ok == true, version: last?.stateVersion)
+            lane.heard(status.stateVersion)
+            nextPress()
+            await refreshShow()
         }
     }
 
@@ -390,9 +516,9 @@ public final class ShellModel: ObservableObject {
         guard let session else { return }
         do {
             let r = try await session.send(command)
-            if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
+            if let e = r.error { refuse(command.name, "\(e.code) \(Refusal.words(e.message, show: show))") }
         } catch {
-            lastProblem = "\(command.name): \(error)"
+            refuse(command.name, "\(error)")
         }
     }
 
@@ -455,11 +581,11 @@ public final class ShellModel: ObservableObject {
             do {
                 let r = try await session.send(command)
                 if let e = r.error {
-                    lastProblem = "\(command.name): \(e.code) \(e.message)"
+                    refuse(command.name, "\(e.code) \(Refusal.words(e.message, show: show))")
                     again = MuteHold.again(command, refusal: e.code)
                 }
             } catch {
-                lastProblem = "\(command.name): \(error)"
+                refuse(command.name, "\(error)")
                 again = MuteHold.again(command, refusal: nil)
             }
             if let next = held[key]?.answered() { return sendHeld(next, by: key) }
@@ -477,22 +603,9 @@ public final class ShellModel: ObservableObject {
     }
 
     /// Send `command` and hand back the control plane's answer (a guest link
-    /// is in its data). The same gates as `run`: in flight, the session. Nil when it was not sent or no answer came.
+    /// is in its data). Nil when it was not sent or no answer came.
     public func request(_ command: ShellCommand) async -> CommandResponse? {
-        guard let session, !inFlight.contains(command.name) else { return nil }
-        note("→ \(command.name)")
-        inFlight.insert(command.name)
-        defer { inFlight.remove(command.name) }
-        do {
-            let r = try await session.send(command)
-            if let e = r.error { lastProblem = "\(command.name): \(e.code) \(e.message)" }
-            note("← \(command.name) \(r.status) sv \(r.stateVersion)")
-            if r.ok { await refreshShow() }
-            return r
-        } catch {
-            lastProblem = "\(command.name): \(error)"
-            return nil
-        }
+        await sending(command)?.value
     }
 
     /// Send `commands` in order, each once the one before is accepted (board

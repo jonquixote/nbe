@@ -347,7 +347,8 @@ final class OperateLiveTests: XCTestCase {
         s = try await state(c)
         XCTAssertEqual(undone, ["Undo Rename Two of us", "Undo Rearrange \(camera.name)", "Undo Add Guest", "Undo Add \(camera.name)"])
         XCTAssertEqual(s.rundown?.items.map(\.id), written, "the show as written")
-        XCTAssertNil(s.previewItem, "a scene taken out is not next any more")
+        let behind = try XCTUnwrap(written.firstIndex(of: onAir)) + 1
+        XCTAssertEqual(s.previewItem, written[behind], "the one after what is on air is next by itself, not the scene taken out")
         try await ok(c, .previewSet(itemRef: twoShot.id), "the two-shot next again")
 
         // The T-bar, three seconds under a hand (row 32): every move is
