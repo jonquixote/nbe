@@ -222,7 +222,7 @@ public enum SceneClick: Equatable, Sendable {
 /// Stops have no key: they arm and fire by hand. A key held down does not
 /// repeat, keys with Command, Control or Option belong to the menus, and
 /// while a name is being typed every key is the name's.
-public enum BoardKey: Equatable, Sendable {
+public enum BoardKey: Hashable, Sendable {
     /// A scene tile, counted from 0.
     case scene(Int)
     case next
@@ -232,6 +232,11 @@ public enum BoardKey: Equatable, Sendable {
     /// The microphone's MUTE, by the same hand: tapped or held.
     case mute
     case slate
+    /// Fast recall (v0.4.46 row 77): one of the eight slots, the scene's own
+    /// graphic, and every graphic off.
+    case slot(Int)
+    case graphic
+    case clear
     case escape
 
     public static func of(characters: String?, isRepeat: Bool, menuModifier: Bool) -> BoardKey? {
@@ -242,9 +247,12 @@ public enum BoardKey: Equatable, Sendable {
         case "s", "S": return .slate
         case "t", "T": return .story
         case "m", "M": return .mute
+        case "g", "G": return .graphic
+        case "c", "C": return .clear
         case "\u{1b}": return .escape
         case "0": return .scene(9)
         default:
+            if let slot = RecallSlot.keys.firstIndex(of: c.uppercased()) { return .slot(slot) }
             guard let d = Int(c), (1...9).contains(d) else { return nil }
             return .scene(d - 1)
         }
@@ -274,6 +282,9 @@ public enum KeyAction: Equatable, Sendable {
     /// The microphone's MUTE key, while it is down.
     case mute
     case slate
+    case slot(Int)
+    case graphic
+    case clear
     /// Nothing, and why, for the board to say.
     case nothing(String)
 
@@ -290,6 +301,12 @@ public enum KeyAction: Equatable, Sendable {
             return .mute
         case .slate:
             return .slate
+        case .slot(let i):
+            return .slot(i)
+        case .graphic:
+            return .graphic
+        case .clear:
+            return .clear
         case .breaking:
             if let not = Breaking.not(show) { return .nothing(not) }
             return may(.rundownAdd(.scene(""), before: nil)) ? .breaking : .nothing("A scene cannot be added now")
@@ -791,9 +808,9 @@ public enum InputFold {
     /// How a row stands: with all it has, as a line, or as the one that is open.
     public enum Row: Sendable { case whole, line, open }
 
-    /// What the library below needs: its keys, and a scene of four with one open.
-    public static let library = 332.0
     static let head = 24.0, line = 51.0
+    /// A line where there are many.
+    static let thin = 36.0
 
     /// The height of a row with all it has, in a column `width` wide.
     public static func height(_ row: InputRow, width: Double, link: Bool = false) -> Double {
@@ -816,7 +833,21 @@ public enum InputFold {
     /// A sound that begins folds nothing: there is always room kept for one.
     public static func isTight(_ rows: [InputRow], links: Set<String> = [], width: Double, height: Double) -> Bool {
         let all = rows.reduce(0) { $0 + Self.height($1, width: width, link: links.contains($1.id)) }
-        return head + all + (rows.contains { $0.kind == .sound } ? 0 : line) + library > height
+        return head + all + (rows.contains { $0.kind == .sound } ? 0 : line) > height
+    }
+
+    /// How a row stands. The microphone always has all it has: the one input
+    /// that is live from the first second to the last (v0.4.46 row 76).
+    public static func row(_ row: InputRow, tight: Bool, open: String?) -> Row {
+        !tight || row.kind == .microphone ? .whole : open == row.id ? .open : .line
+    }
+
+    /// How high a line is, so that all of them are in sight beside the
+    /// microphone and the one that is open.
+    public static func lines(_ rows: [InputRow], links: Set<String> = [], open: String?, width: Double, height: Double) -> Double {
+        let whole = rows.filter { $0.kind == .microphone || $0.id == open }.reduce(0) { $0 + Self.height($1, width: width, link: links.contains($1.id)) }
+        let count = rows.filter { $0.kind != .microphone && $0.id != open }.count
+        return min(line, max(thin, (height - head - whole) / Double(max(1, count))))
     }
 }
 
@@ -947,12 +978,17 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
 /// The scenes' row: as many tiles across as fit at a readable width, in up
 /// to three rows; past that the tiles narrow rather than scroll.
 public enum SceneGrid {
-    public static let minTile = 100.0
+    /// Wide enough for a small picture beside the key's number.
+    public static let minTile = 120.0
+    /// Three scenes do not stretch over the whole board.
+    public static let maxTile = 230.0
     /// The tiles touch: the gap between them is theirs.
     public static let spacing = 0.0
     public static let maxRows = 3
     /// The keys at the row's end: a scene added, and breaking news.
-    public static let add = 62.0
+    public static let add = 84.0
+    /// A tile this high shows its scene's picture.
+    public static let pictured = 72.0
 
     public static func shape(count: Int, width: Double) -> (columns: Int, rows: Int) {
         guard count > 0 else { return (0, 0) }
@@ -966,7 +1002,7 @@ public enum SceneGrid {
     public static func frame(_ i: Int, count: Int, in frame: CGRect) -> CGRect {
         let (columns, rows) = shape(count: count, width: frame.width)
         guard columns > 0 else { return .zero }
-        let w = (frame.width - Double(columns - 1) * spacing) / Double(columns)
+        let w = min(maxTile, (frame.width - Double(columns - 1) * spacing) / Double(columns))
         let h = (frame.height - Double(rows - 1) * spacing) / Double(rows)
         return CGRect(x: frame.minX + Double(i % columns) * (w + spacing), y: frame.minY + Double(i / columns) * (h + spacing), width: w, height: h)
     }
@@ -974,12 +1010,13 @@ public enum SceneGrid {
 
 // MARK: - The layout
 
-/// Board v3's one screen: the inputs at the entrance on the left, the
-/// program in the centre (the View over the smaller Preview, the transition
-/// bar snug on the Preview's right under the View, the scenes below), the
-/// outputs at the door on the right. Nothing scrolls (principle 6): the
-/// pictures take what height leaves, and the columns the width the View does
-/// not need.
+/// The board's one screen (v0.4.46 row 76), by when a hand needs a thing: the
+/// scenes along the foot over the whole width, the only place that loads one;
+/// over them the View, the smaller Preview and the transition bar; at the left
+/// what comes in, and under it what the scene in hand is made of; at the right
+/// what goes out, the one line for what needs the operator, and the library.
+/// Every piece has its own share and keeps it: nothing that begins or ends
+/// moves another out from under a hand. Nothing scrolls (principle 6).
 /// The transition bar's shape. One column of switches over TO BLACK and
 /// SLATE while the Preview beside it is tall enough; else a wider bar, two
 /// columns, the two stops side by side. The bar never grows past the
@@ -1023,6 +1060,26 @@ public struct BarPlan: Equatable, Sendable {
     }
 }
 
+/// The outputs' pieces, top to bottom, each as high as it ever is: STOP REC is
+/// where it was when the stream has begun.
+public enum OutPlan {
+    /// The show, and the recording: how it is, and its key beside it.
+    public static let row = 52.0
+    /// The stream: how it is, where it goes, its delay and its key.
+    public static let stream = 124.0
+    /// What is set up before a show, folded: the sound out, the camera for Zoom.
+    public static let more = 40.0
+    /// What needs the operator, most urgent first, or that nothing does: in a
+    /// low window its title alone.
+    public static func notices(_ window: Double) -> Double { isLow(window) ? 34 : 58 }
+    public static func isLow(_ window: Double) -> Bool { window < 840 }
+    public static func height(_ window: Double) -> Double { 2 * row + stream + more + notices(window) }
+
+    /// The library's keys: in two rows in a column narrower than this.
+    public static let narrow = 330.0
+    public static func libraryKeys(_ width: Double) -> Double { width < narrow ? 60 : 40 }
+}
+
 public struct OperateLayout: Equatable, Sendable {
     // One sheet, edge to edge: the pieces touch, and only the pictures stand
     // in from the gaps round them, by `air`.
@@ -1034,13 +1091,12 @@ public struct OperateLayout: Equatable, Sendable {
     public static let air = 9.0
     /// A picture's label row.
     public static let label = 26.0
-    /// The scenes' row.
-    public static let scenes = 78.0
     public static let sideMin = 250.0
     public static let sideMax = 480.0
     /// The smallest window the board is laid out for.
-    public static let minWidth = 1024.0
-    public static let minHeight = 680.0
+    /// The smallest Mac's screen has room for it.
+    public static let minWidth = 1180.0
+    public static let minHeight = 760.0
 
     public let width: Double
     public let height: Double
@@ -1057,8 +1113,21 @@ public struct OperateLayout: Equatable, Sendable {
     public var barHeight: Double { Self.label + previewHeight + Self.air }
     public var viewHeight: Double { viewWidth * 9 / 16 }
     public var previewHeight: Double { previewWidth * 9 / 16 }
-    /// The columns' height, under the strip.
-    public var body: Double { max(0, height - Self.strip) }
+    /// The columns' height, between the top bar and the scenes.
+    public var body: Double { max(0, height - Self.strip - scenes - slotsHeight) }
+    /// The eight slots, G and C, under the scenes as on the keyboard (row 77).
+    public var slotsHeight: Double { SlotStrip.height(height) }
+    public var slotsFrame: CGRect { CGRect(x: 0, y: height - slotsHeight, width: width, height: slotsHeight) }
+    /// The scenes' height: as much larger as the window is.
+    public var scenes: Double { Self.scenes(height) }
+    static func scenes(_ height: Double) -> Double { min(124, max(78, (height * 0.12).rounded(.down))) }
+
+    /// The inputs' share of the left column: the microphone whole, and the
+    /// others at least as lines.
+    public var inputs: Double { max(312, (body * 0.54).rounded(.down)) }
+    /// The library's share of the right one: what is left under the outputs.
+    public var library: Double { max(0, body - out) }
+    public var out: Double { OutPlan.height(height) }
     /// The View, the Preview, their labels and the glass under each.
     public var picturesHeight: Double { viewHeight + previewHeight + 2 * (Self.label + Self.air) }
 
@@ -1071,9 +1140,11 @@ public struct OperateLayout: Equatable, Sendable {
         CGRect(x: viewFrame.minX, y: viewFrame.maxY + Self.air, width: previewWidth, height: Self.label + previewHeight)
     }
     public var tilesFrame: CGRect {
-        CGRect(x: side, y: height - Self.scenes, width: max(0, centre - SceneGrid.add), height: Self.scenes)
+        CGRect(x: 0, y: height - slotsHeight - scenes, width: max(0, width - SceneGrid.add), height: scenes)
     }
-
+    /// What the scene in hand is made of, and where a story is put together.
+    public var contentsFrame: CGRect { CGRect(x: 0, y: Self.strip + inputs, width: side, height: body - inputs) }
+    public var libraryFrame: CGRect { CGRect(x: width - side, y: Self.strip + out, width: side, height: library) }
     /// `switches`: how many transitions the show offers.
     public static func compute(width: Double, height: Double, switches: Int) -> OperateLayout {
         let narrow = compute(width: width, height: height, bar: .narrow)
@@ -1085,7 +1156,7 @@ public struct OperateLayout: Equatable, Sendable {
 
     private static func compute(width rawWidth: Double, height rawHeight: Double, bar: BarPlan) -> OperateLayout {
         let width = max(minWidth, rawWidth), height = max(minHeight, rawHeight)
-        let pictures = max(0, height - strip) - lane - scenes
+        let pictures = max(0, height - strip) - lane - scenes(height) - SlotStrip.height(height)
         // viewW·9/16 + (viewW − bar)·9/16 + 2·(label + air) ≤ pictures
         let byHeight = (pictures - 2 * (label + air) + bar.width * 9 / 16) / (9.0 / 8.0)
         let byWidth = width - 2 * sideMin - 2 * air
@@ -1099,7 +1170,7 @@ public struct OperateLayout: Equatable, Sendable {
     public func fits(switches: Int) -> Bool {
         BarPlan.height(switches: switches, columns: bar.columns, key: bar.key) <= barHeight + 0.5
             && 2 * side + centre <= width + 0.5
-            && Self.lane + picturesHeight + Self.scenes <= body + 0.5
+            && Self.lane + picturesHeight <= body + 0.5
             && side >= Self.sideMin - 0.5 && viewWidth + 2 * Self.air <= centre + 0.5
     }
 }

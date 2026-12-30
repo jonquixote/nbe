@@ -649,8 +649,11 @@ final class OperateDesignTests: XCTestCase {
     }
 
     func testTheScenesRowNeverScrolls() {
-        XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).columns, 8, "room for all: one row")
-        XCTAssertEqual(SceneGrid.shape(count: 8, width: 1200).rows, 1)
+        XCTAssertEqual(SceneGrid.shape(count: 8, width: 1356).columns, 8, "room for all: one row")
+        XCTAssertEqual(SceneGrid.shape(count: 8, width: 1356).rows, 1)
+        let few = CGRect(x: 0, y: 792, width: 1356, height: 108)
+        XCTAssertEqual(SceneGrid.frame(1, count: 2, in: few), CGRect(x: SceneGrid.maxTile, y: 792, width: SceneGrid.maxTile, height: 108), "two scenes are not two walls: they stand at the left")
+        XCTAssertEqual(SceneGrid.frame(5, count: 6, in: few).maxX, 1356, accuracy: 0.01, "six fill the row")
         let tight = SceneGrid.shape(count: 8, width: 572)
         XCTAssertEqual(tight.columns, 4, "four and four")
         XCTAssertGreaterThanOrEqual(572 / Double(tight.columns), SceneGrid.minTile, "they touch, and none is narrower than its words")
@@ -666,7 +669,7 @@ final class OperateDesignTests: XCTestCase {
     // MARK: The layout
 
     func testEverythingFitsOneScreenWithNothingToScroll() {
-        for (w, h) in [(1024.0, 680.0), (1280, 800), (1440, 900), (1512, 982), (1728, 1117), (1920, 1080), (2560, 1440), (3840, 2160)] {
+        for (w, h) in [(1180.0, 760.0), (1280, 800), (1440, 900), (1512, 982), (1728, 1117), (1920, 1080), (2560, 1440), (3840, 2160)] {
             // Every number of switches a show can offer.
             for n in 1...TransitionSwitches.offered.count {
                 let l = OperateLayout.compute(width: w, height: h, switches: n)
@@ -675,7 +678,7 @@ final class OperateDesignTests: XCTestCase {
                 XCTAssertLessThan(l.previewWidth, l.viewWidth, "\(at): the Preview is the smaller")
                 XCTAssertEqual(OperateLayout.air + l.previewWidth + OperateLayout.air + l.bar.width, OperateLayout.air + l.viewWidth + OperateLayout.air,
                                accuracy: 0.001, "\(at): the bar takes the rest of the row under the View")
-                XCTAssertGreaterThanOrEqual(l.viewWidth, 440, at)
+                XCTAssertGreaterThanOrEqual(l.viewWidth, 480, at)
                 XCTAssertGreaterThanOrEqual(l.side, OperateLayout.sideMin, at)
                 XCTAssertGreaterThanOrEqual(l.bar.key, 18, "\(at): a key a hand can hit")
             }
@@ -685,14 +688,23 @@ final class OperateDesignTests: XCTestCase {
     /// The operator's word of 2026-12-21: the app is one sheet of glass,
     /// divided only by gaps. So the zones touch, and reach the window's edges.
     func testTheZonesTouchAndReachTheWindowsEdges() {
-        for (w, h) in [(1024.0, 680.0), (1280, 800), (1440, 900), (1512, 982), (1920, 1080), (2560, 1440)] {
+        for (w, h) in [(1180.0, 760.0), (1280, 800), (1440, 900), (1512, 982), (1920, 1080), (2560, 1440)] {
             let l = OperateLayout.compute(width: w, height: h, switches: 6)
             XCTAssertGreaterThanOrEqual(l.viewWidth, 480, "\(w)x\(h): what the margins took is the View's")
             XCTAssertEqual(l.side + l.centre + l.side, w, accuracy: 0.001, "\(w)x\(h): three columns, edge to edge")
-            XCTAssertEqual(OperateLayout.strip + l.body, h, accuracy: 0.001, "\(w)x\(h): the bar and the columns, top to bottom")
-            let spare = l.body - OperateLayout.lane - l.picturesHeight - OperateLayout.scenes
+            XCTAssertEqual(OperateLayout.strip + l.body + l.scenes + l.slotsHeight, h, accuracy: 0.001,
+                           "\(w)x\(h): the bar, the columns, the scenes and the recall strip, top to bottom")
+            XCTAssertEqual(l.tilesFrame, CGRect(x: 0, y: h - l.slotsHeight - l.scenes, width: w - SceneGrid.add, height: l.scenes), "\(w)x\(h): the scenes have the whole width")
+            XCTAssertEqual(l.slotsFrame, CGRect(x: 0, y: h - l.slotsHeight, width: w, height: l.slotsHeight), "\(w)x\(h): the recall strip is the foot")
+            XCTAssertGreaterThanOrEqual(l.slotsHeight, 34, "\(w)x\(h): a key a hand can hit")
+            let spare = l.body - OperateLayout.lane - l.picturesHeight
             XCTAssertGreaterThanOrEqual(spare, 0, "\(w)x\(h)")
             XCTAssertLessThan(spare, 4, "\(w)x\(h): the pictures take all the height the lane and the scenes leave")
+            // Four panels, two at each side, each with room for what it is for.
+            XCTAssertEqual([l.contentsFrame.minY, l.contentsFrame.maxY], [OperateLayout.strip + l.inputs, l.tilesFrame.minY], "\(w)x\(h)")
+            XCTAssertEqual([l.libraryFrame.minY, l.libraryFrame.maxY], [OperateLayout.strip + OutPlan.height(h), l.tilesFrame.minY], "\(w)x\(h)")
+            XCTAssertGreaterThanOrEqual(l.contentsFrame.height, 180, "\(w)x\(h): what the scene in hand is made of")
+            XCTAssertGreaterThanOrEqual(l.libraryFrame.height, 260, "\(w)x\(h): each side of the library whole, under its keys")
             if l.side < OperateLayout.sideMax {
                 XCTAssertLessThan(l.centre - l.viewWidth - 2 * OperateLayout.air, 2.001, "\(w)x\(h): the width the View cannot use is the side columns'")
             }
@@ -702,7 +714,7 @@ final class OperateDesignTests: XCTestCase {
     func testTheSwitchesStandInOneColumnWhileTheyFitBesideThePreview() {
         // The live show offers six: CUT, MIX, WIPE, MOVE, SLIDE, DIP.
         XCTAssertEqual(OperateLayout.compute(width: 1512, height: 982, switches: 6).bar, .narrow)
-        XCTAssertEqual(OperateLayout.compute(width: 1440, height: 900, switches: 6).bar, .narrow)
+        XCTAssertEqual(OperateLayout.compute(width: 1728, height: 1117, switches: 6).bar, .narrow)
         // On a small window one column ran past the Preview, and the scenes'
         // tiles lay over SLATE.
         let small = OperateLayout.compute(width: 1280, height: 800, switches: 6)
@@ -758,7 +770,7 @@ final class OperateDesignTests: XCTestCase {
     }
 
     func testASmallerWindowIsLaidOutAsTheSmallest() {
-        XCTAssertEqual(OperateLayout.compute(width: 800, height: 500, switches: 6), OperateLayout.compute(width: 1024, height: 680, switches: 6))
+        XCTAssertEqual(OperateLayout.compute(width: 800, height: 500, switches: 6), OperateLayout.compute(width: 1180, height: 760, switches: 6))
     }
 }
 

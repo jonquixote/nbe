@@ -86,16 +86,16 @@ final class SceneGraphicsTests: XCTestCase {
         let banner = { (words: [String: String]) in ShellCommand.ItemGraphic(templateId: "tpl_banner", fields: words) }
         var b = Breaking(headline: "  Storm warning ", subhead: "Coast closed")
         XCTAssertEqual(b.add(show: show, last: nil, viewItem: "B2"),
-                       .rundownAdd(.scene("SCN_TWO_SHOT"), before: "B3", graphic: banner(["headline": "Storm warning", "subhead": "Coast closed"])),
+                       .rundownAdd(.scene("SCN_HOST"), before: "B3", graphic: banner(["headline": "Storm warning", "subhead": "Coast closed"])),
                        "straight after the one on the air, over the first scene with a camera in it")
         b.subhead = " "
-        XCTAssertEqual(b.add(show: show, last: "SCN_HOST", viewItem: "C2"),
-                       .rundownAdd(.scene("SCN_HOST"), before: nil, graphic: banner(["headline": "Storm warning"])), "the scene of the last time; at the end, after the last")
+        XCTAssertEqual(b.add(show: show, last: "SCN_TWO_SHOT", viewItem: "C2"),
+                       .rundownAdd(.scene("SCN_TWO_SHOT"), before: nil, graphic: banner(["headline": "Storm warning"])), "the scene of the last time; at the end, after the last")
         b.scene = "SCN_GUEST"
         XCTAssertEqual(b.add(show: show, last: "SCN_HOST", viewItem: nil), .rundownAdd(.scene("SCN_GUEST"), before: "A1", graphic: banner(["headline": "Storm warning"])),
                        "the scene picked; with nothing on the air it is the first")
         b.scene = "SCN_GONE"
-        XCTAssertEqual(b.home(show: show, last: "SCN_GONE", viewItem: nil)?.id, "SCN_TWO_SHOT")
+        XCTAssertEqual(b.home(show: show, last: "SCN_GONE", viewItem: nil)?.id, "SCN_HOST")
         b.headline = " "
         XCTAssertNil(b.add(show: show, last: nil, viewItem: "B2"), "no headline, no news")
     }

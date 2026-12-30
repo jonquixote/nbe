@@ -85,6 +85,7 @@ struct MediaPane: View {
         .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral, inset: 0))
         .disabled(!model.may(.rundownAdd(.scene(""), before: nil)) || !tile.isWell && missing == nil)
         .help(missing.map { MissingFiles.words($0) } ?? "\(previewOn ? "Put \(tile.name) in the Preview" : "Put \(tile.name) on the air"). Or carry it: onto a monitor, into a corner of one, or onto a scene")
+        .contextMenu { SlotLines(kept: .media(tile.id)) }
         .modifier(Draggable(feed: sourcing, may: tile.isWell && missing == nil, held: { SourceDrag(source: tile.source, at: $0) }, click: press, drop: put))
     }
 
@@ -98,8 +99,9 @@ struct MediaPane: View {
 
 /// A video's or a picture's own look, small and whole; its kind until that is
 /// read, and of a chart, whose look is made where it is shown.
-private struct MediaPicture: View {
+struct MediaPicture: View {
     let tile: MediaLibrary.Tile
+    var inset = 5.0
     @State private var image: CGImage?
 
     var body: some View {
@@ -121,7 +123,7 @@ private struct MediaPicture: View {
                 Image(systemName: "play.fill").font(.system(size: 8)).foregroundStyle(.white).shadow(color: .black, radius: 2).padding(5)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous)).padding([.horizontal, .top], 5)
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous)).padding([.horizontal, .top], inset)
         .task(id: "\(tile.path ?? "")\(tile.state)") {
             guard let path = tile.path, tile.kind != .chart else { return }
             image = tile.isVideo ? await SmallPictures.of(video: path) : await SmallPictures.of(path)

@@ -30,6 +30,7 @@ final class InputFoldTests: XCTestCase {
         for width in [262.0, 385] {
             for row in rows {
                 XCTAssertEqual(height(row, .whole, width: width), InputFold.height(row, width: width), accuracy: 4, "\(row.id) at \(width)")
+                if row.kind == .microphone { continue }
                 XCTAssertEqual(height(row, .line, width: width), InputFold.line, accuracy: 4, "\(row.id) as a line at \(width)")
                 // Where the arrow takes the keys' room, they go under the name.
                 let more = height(row, .open, width: width) - height(row, .whole, width: width)
@@ -42,20 +43,35 @@ final class InputFoldTests: XCTestCase {
         XCTAssertEqual(rows.filter(InputFold.hasMore).map(\.id), ["mic", "guest:g1", "guest:g2", "guest:g3", "browser:web"])
     }
 
-    func testTheRowsAreLinesOnlyWhenTheLibraryWouldBeTooSmall() {
+    /// The microphone is live from the first second to the last: its level and
+    /// its keys are always there (row 76). Every row is in sight at every size.
+    func testTheMicrophoneNeverFoldsAndEveryInputIsInSight() {
+        for size in [CGSize(width: 1180, height: 760), CGSize(width: 1280, height: 800), CGSize(width: 1440, height: 900), CGSize(width: 2560, height: 1440)] {
+            let l = OperateLayout.compute(width: size.width, height: size.height, switches: 6)
+            XCTAssertEqual(InputFold.row(rows[0], tight: true, open: "guest:g1"), .whole)
+            XCTAssertEqual([InputFold.row(rows[2], tight: true, open: "guest:g1"), InputFold.row(rows[3], tight: true, open: "guest:g1"), InputFold.row(rows[3], tight: false, open: nil)].map { "\($0)" }, ["open", "line", "whole"])
+            let some = rows.filter { !["guest:g2", "guest:g3"].contains($0.id) }
+            guard InputFold.isTight(some, width: l.side, height: l.inputs) else { continue }
+            let line = InputFold.lines(some, open: nil, width: l.side, height: l.inputs)
+            XCTAssertLessThanOrEqual(InputFold.head + InputFold.height(some[0], width: l.side) + Double(some.count - 1) * line, l.inputs + 0.5, "\(size)")
+        }
+    }
+
+    func testTheRowsAreLinesOnlyWhenTheirPanelIsTooSmall() {
         let one = rows.filter { !["guest:g2", "guest:g3"].contains($0.id) }
         func tight(_ rows: [InputRow], _ height: Double, links: Set<String> = []) -> Bool {
             InputFold.isTight(rows, links: links, width: 385, height: height)
         }
-        // The operator's window: 1440 by 900, less the bar.
-        XCTAssertFalse(tight(one, 842), "one guest, a page and a sound have all they have")
-        XCTAssertTrue(tight(rows, 842), "three guests do not")
+        // The operator's window, 1440 by 900: the microphone, a camera and a guest.
+        let share = OperateLayout.compute(width: 1440, height: 900, switches: 6).inputs
+        XCTAssertFalse(tight(rows.filter { ["mic", "camera:main", "guest:g1"].contains($0.id) }, share), "have all they have")
+        XCTAssertTrue(tight(rows, share), "three guests, a page and a sound do not")
         XCTAssertFalse(tight(rows, 1100))
         let quiet = one.filter { $0.kind != .sound }
-        for h in stride(from: 400.0, through: 1200, by: 1) {
+        for h in stride(from: 300.0, through: 1200, by: 1) {
             XCTAssertEqual(tight(one, h), tight(quiet, h), "a sound that begins moves no key")
         }
-        let least = (400...1200).first { !tight(one, Double($0)) }!
+        let least = (300...1200).first { !tight(one, Double($0)) }!
         XCTAssertTrue(tight(one, Double(least), links: ["guest:g1"]), "an invitation takes a line of its own")
     }
 }

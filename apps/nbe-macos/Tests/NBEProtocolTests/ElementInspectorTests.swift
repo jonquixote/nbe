@@ -84,7 +84,9 @@ final class ElementInspectorTests: XCTestCase {
     }
 
     func testAnOlderControlPlaneOffersAnEmptyStack() {
-        XCTAssertEqual(ElementInspector.rows(show: show, scene: "SCN_OPEN", inputs: []), [])
+        var older = show
+        older.scenes = [.init(id: "SCN_OPEN", name: "Open")]
+        XCTAssertEqual(ElementInspector.rows(show: older, scene: "SCN_OPEN", inputs: []), [])
     }
 
     // MARK: What a press sends

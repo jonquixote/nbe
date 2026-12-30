@@ -91,17 +91,31 @@ struct TickerPane: View {
         // The keys that turn it take the place of a line.
         let turns = rows.count > all
         let shown = TickerDesk.shown(rows.count, fit: turns ? all - 1 : all, from: first)
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(rows[shown]) { row($0) }
-            if turns {
-                HStack(spacing: 6) {
-                    turn("chevron.up", "Earlier lines", shown.lowerBound > 0) { first = shown.lowerBound - shown.count }
-                    turn("chevron.down", "Later lines", shown.upperBound < rows.count) { first = shown.upperBound }
-                    Text("\(shown.lowerBound + 1) to \(shown.upperBound) of \(rows.count)").font(.system(size: 10.5)).foregroundStyle(Color.faint)
+        if turns, all <= 1 {
+            // Room for one line: they stand at its end.
+            HStack(spacing: 0) {
+                ForEach(rows[shown]) { row($0) }
+                small("chevron.up", "Earlier lines", shown.lowerBound > 0) { first = shown.lowerBound - shown.count }
+                small("chevron.down", "Later lines: \(rows.count) in all", shown.upperBound < rows.count) { first = shown.upperBound }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows[shown]) { row($0) }
+                if turns {
+                    HStack(spacing: 6) {
+                        turn("chevron.up", "Earlier lines", shown.lowerBound > 0) { first = shown.lowerBound - shown.count }
+                        turn("chevron.down", "Later lines", shown.upperBound < rows.count) { first = shown.upperBound }
+                        Text("\(shown.lowerBound + 1) to \(shown.upperBound) of \(rows.count)").font(.system(size: 10.5)).foregroundStyle(Color.faint)
+                    }
+                    .frame(height: Self.rowHeight)
                 }
-                .frame(height: Self.rowHeight)
             }
         }
+    }
+
+    private func small(_ symbol: String, _ words: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).frame(width: 24, height: Self.rowHeight).contentShape(Rectangle()) }
+            .buttonStyle(.plain).foregroundStyle(may ? Color.etched : Color.faint.opacity(0.4)).disabled(!may).help(words).accessibilityLabel(words)
     }
 
     private func turn(_ symbol: String, _ words: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {

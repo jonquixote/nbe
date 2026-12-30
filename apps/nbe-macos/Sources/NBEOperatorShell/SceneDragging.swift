@@ -144,8 +144,12 @@ struct SceneDragView: View {
                 // Where it came from.
                 Color.black.opacity(0.62).frame(width: tile.width, height: tile.height).offset(x: tile.minX, y: tile.minY)
                 if case .send = does { light(target, item: item, count: items.count) }
-                InHand(name: SceneTile.of(item, show: show, viewItem: nil, previewItem: nil, fallback: false, rate: boardRate).name,
-                       width: min(tile.width, 170), lamp: lamp(target, does), at: drag.at)
+                let name = SceneTile.of(item, show: show, viewItem: nil, previewItem: nil, fallback: false, rate: boardRate).name
+                if layout.slots.slot(at: drag.at) == nil {
+                    InHand(name: name, width: min(tile.width, 170), lamp: lamp(target, does), at: drag.at)
+                } else {
+                    SlotLight(name: name, at: drag.at, layout: layout)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -194,7 +198,9 @@ struct SourceDragView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if let drag = feed.drag {
+            if let drag = feed.drag, layout.slots.slot(at: drag.at) != nil {
+                SlotLight(name: drag.source.name, at: drag.at, layout: layout, cannot: drag.source.kind == .media ? nil : Kept.onlyScenes)
+            } else if let drag = feed.drag {
                 let target = target(drag)
                 LooseLight(target: target, name: drag.source.name,
                            words: drag.words(target, show: show, viewItem: viewItem, previewItem: previewItem, transition: transition, rate: boardRate),
@@ -247,7 +253,7 @@ struct LooseLight: View {
         case .list:
             if let list { LampFrame(lamp: lamp, width: 2, radius: 7).frame(width: list.width, height: list.height).offset(x: list.minX, y: list.minY) }
         case .part(let part):
-            if let story { StoryPartLight(part: part, shape: story.shape, tiles: layout.tilesFrame) }
+            if let story { StoryPartLight(part: part, shape: story.shape, desk: layout.contentsFrame) }
         case .view, .nowhere: EmptyView()
         }
         switch target {
@@ -382,7 +388,11 @@ struct GraphicDragView: View {
                     if let target {
                         MonitorLight(frame: target == .onAir ? layout.viewFrame : layout.previewFrame, lamp: lamp, words: GraphicDrag.words(target))
                     }
-                    InHand(name: drag.page.title(t), width: 170, lamp: lamp, at: drag.at)
+                    if layout.slots.slot(at: drag.at) == nil {
+                        InHand(name: drag.page.title(t), width: 170, lamp: lamp, at: drag.at)
+                    } else {
+                        SlotLight(name: drag.page.title(t), at: drag.at, layout: layout)
+                    }
                 }
             }
         }
@@ -428,7 +438,7 @@ struct AddSceneKey: View {
     /// Files picked in the Mac's own window, for the end of the show: each a
     /// scene, or all of them one slideshow.
     let bring: ([URL], _ slideshow: Bool) -> Void
-    /// A whole story, put together where the scenes are.
+    /// A whole story, put together in the place of the scene in hand.
     let tell: (Story.Kind) -> Void
 
     var body: some View {
@@ -490,8 +500,9 @@ struct BreakingKey: View {
     }
 }
 
-/// Where breaking news is typed: in the scenes' own place, so nothing on the
-/// air or next is covered. Return sends it, Escape puts the scenes back.
+/// Where breaking news is typed: in the library's place beside its key, so the
+/// scenes stay in sight and nothing on the air or next is covered. Return sends
+/// it, Escape puts the library back.
 struct BreakingDesk: View {
     @ObservedObject var model: ShellModel
     @Binding var breaking: Breaking
@@ -505,39 +516,46 @@ struct BreakingDesk: View {
     var body: some View {
         let home = breaking.home(show: model.show, last: model.breakingScene, viewItem: viewItem)
         let ready = breaking.add(show: model.show, last: model.breakingScene, viewItem: viewItem)
-        HStack(spacing: 0) {
-            VStack(spacing: 6) {
-                TextField("Headline", text: $breaking.headline)
-                    .glassField().font(.system(size: 15, weight: .semibold)).focused($typing, equals: .headline)
-                HStack(spacing: 8) {
-                    TextField("Second line", text: $breaking.subhead)
-                        .glassField().font(.system(size: 12)).focused($typing, equals: .subhead)
-                    Menu {
-                        ForEach(model.show?.scenes ?? []) { s in
-                            Button(s.name ?? SoundName.of(s.id)) { breaking.scene = s.id }
-                        }
-                    } label: {
-                        Text("Over \(home?.name ?? home.map { SoundName.of($0.id) } ?? "no scene")")
-                            .font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                    }
-                    .menuStyle(.borderlessButton).frame(width: 170)
-                    .help("The scene that carries the banner")
-                }
+        VStack(spacing: 8) {
+            HStack {
+                Plate("BREAKING NEWS", size: 9.5, lamp: .red)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.faint).frame(width: 26, height: 22).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Back to the library; what is typed here stays. Escape").accessibilityLabel("Close breaking news")
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(GlassTile(light: .within(.red)))
-            Button(action: go) {
-                VStack(spacing: 3) {
-                    Image(systemName: "bolt.fill").font(.system(size: 14))
-                    KeyWord(previewOn ? "INTO PREVIEW" : "ON AIR")
+            TextField("Headline", text: $breaking.headline)
+                .glassField().font(.system(size: 16, weight: .semibold)).focused($typing, equals: .headline)
+            TextField("Second line", text: $breaking.subhead)
+                .glassField().font(.system(size: 12.5)).focused($typing, equals: .subhead)
+            Menu {
+                ForEach(model.show?.scenes ?? []) { s in
+                    Button(s.name ?? SoundName.of(s.id)) { breaking.scene = s.id }
                 }
-                .frame(width: 100).frame(maxHeight: .infinity).contentShape(Rectangle())
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Over \(home?.name ?? home.map { SoundName.of($0.id) } ?? "no scene")").font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.faint)
+                }
+                .frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
+            }
+            .menuStyle(.button).menuIndicator(.hidden)
+            .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
+            .help("The scene that carries the banner")
+            Spacer(minLength: 0)
+            Button(action: go) {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.fill").font(.system(size: 14))
+                    KeyWord(previewOn ? "INTO THE PREVIEW" : "ON AIR")
+                }
+                .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 56).contentShape(Rectangle())
             }
             .buttonStyle(BoardButtonStyle(role: previewOn ? .next : .live, lit: ready != nil, light: ready != nil && !previewOn ? .full(.red) : nil, cut: .tile))
             .disabled(ready.map { !model.may($0) } ?? true)
             .help(previewOn ? "Put it in the Preview, next to go. Return" : "Put it on the air now. Return")
         }
+        .padding(.horizontal, 13).padding(.top, 8).padding(.bottom, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onSubmit { if ready != nil { go() } }
         .onExitCommand(perform: close)
         .onAppear { typing = .headline }

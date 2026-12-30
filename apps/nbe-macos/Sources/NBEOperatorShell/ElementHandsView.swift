@@ -79,7 +79,6 @@ struct ElementHandsView: View {
     let place: InspectedScene.Place
     let scene: InspectedScene
     let size: CGSize
-    @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
     @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
     @State private var hover: ElementGrip?
 
@@ -164,7 +163,6 @@ struct ElementHandsView: View {
             if let back = rows.first(where: { $0.id == picked.element }).flatMap({ ElementInspector.asPlanned($0, in: scene) }) { model.setElement(back) }
         } else {
             hands.clicked = (picked.element, Date())
-            tab = LibraryTab.scene.rawValue
         }
     }
 

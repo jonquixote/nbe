@@ -149,6 +149,74 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(next.fixtureSent.count, 2)
     }
 
+    /// v0.4.46 row 77: no key of the recall strip brings it back.
+    func testAMessageTakenAwayLeavesTheSlotsAndWhatGKnows() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "nbe.chat.\(UUID().uuidString)"))
+        let model = ShellModel()
+        model.pageDefaults = defaults
+        model.loadFixture()
+        model.show?.graphics = []
+        let one = m(1, "one"), two = m(2, "two", author: "b")
+        model.heard(ChatFrame(rooms: open, add: [one, two]))
+        let pages = try [one, two].map { try XCTUnwrap(ChatGraphic.of($0, show: model.show, letters: nil).page) }
+        XCTAssertTrue(model.using(one, as: pages[0]))
+        XCTAssertTrue(model.using(two, as: pages[1]))
+        model.putInSlot(.graphic(pages[0]), 0)
+        model.putInSlot(.graphic(pages[1]), 1)
+        model.putInSlot(.sound("hit_soft"), 2)
+        // G took the first off its scene, put the second up with another, and
+        // the first for its seconds.
+        var memory = SceneGraphic.Memory()
+        memory.taken = ["B2": .init(page: pages[0], seconds: nil), "B3": .init(page: pages[1], seconds: nil)]
+        memory.given = ["C1": pages[0]]
+        memory.timed = pages[0]
+        model.remember(memory)
+
+        model.heard(ChatFrame(rooms: open, gone: [.init(key: "twitch:1", n: 9)]))
+        XCTAssertEqual(Array(model.slots.prefix(3)), [nil, .graphic(pages[1]), .sound("hit_soft")])
+        XCTAssertEqual(model.graphicKey.taken.keys.sorted(), ["B3"])
+        XCTAssertEqual(model.graphicKey.given, [:])
+        XCTAssertNil(model.graphicKey.timed)
+        XCTAssertEqual(SlotStore.load(packagePath: model.status.package?.path, from: defaults), model.slots, "nor after the board was closed")
+        // It was in the hand, or under G, at that moment.
+        model.putInSlot(.graphic(pages[0]), 4)
+        model.remember(memory)
+        XCTAssertNil(model.slots[4])
+        XCTAssertNil(model.graphicKey.taken["B2"])
+
+        // A board that was closed meanwhile.
+        SlotStore.save([.graphic(pages[0])], packagePath: model.status.package?.path, to: defaults)
+        let next = ShellModel()
+        next.pageDefaults = defaults
+        next.loadFixture()
+        XCTAssertEqual(next.slots[0], nil)
+    }
+
+    func testAMessageThatCanStillAirIsRememberedHoweverManyCameAfterIt() async throws {
+        let model = ShellModel()
+        model.pageDefaults = try XCTUnwrap(UserDefaults(suiteName: "nbe.chat.\(UUID().uuidString)"))
+        model.loadFixture()
+        let early = [m(1, "one"), m(2, "two"), m(3, "three")]
+        let pages = try early.map { try XCTUnwrap(ChatGraphic.of($0, show: model.show, letters: nil).page) }
+        for (message, page) in zip(early, pages) { XCTAssertTrue(model.using(message, as: page)) }
+        // One in a slot, one that G can bring back, one that a scene has.
+        let item = try XCTUnwrap(model.show?.rundown?.items.first?.id)
+        model.putInSlot(.graphic(pages[0]), 0)
+        var memory = SceneGraphic.Memory()
+        memory.taken = ["B2": .init(page: pages[1], seconds: nil)]
+        model.remember(memory)
+        model.show?.give([.init(templateId: pages[2].templateId, fields: pages[2].values)], to: item)
+        for i in 4...(ChatLog.held + 20) {
+            let next = m(i, "message \(i)", author: "b")
+            XCTAssertTrue(model.using(next, as: try XCTUnwrap(ChatGraphic.of(next, show: model.show, letters: nil).page)))
+        }
+        model.heard(ChatFrame(rooms: open, gone: (1...3).map { .init(key: "twitch:\($0)", n: 9_000) }))
+        XCTAssertNil(model.slots[0])
+        XCTAssertEqual(model.graphicKey.taken, [:])
+        await settle(model, 1)
+        XCTAssertEqual(model.fixtureSent, [.rundownGraphic(itemId: item, templateId: pages[2].templateId, fields: nil)])
+    }
+
     func testABoardThatHearsOfItBeforeTheShowIsLoadedAppliesIt() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "nbe.chat.\(UUID().uuidString)"))
         let first = ShellModel()
