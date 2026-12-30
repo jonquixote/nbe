@@ -291,6 +291,8 @@ const OPERATOR_COMMANDS = new Set([
   "snapshot.recall",
   "marker.add",
   "caption.cue",
+  // v0.4.46 row 83: whether the captions go out in the stream.
+  "captions.set",
   "clock.configure",
   "automation.enable",
   "automation.disable",
@@ -349,6 +351,8 @@ const PRODUCER_COMMANDS = new Set([
   "ticker.skip",
   "marker.add",
   "caption.cue",
+  // v0.4.46 row 83: whether the captions go out in the stream.
+  "captions.set",
 ]);
 
 const READ_ONLY = new Set([
@@ -490,6 +494,8 @@ export const NODE_OPTIONAL: ReadonlySet<string> = new Set([
   "rundown.restore",
   "edit.undo",
   "edit.redo",
+  // v0.4.46 row 83: set before the show; the resync carries it.
+  "captions.set",
 ]);
 
 // ---------------------------------------------------------------------------

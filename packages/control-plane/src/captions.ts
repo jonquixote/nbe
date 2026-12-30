@@ -16,6 +16,10 @@
 //! at `start + atFrame` for each airing that reached it, cut where the airing
 //! ended or where a timed item ends. The engine derives the take's the same
 //! way (`record/captions.rs` `package_cues`).
+//!
+//! In the stream (v0.4.46 row 83) the engine puts the same cues inside the
+//! pictures, when `captions.set` has them on. What the operator dumped is in
+//! neither, whenever it is heard of.
 
 /** One cue for the live sidecar: its text, the master frame it starts on, and how long it stays up. */
 export interface LiveCue {
@@ -24,6 +28,37 @@ export interface LiveCue {
   durationMs: number;
   /** A package cue's item left the air on this frame: the cue ends there if that is sooner. */
   untilFrame?: number;
+  /** When each of its words was said, where that is known (v0.4.46 row 83). */
+  words?: readonly { frame: number; frames: number }[];
+}
+
+/** How the captions go out in the stream (v0.4.46 row 83). */
+export interface CaptionsOut {
+  on: boolean;
+  /** At the foot of the picture, or at its top, clear of a lower third and a ticker. */
+  at: "foot" | "top";
+}
+
+/** What a journal says of it; as it begins when that does not read. */
+export function captionsOutOf(v: unknown): CaptionsOut {
+  const { on, at } = (v ?? {}) as Partial<CaptionsOut>;
+  return { on: on === true, at: at === "top" ? "top" : "foot" };
+}
+
+/** Frames that never reached the audience: from the first up to the second. */
+export type Stretch = readonly [from: number, until: number];
+
+/** Dumps remembered: speech is in words long before so many more. */
+export const DUMPED_MAX = 16;
+
+/**
+ * Whether any of it was said in the stretch: by its words' times, or, with
+ * none, while it would have been on the screen. As the engine has it
+ * (`record/captions.rs` `said_in`).
+ */
+export function saidIn(c: LiveCue, [from, until]: Stretch, fps: number): boolean {
+  const touches = (frame: number, frames: number): boolean => frame < until && frame + Math.max(1, frames) > from;
+  return c.words?.some((w) => touches(w.frame, w.frames)) ?? touches(c.frame, Math.floor((c.durationMs * fps) / 1000));
 }
 
 /** One caption of a package item (`Item.captions`, v0.4.42 row 4). */

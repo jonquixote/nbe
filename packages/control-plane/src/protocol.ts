@@ -856,8 +856,20 @@ export const CommandPayloadSchemas = {
     .object({
       text: captionText,
       durationMs: z.number().int().min(CAPTION_MIN_MS).max(CAPTION_MAX_MS).default(CAPTION_DEFAULT_MS),
+      // v0.4.46 row 83: when each of its words was said, in master frames.
+      words: z
+        .array(z.object({ word: z.string().min(1).max(CAPTION_LINE_MAX), frame: z.number().int().min(0), frames: z.number().int().min(0).max(3600).default(0) }).strict())
+        .min(1)
+        .max(CAPTION_LINE_MAX * 2)
+        .refine((words) => words.every((w, i) => i === 0 || w.frame >= words[i - 1]!.frame), { message: "a caption's words come in the order they were said" })
+        .optional(),
     })
     .strict(),
+  // v0.4.46 row 83: whether the captions go out in the stream, and where they stand.
+  "captions.set": z
+    .object({ on: z.boolean().optional(), at: z.enum(["foot", "top"]).optional() })
+    .strict()
+    .refine((p) => p.on !== undefined || p.at !== undefined, { message: "captions.set needs on or at" }),
 
   // 16.12 plugin
   "plugin.reload": z.object({ pluginId: id }).strict(),

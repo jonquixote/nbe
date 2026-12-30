@@ -70,6 +70,9 @@ public enum ShellCommand: Equatable, Sendable {
     case tickerSource(ShowStateView.Ticker.Source)
     case tickerSkip(id: String, skipped: Bool)
     case tickerSet(TickerChange)
+    /// Whether the captions go out in the stream, and at its top or its foot
+    /// (v0.4.46 row 83); what is nil stays as it is.
+    case captionsSet(on: Bool? = nil, at: String? = nil)
     /// A feed that is new is followed with `on` nil.
     case tickerFeedSet(url: String, on: Bool? = nil)
     case tickerFeedRemove(url: String)
@@ -471,6 +474,7 @@ public enum ShellCommand: Equatable, Sendable {
         case .tickerSource: "ticker.setSource"
         case .tickerSkip: "ticker.skip"
         case .tickerSet: "ticker.set"
+        case .captionsSet: "captions.set"
         case .tickerFeedSet, .tickerFeedRemove: "ticker.feed.set"
         case .tickerRefresh: "ticker.refreshRss"
         case .routineSet: "routine.set"
@@ -575,6 +579,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["items": .array(items.map(\.json)), "mode": .string(mode.rawValue)]
         case .tickerSource(let source): ["source": .string(source.rawValue)]
         case .tickerSkip(let id, let skipped): ["id": .string(id), "skipped": .bool(skipped)]
+        case .captionsSet(let on, let at):
+            ["on": on.map(JSONValue.bool), "at": at.map(JSONValue.string)].compactMapValues { $0 }
         case .tickerSet(let change):
             switch change {
             case .speed(let speed): ["speed": speed.map { .number(Double($0)) } ?? .null]
@@ -743,7 +749,7 @@ public enum ShellCommand: Equatable, Sendable {
         .tickerOverride(items: [.init("First story"), .init("Second story", ttlSec: 60)]), .tickerOverride(items: []),
         .tickerOverride(items: [.init("The harbour is shut", breaking: true)], mode: .prepend), .tickerOverride(items: [.init("One more")], mode: .append),
         .tickerSource(.rss), .tickerSkip(id: "feed-1:a", skipped: true), .tickerSkip(id: "feed-1:a", skipped: false),
-        .tickerSet(.speed(6)), .tickerSet(.speed(nil)), .tickerSet(.paused(true)), .tickerSet(.way(.flip)),
+        .captionsSet(on: true), .captionsSet(at: "top"), .tickerSet(.speed(6)), .tickerSet(.speed(nil)), .tickerSet(.paused(true)), .tickerSet(.way(.flip)),
         .tickerFeedSet(url: "https://example.com/rss"), .tickerFeedSet(url: "https://example.com/rss", on: false), .tickerFeedRemove(url: "https://example.com/rss"),
         .tickerRefresh,
         .routineSet(), .routineSet(name: "Go to the break", steps: [.init(.previewSet(itemRef: "B2")), .init(.take(transition: .mix, durationFrames: 15), afterMs: 500)], when: .itself(.init(.clock, at: "20:00"))),

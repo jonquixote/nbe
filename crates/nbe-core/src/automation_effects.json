@@ -99,6 +99,7 @@
     "snapshot.save": {},
     "marker.add": {},
     "caption.cue": {},
+    "captions.set": {},
     "plugin.reload": {},
     "guest.getTurn": {},
     "guest.link": {},

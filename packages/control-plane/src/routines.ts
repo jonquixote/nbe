@@ -39,6 +39,7 @@ export const STEPS: ReadonlySet<string> = new Set<CommandName>([
   "ticker.override",
   "ticker.clearOverride",
   "ticker.set",
+  "captions.set",
   "soundboard.play",
   "soundboard.stop",
   "soundboard.stopAll",

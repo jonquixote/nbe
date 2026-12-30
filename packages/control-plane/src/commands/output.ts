@@ -123,6 +123,7 @@ export function outputHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       if (ctx.state.streamDelaySeconds === 0) {
         throw new CpError("E_FORBIDDEN_STATE", "the stream runs with no delay, so nothing is held to dump");
       }
+      ctx.state.dumpCaptions();
       return {};
     },
   });

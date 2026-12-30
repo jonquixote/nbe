@@ -253,6 +253,8 @@ async fn run_frames(
 
 /// Strict unless a GitHub Actions runner (`GITHUB_ACTIONS=true`): the one
 /// helper, shared (#84; ruled 2026-11-04, night).
+#[path = "common/cea608_receiver.rs"]
+mod cea608_receiver;
 #[path = "common/machine.rs"]
 mod machine;
 use machine::on_the_normative_machine;
@@ -4003,6 +4005,129 @@ async fn a_dump_and_the_end_are_for_every_place() {
         );
     }
     show.audio.stop();
+}
+
+/// The caption data of an FLV video tag: how many entries, and the pair of
+/// the first field, if this picture has its turn. `None`: it has none.
+fn caption_data(tag: &[u8]) -> Option<(usize, Option<[u8; 2]>)> {
+    let mut at = 5;
+    while at + 5 <= tag.len() {
+        let len = u32::from_be_bytes(tag[at..at + 4].try_into().unwrap()) as usize;
+        let unit = &tag[at + 4..at + 4 + len];
+        match unit[0] & 0x1F {
+            // Its own, whatever else the encoder says beside the picture.
+            6 if unit[1] == 4 => {
+                let mut bytes = Vec::new();
+                for (i, b) in unit.iter().enumerate() {
+                    if !(*b == 3 && i >= 2 && unit[i - 2..i] == [0, 0]) {
+                        bytes.push(*b);
+                    }
+                }
+                assert_eq!(&bytes[3..11], b"\xB5\x00\x31GA94\x03");
+                let count = (bytes[11] & 0x1F) as usize;
+                assert_eq!(bytes[11] & 0x40, 0x40, "marked as caption data");
+                let entries: Vec<_> = bytes[13..13 + 3 * count].chunks(3).collect();
+                let first = entries.iter().find(|e| e[0] == 0xFC);
+                return Some((count, first.map(|e| [e[1], e[2]])));
+            }
+            1..=5 => return None,
+            _ => at += 4 + len,
+        }
+    }
+    None
+}
+
+/// v0.4.46 row 83, as the viewers of every place have it: caption data with
+/// every picture; a caption that was heard of late is on the picture its first
+/// word was said on, for the stream runs behind; what a DUMP dropped is in no
+/// caption, not in one that comes after it either; and nothing is left on the
+/// last picture. Falsified by: the captions put in as a picture is made (late
+/// by as long as they were heard late); `Captions` not told of the dump.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_captions_are_on_their_pictures_at_every_place_and_a_dump_takes_them_too() {
+    let _serial = SERIAL.lock().await;
+    let Some(mut show) = Show::or_skip().await else {
+        return;
+    };
+    let yt = TestDouble::start();
+    show.send("captions.set", serde_json::json!({ "on": true }))
+        .await;
+    let places = to(&[("youtube", &yt)]);
+    show.send(
+        "stream.start",
+        serde_json::json!({ "places": places, "delaySeconds": 2 }),
+    )
+    .await;
+    assert!(show.live_at("youtube").await);
+    // Long enough before the first word for its caption to be sent ahead.
+    show.run(50).await;
+    let now = |show: &Show| show.state.master_frame().expect("a master frame");
+    let said = |text: &str, from: u64, ms: u64| {
+        let words: Vec<_> = text
+            .split(' ')
+            .zip(0..)
+            .map(|(w, i)| serde_json::json!({ "word": w, "frame": from + 4 * i, "frames": 4 }))
+            .collect();
+        serde_json::json!({ "text": text, "durationMs": ms, "words": words })
+    };
+    let good = now(&show) - 12;
+    show.send("caption.cue", said("Good evening.", good, 800))
+        .await;
+    show.run(75).await;
+    let pressed = now(&show);
+    show.send("caption.cue", said("A bad word", pressed - 9, 3000))
+        .await;
+    show.send("stream.dump", serde_json::json!({})).await;
+    show.send(
+        "caption.cue",
+        said("The same, heard late", pressed - 25, 3000),
+    )
+    .await;
+    show.run(30).await;
+    let after = now(&show);
+    show.send("caption.cue", said("After it", after, 15_000))
+        .await;
+    show.run(60).await;
+    let base = tick_stream_base_frame(&show.state).expect("the stream has its first frame");
+    show.send("stream.stop", serde_json::json!({})).await;
+    let ended = poll_until(Duration::from_secs(8), || {
+        tick_drain_left(&show.state).is_none()
+    })
+    .await;
+    show.send("captions.set", serde_json::json!({ "on": false }))
+        .await;
+    show.audio.stop();
+    assert!(ended, "the audience has had the end");
+
+    for (place, dbl) in [("youtube", &yt), ("here", &show.here)] {
+        let mut screen = cea608_receiver::Screen::default();
+        let mut seen: Vec<(u64, String)> = Vec::new();
+        let last = dbl.with(|r| {
+            assert_eq!(r.parse_error, None);
+            let mut last = 0;
+            for (_, ts, tag) in r.video_media() {
+                last = base + (u64::from(*ts) * 30 + 500) / 1000;
+                let (entries, pair) = caption_data(tag).expect("caption data with every picture");
+                assert_eq!(entries, 20, "the standard's share at 30 a second");
+                let was = screen.words();
+                screen.hear(pair.expect("a pair of the first field, 30 times a second"));
+                if screen.words() != was {
+                    seen.push((last, screen.words()));
+                }
+            }
+            last
+        });
+        let words: Vec<_> = seen.iter().map(|(_, w)| w.as_str()).collect();
+        assert_eq!(words, ["Good evening.", "", "After it", ""], "{place}");
+        // A picture the test's own Mac was late for takes its pair with it.
+        for (at, of) in [(seen[0].0, good), (seen[2].0, after)] {
+            assert!(
+                (of..=of + 4).contains(&at),
+                "{place}: at {at}, said at {of}"
+            );
+        }
+        assert!(seen[3].0 <= last, "{place}: nothing on the last picture");
+    }
 }
 
 /// The control plane reads the same list (`stream-url.test.ts`): what the board

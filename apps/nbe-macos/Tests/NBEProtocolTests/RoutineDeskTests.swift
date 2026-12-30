@@ -61,7 +61,7 @@ final class RoutineDeskTests: XCTestCase {
     func testWhatCanBeAddedIsSaidPlainlyAndOnce() {
         let page = GraphicPage(templateId: "tpl_name", values: ["name": "Ana Ruiz", "role": "Reporter"])
         let groups = RoutineDesk.choices(show: show, pages: [page], inputs: inputs)
-        XCTAssertEqual(groups.map(\.title), ["Scene to the Preview", "Preview to the View", "Cut to a Scene", "Graphic", "Overlay", "Sound", "Mute and Open", "Ticker", "The Show"])
+        XCTAssertEqual(groups.map(\.title), ["Scene to the Preview", "Preview to the View", "Cut to a Scene", "Graphic", "Overlay", "Sound", "Mute and Open", "Ticker", "Captions", "The Show"])
         for g in groups {
             XCTAssertEqual(Set(g.choices.map(\.words)).count, g.choices.count, g.title)
             for c in g.choices { XCTAssertFalse(c.words.isEmpty || c.words.contains(c.step.command), "\(c)") }
@@ -70,7 +70,7 @@ final class RoutineDeskTests: XCTestCase {
         XCTAssertEqual(groups[0].choices[3].step, Step("preview.set", ["itemRef": "B3"]))
         XCTAssertEqual(groups[1].choices.map(\.words), ["CUT", "MIX 0.5 s", "WIPE 0.7 s", "MOVE 0.7 s", "SLIDE 0.7 s", "DIP 1.0 s"])
         XCTAssertEqual(groups[3].choices.map(\.words), ["Graphic: Ana Ruiz", "Graphic away: Name", "Graphic away: Headline", "Breaking away"])
-        XCTAssertEqual(RoutineDesk.choices(show: nil, pages: [], inputs: []).map(\.title), ["Preview to the View", "Sound", "Mute and Open", "The Show"])
+        XCTAssertEqual(RoutineDesk.choices(show: nil, pages: [], inputs: []).map(\.title), ["Preview to the View", "Sound", "Mute and Open", "Captions", "The Show"])
     }
 
     func testAKeySaysWhereItIsAndWhenItBegins() {

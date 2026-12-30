@@ -2261,6 +2261,28 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent, [], "carried, not played")
     }
 
+    // MARK: Captions in the stream (v0.4.46 row 83)
+
+    func testCaptionsAreOneKeyBesideTheStreamsOwn() {
+        let cc = CGPoint(x: size.width - 83, y: 127), side = CGPoint(x: size.width - 124, y: 127)
+        click(cc)
+        XCTAssertEqual(model.fixtureSent, [.captionsSet(on: true)])
+        click(side)
+        XCTAssertEqual(model.fixtureSent.count, 1, "nothing beside it while they are off")
+        model.status.captions = .init(on: true, at: "foot")
+        turn(0.2)
+        picture("captions-on")
+        click(side)
+        XCTAssertEqual(model.fixtureSent.last, .captionsSet(at: "top"), "clear of a lower third")
+        model.status.captions = .init(on: true, at: "top")
+        turn(0.2)
+        click(side)
+        XCTAssertEqual(model.fixtureSent.last, .captionsSet(at: "foot"))
+        click(cc)
+        XCTAssertEqual(model.fixtureSent.last, .captionsSet(on: false), "the key stays where it is")
+        XCTAssertEqual(model.fixtureSent.count, 4)
+    }
+
     // MARK: By its name (v0.4.46 row 82)
 
     func testSomethingIsFoundByAFewLettersAndGoesOnAKeyOrIntoThePreview() {

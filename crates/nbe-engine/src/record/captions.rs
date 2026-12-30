@@ -21,23 +21,46 @@
 //! `start + atFrame` for each airing of the item that reached it, cut where
 //! the airing ended (the next entry) or where a timed item ends, whichever is
 //! first. A cue the take never reached (after its last frame) is left out.
+//!
+//! In the stream (v0.4.46 row 83): the same cues go to the audience inside
+//! the stream's pictures (`cea608`), when the operator has them on. The
+//! stream thread asks for those [`near`] the picture that leaves. What was
+//! said in a stretch the operator dumped is not among them, whenever it is
+//! heard of: speech is put in words later than it is said. The take keeps
+//! its cues, as it keeps the sound.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::Deserialize;
+
+use super::cea608::{Stand, Timed};
 use super::RecordError;
+use crate::lock::LockExt;
 
 /// One cue: its text (already validated by the control plane or preflight:
 /// at most two lines), the master frame it starts on, how long it stays up,
 /// and, for a package cue, the master frame its item left the air (it ends
 /// there if that is sooner).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cue {
     pub text: String,
     pub frame: u64,
     pub duration_ms: u64,
     pub until_frame: Option<u64>,
+    /// When each of its words was said, where that is known (v0.4.46 row 83).
+    pub words: Vec<Word>,
+}
+
+/// A word with its time: said from master frame `frame` for `frames`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Word {
+    pub word: String,
+    pub frame: u64,
+    #[serde(default)]
+    pub frames: u64,
 }
 
 /// One caption of a package item (`Item.captions`, v0.4.42 row 4).
@@ -78,7 +101,7 @@ static PACKAGE: Mutex<Option<HashMap<String, ItemCaptions>>> = Mutex::new(None);
 
 /// Record one cue for the current take, shedding the oldest past [`MAX_CUES`].
 pub fn add(cue: Cue) {
-    let mut guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STORE.locked();
     if guard.len() >= MAX_CUES {
         guard.remove(0);
     }
@@ -87,36 +110,32 @@ pub fn add(cue: Cue) {
 
 /// Snapshot the take's cues, in arrival order.
 pub fn list() -> Vec<Cue> {
-    STORE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    STORE.locked().clone()
 }
 
 /// Drop all cues (take boundary, show load and stop, test seam).
 pub fn clear() {
-    STORE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    STORE.locked().clear();
 }
 
 /// The loaded package's item captions (`show.load`); `None` forgets them
 /// (`show.unload`). Either way the airing log starts over.
 pub fn set_package(captions: Option<HashMap<String, ItemCaptions>>) {
-    *PACKAGE.lock().unwrap_or_else(|e| e.into_inner()) = captions;
-    AIRINGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    IN_STREAM.locked().forget();
+    *PACKAGE.locked() = captions;
+    AIRINGS.locked().clear();
 }
 
 /// The items' captions as they are now, an item added to the show or removed
 /// (v0.4.46 row 30): what has aired stays aired.
 pub fn set_items(captions: HashMap<String, ItemCaptions>) {
-    *PACKAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(captions);
+    *PACKAGE.locked() = Some(captions);
 }
 
 /// Note a change of what is on the View. The same airing noted again (a
 /// resync that leaves the item where it is) adds nothing.
 pub fn note_airing(item: Option<&str>, start: u64, from: u64) {
-    push_airing(
-        &mut AIRINGS.lock().unwrap_or_else(|e| e.into_inner()),
-        item,
-        start,
-        from,
-    );
+    push_airing(&mut AIRINGS.locked(), item, start, from);
 }
 
 fn push_airing(log: &mut Vec<Airing>, item: Option<&str>, start: u64, from: u64) {
@@ -138,13 +157,13 @@ fn push_airing(log: &mut Vec<Airing>, item: Option<&str>, start: u64, from: u64)
 
 /// The show's airing log, oldest first.
 pub fn airings() -> Vec<Airing> {
-    AIRINGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    AIRINGS.locked().clone()
 }
 
 /// The package cues that aired up to master frame `now`, from the loaded
 /// package's captions and the airing log.
 pub fn aired_package_cues(fps: u32, now: u64) -> Vec<Cue> {
-    let package = PACKAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let package = PACKAGE.locked();
     let Some(captions) = package.as_ref() else {
         return Vec::new();
     };
@@ -161,6 +180,15 @@ pub fn package_cues(
     captions: &HashMap<String, ItemCaptions>,
     fps: u32,
     now: u64,
+) -> Vec<Cue> {
+    package_cues_in(airings, captions, fps, 0..=now)
+}
+
+fn package_cues_in(
+    airings: &[Airing],
+    captions: &HashMap<String, ItemCaptions>,
+    fps: u32,
+    when: RangeInclusive<u64>,
 ) -> Vec<Cue> {
     let fps = u64::from(fps.max(1));
     let mut out = Vec::new();
@@ -179,7 +207,7 @@ pub fn package_cues(
         };
         for c in &ic.cues {
             let frame = airing.start + c.at_frame;
-            if frame < airing.from || frame > now || until.is_some_and(|u| frame >= u) {
+            if frame < airing.from || !when.contains(&frame) || until.is_some_and(|u| frame >= u) {
                 continue;
             }
             out.push(Cue {
@@ -187,10 +215,149 @@ pub fn package_cues(
                 frame,
                 duration_ms: c.duration_frames.map(|d| d * 1000 / fps).unwrap_or(4000),
                 until_frame: until,
+                words: Vec::new(),
             });
         }
     }
     out
+}
+
+/// Whether the captions go out inside the stream, and where they stand there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct InStream {
+    pub on: bool,
+    #[serde(default)]
+    pub at: Stand,
+}
+
+/// The stream's side of the store.
+struct Live {
+    how: InStream,
+    /// The cues sent while the stream runs, each with its number.
+    cues: VecDeque<(u64, Cue)>,
+    sent: u64,
+    dumped: VecDeque<Stretch>,
+}
+
+/// Frames that never reached the audience: from the first up to the second.
+type Stretch = (u64, u64);
+
+static IN_STREAM: Mutex<Live> = Mutex::new(Live::new());
+
+/// Cues kept for the stream: more than are put up in [`BEHIND_SECONDS`].
+const MAX_LIVE: usize = 256;
+/// Dumps remembered: speech is in words long before so many more.
+const MAX_DUMPED: usize = 16;
+/// A caption is asked for so long after it began: longer than one stays.
+const BEHIND_SECONDS: u64 = 60;
+/// And so long before: longer than the longest takes to be sent.
+const AHEAD_SECONDS: u64 = 5;
+
+impl Live {
+    const fn new() -> Self {
+        Self {
+            how: InStream {
+                on: false,
+                at: Stand::Foot,
+            },
+            cues: VecDeque::new(),
+            sent: 0,
+            dumped: VecDeque::new(),
+        }
+    }
+
+    /// Another show: what was said is of the last one, how it goes out is the
+    /// operator's.
+    fn forget(&mut self) {
+        self.cues.clear();
+        self.dumped.clear();
+    }
+
+    fn add(&mut self, cue: Cue) {
+        if self.cues.len() == MAX_LIVE {
+            self.cues.pop_front();
+        }
+        self.sent += 1;
+        self.cues.push_back((self.sent, cue));
+    }
+
+    /// Half a second more on each side: a word's time is not exact.
+    fn dump(&mut self, (from, until): Stretch, fps: u32) {
+        let more = u64::from(fps / 2);
+        if self.dumped.len() == MAX_DUMPED {
+            self.dumped.pop_front();
+        }
+        self.dumped
+            .push_back((from.saturating_sub(more), until + more));
+    }
+
+    fn near(
+        &self,
+        at: u64,
+        fps: u32,
+        airings: &[Airing],
+        package: Option<&HashMap<String, ItemCaptions>>,
+    ) -> Vec<Timed> {
+        let second = u64::from(fps.max(1));
+        let when = at.saturating_sub(BEHIND_SECONDS * second)..=at + AHEAD_SECONDS * second;
+        // Of the show's own: the airings that reach into that time.
+        let first = airings.partition_point(|a| a.from < *when.start());
+        let of_the_show = package.map_or_else(Vec::new, |p| {
+            package_cues_in(&airings[first.saturating_sub(1)..], p, fps, when.clone())
+        });
+        let of_the_show = of_the_show.into_iter().zip(1u64 << 32..);
+        let sent = self.cues.iter().filter(|(_, c)| when.contains(&c.frame));
+        sent.map(|(n, c)| (c.clone(), *n))
+            .chain(of_the_show)
+            .filter(|(c, _)| !self.dumped.iter().any(|d| said_in(c, *d, second)))
+            .map(|(c, n)| Timed {
+                frame: c.frame,
+                n,
+                frames: c.duration_ms * second / 1000,
+                cut: c.until_frame,
+                text: c.text,
+            })
+            .collect()
+    }
+}
+
+/// Whether any of it was said in the stretch: by its words' times, or, with
+/// none, while it would have been on the screen.
+fn said_in(c: &Cue, (from, until): Stretch, fps: u64) -> bool {
+    let touches = |frame: u64, frames: u64| frame < until && frame + frames.max(1) > from;
+    if c.words.is_empty() {
+        touches(c.frame, c.duration_ms * fps / 1000)
+    } else {
+        c.words.iter().any(|w| touches(w.frame, w.frames))
+    }
+}
+
+/// `captions.set`.
+pub fn set_in_stream(how: InStream) {
+    IN_STREAM.locked().how = how;
+}
+
+pub fn in_stream() -> InStream {
+    IN_STREAM.locked().how
+}
+
+/// A cue sent while the stream runs.
+pub fn say_in_stream(cue: Cue) {
+    IN_STREAM.locked().add(cue);
+}
+
+/// DUMP: what was said from master frame `from` up to `until` is not shown.
+pub fn dump(from: u64, until: u64, fps: u32) {
+    IN_STREAM.locked().dump((from, until), fps);
+}
+
+/// The captions around master frame `at`, the picture that leaves now: those
+/// that may be up, and those that come up soon enough to be loaded. With a
+/// delayed stream these are known; of a stream with none, the show's own are.
+pub fn near(at: u64, fps: u32) -> Vec<Timed> {
+    let package = PACKAGE.locked();
+    let airings = AIRINGS.locked();
+    IN_STREAM.locked().near(at, fps, &airings, package.as_ref())
 }
 
 /// `<stem>.vtt` beside the recording.
@@ -291,8 +458,87 @@ mod tests {
             text: text.into(),
             frame,
             duration_ms,
-            until_frame: None,
+            ..Cue::default()
         }
+    }
+
+    fn said(text: &str, words: &[u64]) -> Cue {
+        Cue {
+            words: words
+                .iter()
+                .map(|frame| Word {
+                    word: "word".into(),
+                    frame: *frame,
+                    frames: 5,
+                })
+                .collect(),
+            ..cue(text, words[0], 1000)
+        }
+    }
+
+    fn texts(live: &Live, at: u64) -> Vec<String> {
+        let near = live.near(at, 30, &[], None);
+        near.into_iter().map(|c| c.text).collect()
+    }
+
+    /// v0.4.46 row 83: speech is in words later than it is said, so what was
+    /// dumped is asked of each word's time, whenever the caption comes.
+    #[test]
+    fn a_dump_takes_what_was_said_in_it_and_nothing_else() {
+        let mut live = Live::new();
+        live.add(said("before", &[600]));
+        live.add(said("held", &[950]));
+        live.add(cue("typed, and up still", 850, 4000));
+        live.dump((900, 1000), 30);
+        live.add(said("heard late", &[980]));
+        live.add(said("ends in it", &[800, 890]));
+        live.add(said("goes on after it", &[1010, 1050]));
+        live.add(said("after", &[1016]));
+        live.add(cue("typed after", 1016, 4000));
+        assert_eq!(texts(&live, 1000), ["before", "after", "typed after"]);
+        live.forget();
+        live.add(said("of another show", &[950]));
+        assert_eq!(texts(&live, 1000), ["of another show"]);
+    }
+
+    /// The show's own are known before they come up, so they are on time in a
+    /// stream that is not behind; and each is cut where its item left the air.
+    #[test]
+    fn the_shows_own_are_told_of_ahead_and_cut_where_their_item_left() {
+        let items = HashMap::from([(
+            "a".to_string(),
+            ItemCaptions {
+                cues: [(10, "first"), (100, "second"), (2000, "far off")]
+                    .map(|(at_frame, text)| PackageCue {
+                        at_frame,
+                        text: text.into(),
+                        duration_frames: Some(60),
+                    })
+                    .into(),
+                item_duration_frames: None,
+            },
+        )]);
+        let airing = |from, item: Option<&str>| Airing {
+            from,
+            item: item.map(Into::into),
+            start: from,
+        };
+        let near = |airings: &[Airing]| -> Vec<_> {
+            let cues = Live::new().near(1000, 30, airings, Some(&items));
+            let of = |c: Timed| (c.frame, c.frames, c.cut, c.text);
+            cues.into_iter().map(of).collect()
+        };
+        assert_eq!(
+            near(&[airing(1000, Some("a"))]),
+            [
+                (1010, 60, None, "first".into()),
+                (1100, 60, None, "second".into())
+            ]
+        );
+        assert_eq!(
+            near(&[airing(1000, Some("a")), airing(1050, None)]),
+            [(1010, 60, Some(1050), "first".into())]
+        );
     }
 
     #[test]
@@ -488,6 +734,7 @@ mod tests {
                 frame: 30,
                 duration_ms: 4000,
                 until_frame: Some(60),
+                ..Cue::default()
             }],
             0,
             30,

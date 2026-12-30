@@ -287,6 +287,7 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "snapshot.recall",
     "marker.add",
     "caption.cue",
+    "captions.set",
     "plugin.reload",
     "clock.configure",
     "record.start",

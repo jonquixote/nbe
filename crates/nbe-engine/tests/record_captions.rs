@@ -163,7 +163,7 @@ async fn a_new_take_and_a_load_start_with_no_cues() {
         text: "old show".into(),
         frame: 1,
         duration_ms: 1000,
-        until_frame: None,
+        ..Cue::default()
     });
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("media")).unwrap();
@@ -271,19 +271,19 @@ async fn a_take_writes_its_cues_beside_it_timed_from_its_first_frame() {
                 text: "before the take".into(),
                 frame: 200,
                 duration_ms: 4000,
-                until_frame: None,
+                ..Cue::default()
             },
             Cue {
                 text: "first".into(),
                 frame: 330,
                 duration_ms: 4000,
-                until_frame: None,
+                ..Cue::default()
             },
             Cue {
                 text: "second\nline <b>".into(),
                 frame: 360,
                 duration_ms: 500,
-                until_frame: None,
+                ..Cue::default()
             },
         ],
     );

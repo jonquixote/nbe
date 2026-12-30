@@ -13,14 +13,18 @@ import { isDeepStrictEqual } from "node:util";
 import { basename, join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
 import {
+  DUMPED_MAX,
   LIVE_CUES_MAX,
   packageCues,
   pushAiring,
   renderVtt,
+  saidIn,
   type Airing,
+  type CaptionsOut,
   type ItemCaptions,
   type LiveCue,
   type PackageCaption,
+  type Stretch,
 } from "./captions.js";
 import {
   CpError,
@@ -608,6 +612,7 @@ const ON_AIR_FIELDS: Record<string, OnAirField> = {
   markers: { get: (s) => s.markers, set: (s, v: ControlPlaneState["markers"]) => void (s.markers = v) },
   liveCaptions: { get: (s) => s.liveCaptions, set: (s, v: LiveCue[]) => void (s.liveCaptions = v) },
   airings: { get: (s) => s.airings, set: (s, v: Airing[]) => void (s.airings = v) },
+  captionsOut: { get: (s) => s.captionsOut, set: (s, v: CaptionsOut) => void (s.captionsOut = v) },
 };
 
 /** A web page's own level is kept beside the buses' (v0.4.46 row 45), as a guest's is, by this and the page's id. */
@@ -1038,7 +1043,29 @@ export class ControlPlaneState {
    */
   liveCaptions: LiveCue[] = [];
 
+  /** v0.4.46 row 83: whether the captions go out in the stream. The operator's, of no show. */
+  captionsOut: CaptionsOut = { on: false, at: "foot" };
+  /** What the operator dumped, of this show. */
+  private dumped: Stretch[] = [];
+
+  /**
+   * DUMP: what was said in what the delay held is in no caption, not even in
+   * one that is heard of later. A second more on each side, for this is the
+   * control plane's estimate of the engine's frame.
+   */
+  dumpCaptions(): void {
+    const fps = this.pkg?.houseRate ?? 30;
+    const now = this.estimatedMasterFrame();
+    this.dumped = [...this.dumped, [now - (this.streamDelaySeconds + 1) * fps, now + fps] as const].slice(-DUMPED_MAX);
+    this.liveCaptions = this.liveCaptions.filter((c) => !this.wasDumped(c));
+  }
+
+  private wasDumped(cue: LiveCue): boolean {
+    return this.dumped.some((d) => saidIn(cue, d, this.pkg?.houseRate ?? 30));
+  }
+
   addLiveCaption(cue: LiveCue): void {
+    if (this.wasDumped(cue)) return;
     if (this.liveCaptions.length >= LIVE_CUES_MAX) this.liveCaptions.shift();
     this.liveCaptions.push(cue);
   }
@@ -1067,7 +1094,7 @@ export class ControlPlaneState {
         captions.set(id, { cues: item.captions, itemDurationFrames: item.durationFrames });
       }
     }
-    return packageCues(this.airings, captions, this.pkg.houseRate, this.estimatedMasterFrame());
+    return packageCues(this.airings, captions, this.pkg.houseRate, this.estimatedMasterFrame()).filter((c) => !this.wasDumped(c));
   }
 
   liveCaptionsVtt(): string | null {
@@ -1938,6 +1965,8 @@ export class ControlPlaneState {
       // v0.4.46 row 39: the devices the operator chose, the whole set.
       inputs: Object.fromEntries(this.inputSettings),
       webcam: this.webcam,
+      // Row 83: and whether the captions go out in the stream.
+      captions: { ...this.captionsOut },
       // v0.4.46 row 62: a render node that starts anew has each slideshow on
       // the View at the picture it was at.
       slides: this.slidesAt.filter((s) => s.on === "view").map(({ on: _, ...s }) => s),
@@ -2761,6 +2790,7 @@ export class ControlPlaneState {
     this.fallbackActive = false;
     this.ftbActive = false;
     this.liveCaptions = [];
+    this.dumped = [];
     this.airings = [];
     this.qualityProfile = pkg.qualityProfile ?? null;
     // Row 50: what the operator chose to show of this Mac was for the show
@@ -2910,6 +2940,7 @@ export class ControlPlaneState {
     this.redoList = [];
     this.showState = "UNLOADED";
     this.liveCaptions = [];
+    this.dumped = [];
     this.airings = [];
     this.viewItem = null;
     this.tbar = null;
@@ -3063,6 +3094,8 @@ export class ControlPlaneState {
       talkback: this.talkback === null ? null : { guestId: this.talkback.guestId },
       // v0.4.46 row 14: how far behind the audience is (0: live, or no stream).
       streamDelaySeconds: this.streamState === "live" ? this.streamDelaySeconds : 0,
+      // v0.4.46 row 83: whether the captions go out in the stream.
+      captions: { ...this.captionsOut },
       // Board v2: the live sources on the View and in the Preview, and the
       // buses' and guests' mutes (an open mic in the View's scene is on air).
       viewSources: this.sourcesOf(this.viewItem),

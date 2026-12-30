@@ -1068,7 +1068,7 @@ public enum Fixture {
          "guests":[{"guestId":"g1","displayName":"Ana","muted":false},{"guestId":"g2","displayName":"Ben","muted":true},
                    {"guestId":"g3","displayName":"Cy","muted":false}],"visibleOverlays":["lt1","ol_ticker"],"fallbackActive":false,
          "recordState":"recording","streamState":"live","automationHold":false,"qualityProfile":"consumer",
-         "lastError":null,"alerts":[]}
+         "captions":{"on":false,"at":"foot"},"lastError":null,"alerts":[]}
         """
         return (try? JSONDecoder().decode(StatusSnapshot.self, from: Data(json.utf8))) ?? StatusSnapshot()
     }()
