@@ -271,6 +271,7 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
     scenes: [],
     patches: {},
     switches: { wipe: { shape: "circle", durationFrames: 30 } },
+    routines: [{ id: "1", name: "Open", steps: [{ command: "view.cut", payload: { itemRef: "GONE" } }], when: null }],
   };
   // B is gone and its scene is not; N is new after C; Z is new and first.
   // Of the graphics, B's went with it and D's template is gone.
@@ -288,6 +289,8 @@ test("a kept order is fitted to a show edited since: gone items go, new ones sta
     scenes: [],
     patches: {},
     switches: { wipe: { shape: "circle", durationFrames: 30 } },
+    // A step that names what is gone is refused when it goes, and says so.
+    routines: plan.routines,
   });
   // The package has taken an added id for its own: the package's stands.
   const taken = show([...ITEMS, { id: "B-2", kind: "slate" }]);

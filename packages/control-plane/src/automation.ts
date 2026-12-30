@@ -126,7 +126,9 @@ export type ParsedTrigger =
   | { kind: "audioLevel"; bus: string; thresholdDbfs: number; direction: "rising" | "falling" }
   | { kind: "hotkey"; bindingId: string }
   | { kind: "streamHealth"; state: StreamTransportToken }
-  | { kind: "stateChange"; field: StateField; itemRef?: string; from?: unknown; to?: unknown };
+  | { kind: "stateChange"; field: StateField; itemRef?: string; from?: unknown; to?: unknown }
+  /** A routine's alone (v0.4.46 row 72): a manifest's rule has no such trigger. */
+  | { kind: "guestJoined"; guestId?: string };
 
 export interface ParsedCondition {
   field: StateField;
@@ -398,7 +400,8 @@ export type TriggerEvent =
     }
   | { kind: "hotkey"; bindingId: string }
   | { kind: "streamHealth"; state: StreamTransportToken; from: string }
-  | { kind: "stateChange"; field: StateField; itemRef?: string; from: unknown; to: unknown };
+  | { kind: "stateChange"; field: StateField; itemRef?: string; from: unknown; to: unknown }
+  | { kind: "guestJoined"; guestId: string };
 
 /**
  * Which rules' actions led to an event. Empty for an event the world caused
@@ -425,6 +428,8 @@ export function matches(t: ParsedTrigger, e: TriggerEvent, ruleId: string): bool
     }
     case "hotkey":
       return (e as { bindingId: string }).bindingId === t.bindingId;
+    case "guestJoined":
+      return t.guestId === undefined || t.guestId === (e as { guestId: string }).guestId;
     case "streamHealth":
       return (e as { state: string }).state === t.state;
     case "stateChange": {
@@ -454,6 +459,8 @@ export interface ActionRequest {
   detail: Record<string, unknown>;
   /** The chain this action extends: triggers it raises carry it. */
   cause: Cause;
+  /** Asked when its turn has come: what was stopped while it waited is not done. */
+  wanted?: () => boolean;
 }
 
 export interface AutomationAudit {
@@ -502,6 +509,10 @@ interface Pending {
  */
 export class AutomationEvaluator {
   private rules: ParsedRule[] = [];
+  /** The routines that begin by themselves (v0.4.46 row 72), each as a rule that runs it. */
+  private routines: ParsedRule[] = [];
+  /** When the show that runs was started, on this clock. */
+  private startedAt: number | null = null;
   private frameMs = 1000 / 30;
   private readonly lastFrame = new Map<string, number>();
   private readonly pending: Pending[] = [];
@@ -537,8 +548,26 @@ export class AutomationEvaluator {
     }
   }
 
+  /**
+   * The routines that begin by themselves are these now. One that is as it was
+   * keeps the timer it has; one timed for a moment of the show that is past
+   * waits for the next show.
+   */
+  setRoutines(rules: ParsedRule[]): void {
+    const same = (a: ParsedRule) => this.routines.some((b) => JSON.stringify(a) === JSON.stringify(b));
+    for (const r of this.routines) if (!rules.some((n) => JSON.stringify(n) === JSON.stringify(r))) this.dropTimer(r.id);
+    for (const r of rules) {
+      if (same(r)) continue;
+      if (r.trigger.kind === "timeOfDay") this.scheduleTimeOfDay(r);
+      if (r.trigger.kind === "timer" && this.startedAt !== null) this.scheduleTimer(r, this.startedAt);
+    }
+    this.routines = rules;
+  }
+
   unload(): void {
     this.rules = [];
+    this.routines = [];
+    this.startedAt = null;
     this.lastFrame.clear();
     this.cancelPending("unload");
     for (const t of this.timers.values()) clearTimeout(t);
@@ -547,22 +576,26 @@ export class AutomationEvaluator {
 
   /** show.start accepted: the show clock starts, and with it every `timer` rule. */
   showStarted(): void {
-    const started = this.clock();
-    for (const r of this.rules) {
-      if (r.trigger.kind !== "timer") continue;
-      const atMs = r.trigger.atMs;
-      this.setTimer(r.id, atMs, () => this.fire({ kind: "timer", ruleId: r.id }, NO_CAUSE, started + atMs));
-    }
+    this.startedAt = this.clock();
+    for (const r of [...this.rules, ...this.routines]) this.scheduleTimer(r, this.startedAt);
+  }
+
+  private scheduleTimer(r: ParsedRule, started: number): void {
+    if (r.trigger.kind !== "timer") return;
+    const due = started + r.trigger.atMs;
+    if (due >= this.clock()) this.setTimer(r.id, due - this.clock(), () => this.fire({ kind: "timer", ruleId: r.id }, NO_CAUSE, due));
+  }
+
+  private dropTimer(id: string): void {
+    const t = this.timers.get(id);
+    if (t) clearTimeout(t);
+    this.timers.delete(id);
   }
 
   /** show.stop accepted: the show clock stops; pending `timer` rules are dropped. */
   showStopped(): void {
-    for (const r of this.rules) {
-      if (r.trigger.kind !== "timer") continue;
-      const t = this.timers.get(r.id);
-      if (t) clearTimeout(t);
-      this.timers.delete(r.id);
-    }
+    this.startedAt = null;
+    for (const r of [...this.rules, ...this.routines]) if (r.trigger.kind === "timer") this.dropTimer(r.id);
   }
 
   /**
@@ -632,7 +665,7 @@ export class AutomationEvaluator {
     const state = this.deps.state;
     const frame = Math.floor(observedAt / this.frameMs);
     let enqueued = false;
-    for (const rule of this.rules) {
+    for (const rule of [...this.rules, ...this.routines]) {
       if (!matches(rule.trigger, event, rule.id)) continue;
       if (state.automationRules.get(rule.id) === false) continue; // disabled: not an attempt
       const actor = `automation:${rule.id}`;
@@ -649,7 +682,10 @@ export class AutomationEvaluator {
       // `automation_effects`, over-approximating), so this is reached only
       // through an edge the data lacks. Deferred effects break the chain —
       // the static check owns those.
-      if (cause.chain.includes(rule.id)) {
+      // Nor does what a routine does begin a routine, its own or another
+      // (v0.4.46 row 72): they are made as the show runs, and no preflight has
+      // looked for a circle among them.
+      if (cause.chain.includes(rule.id) || (rule.action.command === "routine.run" && cause.chain.some((id) => id.startsWith("routine:")))) {
         this.deps.audit({ event: "automation.suppressedSelfTrigger", outcome: "rejected", command: rule.action.command, actor, detail });
         continue;
       }

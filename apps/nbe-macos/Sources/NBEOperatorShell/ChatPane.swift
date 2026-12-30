@@ -192,7 +192,7 @@ struct ChatFoot<Keys: View>: View {
                     .foregroundStyle(away ? Color.core(.orange) : Color.faint)
             }
             HStack(spacing: 6) {
-                Button { choosing.toggle() } label: { KeyWord("CHATS") }
+                Button { choosing.toggle() } label: { KeyWord("CHATS").padding(.trailing, 7) }
                     .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, line: away ? .bead(.orange) : telling != nil ? .bead(.white) : .bead(.green)))
                     .help(chat.rooms.map { "\(ChatPlaces.title($0.place)): \($0.channel)" }.joined(separator: "\n") + "\nPress to choose whose chat is read")
                     .popover(isPresented: $choosing, arrowEdge: .trailing) {

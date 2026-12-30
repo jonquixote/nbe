@@ -1176,6 +1176,12 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     ["ticker.set", { paused: false }],
     ["ticker.skip", { id: "none" }],
     ["ticker.feed.set", { url: "https://example.test/rss" }],
+    // v0.4.46 row 72: what its steps raise is theirs, in their own dispatches.
+    ["routine.set", { steps: [{ command: "marker.add", payload: { name: "here" } }] }],
+    ["routine.run", { routineId: "1" }],
+    ["routine.stop", {}],
+    ["routine.watch", { on: true }],
+    ["routine.remove", { routineId: "1" }],
     ["soundboard.play", { assetId: "a_img" }],
     ["soundboard.stop", {}],
     ["soundboard.stopAll", {}],

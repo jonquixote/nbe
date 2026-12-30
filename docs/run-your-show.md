@@ -239,6 +239,22 @@ View's clock counts a scene down to its planned length, then up past it
       last gave stay on.
     - The fader is the speed. **Pause** holds the ticker still. **←** and
       **↑** choose whether the words run past or change one at a time.
+  - **Routines**: one key that does several things, one after the other. Press
+    a key to run it; press it again to stop it where it is.
+    - **WATCH ME** makes one: do it once, as you would in the show, and press
+      **DONE** at the foot. Every press was a step, and a pause of a second or
+      more is kept.
+    - The **pencil** opens one. Give it a name, **ADD** a step from the list,
+      take one out with its **✕**. The clock on a step's line sets how long it
+      waits after the one before it, and moves it earlier or later.
+    - **WHEN** lets it begin by itself too: at a time of day, so long after
+      **START SHOW**, with a scene, after a video, or when a guest joins.
+    - If a step can't be done, the routine stops there and says why. What came
+      after it was meant for a show in which that step had worked.
+    - At the foot of the library, whatever it shows: **BY THEMSELVES**. While
+      it is gold, routines may begin by themselves. One press and none does;
+      one that had begun by itself stops where it is. **STOP** beside it ends
+      the one that runs.
 
 **The View (middle).**
 - **VIEW** is on air: the engine's own picture, shown as soon as the engine

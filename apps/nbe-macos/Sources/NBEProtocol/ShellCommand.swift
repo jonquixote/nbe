@@ -70,6 +70,17 @@ public enum ShellCommand: Equatable, Sendable {
     case tickerFeedSet(url: String, on: Bool? = nil)
     case tickerFeedRemove(url: String)
     case tickerRefresh
+    // 16.10a routines (v0.4.46 row 72): one that is new without an `id`; what
+    // is nil stays as it is.
+    case routineSet(id: String? = nil, name: String? = nil, steps: [ShowStateView.Routine.Step]? = nil, when: RoutineWhen? = nil)
+    case routineRemove(id: String)
+    case routineRun(id: String)
+    /// Every one that runs, without an `id`.
+    case routineStop(id: String? = nil)
+    /// What the operator does from now is a routine's: a new one, or `id`'s.
+    case routineWatch(on: Bool, id: String? = nil)
+    /// 16.10: nothing begins by itself while it is held.
+    case automationHold(Bool)
     // 16.9 guest: a guest's media in (`guest.connect`, from the media
     // server's path in `whipUrl`), out, muted; and a link that admits the
     // guest's WHIP publish (§9.6.1).
@@ -457,6 +468,12 @@ public enum ShellCommand: Equatable, Sendable {
         case .tickerSet: "ticker.set"
         case .tickerFeedSet, .tickerFeedRemove: "ticker.feed.set"
         case .tickerRefresh: "ticker.refreshRss"
+        case .routineSet: "routine.set"
+        case .routineRemove: "routine.remove"
+        case .routineRun: "routine.run"
+        case .routineStop: "routine.stop"
+        case .routineWatch: "routine.watch"
+        case .automationHold: "automation.hold"
         case .guestConnect: "guest.connect"
         case .guestDisconnect: "guest.disconnect"
         case .guestMute, .guestHoldOpen: "guest.mute"
@@ -561,6 +578,12 @@ public enum ShellCommand: Equatable, Sendable {
             }
         case .tickerFeedSet(let url, let on): ["url": .string(url), "on": on.map { .bool($0) }].compactMapValues { $0 }
         case .tickerFeedRemove(let url): ["url": .string(url), "remove": .bool(true)]
+        case .routineSet(let id, let name, let steps, let when):
+            ["routineId": id.map(JSONValue.string), "name": name.map(JSONValue.string), "steps": steps.map { .array($0.map(\.json)) }, "when": when?.json].compactMapValues { $0 }
+        case .routineRemove(let id), .routineRun(let id): ["routineId": .string(id)]
+        case .routineStop(let id): id.map { ["routineId": .string($0)] } ?? [:]
+        case .routineWatch(let on, let id): ["on": .bool(on)].merging(id.map { ["routineId": .string($0)] } ?? [:]) { a, _ in a }
+        case .automationHold(let hold): ["hold": .bool(hold)]
         case .guestConnect(let id, let url): ["guestId": .string(id), "whipUrl": .string(url)]
         case .guestDisconnect(let id): ["guestId": .string(id)]
         case .browserOpen(let id, let url): ["browserId": .string(id), "url": .string(url)]
@@ -701,6 +724,11 @@ public enum ShellCommand: Equatable, Sendable {
         .tickerSet(.speed(6)), .tickerSet(.speed(nil)), .tickerSet(.paused(true)), .tickerSet(.way(.flip)),
         .tickerFeedSet(url: "https://example.com/rss"), .tickerFeedSet(url: "https://example.com/rss", on: false), .tickerFeedRemove(url: "https://example.com/rss"),
         .tickerRefresh,
+        .routineSet(), .routineSet(name: "Go to the break", steps: [.init(.previewSet(itemRef: "B2")), .init(.take(transition: .mix, durationFrames: 15), afterMs: 500)], when: .itself(.init(.clock, at: "20:00"))),
+        .routineSet(id: "3", when: .itself(.init(.guest, off: true))), .routineSet(id: "3", when: .itself(.init(.started, afterMs: 60000))),
+        .routineSet(id: "3", when: .itself(.init(.onAir, itemRef: "B2"))), .routineSet(id: "3", when: .byHand),
+        .routineRemove(id: "3"), .routineRun(id: "3"), .routineStop(id: "3"), .routineStop(), .routineWatch(on: true), .routineWatch(on: true, id: "3"), .routineWatch(on: false),
+        .automationHold(true), .automationHold(false),
         .guestConnect(guestId: "g1", whipUrl: "http://127.0.0.1:8889/g1/whip"), .guestDisconnect(guestId: "g1"),
         .guestMute(guestId: "g1", muted: true), .guestHoldOpen(guestId: "g1"), .guestLink(guestId: "g1"), .guestLink(guestId: "g1", trusted: true),
         .browserOpen(browserId: "web", url: "https://example.com/"), .browserControl(browserId: "web", action: .fill), .browserClose(browserId: "web"),
@@ -910,6 +938,27 @@ public enum TickerChange: Equatable, Sendable {
     case speed(Int?)
     case paused(Bool)
     case way(ShowStateView.Ticker.Way)
+}
+
+/// What begins a routine (v0.4.46 row 72): a hand alone, or itself too.
+public enum RoutineWhen: Equatable, Sendable {
+    case byHand
+    case itself(ShowStateView.Routine.When)
+
+    fileprivate var json: JSONValue {
+        guard case .itself(let w) = self else { return .null }
+        let of: [String: JSONValue?] = [
+            "kind": .string(w.kind.rawValue), "at": w.at.map(JSONValue.string), "afterMs": w.afterMs.map { .number(Double($0)) },
+            "itemRef": w.itemRef.map(JSONValue.string), "guestId": w.guestId.map(JSONValue.string), "off": w.off == true ? .bool(true) : nil,
+        ]
+        return .object(of.compactMapValues { $0 })
+    }
+}
+
+extension ShowStateView.Routine.Step {
+    fileprivate var json: JSONValue {
+        .object(["command": .string(command), "payload": .object(payload)].merging(afterMs.map { ["afterMs": .number(Double($0))] } ?? [:]) { a, _ in a })
+    }
 }
 
 /// What a press changes of a video's own sound (v0.4.46 row 67); what it does

@@ -295,6 +295,12 @@ pub mod command {
         "ticker.set",
         "ticker.skip",
         "ticker.feed.set",
+        // 16.10a routines
+        "routine.set",
+        "routine.remove",
+        "routine.run",
+        "routine.stop",
+        "routine.watch",
         // 16.8 soundboard/audio
         "soundboard.play",
         "soundboard.stop",

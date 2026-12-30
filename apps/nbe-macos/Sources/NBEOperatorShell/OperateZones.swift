@@ -550,7 +550,7 @@ struct FaderView: View {
 // MARK: - The library
 
 enum LibraryTab: String, CaseIterable {
-    case scene, media, sounds, graphics, overlays, chat
+    case scene, media, sounds, graphics, overlays, routines, chat
 
     var title: String {
         switch self {
@@ -559,15 +559,34 @@ enum LibraryTab: String, CaseIterable {
         case .sounds: "Sounds"
         case .graphics: "Graphics"
         case .overlays: "Overlays"
+        case .routines: "Routines"
         case .chat: "Chat"
         }
     }
 }
 
 extension LibraryTab {
-    /// The six words side by side, in a column so wide.
-    static func letters(_ width: Double) -> Double { min(11.5, max(9, (width - 50) / 23)) }
-    static func inset(_ width: Double) -> Double { width < 320 ? 2 : 4 }
+    /// The words side by side in a column so wide, as large as it lets them
+    /// be: in two rows where one would make them too small to read. Each key
+    /// is as wide as its word, and what is left over is shared.
+    static func rows(_ width: Double) -> [[LibraryTab]] {
+        let all = allCases
+        return size(all, width) >= 10 ? [all] : [Array(all.prefix(4)), Array(all.dropFirst(4))]
+    }
+    static func letters(_ width: Double) -> Double { rows(width).map { max(9, size($0, width)) }.min()! }
+    /// The glass at each side of a word.
+    static func inset(_ row: [LibraryTab], _ width: Double) -> Double {
+        max(2, (width - 2 * edge - words(row, letters(width))) / Double(2 * row.count))
+    }
+
+    static let edge = 6.0
+    private static func size(_ row: [LibraryTab], _ width: Double) -> Double {
+        min(11.5, 11.5 * (width - 2 * edge - Double(2 * row.count) * 6) / words(row, 11.5))
+    }
+    private static func words(_ row: [LibraryTab], _ size: Double) -> Double {
+        let font = NSFont.systemFont(ofSize: size, weight: .semibold)
+        return row.reduce(0) { $0 + ($1.title as NSString).size(withAttributes: [.font: font]).width }
+    }
 }
 
 /// The library: one panel, a switcher on top (Logic Pro's way). A sound
@@ -586,22 +605,28 @@ struct LibraryPanel: View {
     @Binding var tab: LibraryTab
     /// The words are as large as the column lets all of them be.
     @State private var width = 385.0
+    /// The routine that is open to be made.
+    @State private var routine: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.routine") : nil
 
     var body: some View {
+        let foot = RoutineDesk.foot(model.show?.routines, show: model.show, inputs: inputs)
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(LibraryTab.allCases, id: \.self) { t in
-                    Button { tab = t } label: {
-                        // As wide as its word at least: a short one gives way.
-                        Text(t.title).font(.system(size: LibraryTab.letters(width), weight: .semibold)).lineLimit(1).fixedSize()
-                            .frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+            VStack(spacing: 0) {
+                ForEach(LibraryTab.rows(width), id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(row, id: \.self) { t in
+                            Button { tab = t } label: {
+                                Text(t.title).font(.system(size: LibraryTab.letters(width), weight: .semibold)).lineLimit(1).fixedSize()
+                                    .frame(minHeight: LibraryTab.rows(width).count > 1 ? 26 : 32).contentShape(Rectangle())
+                            }
+                            .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t, acts: true, inset: LibraryTab.inset(row, width)))
+                        }
                     }
-                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t, acts: true, inset: LibraryTab.inset(width)))
                 }
             }
-            .padding(.horizontal, 6).padding(.top, 6)
+            .frame(maxWidth: .infinity).padding(.top, LibraryTab.edge)
             .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 0) {
                 switch tab {
                 // These count what fits, so they are given all the room.
                 case .scene: ScenePane(model: model, hands: hands, inputs: inputs, join: join).layoutPriority(1)
@@ -609,12 +634,20 @@ struct LibraryPanel: View {
                 case .sounds: SoundsPane(model: model).layoutPriority(1)
                 case .graphics: GraphicsPane(model: model, holding: holding, drop: drop)
                 case .overlays: OverlaysPane(model: model).layoutPriority(1)
+                case .routines: RoutinesPane(model: model, inputs: inputs, open: $routine).layoutPriority(1)
                 case .chat: ChatPane(model: model, chat: model.chat, holding: holding, drop: drop).layoutPriority(1)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 13).padding(.vertical, 11)
+            .padding(.horizontal, 13).padding(.top, 11).padding(.bottom, foot == nil ? 11 : 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // Whatever the library shows: what goes by itself, and the press that stops it.
+            if let foot {
+                RoutineFoot(model: model, foot: foot) { made in
+                    tab = .routines
+                    routine = made
+                }
+            }
         }
         .background(GlassTile())
     }

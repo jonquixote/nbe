@@ -324,6 +324,10 @@ test("a show's own key does not choose a microphone or a chat, say where the str
     key("call", "webcam.set", { on: true }),
     key("talk", "chat.set", { place: "twitch", channel: "somebody" }),
     key("news", "ticker.feed.set", { url: "https://elsewhere.example/rss" }),
+    key("made", "routine.set", { routineId: "1", steps: [] }),
+    key("gone", "routine.remove", { routineId: "1" }),
+    key("seen", "routine.watch", { on: true }),
+    key("three", "routine.run", { routineId: "3" }),
     key("go", "stream.start", { delaySeconds: 5 }),
     key("live", "stream.start"),
     key("listen", "browser.control", { browserId: "w", action: "hear" }),
@@ -331,5 +335,5 @@ test("a show's own key does not choose a microphone or a chat, say where the str
     key("again", "browser.control", { browserId: "w", action: "reload" }),
   ];
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, control: { bindings } }));
-  assert.deepEqual(packageShow(dir).bindings.map((b) => b.id), ["go", "live", "again"]);
+  assert.deepEqual(packageShow(dir).bindings.map((b) => b.id), ["three", "go", "live", "again"]);
 });

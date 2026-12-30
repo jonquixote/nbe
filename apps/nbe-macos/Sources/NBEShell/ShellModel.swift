@@ -576,7 +576,7 @@ public final class ShellModel: ObservableObject {
     private nonisolated static let drawnFrom: Set<String> = [
         "itemStates", "heldFailures", "rundown", "package", "showState", "elementPatches", "graphics", "breakingVisible", "ftbActive", "pages", "guests",
         "devices", "inputSettings", "webcam", "streamPlaces",
-        "previewPlaying", "visibleOverlays", "slides", "engine:adopted",
+        "previewPlaying", "visibleOverlays", "slides", "routines", "automationHold", "engine:adopted",
     ]
 
     func fold(_ frame: InboundFrame) {
@@ -869,6 +869,15 @@ public enum Fixture {
                    "lines":4,"breaking":false,"speed":null,"showSpeed":4,"paused":false,"way":"scroll","overlays":["ol_ticker"]},
          "feeds":[{"id":"post","url":"https://post.example/rss","name":"The Post","on":true,"state":"open","readAt":1798444800000,"headlines":20},
                   {"id":"city","url":"https://city.example/atom","name":"City Desk","on":true,"state":"open","readAt":1798444800000,"headlines":12}],
+         "routines":{"watching":null,"held":false,"list":[
+                     {"id":"1","name":"Go to the break","when":null,"now":null,"stopped":null,"steps":[
+                       {"command":"preview.set","payload":{"itemRef":"A1"}},{"command":"soundboard.play","payload":{"assetId":"bed_news"}},
+                       {"command":"view.take","payload":{"transition":"mix","durationFrames":15},"afterMs":1000},{"command":"audio.bus.set","payload":{"bus":"mic","muted":true}}]},
+                     {"id":"2","name":"Welcome Ana","when":{"kind":"guest","guestId":"g1"},"now":null,"stopped":null,"steps":[
+                       {"command":"overlay.show","payload":{"overlayId":"bug"}},{"command":"graphic.show","payload":{"templateId":"tpl_name","fields":{"name":"Ana Ruiz","role":"Reporter"}}},
+                       {"command":"graphic.hide","payload":{"templateId":"tpl_name"},"afterMs":8000}]},
+                     {"id":"3","name":"Top of the hour","when":{"kind":"clock","at":"20:00"},"now":null,"stopped":null,"steps":[
+                       {"command":"soundboard.play","payload":{"assetId":"sting_breaking"}},{"command":"view.cut","payload":{"itemRef":"A2"}}]}]},
          "templates":[{"id":"tpl_name","kind":"lowerThirdName","fields":[{"name":"name","label":"Name"},{"name":"role","label":"Role / location"}]},
                       {"id":"tpl_headline","kind":"lowerThirdHeadline","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},
                       {"id":"tpl_banner","kind":"breakingBanner","fields":[{"name":"headline","label":"Headline"},{"name":"subhead","label":"Subhead"}]},

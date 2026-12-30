@@ -93,6 +93,8 @@ public enum RunningOrder {
         case "group": "Group in"
         case "find": "Find Missing Files"
         case "transition": "Change of Transition"
+        case "routine": "Change of Routine"
+        case "routineOff": "Removal of Routine"
         default: "Put the Show Back"
         }
         let element = edit.elementId.map { id in

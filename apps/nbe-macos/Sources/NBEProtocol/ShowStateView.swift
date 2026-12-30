@@ -229,6 +229,90 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         }
     }
 
+    /// v0.4.46 row 72: the routines made for the show; nil with no show, and
+    /// from an older control plane.
+    public var routines: Routines?
+    public struct Routines: Decodable, Equatable, Sendable {
+        /// What the operator did since WATCH ME, as steps.
+        public struct Watching: Decodable, Equatable, Sendable {
+            /// The routine they are for; nil for a new one.
+            public let routineId: String?
+            public let steps: [Routine.Step]
+            public init(routineId: String? = nil, steps: [Routine.Step] = []) {
+                self.routineId = routineId
+                self.steps = steps
+            }
+        }
+        public var list: [Routine]
+        public var watching: Watching?
+        /// Nothing begins by itself (§13.5).
+        public var held: Bool
+        public init(list: [Routine] = [], watching: Watching? = nil, held: Bool = false) {
+            self.list = list
+            self.watching = watching
+            self.held = held
+        }
+    }
+
+    /// One key that does several things (§13.6).
+    public struct Routine: Decodable, Equatable, Sendable, Identifiable {
+        /// A command as the operator would give it, and how long it waits.
+        public struct Step: Codable, Equatable, Sendable {
+            public let command: String
+            public let payload: [String: JSONValue]
+            public var afterMs: Int?
+            public init(_ command: String, _ payload: [String: JSONValue] = [:], afterMs: Int? = nil) {
+                self.command = command
+                self.payload = payload
+                self.afterMs = afterMs
+            }
+            public init(_ c: ShellCommand, afterMs: Int? = nil) { self.init(c.name, c.payload, afterMs: afterMs) }
+        }
+        /// What begins it by itself.
+        public struct When: Codable, Equatable, Sendable {
+            public enum Kind: String, Codable, Equatable, Sendable { case clock, started, onAir, ended, guest }
+            public let kind: Kind
+            /// `clock`: "HH:mm".
+            public var at: String?
+            /// `started`: after START SHOW.
+            public var afterMs: Int?
+            /// `onAir`, `ended`: whose scene, whose video.
+            public var itemRef: String?
+            /// `guest`: nil for any of them.
+            public var guestId: String?
+            /// Kept, and does not begin it now.
+            public var off: Bool?
+            public init(_ kind: Kind, at: String? = nil, afterMs: Int? = nil, itemRef: String? = nil, guestId: String? = nil, off: Bool? = nil) {
+                (self.kind, self.at, self.afterMs, self.itemRef, self.guestId, self.off) = (kind, at, afterMs, itemRef, guestId, off)
+            }
+        }
+        /// Where it is, while it runs.
+        public struct Now: Decodable, Equatable, Sendable {
+            public enum By: String, Decodable, Equatable, Sendable { case hand, itself }
+            /// Its step, from 0.
+            public let step: Int
+            public let by: By
+            /// When a step that waits goes, in ms since 1970.
+            public let untilMs: Double?
+            public init(step: Int, by: By = .hand, untilMs: Double? = nil) { (self.step, self.by, self.untilMs) = (step, by, untilMs) }
+        }
+        /// The step that could not be done, and why.
+        public struct Stopped: Decodable, Equatable, Sendable {
+            public let step: Int
+            public let why: String
+            public init(step: Int, why: String) { (self.step, self.why) = (step, why) }
+        }
+        public let id: String
+        public var name: String
+        public var steps: [Step]
+        public var when: When?
+        public var now: Now?
+        public var stopped: Stopped?
+        public init(id: String, name: String, steps: [Step] = [], when: When? = nil, now: Now? = nil, stopped: Stopped? = nil) {
+            (self.id, self.name, self.steps, self.when, self.now, self.stopped) = (id, name, steps, when, now, stopped)
+        }
+    }
+
     /// v0.4.46 row 71: what the ticker says and how it goes; nil in a show
     /// without one, and from an older control plane.
     public var ticker: Ticker?

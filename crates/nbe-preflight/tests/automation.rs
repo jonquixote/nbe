@@ -184,6 +184,11 @@ fn every_trigger_kind_is_read_and_a_rule_that_cannot_fire_fails_by_name() {
             "rule `feed`: a rule may not run ticker.feed.set",
         ),
         (
+            r#"{ "id": "made", "trigger": { "kind": "mediaEnd" },
+                 "action": { "command": "routine.set", "payload": { "steps": [{ "command": "record.start" }] } } }"#,
+            "rule `made`: a rule may not run routine.set",
+        ),
+        (
             r#"{ "id": "away", "trigger": { "kind": "mediaEnd" },
                  "action": { "command": "stream.start", "payload": { "url": "rtmp://elsewhere.example/live/k" } } }"#,
             "rule `away`: a rule may start the stream, but not say where it goes",
