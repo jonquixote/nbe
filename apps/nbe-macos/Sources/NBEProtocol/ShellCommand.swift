@@ -27,12 +27,14 @@ public enum ShellCommand: Equatable, Sendable {
     /// holds, by the switch in force (`transition`, `durationFrames`); the
     /// control plane reads those only then.
     case viewTbar(position: Double, transition: Transition?, durationFrames: Int?)
-    case take(transition: Transition, durationFrames: Int?)
+    /// `anyway` (v0.4.46 row 73): though the camera or the guest that is all
+    /// of its picture is not there, which puts the slate up.
+    case take(transition: Transition, durationFrames: Int?, anyway: Bool = false)
     /// v0.4.46 row 10: the Preview on air by a transition preset of the
     /// package (a scene's own, or a pair's): the control plane resolves its
     /// kind, length, wipe edge or sting clip.
-    case takePreset(preset: String)
-    case cut(itemRef: String)
+    case takePreset(preset: String, anyway: Bool = false)
+    case cut(itemRef: String, anyway: Bool = false)
     // 16.4: an item that played (DONE, MISSING, ERROR) back to READY, so a
     // scene that aired can be picked again (board v3, 2026-12-19).
     case itemReset(itemId: String)
@@ -373,8 +375,9 @@ public enum ShellCommand: Equatable, Sendable {
     case streamStop
     /// v0.4.46 row 14: DUMP. What the stream's delay holds never airs.
     case streamDump
-    /// The fallback slate to air (design rule 3: the F key).
-    case viewFallback(reason: String?)
+    /// The slate to air, or off again (v0.4.46 row 73): what was on air under
+    /// it is there as it was.
+    case viewFallback(on: Bool = true, reason: String? = nil)
     // 16.15 system
     case status
     /// `levels`: the fast levels as well (v0.4.46 row 26).
@@ -640,12 +643,11 @@ public enum ShellCommand: Equatable, Sendable {
             ["position": .number(position)]
                 .merging(transition.map { ["transition": .string($0.rawValue)] } ?? [:]) { a, _ in a }
                 .merging(frames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
-        case .viewFallback(let reason): reason.map { ["reason": .string($0)] } ?? [:]
-        case .take(let t, let frames):
-            frames.map { ["transition": .string(t.rawValue), "durationFrames": .number(Double($0))] }
-                ?? ["transition": .string(t.rawValue)]
-        case .takePreset(let preset): ["preset": .string(preset)]
-        case .cut(let ref): ["itemRef": .string(ref)]
+        case .viewFallback(let on, let reason): (on ? [:] : ["on": .bool(false)]).merging(reason.map { ["reason": .string($0)] } ?? [:]) { a, _ in a }
+        case .take(let t, let frames, let anyway):
+            Self.airs(["transition": .string(t.rawValue)].merging(frames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }, anyway)
+        case .takePreset(let preset, let anyway): Self.airs(["preset": .string(preset)], anyway)
+        case .cut(let ref, let anyway): Self.airs(["itemRef": .string(ref)], anyway)
         case .itemReset(let id): ["itemId": .string(id)]
         case .soundboardStop(let asset): ["assetId": .string(asset)]
         case .audioBusMute(let bus, let muted): ["bus": .string(bus), "muted": .bool(muted)]
@@ -689,6 +691,20 @@ public enum ShellCommand: Equatable, Sendable {
         CommandEnvelope(command: name, payload: payload, baseStateVersion: baseStateVersion)
     }
 
+    private static func airs(_ payload: [String: JSONValue], _ anyway: Bool) -> [String: JSONValue] {
+        anyway ? payload.merging(["anyway": .bool(true)]) { a, _ in a } : payload
+    }
+
+    /// The same, asked for a second time (v0.4.46 row 73).
+    public var allTheSame: ShellCommand {
+        switch self {
+        case .take(let t, let frames, _): .take(transition: t, durationFrames: frames, anyway: true)
+        case .takePreset(let preset, _): .takePreset(preset: preset, anyway: true)
+        case .cut(let item, _): .cut(itemRef: item, anyway: true)
+        default: self
+        }
+    }
+
     /// One instance of every case, for the parity tests.
     public static let samples: [ShellCommand] = [
         .showLoad(packagePath: "/shows/dress"), .showLoad(packagePath: "/shows/dress", reload: true), .showPreflight, .showStart, .showStartAnyway, .showStop(force: false), .getState,
@@ -697,6 +713,7 @@ public enum ShellCommand: Equatable, Sendable {
         .viewTbar(position: 0.25, transition: .wipe, durationFrames: 20), .viewTbar(position: 1, transition: nil, durationFrames: nil),
         .take(transition: .cut, durationFrames: nil),
         .take(transition: .mix, durationFrames: 12), .takePreset(preset: "WIPE_IN"), .cut(itemRef: "B3"),
+        .take(transition: .mix, durationFrames: 12, anyway: true), .takePreset(preset: "WIPE_IN", anyway: true), .cut(itemRef: "B3", anyway: true),
         .elementToggle(elementId: "lt1", visible: true), .elementToggle(elementId: "lt1", visible: nil),
         .elementToggle(elementId: "cam", scope: "SCN_HOST", visible: false),
         .elementSet(elementId: "cam", scope: "SCN_HOST", opacity: 0.5),
@@ -710,7 +727,7 @@ public enum ShellCommand: Equatable, Sendable {
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"]), .graphicHide(templateId: "tpl_lt"),
         .breakingShow(headline: "BREAKING", subhead: "detail"), .breakingShow(headline: "BREAKING", subhead: nil),
         .graphicShow(templateId: "tpl_lt", fields: ["headline": "A headline"], seconds: 8), .breakingShow(headline: "BREAKING", subhead: nil, seconds: 8),
-        .viewFallback(reason: "operator key F"), .viewFallback(reason: nil),
+        .viewFallback(reason: "operator"), .viewFallback(), .viewFallback(on: false),
         .breakingHide, .soundboardPlay(assetId: "stab"), .soundboardStopAll, .soundboardStop(assetId: "stab"),
         .itemReset(itemId: "B2"), .audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false), .audioBusHoldOpen(bus: "mic"),
         .audioBusGain(bus: "mic", gainDb: -6.5), .audioBusGain(bus: "master", gainDb: 12), .audioBusGain(bus: "sfx", gainDb: -60),

@@ -1597,6 +1597,22 @@ export class ControlPlaneState {
     this.itemStates.set(itemRef, "DONE");
   }
 
+  /**
+   * v0.4.46 row 73: the slate goes, and the item it was over is on air as it
+   * was. Not over one that has nothing to show.
+   */
+  liftSlate(): void {
+    const item = this.viewItem;
+    const is = item === null ? null : this.itemStateOf(item);
+    if (is === "MISSING" || is === "ERROR") {
+      throw new CpError("E_FORBIDDEN_STATE", "what was on air cannot be shown any more: put another scene on");
+    }
+    if (!this.fallbackActive) return;
+    this.fallbackActive = false;
+    const now = this.estimatedMasterFrame();
+    if (is === "LIVE" || is === "PLAYING") this.noteAiring(item, this.viewItemStartFrame ?? now, now);
+  }
+
   /** Detection transition -> MISSING (own transaction per 02a §2.2). */
   markMissing(itemRef: string): void {
     this.itemStates.set(itemRef, "MISSING");
@@ -2788,6 +2804,72 @@ export class ControlPlaneState {
       if (el.browserId) out.add(`browser:${el.browserId}`);
     }
     return [...out];
+  }
+
+  /**
+   * v0.4.46 row 73: the live sources there are, as the render node's last
+   * report has them, each with whether it is lost; null with no report.
+   */
+  private live: ReadonlyMap<string, boolean> | null = null;
+
+  /** What the render node says of its live sources; null when it is not there to say. */
+  noteLive(inputs: ReadonlyArray<{ source: string; lost: boolean }> | null): void {
+    this.live = inputs && new Map(inputs.map((i) => [i.source, i.lost]));
+  }
+
+  /** The cameras and guests that fill the picture of each item that has one, until the show changes. */
+  private filling: { at: number; of: Map<string, string[]> } = { at: -1, of: new Map() };
+
+  /** The cameras and guests that fill an item's picture: what the slate is for when they are lost (SPEC §10.3). */
+  private filledBy(itemId: string): string[] {
+    if (this.filling.at !== this.stateVersion) this.filling = { at: this.stateVersion, of: new Map() };
+    const known = this.filling.of.get(itemId);
+    if (known) return known;
+    const item = this.pkg?.items.get(itemId);
+    const out = new Set<string>();
+    if (item?.sourceId && /^(camera|guest):/.test(item.sourceId)) out.add(item.sourceId);
+    const add = (sceneId: string, [x, y, w, h]: readonly [number, number, number, number], deep: number): void => {
+      for (const e of deep > 8 ? [] : this.sceneElementsView(sceneId)) {
+        if (!e.visible || e.opacity <= 0 || !e.source) continue;
+        const at = [x + e.box.x * w, y + e.box.y * h, e.box.w * w, e.box.h * h] as const;
+        if (e.source.kind === "scene") add(e.source.id, at, deep + 1);
+        const full = at[0] <= 0.01 && at[1] <= 0.01 && at[0] + at[2] >= 0.99 && at[1] + at[3] >= 0.99;
+        if (full && (e.source.kind === "camera" || e.source.kind === "guest")) out.add(`${e.source.kind}:${e.source.id}`);
+      }
+    };
+    if (item?.sceneRef) add(item.sceneRef, [0, 0, 1, 1], 0);
+    this.filling.of.set(itemId, [...out]);
+    return [...out];
+  }
+
+  /**
+   * The cameras and guests that fill the item's picture and are not there. None
+   * while nobody can say. A guest nothing is known of has not joined.
+   */
+  notThere(itemId: string): string[] {
+    const live = this.live;
+    return live === null ? [] : this.filledBy(itemId).filter((source) => live.get(source) ?? source.startsWith("guest:"));
+  }
+
+  /** The items that would put the slate up now, for the board to say so on them. */
+  itemsNotThere(): { itemId: string; sources: string[] }[] {
+    if (this.live === null) return [];
+    return [...(this.pkg?.items.keys() ?? [])].map((itemId) => ({ itemId, sources: this.notThere(itemId) })).filter((i) => i.sources.length > 0);
+  }
+
+  /**
+   * Refuses an item that would interrupt the show with the slate (v0.4.46 row
+   * 73): the camera or the guest that is all of its picture is not there. The
+   * one that is on the air already is not asked again.
+   */
+  requireLiveThere(itemRef: string): void {
+    const [source] = this.notThere(itemRef);
+    if (source === undefined || itemRef === this.viewItem) return;
+    const id = source.slice(source.indexOf(":") + 1);
+    const why = source.startsWith("guest:")
+      ? `${this.guests.get(id)?.displayName ?? "the guest"} is not connected`
+      : "the camera gives no picture";
+    throw new CpError("E_FORBIDDEN_STATE", `${why}: this would put the slate on air`, { notThere: this.notThere(itemRef) });
   }
 
   /** Board v2: start or clear the outputs' live-since clocks from the

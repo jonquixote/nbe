@@ -255,6 +255,82 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(moves(ofGuest), [], "and its arrow closes it")
     }
 
+    // MARK: The slate (v0.4.46 row 73)
+
+    /// SLATE, the last key of the bar.
+    private var slateKey: CGPoint {
+        CGPoint(x: layout.previewFrame.maxX + OperateLayout.air + layout.bar.width / 2, y: layout.previewFrame.maxY + OperateLayout.air - BarPlan.stop / 2 - 2)
+    }
+
+    private func slate(_ by: [String]?) {
+        model.status.fallbackActive = by == ["held"]
+        model.telemetry.fallbackActive = by != nil
+        model.telemetry.fallbackBy = by
+        turn(0.1)
+    }
+
+    func testSlateGoesUpAndComesOffByTheSameKeyAndADoubleClickIsOnePress() {
+        click(slateKey)
+        slate(["held"])
+        click(slateKey)
+        XCTAssertEqual(model.fixtureSent, [.viewFallback(reason: "operator")], "the second click of a double one does not take it off again")
+        picture("slate")
+        turn(0.7)
+        click(slateKey)
+        XCTAssertEqual(model.fixtureSent, [.viewFallback(reason: "operator"), .viewFallback(on: false)])
+        slate(nil)
+        turn(0.7)
+        key("s")
+        slate(["held"])
+        turn(0.7)
+        key("s")
+        XCTAssertEqual(Array(model.fixtureSent.dropFirst(2)), [.viewFallback(reason: "operator"), .viewFallback(on: false)], "and so does S")
+    }
+
+    func testTheSceneUnderTheSlateIsGoneBackToByItsTileTheViewOrTheShield() {
+        slate(["held"])
+        click(tile("B2"))
+        XCTAssertEqual(model.fixtureSent, [.viewFallback(on: false)])
+        let view = layout.viewFrame
+        // The key on the View: right of the middle, over its foot.
+        click(CGPoint(x: view.midX + 90, y: view.maxY - 32))
+        XCTAssertEqual(model.fixtureSent.count, 2)
+        XCTAssertEqual(model.fixtureSent.last, .viewFallback(on: false))
+        turn(0.7)
+        let shield = TopBar.plan(TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: [], previewOn: true), width: size.width, nameLeast: 100, globeLeast: 72)
+        let at = CGPoint(x: shield.x(shield.widths.count - 1) + shield.widths.last! / 2, y: OperateLayout.strip / 2)
+        click(at)
+        XCTAssertEqual(model.fixtureSent.count, 3)
+        slate(nil)
+        click(at)
+        XCTAssertNotEqual(UserDefaults.standard.object(forKey: "operate.previewOn") as? Bool, false, "the second click of a double one leaves the Preview on")
+    }
+
+    /// The slate that is there for a reason says it, and no press sends anything.
+    func testASlateThatGoesByItselfSaysWhyAndStays() {
+        slate(["live:guest:g1"])
+        picture("slate-guest")
+        click(slateKey)
+        click(tile("B2"))
+        key("s")
+        XCTAssertEqual(model.fixtureSent, [])
+    }
+
+    func testASceneWithNobodyThereSaysSoAndGoesOnAtTheSecondPress() {
+        model.loadFixture(state: .guestAway)
+        turn(0.3)
+        picture("guest-away")
+        // Its own way on air, by the space bar.
+        key(" ")
+        XCTAssertEqual(model.fixtureSent, [], "asked first")
+        picture("guest-away-asked")
+        turn(0.4)
+        key(" ")
+        XCTAssertEqual(model.fixtureSent, [.takePreset(preset: "wipe", anyway: true)])
+        click(tile("A2"))
+        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: "A2"), "another goes at one press")
+    }
+
     func testAClickOnATileIsAClickStill() {
         mouse(.leftMouseDown, tile("C1"))
         mouse(.leftMouseUp, tile("C1"))
@@ -662,14 +738,14 @@ final class BoardHandsTests: XCTestCase {
     }
 
     func testAStoryIsAKeyAHeadlineAndReturn() throws {
-        key("s")
+        key("t")
         turn(0.3)
         XCTAssertTrue(window.firstResponder is NSText, "ready to type")
         click(storyKey(next: false))
         XCTAssertEqual(model.fixtureSent, [], "with no headline there is nothing to read")
         window.makeFirstResponder(nil)
-        key("s")
-        key("s")
+        key("t")
+        key("t")
         turn(0.3)
         type("Fire b 2")
         picture("story-reading")
@@ -759,7 +835,7 @@ final class BoardHandsTests: XCTestCase {
         // A graphic may be for any scene: they are in sight while it is in the
         // hand, and the story is there again after it.
         let at = keptGraphics()
-        key("s")
+        key("t")
         turn(0.3)
         self.drag(from: at.cy, to: tile("C1"), letGo: false)
         turn(0.2)

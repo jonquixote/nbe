@@ -980,6 +980,10 @@ pub struct LiveInputLine {
     pub mic_frames_in: u64,
     pub mic_underrun_frames: u64,
     pub mic_trimmed_frames: u64,
+    /// It gives no picture (v0.4.46 row 73), by the judgement that puts the
+    /// slate up when it fills the View.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 /// One open web page (v0.4.46 row 28), as its helper last told it.
@@ -1085,6 +1089,12 @@ pub struct EngineTelemetry {
     pub record_space_mib: f64,
     pub master_clock_drift_ms: f64,
     pub fallback_active: bool,
+    /// Who holds the slate (v0.4.46 row 73): `held` (the operator, or a file
+    /// that is gone), `late` (this Mac fell behind), `draw` (the picture could
+    /// not be drawn), `live:<source>` (a camera or a guest that fills the View
+    /// is lost). Absent when nobody does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_by: Vec<String>,
     pub degradation_rung: u32,
     /// The watchdog's fault counter (SPEC §10.3, v0.4.7): trips since the
     /// engine started. Additive and defaulted, `audioUnderrunsTotal`'s shape.

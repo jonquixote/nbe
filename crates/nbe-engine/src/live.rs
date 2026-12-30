@@ -18,12 +18,13 @@
 //!    atomic load — and samples it. No lock is waited on and no copy is made
 //!    on the frame path. A source with nothing published yet draws nothing.
 //!
-//! **Loss.** A camera layer on the View whose newest frame is older than
+//! **Loss.** A camera or a guest that fills the View and has given nothing for
 //! [`LIVE_LOSS_MS`] engages the fallback slate (`FallbackSource::LiveLoss`);
-//! fresh frames for [`LIVE_RECOVER_MS`] release it. The slate is a whole-View
-//! cut, as the other fallback triggers are. A guest's layer does so only when
-//! it fills the frame; a boxed guest with no frames draws nothing and the
-//! View stays on air ([`loss_takes_the_slate`], SPEC v0.4.45 row 1).
+//! until then its last picture stays. Fresh frames for [`LIVE_RECOVER_MS`]
+//! release it. The slate is a whole-View cut, as the other fallback triggers
+//! are. One in a box keeps its last picture, or draws nothing when it has
+//! none, and the View stays on air ([`loss_takes_the_slate`], SPEC v0.4.45 row
+//! 1, v0.4.46 row 73).
 //!
 //! **Which device.** The manifest names a `cameraId`; this machine maps it to
 //! a device with `NBE_CAMERAS` (`main=default,wide=<device unique id>`,
@@ -40,8 +41,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// A camera layer whose newest frame is older than this puts the slate up.
-pub const LIVE_LOSS_MS: u64 = 500;
+/// A live source that fills the frame and has given nothing for this long is
+/// lost, and the slate goes up. Until then its last picture stays (v0.4.46 row
+/// 73; 500 ms before): a cable that is touched, or a phone that dozes, is back
+/// within a second or two, and must not cost the operator their show.
+pub const LIVE_LOSS_MS: u64 = 3_000;
 /// The most of that one look for a frame may count for: ticks are at most
 /// 42 ms apart, so more than this and the render loop was not looking.
 const LIVE_LOOK: Duration = Duration::from_millis(100);
@@ -787,6 +791,9 @@ pub struct LiveInputs {
     /// Which device each input of the show has (v0.4.46 row 39).
     pub devices: Devices,
     sources: Mutex<HashMap<String, VideoSource>>,
+    /// Those that give no picture, as the render loop finds them each frame
+    /// (v0.4.46 row 73): on their telemetry lines.
+    pub lost: Mutex<std::collections::BTreeSet<String>>,
     /// Held by whoever makes the running cameras the show's, one at a time.
     pub cameras_turn: Mutex<()>,
     /// Running mics, keyed by their `live:` id.
@@ -851,24 +858,18 @@ pub fn guest_source_id(guest_id: &str) -> String {
 /// slate up (SPEC §11.5; v0.4.45 row 1). `rects` are the source's layers on
 /// the View, as normalized (x, y, w, h).
 ///
-/// - A camera always does: its loss is §10's live-item failure.
-/// - A guest does when one of its layers fills the frame: the guest is the
+/// - A camera or a guest does when one of its layers fills the frame: it is the
 ///   picture, and nothing else of meaning is on the View.
-/// - A guest in a box (a two-shot, a guest beside the host) does not: its box
+/// - One in a box (a two-shot, a guest beside the host) does not: its box
 ///   draws nothing until frames arrive, and the rest of the program — the
-///   host's camera, the background, the overlays — stays on air. A guest who
-///   has not joined yet, or who drops, never takes the whole show down.
+///   other person, the background, the overlays — stays on air. A guest who
+///   has not joined yet, or a camera that drops, never takes the whole show
+///   down (a camera's box since v0.4.46 row 73).
 /// - A web page never does (v0.4.46 row 28): a page nothing moves on sends no
 ///   pictures and is as good as ever, and one whose helper has ended holds
 ///   its last picture while the helper starts again.
 pub fn loss_takes_the_slate(source_id: &str, rects: &[[f32; 4]]) -> bool {
-    if source_id.starts_with("browser:") {
-        return false;
-    }
-    if !source_id.starts_with("guest:") {
-        return true;
-    }
-    rects.iter().any(|r| fills_frame(*r))
+    !source_id.starts_with("browser:") && rects.iter().any(|r| fills_frame(*r))
 }
 
 /// A rect that covers the whole target, within a hundredth on each edge.
@@ -1410,6 +1411,7 @@ impl LiveInputs {
                         .unwrap_or(0)
                 };
                 nbe_protocol::LiveInputLine {
+                    lost: self.lost.locked().contains(id),
                     mic: mic.is_some(),
                     mic_frames_in: read(|a| &a.frames_in),
                     mic_underrun_frames: read(|a| &a.underrun_frames),
@@ -2171,9 +2173,9 @@ mod tests {
             (0..100).position(|_| unseen.look(&m, every))
         };
         assert!(Unseen::default().look(&m, TICK), "it never gave one");
-        assert_eq!(looks(TICK), Some(16), "528 ms: at the first tick past 500");
+        assert_eq!(looks(TICK), Some(91), "3036 ms: at the first tick past 3 s");
         // A machine that stops again and again does not keep a dead camera up.
-        assert_eq!(looks(Duration::from_millis(800)), Some(6));
+        assert_eq!(looks(Duration::from_millis(800)), Some(31));
 
         let mut unseen = Unseen::default();
         for _ in 0..100 {
@@ -2181,7 +2183,7 @@ mod tests {
             assert!(!unseen.look(&m, TICK));
             assert!(!unseen.look(&m, Duration::from_secs(3)), "all stood still");
         }
-        assert!((0..20).any(|_| unseen.look(&m, TICK)));
+        assert!((0..100).any(|_| unseen.look(&m, TICK)));
         picture();
         assert!(!unseen.look(&m, TICK), "it is back");
 
@@ -2189,7 +2191,7 @@ mod tests {
         picture();
         std::thread::sleep(Duration::from_millis(60));
         let (look, mut unseen) = (Duration::from_millis(100), Unseen::default());
-        assert_eq!((0..9).position(|_| unseen.look(&m, look)), Some(5));
+        assert_eq!((0..40).position(|_| unseen.look(&m, look)), Some(30));
     }
 
     /// v0.4.46 row 37: a camera opened for the scene on the air is awaited
@@ -2612,7 +2614,9 @@ mod tests {
     #[test]
     fn a_lost_camera_takes_the_slate_wherever_it_sits() {
         assert!(loss_takes_the_slate("camera:main", &[[0.0, 0.0, 1.0, 1.0]]));
-        assert!(loss_takes_the_slate(
+        // In a box beside something else it keeps the program, as a guest
+        // does (v0.4.46 row 73; before it, any camera on the View took it).
+        assert!(!loss_takes_the_slate(
             "camera:main",
             &[[0.03, 0.2, 0.46, 0.46]]
         ));

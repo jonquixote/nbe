@@ -11,7 +11,7 @@
 //! white.
 
 use nbe_engine::directive::{DirectiveError, DirectiveHandler};
-use nbe_engine::live::{CaptureHandle, FrameMailbox, FramePixels, LiveFrame};
+use nbe_engine::live::{CaptureHandle, FrameMailbox, FramePixels, LiveFrame, LIVE_LOSS_MS};
 use nbe_engine::render::{RenderLoop, PREVIEW_H, PREVIEW_W, VIEW_H, VIEW_W};
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{
@@ -744,7 +744,7 @@ async fn a_machine_that_stood_still_does_not_lose_its_camera() {
     assert_eq!(e.view([LEFT]).await, [RED]);
 
     // Neither the show nor the camera went on: nothing is drawn meanwhile.
-    std::thread::sleep(Duration::from_millis(800));
+    std::thread::sleep(Duration::from_millis(LIVE_LOSS_MS + 300));
     assert!(
         !e.slate_within(30).await,
         "the machine was away, not the camera"
@@ -753,13 +753,13 @@ async fn a_machine_that_stood_still_does_not_lose_its_camera() {
     assert_eq!(e.view([LEFT]).await, [RED]);
 
     // The show goes on without the camera: it is lost, and not before time.
-    assert!(!e.slate_within(400).await);
+    assert!(!e.slate_within(LIVE_LOSS_MS - 100).await);
     assert!(e.slate_within(300).await);
     e.cut("A").await;
     // It is back, and gone again while another scene is on: taken, it is lost
     // at once.
     picture();
-    e.slate_within(600).await;
+    assert!(!e.slate_within(LIVE_LOSS_MS + 200).await, "not on the View");
     assert_eq!(e.view([LEFT]).await, [GREEN]);
     e.cut("scene-x-item").await;
     e.draw();

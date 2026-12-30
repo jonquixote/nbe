@@ -93,7 +93,7 @@ final class StreamPlacesTests: XCTestCase {
         // What is broken comes first; the refusal of a press and the rest after.
         let alerts = #"[{"id":"item.failed","severity":"critical","reason":"held","since":1,"auditEvent":null},{"id":"audio.underrun","severity":"warning","reason":"3 underruns","since":1,"auditEvent":null}]"#
         t.alerts = try JSONDecoder().decode([Alert].self, from: Data(alerts.utf8))
-        let all = Notices.of(status: StatusSnapshot(), telemetry: t, slate: false, armed: [], problem: nil).map(\.id)
+        let all = Notices.of(status: StatusSnapshot(), telemetry: t, slate: .off, armed: [], problem: nil).map(\.id)
         XCTAssertEqual(all, ["item.failed", "stream.place.twitch", "stream.place.custom", "audio.underrun"])
     }
 

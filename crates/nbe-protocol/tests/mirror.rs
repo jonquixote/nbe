@@ -221,6 +221,7 @@ fn render_channel_frames_round_trip() {
             record_space_mib: 512000.0,
             master_clock_drift_ms: 0.2,
             fallback_active: false,
+            fallback_by: vec!["late".into(), "live:camera:main".into()],
             degradation_rung: 0,
             // SPEC §10.3 (v0.4.7): sampled with values, per the rule below.
             watchdog_trips_total: 3,
@@ -268,6 +269,7 @@ fn render_channel_frames_round_trip() {
                 mic_frames_in: 480_000,
                 mic_underrun_frames: 960,
                 mic_trimmed_frames: 0,
+                lost: true,
             }],
             // v0.4.46 row 28: an open web page, sampled with values.
             browsers: vec![nbe_protocol::BrowserLine {
@@ -593,6 +595,7 @@ fn rust_and_typescript_agree_on_the_engine_telemetry_fields() {
         record_space_mib: 0.0,
         master_clock_drift_ms: 0.0,
         fallback_active: false,
+        fallback_by: vec!["held".into()],
         degradation_rung: 0,
         // SPEC §10.3 (v0.4.7): sampled with values, per the rule below.
         watchdog_trips_total: 3,

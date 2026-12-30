@@ -37,6 +37,17 @@ public struct LiveInput: Decodable, Equatable, Sendable {
     public let micUnderrunFrames: Int?
 }
 
+/// An item of the running order whose camera or guest is all of its picture
+/// and is not there (v0.4.46 row 73): on air it is the slate.
+public struct NotThere: Decodable, Equatable, Sendable {
+    public let itemId: String
+    public let sources: [String]
+    public init(itemId: String, sources: [String]) {
+        self.itemId = itemId
+        self.sources = sources
+    }
+}
+
 /// macOS's word on whether a web page may be heard in the show: it is, macOS
 /// has not asked the operator yet, or the operator has said no.
 public enum PageSoundWord: String, Decodable, Sendable {
@@ -124,6 +135,10 @@ public struct Telemetry: Decodable, Equatable, Sendable {
     public var recordMinutesLeft: Int?
     public var masterClockDriftMs: Double?
     public var fallbackActive: Bool?
+    /// v0.4.46 row 73: who holds the slate up: `held` (put up by hand, or for
+    /// an item that cannot be shown), `late`, `draw`, `live:<source>`.
+    public var fallbackBy: [String]?
+    public var notThere: [NotThere]?
     public var qualityProfile: String?
     public var degradationRung: Int?
     public var watchdogTripsTotal: Int?

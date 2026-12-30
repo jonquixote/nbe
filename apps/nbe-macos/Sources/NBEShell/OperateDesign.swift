@@ -176,8 +176,15 @@ public enum SceneClick: Equatable, Sendable {
     /// the View alone it wins over the switch in force.
     public static func of(
         item: ShowStateView.Item, viewItem: String?, previewItem: String?, previewOn: Bool, transition: TransitionChoice,
-        pair: TransitionChoice? = nil
+        pair: TransitionChoice? = nil, slate: Slate = .off
     ) -> SceneClick {
+        // The scene under the slate is gone back to (v0.4.46 row 73).
+        if item.id == viewItem, slate.on {
+            switch slate.press {
+            case .send(let off): return .send([off])
+            case .nothing(let why): return .nothing(why)
+            }
+        }
         if item.id == viewItem || item.state == "LIVE" || item.state == "PLAYING" {
             return .nothing("\(item.id) is on air already")
         }
@@ -204,8 +211,11 @@ public enum SceneClick: Equatable, Sendable {
 ///   goes with the transition in force, as its switch would; with the View
 ///   alone, the next scene that can play goes, as a click on its tile (a
 ///   skipped or a broken one is passed over, v0.4.46 row 30);
+/// - S: the slate, on air at once and off again (v0.4.46 row 73): the one
+///   key for when something has gone wrong;
 /// - B: breaking news (v0.4.46 row 35): its headline is typed where the
 ///   scenes are;
+/// - T: a story is told (row 68), in the same place;
 /// - Escape: an armed stop stands down.
 /// Stops have no key: they arm and fire by hand. A key held down does not
 /// repeat, keys with Command, Control or Option belong to the menus, and
@@ -219,6 +229,7 @@ public enum BoardKey: Equatable, Sendable {
     case story
     /// The microphone's MUTE, by the same hand: tapped or held.
     case mute
+    case slate
     case escape
 
     public static func of(characters: String?, isRepeat: Bool, menuModifier: Bool) -> BoardKey? {
@@ -226,7 +237,8 @@ public enum BoardKey: Equatable, Sendable {
         switch c {
         case " ": return .next
         case "b", "B": return .breaking
-        case "s", "S": return .story
+        case "s", "S": return .slate
+        case "t", "T": return .story
         case "m", "M": return .mute
         case "\u{1b}": return .escape
         case "0": return .scene(9)
@@ -259,6 +271,7 @@ public enum KeyAction: Equatable, Sendable {
     case story
     /// The microphone's MUTE key, while it is down.
     case mute
+    case slate
     /// Nothing, and why, for the board to say.
     case nothing(String)
 
@@ -270,6 +283,8 @@ public enum KeyAction: Equatable, Sendable {
             return .disarm
         case .mute:
             return .mute
+        case .slate:
+            return .slate
         case .breaking:
             if let not = Breaking.not(show) { return .nothing(not) }
             return may(.rundownAdd(.scene(""), before: nil)) ? .breaking : .nothing("A scene cannot be added now")
@@ -887,9 +902,11 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
     public var waits = false
     /// Why it cannot be shown.
     public var reason: String? = nil
+    /// v0.4.46 row 73: the camera or the guest that is its picture is not there.
+    public var away = false
 
     public static func of(_ item: ShowStateView.Item, show: ShowStateView?, viewItem: String?, previewItem: String?,
-                          fallback: Bool, rate: Int) -> SceneTile {
+                          fallback: Bool, notThere: [String] = [], rate: Int) -> SceneTile {
         let scene = item.sceneRef.flatMap { ref in show?.scenes?.first { $0.id == ref } }
         let name = scene?.name ?? item.sceneRef.map(SoundName.of) ?? item.id
         let length = item.durationFrames.map { BoardTime.clock(($0 + rate - 1) / max(1, rate)) }
@@ -902,6 +919,8 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
         if waits { word = "GETTING READY" }
         if item.media?.state == "failed" { (role, word) = (.fault, "CANNOT BE SHOWN") }
         if item.media?.state == "missing" { (role, word) = (.fault, "MISSING") }
+        let away = item.id != viewItem && !skipped && role != .fault ? Slate.word(notThere) : nil
+        if let away { (role, word) = role == .next ? (.next, "NEXT · \(away)") : (.warning, away) }
         // A file is said to be one; the show's own scenes go by their names.
         let own = item.media == nil || show?.missing?.contains { $0.id == item.media?.id } == true
         let what = own ? nil : item.clip == true ? "VIDEO" : "PICTURE"
@@ -909,7 +928,8 @@ public struct SceneTile: Equatable, Sendable, Identifiable {
         let missing = MissingFiles.of(item.media?.id, show)
         var tile = SceneTile(id: item.id, name: name, detail: missing == nil ? [what, length].compactMap { $0 }.joined(separator: " · ") : "", role: role, word: word)
         tile.waits = waits
-        tile.reason = missing.map { MissingFiles.words($0) } ?? item.media?.reason
+        tile.reason = missing.map { MissingFiles.words($0) } ?? item.media?.reason ?? (away == nil ? nil : "On air it is the slate")
+        tile.away = away != nil
         if item.id != viewItem {
             tile.comesIn = TransitionSwitches.pair(to: item, from: viewItem, show: show)?.label(rate: rate)
         }
@@ -985,7 +1005,8 @@ public struct BarPlan: Equatable, Sendable {
     /// goes.
     static func height(switches: Int, columns: Int, key: Double) -> Double {
         let r = Double(rows(switches, columns: columns))
-        return title + r * key + note + split + (columns == 1 ? 2 : 1) * stop
+        // The two stops, apart (row 73): one ends the picture, one is the safety.
+        return title + r * key + note + split + (columns == 1 ? 2 * stop + split : stop)
     }
 
     static let narrow = BarPlan(width: 134, columns: 1, key: fullKey)

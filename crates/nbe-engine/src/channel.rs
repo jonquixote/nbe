@@ -9,6 +9,7 @@ use crate::state::{EngineState, SharedEngineState, SharedOutgoing};
 use crate::telemetry::build_tick_for_dir;
 use futures_util::{SinkExt, StreamExt};
 use nbe_protocol::DirectiveFrame;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -137,7 +138,6 @@ impl ConnectionGate {
 /// (`nbe_protocol::EngineHello`). Read under short, separate locks: a
 /// snapshot for the control plane to compare, not a transaction.
 pub fn hello(state: &EngineState) -> nbe_protocol::EngineFrame {
-    use std::sync::atomic::Ordering;
     let view_item = state.view_item.locked().clone();
     let view_item_start_frame = view_item
         .as_ref()
@@ -271,6 +271,7 @@ impl RenderChannel {
         let pump = tokio::spawn(async move {
             let mut next_tick = tokio::time::Instant::now();
             let mut next_levels = next_tick + LEVELS_INTERVAL;
+            let mut slate = None;
             loop {
                 // Item events the render loop observed (a clip given up on,
                 // review4 step 8): onto the wire with the queued frames, at
@@ -288,6 +289,13 @@ impl RenderChannel {
                     if let Ok(s) = serde_json::to_string(&frame) {
                         let _ = out_tx.send(s).await;
                     }
+                }
+                // v0.4.46 row 73: the slate goes up, or off: the operator's
+                // board says so now, not at the next second.
+                let held = Some(pump_state.fallback_sources.load(Ordering::SeqCst));
+                if held != slate {
+                    slate = held;
+                    next_tick = next_tick.min(tokio::time::Instant::now());
                 }
                 if tokio::time::Instant::now() >= next_tick {
                     let tick = pump_tick(&pump_state);

@@ -1349,8 +1349,7 @@ impl DirectiveHandler {
         // `loadPackage` clears `fallbackActive`, so the engine lets go of the
         // operator's slate here too — a new show must not air under the old
         // show's slate. Never the watchdog's: its release is its recovery.
-        self.state
-            .release_fallback(crate::state::FallbackSource::Held);
+        self.state.release_operators_fallback();
         // SPEC §7.16: a new show does not open in the old show's black.
         self.state.set_ftb(false);
         info!(path, "show.load: package indexed, fallback resident");
@@ -1963,8 +1962,7 @@ impl DirectiveHandler {
             // frames). One release path per source, through WU8's atomic
             // source tracking. A recall is not a clear site, so it skips this.
             if release_held {
-                self.state
-                    .release_fallback(crate::state::FallbackSource::Held);
+                self.state.release_operators_fallback();
             }
 
             // SPEC §8.7.3: the take's audio object decides what the clip bus
@@ -2784,11 +2782,23 @@ impl DirectiveHandler {
         Ok(())
     }
 
-    fn on_fallback(&self, _d: &DirectiveFrame) -> Result<(), DirectiveError> {
+    /// SPEC §7.14, §16.2: the slate over the View, or off it again. The item on
+    /// air stays there under it and goes on (v0.4.46 row 73), so that it is as
+    /// it was when the slate goes; its captions stop for as long.
+    fn on_fallback(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
+        if d.payload.get("on").and_then(|v| v.as_bool()) == Some(false) {
+            self.state.release_operators_fallback();
+            let item = self.state.view_item.locked().clone();
+            let start = self
+                .state
+                .view_item_start_frame
+                .load(std::sync::atomic::Ordering::SeqCst);
+            crate::record::captions::note_airing(item.as_deref(), start, at);
+            return Ok(());
+        }
         self.state
             .engage_fallback(crate::state::FallbackSource::Held);
-        self.state.set_view_item(None); // on fallback, view shows the slate
-        let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
         crate::record::captions::note_airing(None, at, at);
         Ok(())
     }
@@ -3098,9 +3108,7 @@ impl DirectiveHandler {
             Some(true) => self
                 .state
                 .engage_fallback(crate::state::FallbackSource::Held),
-            Some(false) => self
-                .state
-                .release_fallback(crate::state::FallbackSource::Held),
+            Some(false) => self.state.release_operators_fallback(),
             None => {}
         }
         // The snapshot is authoritative about BOTH buses, including when a bus
@@ -3447,8 +3455,7 @@ impl DirectiveHandler {
         self.clear_view(&TakePayload::default());
         *self.state.preview_item.locked() = None;
         self.state.overlays.locked().clear();
-        self.state
-            .release_fallback(crate::state::FallbackSource::Held);
+        self.state.release_operators_fallback();
         self.state.set_ftb(false);
         self.state.clock.locked().stop();
         info!("show.unload applied: no package is loaded and nothing of it is on air");

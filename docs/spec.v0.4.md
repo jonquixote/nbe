@@ -97,6 +97,7 @@ ratified by the merge of the PR that built it.**
 | 70 | **A chart of a file of numbers** (the operator, 2026-12-27: "Build both looks: four panels with real units, and one combined chart — the same graphic at two transforms, panels in the OTS box, combined fullscreen, Move between them. Label it a model scenario, not a forecast"; sheet 3 B7; principles 7, 9 and 10). Numbers had to be drawn elsewhere and brought in as a picture, which cannot be read in a small box and full screen both. **A table or a `.json` is a thing of the show now**, like a video: dropped on the board, or taken from the Media side, it is an element of kind `chart`, drawn by the render node for the box it is in. **In panels**, each line has an axis of its own in its own unit; **together**, they are on one, each as a part of its own highest where their units differ, and the chart says so. What the file says must stand under it, and where it is from, is always there, and a line the file keeps off the air is nowhere on the board. **On its row** each line is a key: a press takes it out or puts it back, and the last one stays; under them PANELS and TOGETHER. The colour of a line is its own whatever is beside it. Two cases of a thing ("as usual", "with twice as much") are two colours in panels and a broken and a whole line together. **A MOVE from over the shoulder to the full screen** carries it there: box, axes, letters and lines go on together, and the lines of the one look become those of the other. A chart that comes anew draws its lines from the left. It wears a frame (row 69) like any picture | §7.3, §7.20 (new), §16.4, §16.4a (8, 11), §16.5, §19.2.2, §20 | `nbe-core` `chart.rs` (new: the reader), `unbuilt.rs`, `preflight.rs`; `nbe-engine` `chart.rs` (new: the drawing), `render.rs`, `scene.rs`, `media.rs`, `text_prep.rs`, `entrance.rs`, `frame.rs`, `directive.rs`; `nbe-protocol`, `nbe-preflight`, `manifest.v0.4.json`; `protocol.ts`, `state.ts`, `media.ts`, `package.ts`, `rundown.ts`, `scenes.ts`, `commands/element.ts`, `commands/rundown.ts`; `ChartLook.swift` (new), `ChartKeys.swift` (new), `ElementInspector.swift`, `ScenePane.swift`, `MediaFiles.swift`, `MediaLibrary.swift`, `Story.swift`, `FileDrag.swift`; tests: `chart.rs` in `nbe-core` and in `nbe-engine` (new), `tests/charts.rs` in `nbe-engine` (7, new: the pixels) and in `nbe-preflight` (3, new), `charts.test.ts` (7, new), `ChartLookTests.swift` (new), `BoardHandsTests.swift`, `StoryTests.swift`, `MediaFilesTests.swift`, `live-show.e2e.ts` |
 | 71 | **The ticker reads the news** (the operator, 2026-12-27: "I'm going to build my own feed later. For now it just needs to work with RSS generally"; sheet 3 B6: "feed is a source, ticker is element", speed, pause, breaking override; principles 7 and 10). `ticker.setSource` had a source `rss` with nothing behind it, and the ticker was one picture of all its words, twice: a dozen headlines did not fit into it, and any change of them began it anew in the middle of a word. **The operator gives the address of a feed on the board, and its headlines go by.** RSS, Atom and JSON Feed are read, well made or not; what is taken is one line of plain words for each story, never markup. Up to six feeds take turns, are asked again every two minutes for what has changed, and keep their last headlines when a server is down; the board says which, and why. **MY LINES, NEWS and BOTH are three keys** over the list of what goes by, in its order; a line is typed above it, and goes on with Return. Each line has a key that takes it out: a headline that was left out stays out until it is put back, and one's own is in the field again, to be changed. **What comes in waits its turn:** the words a viewer is reading never move or go, unless the operator took that very line out. **BREAKING** goes alone, a red word before it, until it is taken off. A fader says how fast it goes, PAUSE stops it, and it goes by in a row or one headline at a time. A control plane or a render node that starts again has all of it as it was. A show does not say what this Mac reads: a rule, a deck key or a package that names a feed is refused, and no feed leads this Mac into its own network unless the operator typed that very address. | §6.5, §13.2, §13.4.1, §16.7, §16.7a | `belt.rs`, `tests/ticker.rs`; `ticker.ts`, `news.ts`, `feed-reader.ts`, `feed-reach.ts` |
 | 72 | **A routine: one key that does several things** (sheet 3 C3: "one button, multi-step sequence (scene+graphic+sound+guest)", "both record-by-doing and build-from-list"; C4: time, an item's start and end, a guest joins, "small set first"; C1: "hold/kill switch always visible, one press stops it"; principles 1, 7 and 10). Going to a break took five presses in the right order, live, and what began by itself was written into the show's file beforehand (§13). **A routine is a list of steps with a number and a name, and it may have a WHEN.** It is made in two ways, and one goes on from the other: WATCH ME, and what the operator does is its steps, with their pauses; or steps are added from a list and taken out. A press runs it, another stops it where it is, and its key says which step it is at. **A WHEN lets it begin by itself:** at a time of day, a while after START, with a scene, after its video, when a guest joins. It is one thing for macros and for triggers: what a hand can start is what can start by itself, to be tried by hand first. **BY THEMSELVES** is one key for all of them, in sight on the board while there is one that could begin: off, none begins and each that began by itself stops where it is. Every step is a command the operator could give, with the same refusals and the same line in the audit log; one that is refused ends the routine, which says at which step and why, for what comes after was meant for the show as that step would have left it. What a routine does begins no routine. No step stops the show, a stream or a take, opens a camera or a page, or says where the show goes: those stay under the operator's hand, and a show may not make a routine, though a key of its may run one. They are kept with the show and are no change to it. A sound that gets loud and a file that appears begin none yet. | §13.4.1, §13.6, §16.10a | `routines.ts`, `commands/routine.ts`, `automation.ts`, `routines.test.ts`; `RoutineDesk.swift` |
+| 73 | **The slate stays out of a healthy show, says why it is up, and comes off again** (the operator's fresh-eyes run of 2026-12-28: "the slate can interrupt a healthy show by itself — the Mac falling briefly behind, an on-air camera losing its picture for half a second, taking Guest with nobody connected — and after pressing SLATE I can't return straight to the scene I was on"; principles 1, 4 and 10). **It goes up by itself only when there is nothing else to show.** Three late frames were enough for the watchdog; now the View must have all but stopped for 3 s, moving less than five times a second. A camera or a guest that fills the picture is lost after 3 s without a new one, not 0.5 s, and its last picture stays until then; a camera in a box no longer takes the show down at all, as a guest there already did not. A View that could not be drawn is tried again by itself after a second, and then ever more seldom, instead of waiting for a hand. **SLATE is a switch.** `view.fallback` takes `on: false`: the slate goes, and the scene it was over is there as it was, its clip further on and its microphone never gone. The same key, the scene's own tile, the shield, the key **S** or **BACK TO** on the View do it; a double click counts once. A take still clears it. **It says why.** The tick carries `fallbackBy`, and the board says on the View, by the scenes and at the right what it is for and whether it goes by itself; a slate that goes by itself cannot be pressed away, and says so. The render node reports a change at once, not at its next second. **It is not taken by accident.** A scene that is all one guest who has not joined, or all one camera that gives nothing, says **NO GUEST** or **NO CAMERA** on its tile, and `view.take`, `view.cut` and the T-bar's first move refuse it with the reason; `anyway: true` puts it on all the same, which the board sends at a second press within 5 s. The Stream Deck's FALLBACK key is as it was. The board's key S was the story's, which is **T** now; SLATE stands apart from TO BLACK | 7.14, 10.1, 10.3, 11.5.3, 13.4.1, 16.2, AC-7 | `watchdog.rs`, `render.rs` (`draw_again`, `check_live_loss`), `live.rs`, `state.rs` (`fallback_by`), `directive.rs` (`on_fallback`), `channel.rs`; `state.ts` (`liftSlate`, `notThere`, `requireLiveThere`), `commands/view.ts`, `telemetry.ts`; `Slate.swift`, `OperateBoard.swift`, `OperateDesign.swift`, `Lamps.swift`; tests: `watchdog.rs` (4), `live.rs` (changed), `prompt11_watchdog.rs`, `prompt11_slate.rs`, `prompt04.rs`, `prompt07_spine.rs` (1), `made_scenes.rs`, `slate.test.ts` (7), `SlateTests` (7), `BoardHandsTests` (4), `live-show.e2e.ts` (2, read off the recorded picture), `camera-capture.e2e.ts` |
 
 v0.4.45 — **drafted by engineering under the operator's goal of 2026-12-18
 ("enable me to run my show": assemble everything needed to operate a real
@@ -2499,6 +2500,29 @@ Fallback triggers:
 
 Fallback MUST be automatic and MUST NOT require operator action.
 
+**The slate interrupts a show only when there is nothing else to show
+(normative, new in v0.4.46, row 73).** Each automatic trigger waits until the
+viewers would otherwise see a picture that has stopped: 3 s for a View that has
+all but stopped (§10.3) and for a camera or a guest that fills the frame
+(§11.5.3). Until then the last picture stays. A View that could not be drawn
+goes to the slate at once, for there is no picture; the render node MUST try to
+draw it again by itself, 30 frames later, and after twice as many each time it
+fails, up to 900.
+
+**The operator's slate comes off as it went on (normative, new in v0.4.46, row
+73).** `view.fallback` with `on: false` takes it off. The item on air stays the
+View's item under any slate and goes on by the master clock, so it is there as
+it was. It takes off the operator's slate and a failed render's; never the
+watchdog's or a lost source's, which go when their cause does. It is refused
+with `E_FORBIDDEN_STATE` when the item on air is `MISSING` or `ERROR`: there is
+nothing under the slate to go back to.
+
+**Who holds it (normative, new in v0.4.46, row 73).** While it is up the §10.1
+tick says why in `fallbackBy`, one or more of: `held` (the operator, or the file
+of the item on air is gone), `late` (the watchdog), `draw` (the View could not
+be drawn), `live:<source>` (that camera or guest is lost). The render node MUST
+report a change of the slate at once, not at its next periodic report.
+
 **The fallback slate composites above the overlay level (normative, new in v0.4.3).**
 A fallback cut MUST cover the whole View — ticker, logo bug, breaking banner and
 clock included. An operator seeing the slate is seeing that the show is off air,
@@ -3927,8 +3951,8 @@ Two processes hold the truth for different fields, and the control plane is the 
 
 | Owner | Fields |
 |---|---|
-| Control plane | `showState`, `viewItem`, `previewItem`, `automationHold`, ~~`streamState`, `recordState` (as commanded)~~ `commandedStreamState`, `commandedRecordState` (as commanded), `streamState`, `recordState`, `streamFailure`, `recordFailure` (derived from the belief and the render node's report, v0.4.41 row 1), `engineRefusal` (the render node's last `directiveRefused`, held by the control plane, v0.4.41 row 2), `recordMinutesLeft` (derived from `recordSpaceMib`, v0.4.41 row 3), `directivesDropped` (directives a connected render node did not take since the control plane started, v0.4.44 row 2), `alerts` and `health` (§10.1.2, v0.4.8 row 8) |
-| Render node | `masterClockFrame`, `masterClockState`, `droppedFramesTotal`, `renderGpuTimeMs`, `decodeSessions`, `vramUsedMib`, `textureCacheUsedMib`, `streamBufferMs`, `streamBaseFrame` (v0.4.42 row 3), `streamDelayMs` and `streamDumps` (v0.4.46 row 14: while a stream runs delayed, its delay and its DUMPs; absent otherwise), `streamDrainLeftMs` (v0.4.46 row 15: after END STREAM on a delayed stream, ms until its audience has been sent the end and it closes; absent otherwise), `streamPlaces` (v0.4.46 row 42: while a stream runs, each place it goes to: `id`, its own `state`, its `trouble` while it has one, and `dropped`, the pictures it had no room for; absent for a stream on a `url` of its own), `recordSpaceMib`, `masterClockDriftMs`, `fallbackActive`, `degradationRung`, `qualityProfile` (effective), `audioUnderrunsTotal`, `audioDriftMs`, `busPeakDbfs`, `micClosed` (v0.4.46 row 38), `recordTapPath`, `recordTapReason`, `streamTransportState` (new in v0.4.6), `watchdogTripsTotal`, `watchdogClearsTotal` (new in v0.4.7), `readAheadMissesTotal`, `decodeFailuresTotal`, `unattributableDecodeFailuresTotal` (new in v0.4.8) |
+| Control plane | `showState`, `viewItem`, `previewItem`, `automationHold`, ~~`streamState`, `recordState` (as commanded)~~ `commandedStreamState`, `commandedRecordState` (as commanded), `streamState`, `recordState`, `streamFailure`, `recordFailure` (derived from the belief and the render node's report, v0.4.41 row 1), `engineRefusal` (the render node's last `directiveRefused`, held by the control plane, v0.4.41 row 2), `recordMinutesLeft` (derived from `recordSpaceMib`, v0.4.41 row 3), `directivesDropped` (directives a connected render node did not take since the control plane started, v0.4.44 row 2), `alerts` and `health` (§10.1.2, v0.4.8 row 8), `notThere` (v0.4.46 row 73: the items that would put the slate up now, §11.5.3) |
+| Render node | `masterClockFrame`, `masterClockState`, `droppedFramesTotal`, `renderGpuTimeMs`, `decodeSessions`, `vramUsedMib`, `textureCacheUsedMib`, `streamBufferMs`, `streamBaseFrame` (v0.4.42 row 3), `streamDelayMs` and `streamDumps` (v0.4.46 row 14: while a stream runs delayed, its delay and its DUMPs; absent otherwise), `streamDrainLeftMs` (v0.4.46 row 15: after END STREAM on a delayed stream, ms until its audience has been sent the end and it closes; absent otherwise), `streamPlaces` (v0.4.46 row 42: while a stream runs, each place it goes to: `id`, its own `state`, its `trouble` while it has one, and `dropped`, the pictures it had no room for; absent for a stream on a `url` of its own), `recordSpaceMib`, `masterClockDriftMs`, `fallbackActive`, `fallbackBy` (v0.4.46 row 73: who holds the slate, §7.14; absent when nobody does), `degradationRung`, `qualityProfile` (effective), `audioUnderrunsTotal`, `audioDriftMs`, `busPeakDbfs`, `micClosed` (v0.4.46 row 38), `recordTapPath`, `recordTapReason`, `streamTransportState` (new in v0.4.6), `watchdogTripsTotal`, `watchdogClearsTotal` (new in v0.4.7), `readAheadMissesTotal`, `decodeFailuresTotal`, `unattributableDecodeFailuresTotal` (new in v0.4.8) |
 
 **`qualityProfile` has two sources and one winner (clarified in v0.3.2).** The manifest declares a profile and Section 10.5 has the engine probe the hardware. These are different statements:
 
@@ -4165,18 +4189,28 @@ by 1.5 budgets did not trip, and three frames each late by under one budget did.
 There was also no fault counter, and the slate never came down. The text below
 writes the accumulation as built and adds the two missing mechanisms.*
 
-**The trip (normative).** For each View frame that misses its deadline, the
-watchdog counts `ceil(late ÷ budget)` missed frames. `late` is how far past the
-deadline the frame was submitted, and `budget` is one house frame. The counts
-are summed over consecutive late frames, and an on-time frame resets the sum to
-zero. When the sum exceeds **2**, the watchdog trips. Both directions follow,
-and both are pinned:
+**The trip (normative, rewritten in v0.4.46, row 73).** For each View frame that
+misses its deadline, the watchdog counts `ceil(late ÷ budget)` missed frames.
+`late` is how far past the deadline the frame was submitted, and `budget` is one
+house frame. It looks back over the last **3 s** of the show, in frames drawn
+and missed. When at least **5 of 6** of them were missed, the View has all but
+stopped: it moves less than five times a second. The next late frame then trips
+the watchdog. One frame counts for at most a third of the 3 s, so a single frame
+never trips it, however long it took: it is over when it is drawn. A show that
+only looks poor, at ten pictures a second for as long as it may be, goes on.
 
-- A single frame late by more than two budgets trips on its own.
-- A single frame late by more than one budget and at most two does **not**
-  trip: it counts 2, and 2 is not above 2.
-- Three consecutive frames, each late by at most one budget, trip on the third,
-  although none misses its deadline by more than a frame.
+*What stood here until v0.4.46 row 73 (the counts summed over consecutive late
+frames, tripping above 2) put the slate up for a tenth of a second of trouble,
+and held it for a second or more: worse for the viewers than what it covered.
+It read:* ~~The counts are summed over consecutive late frames, and an on-time
+frame resets the sum to zero. When the sum exceeds **2**, the watchdog trips.
+Both directions follow, and both are pinned:~~
+
+- ~~A single frame late by more than two budgets trips on its own.~~
+- ~~A single frame late by more than one budget and at most two does **not**
+  trip: it counts 2, and 2 is not above 2.~~
+- ~~Three consecutive frames, each late by at most one budget, trip on the third,
+  although none misses its deadline by more than a frame.~~
 
 **A machine that stood still (normative, new in v0.4.46, row 43).** Time in
 which the whole engine stood still is not part of `late`. Such a frame counts
@@ -4201,9 +4235,10 @@ slate do not trip it again.
 watchdog MUST clear the slate it activated, log the recovery, and increment
 `watchdogClearsTotal`. K is one second at 30 fps, and it is the same evidence
 on which §10.5's ladder restores to nominal. Any late frame restarts the run,
-and one on-time frame clears nothing. The clear threshold sits an order of
+and one on-time frame clears nothing. ~~The clear threshold sits an order of
 magnitude above the trip, so the slate cannot alternate with the program at
-frame rate.
+frame rate.~~ What went before is then forgotten: another trip takes 3 s again
+(v0.4.46 row 73).
 
 **The watchdog releases only its own slate.** A slate held by another source —
 the operator's `view.fallback`, a resync snapshot that says so, or a View render
@@ -4212,12 +4247,13 @@ failure — stays on air through the watchdog's recovery.
 **Release parity (normative, new in v0.4.7, PR #34's fix round).** When the
 control plane clears `fallbackActive`, the operator's slate (`view.fallback`, a
 resync that says so, or a render failure) is released wherever that clear
-reaches the engine. The engine has ~~three~~ four release points:
+reaches the engine. The engine has ~~three~~ ~~four~~ five release points:
 
 1. a take or a cut (§13.4.1);
 2. a `show.load`;
 3. a resync that reports `false`;
-4. a `show.unload` (v0.4.44 row 3).
+4. a `show.unload` (v0.4.44 row 3);
+5. a `view.fallback` with `on: false` (v0.4.46 row 73).
 
 A resync is a replay of the control plane's state, not a place where the
 control plane clears the flag. It is how a take or a load the engine missed
@@ -4512,21 +4548,26 @@ If no new complete frame has arrived, the compositor MUST repeat the previous gu
 If no guest frame has arrived for more than:
 
 ```text
-500 ms
+3000 ms
 ```
+
+(500 ms until v0.4.46 row 73: a cable that is touched, or a phone that dozes,
+is back within a second or two; its last picture stays until then)
 
 the guest element MUST display a placeholder.
 
 If the guest element is the only meaningful view source and no placeholder is available, the engine MUST activate fallback slate.
 
-**The 500 ms are the show's (normative, v0.4.46 row 43).** For a camera as for a
+**These 3 s are the show's (normative, v0.4.46 row 43).** For a camera as for a
 guest, they are counted while the render loop runs and looks for a frame: one
 look counts for 100 ms at the most. A machine that stands still takes the
 capture with it, so time in which nothing was drawn MUST NOT count as a source
 that is lost. A source that gives nothing off the View is counted there too, and
 is lost at once when it is taken.
 
-*As built (v0.4.45 row 1):* a guest layer that fills the frame is the only meaningful source, and its loss takes the slate; a guest in a box draws nothing until frames arrive, and the View stays on air. No placeholder picture is drawn yet.
+*As built (v0.4.45 row 1):* a guest layer that fills the frame is the only meaningful source, and its loss takes the slate; a guest in a box draws nothing until frames arrive, and the View stays on air. No placeholder picture is drawn yet. *v0.4.46 row 73:* a camera goes by the same rule: one that fills the frame takes the slate, one in a box keeps its last picture. The §10.1 tick's `liveInputs` lines say `lost` for each source that gives no picture by this judgement, on the View or not.
+
+**A source that is not there is not taken by accident (normative, v0.4.46 row 73).** The control plane knows from those lines which items would put the slate up at once: those whose picture is filled by a camera or a guest that is lost, or by a guest who has not joined. The client tick lists them in `notThere`, `{ itemId, sources }` each. `view.take`, `view.cut` and the first move of `view.tbar` MUST refuse such an item with `E_FORBIDDEN_STATE` and `details.notThere`, unless a take or a cut says `anyway: true`. Without a report of the render node nobody knows, and nothing is refused.
 
 Guest video SHOULD sync to guest audio presentation time, not to master clock.
 
@@ -4951,7 +4992,7 @@ name their owners.
 | `streamState` | `"idle"`, `"live"`, `"held"` | `live` by `stream.start`; `idle` by `stream.stop` and by `show.stop`'s acknowledgement (§5.9.5). **`held` has no writer yet**: exception 1. `"reconnecting"` is not in it: no handler ever wrote it, and a redial is `streamTransportState`'s (§10.1), while `streamState` stays `live` through one |
 | `recordState` | `"idle"`, `"recording"` | `recording` by `record.start`; `idle` by `record.stop` and by `show.stop`'s acknowledgement. No `held`: exception 2 |
 | `automationHold` | `true`, `false` | `automation.hold`, and `snapshot.recall` restoring it (§13.5) |
-| `fallbackActive` | `true`, `false` | `true` by `view.fallback`, and when the view item goes `MISSING` or `ERROR` (§17); `false` by a take, by `show.load` and by `show.unload` |
+| `fallbackActive` | `true`, `false` | `true` by `view.fallback`, and when the view item goes `MISSING` or `ERROR` (§17); `false` by a take, by `view.fallback` with `on: false` (v0.4.46 row 73), by `show.load` and by `show.unload` |
 | `itemState` | `"READY"`, `"ARMED"`, `"LIVE"`, `"PLAYING"`, `"DONE"`, `"MISSING"`, `"ERROR"` | §17's item state machine; an item never written reads `READY` |
 
 **The exceptions, each named with its owner.**
@@ -5141,7 +5182,7 @@ does. The trigger readings the cells assume:
 | `preview.set`, `item.arm`, `item.unarm`, `item.reset` | yes — the §17 item transitions their cells name | no — nothing goes on air | no | — | §16.2, §16.4 cells; `commands/view.ts`, `commands/sequence.ts`; `state.ts` `armItem`, `unarmItem`, `resetItem` |
 | `scene.arm`, `scene.apply` | ~~yes~~ — scene `ARMED`, or applied to its target bus; ~~fires no `stateChange` rule: none of the fields it changes is one a rule can name (§13.2's params table; `STATE_FIELDS`, `nbe-core` `automation.rs`; the control plane's `stateChanges()` diffs only those)~~. *Amended in Prompt 11 WU5 (§2c); that amendment struck in PR #34's fix round:* ~~**`scene.arm`: `previewItem`, only when the preview is empty** (`state.ts` `armScene`: `if (this.previewItem == null) this.previewItem = sceneId`). A conditional write is still an edge, because cycle detection asks what a command CAN cause. `scene.apply` changes scene states only, which no rule can name.~~ *The two-key pass of 2026-09-29 found the WU5 wording wrong: WU5's probe ran with the preview already set.* **In this build both are refused unbuilt and change nothing, so the row has no edge** *(v0.4.44 row 1, §2c: the struck edge was the control plane's alone; the render node's preview never changed)* | no — a scene is not a timed item, and the engine does not route either command | no | — | §16.3 cells; `state.ts` `armScene` (~~scene states only~~ scene states, and an empty preview), `applyScene` (scene states only) |
 | `snapshot.recall` | yes — view state, item states, overlays and `automationHold` restored wholesale | **no under B3** — it is not a take; but it can set `viewItem` without one, so an evaluator that keys `mediaStart` on `viewItem` would put it in this column. *(Unchanged by v0.4.8 row 1: the engine now airs the recalled item, but B3 keys `mediaStart` on the take, and a recall is not one)* | ~~no~~ **can, deferred** *(v0.4.8 row 1, §2c)* — the engine applies a recall through the take's own application, so the take's end scheduling runs: the outgoing item's pending end is cancelled, and an end is scheduled when the payload carries ~~`durationFrames`~~ `itemDurationFrames` *(§2c, v0.4.8 row 2: the old field was the transition's length)*. ~~A recall's resolved cut carries none in this tree, so the cell over-approximates;~~ *(§2c, v0.4.8 row 2: a recall of a timed item now carries the recalled item's own duration, so the edge is real. It over-approximates in ~~two ways only~~ three ways: a recall of an untimed item schedules no end, a recall to an empty View schedules none either (`clear_view`; §2c, PR #37's two-key pass), and)* no item is named in the payload (a snapshot is runtime state), so any item's end counts | ~~—~~ `audioLevel`, **deferred** *(v0.4.8 row 1)* — the recall swaps the clip bus's source, as a take does | §16.11 cell; `state.ts` `recallSnapshot`; ~~`directive.rs` routing (not routed)~~ *(§2c, v0.4.8 row 1: the engine did not route the command, so a recall moved the control plane's View while the old View stayed on air)* `commands/state.ts` (the resolved directive: `target.itemRef` only when the View changes, `resolveTransition`'s cut, `visibleOverlays`); `directive.rs` `on_recall` → `apply_take` **without** the release of `Held` — a recall does not clear `fallbackActive`, so release parity (§10.3) puts no release here — plus `replace_overlays` and `clear_view` |
-| `view.fallback` | yes — `fallbackActive` | no — the fallback slate is not an item | no | — | §16.2 cell; `commands/view.ts`; `directive.rs` `on_fallback` |
+| `view.fallback` | yes — `fallbackActive`, `true`, or `false` with `on: false` (v0.4.46 row 73) | no — the fallback slate is not an item | no | — | §16.2 cell; `commands/view.ts`; `directive.rs` `on_fallback` |
 | `view.ftb` | no — `ftbActive` is not a field a rule can name (§13.4.1); the change reaches clients in the state frame *(v0.4.20 row 1)* | no — a fade is not an item | no | — | §16.2 cell; `commands/view.ts`; `directive.rs` `on_ftb` |
 | `preview.play` | no — whether the Preview's clip runs is not a field a rule can name *(v0.4.46 row 4)* | no — nothing goes on air | no | — | §16.2 cell; `commands/view.ts`; `directive.rs` `on_preview_play` |
 | `view.tbar` | the first move off the top, as `view.take`: `viewItem`, `previewItem`, `fallbackActive`, `itemState`; a later move: none *(v0.4.46 row 9)* | the first move, as `view.take` | deferred, as `view.take` | — | §16.2 cell; `commands/view.ts`; `directive.rs` `apply_take`, `on_tbar` |
@@ -5533,10 +5574,10 @@ A warnings-only package is loadable — warnings exist to be seen and judged —
 |---|---|---|---|---|
 | `preview.set` | `{ itemRef: string }` | item exists and READY/ARMED | target `READY -> ARMED`; previous preview may return to READY; a clip on the Preview waits on its first frame *(v0.4.46 row 4)* | `E_NOT_FOUND`, `E_ASSET_MISSING` |
 | `preview.play` | `{ playing: boolean }` *(v0.4.46 row 4)* | an item on the Preview | the Preview's clip runs on from the frame it waits on (`true`) or waits on the frame it shows (`false`); a live input or a loop runs either way; `previewPlaying` follows, until the next `preview.set` | `E_FORBIDDEN_STATE` |
-| `view.take` | see below | preview armed | preview item becomes LIVE or PLAYING; previous live becomes READY; audio transition executes | `E_FORBIDDEN_STATE`, `E_AUDIO`, `E_ENGINE` |
-| `view.cut` | `{ itemRef: string }` | item exists | immediate view switch to item | `E_NOT_FOUND`, `E_FORBIDDEN_STATE` |
+| `view.take` | see below | preview armed; its camera or guest is there, or `anyway: true` (§11.5.3, v0.4.46 row 73) | preview item becomes LIVE or PLAYING; previous live becomes READY; audio transition executes | `E_FORBIDDEN_STATE`, `E_AUDIO`, `E_ENGINE` |
+| `view.cut` | `{ itemRef: string, anyway?: boolean }` | item exists; its camera or guest is there, or `anyway` (§11.5.3, v0.4.46 row 73) | immediate view switch to item; to the item on air under the slate, the slate off | `E_NOT_FOUND`, `E_FORBIDDEN_STATE` |
 | `view.tbar` | `{ position: 0…1, transition?: "mix" \| "wipe" \| "move", durationFrames?: 1…600, direction?: "right" \| "left" \| "down" \| "up" }` *(v0.4.46 row 9; `move`, row 18)* | the first move off the top: an item on the Preview; later moves: a take in the hand | the first move with `position` above 0 is a take of the Preview's item that the hand holds (a mix unless `transition` names a wipe; `durationFrames` sets only its sound's length; `direction` a wipe's edge): the item is on air from that move, as with `view.take`, and the View shows it at `position`; `tbar` is `{ item, position }`. Later moves carry it on to a greater position and never back (a move back or to where it is changes nothing and sends nothing); 1 completes it and `tbar` is null. Any other take, a cut, a recall, a load, an unload or a render-node resync lets go of it (`tbar` null) | `E_BAD_PAYLOAD`, `E_FORBIDDEN_STATE` (nothing on the Preview at the first move) |
-| `view.fallback` | `{ reason?: string }` | always allowed | VIEW switches to fallback slate | `E_ENGINE` |
+| `view.fallback` | `{ on?: boolean, reason?: string }` | always allowed to put up | VIEW switches to fallback slate; with `on: false` (v0.4.46 row 73) the operator's slate comes off and the item under it is on air as it was (§7.14) | `E_FORBIDDEN_STATE`, `E_ENGINE` |
 | `view.ftb` | `{ on: boolean, durationFrames?: integer 1..600 }` *(v0.4.20 row 1)* | always allowed | the View fades to black (`on`) or back over `durationFrames` (default 30); `ftbActive` follows `on` (§7.16) | `E_BAD_PAYLOAD` |
 
 `view.take` payload schema:
@@ -6598,7 +6639,7 @@ If the render process is killed with `SIGKILL` during recording, the resulting f
 
 ## AC-7 — Fallback slate latency
 
-If a live item source fails, the engine MUST cut to the fallback slate no later than one frame after the missed deadline.
+If a live item source fails, the engine MUST cut to the fallback slate no later than one frame after the missed deadline. The deadline is the source's own (§11.5.3): 3 s without a new picture, for one that fills the frame (v0.4.46 row 73).
 
 Measurement:
 

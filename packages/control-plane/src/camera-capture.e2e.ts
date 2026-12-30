@@ -6,7 +6,7 @@
 //! The synthetic camera stamps each frame with its sequence number as sixteen
 //! black-or-white blocks (`live.rs` `synthetic_frame`), so the recording
 //! says, frame by frame, which camera frame went to air. It stalls once for
-//! 1.5 s (`NBE_SYNTHETIC_CAMERA_STALL`), which must put the fallback slate up
+//! 4.5 s (`NBE_SYNTHETIC_CAMERA_STALL`), which must put the fallback slate up
 //! after `LIVE_LOSS_MS` and take it down after frames return.
 //!
 //! Not in `npm test`: it needs the engine binary, a hardware H.264 encoder and
@@ -36,7 +36,9 @@ const FFMPEG = process.env.NBE_FFMPEG ?? "ffmpeg";
 const APPLY_MS = 20_000;
 /** The synthetic camera stalls after this many frames (counted from show.load), for STALL_MS. */
 const STALL_AFTER = 150;
-const STALL_MS = 1500;
+const STALL_MS = 4500;
+/** The engine's `LIVE_LOSS_MS`: how long its last picture stays (SPEC §10.3, v0.4.46 row 73). */
+const LOSS_MS = 3000;
 /** Decoded at a quarter of 1080p: enough for 24-pixel code blocks. */
 const W = 480;
 const H = 270;
@@ -348,10 +350,10 @@ test("[C] a stalled camera puts the fallback slate up within LIVE_LOSS_MS and a 
   const latency = engineLossLatencyMs();
   console.log(`camera loss: the newest frame was ${age} ms old when the slate went up; ${latency} ms after the stall line`);
   assert.ok(Number.isFinite(age), `the engine's loss line carries the frame age: ${lossLine}`);
-  assert.ok(age >= 500, `not before LIVE_LOSS_MS (${age} ms)`);
-  assert.ok(age <= 1000, `within a second on any machine (${age} ms)`);
-  normativeOnly("the slate within one frame of the 500 ms deadline", () =>
-    assert.ok(age <= 500 + 34 + 10, `${age} ms: at most 500 ms + one frame (+10 ms of scheduling)`),
+  assert.ok(age >= LOSS_MS, `not before LIVE_LOSS_MS (${age} ms)`);
+  assert.ok(age <= LOSS_MS + 500, `within half a second of it on any machine (${age} ms)`);
+  normativeOnly("the slate within one frame of the deadline", () =>
+    assert.ok(age <= LOSS_MS + 34 + 10, `${age} ms: at most ${LOSS_MS} ms + one frame (+10 ms of scheduling)`),
   );
   // Sampled from the engine's own loss line (same machine clock as the take's
   // start): the tick that reported it may lag it by up to a second.
@@ -362,6 +364,9 @@ test("[C] a stalled camera puts the fallback slate up within LIVE_LOSS_MS and a 
   // The slate PNG's red is 127; through the H.264 take it decodes near 115.
   assert.ok(r > 90 && r < 145 && g < 12 && b < 12, "the fallback slate is on air during the stall");
   assert.equal(readCode(slate), null, "no camera code shows through the slate");
+  // Until then the viewers have its last picture, and no slate.
+  const kept = [1.5, 0.5].map((before) => readCode(framesFrom((lostAt - recordStartMs) / 1000 - before, 1)[0]!));
+  assert.ok(kept[0] !== null && kept[0] === kept[1], `its last picture stays until the slate: ${JSON.stringify(kept)}`);
 });
 
 test("[C] the engine reports the camera: frames in, uploaded, drawn, and every repeat or skip counted", (t) => {
@@ -456,6 +461,7 @@ test("[C] after the stall the camera is back on air with later frames", (t) => {
   const after = framesFrom((backAt - recordStartMs) / 1000 + 0.3, 5).map(readCode).filter((c): c is number => c !== null);
   console.log(`camera code before ${before}, after recovery ${JSON.stringify(after)}`);
   assert.ok(after.length >= 4, "the camera picture is back");
-  assert.ok(before !== null && before !== undefined && after[0]! > before + STALL_MS / 33, "the frames after recovery are the camera's later frames");
+  // It counts the frames it made, and it made none while it stalled.
+  assert.ok(before !== null && before !== undefined && before < STALL_AFTER && after[0]! > STALL_AFTER, "the frames after recovery are the camera's later frames");
   assert.equal(state.viewItem, "C1", "the control plane's View item never changed");
 });

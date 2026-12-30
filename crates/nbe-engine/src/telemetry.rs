@@ -396,6 +396,7 @@ pub fn build_tick_for_dir(state: &EngineState, record_dir: Option<&Path>) -> Eng
         record_space_mib: state.record_space.read(record_dir),
         master_clock_drift_ms: 0.0,
         fallback_active: state.fallback_active(),
+        fallback_by: state.fallback_by(),
         degradation_rung: state.degradation_rung(),
         // SPEC §10.3 (v0.4.7): the watchdog's fault counter, and its
         // recoveries — on the tick beside `degradationRung`, §10.5's

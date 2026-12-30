@@ -30,10 +30,8 @@ use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 const FRAME_30: Duration = Duration::from_millis(33);
 const OVER_BUDGET: Duration = Duration::from_millis(60);
 /// A wide budget and a delay just past it: every late frame is ONE missed
-/// frame to the watchdog (`ceil(late / budget)`) unless a single render takes
-/// longer than 190 ms — so the pattern below never trips the slate on a busy
-/// runner. (At the 33 ms budget, 36 ms leaves 30 ms of render headroom, which
-/// a loaded machine can spend.)
+/// frame (`ceil(late / budget)`) unless a single render takes longer than
+/// 190 ms, whatever else a runner is doing.
 const WIDE_BUDGET: Duration = Duration::from_millis(200);
 const JUST_LATE: Duration = Duration::from_millis(210);
 
@@ -299,12 +297,9 @@ async fn an_off_air_loop_sheds_under_rung_2_and_is_reacquired_on_take() {
 /// 2 and held there, the on-air loop is never evicted and the View keeps its
 /// cadence.
 ///
-/// The pressure is the maximum the View can take without the §10.3 watchdog
-/// putting the fallback slate on air: rung 1 by two consecutive misses (the
-/// watchdog trips on three), then every other frame late — sustained, never a
-/// third consecutive miss. Under consecutive misses the slate goes up first,
-/// by design, and covers the loop; `the_on_air_loop_stays_resident_under_consecutive_misses`
-/// pins residency there.
+/// The pressure: rung 1 by two consecutive misses, then every other frame
+/// late, sustained. `the_on_air_loop_stays_resident_under_consecutive_misses`
+/// pins residency when every frame is.
 #[tokio::test]
 async fn the_on_air_loop_is_never_shed_and_the_view_keeps_its_cadence() {
     let dir = tempfile::tempdir().unwrap();
@@ -319,7 +314,7 @@ async fn the_on_air_loop_is_never_shed_and_the_view_keeps_its_cadence() {
         render.render_frame(200 + f, Some(WIDE_BUDGET));
         assert!(
             !state.fallback_active(),
-            "frame {f}: the watchdog must not have tripped"
+            "frame {f}: a View that is behind is no slate (§10.3)"
         );
         assert!(
             render.resident_loops().contains("loopA"),
@@ -357,9 +352,9 @@ async fn the_on_air_loop_is_never_shed_and_the_view_keeps_its_cadence() {
     );
 }
 
-/// Consecutive misses: the watchdog's slate goes up (§10.3) before rung 2 can,
-/// and the on-air loop is still never evicted — whatever covers it, the loop
-/// that feeds the View keeps its ring.
+/// Every frame late: the ladder goes all the way, the on-air loop is never
+/// evicted, and the show stays on (§10.3, v0.4.46 row 73: 24 late frames, of
+/// which three were enough for the slate before).
 #[tokio::test]
 async fn the_on_air_loop_stays_resident_under_consecutive_misses() {
     let dir = tempfile::tempdir().unwrap();
@@ -375,9 +370,6 @@ async fn the_on_air_loop_stays_resident_under_consecutive_misses() {
         );
     }
     assert_eq!(state.rung(), Rung::LoopsShed);
-    assert!(
-        state.fallback_active(),
-        "consecutive misses engage the slate (§10.3)"
-    );
+    assert!(!state.fallback_active(), "a moment behind is no slate");
     assert!(!sheds(&render).contains(&"loopA".to_string()));
 }

@@ -25,8 +25,16 @@ const SLATE: [u8; 4] = [12, 200, 90, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const ON_TIME: Duration = Duration::from_secs(5);
-const TRIP_BUDGET: Duration = Duration::from_millis(200);
-const TRIP_WORK: Duration = Duration::from_millis(700);
+
+/// The watchdog's slate up, by what it hears of a View that draws two pictures
+/// a second for more than three (§10.3). That it hears the lateness of the
+/// frames themselves is `prompt11_watchdog`'s.
+fn watchdog_slate(state: &EngineState, render: &mut RenderLoop) {
+    for _ in 0..8 {
+        render.watchdog.report_frame(14, Duration::from_millis(33));
+    }
+    assert!(state.fallback_held_by(FallbackSource::Watchdog));
+}
 
 fn directive(
     command: &str,
@@ -216,11 +224,7 @@ async fn a_cut_releases_the_operators_slate_too() {
 async fn a_take_does_not_release_the_watchdogs_slate() {
     let (_dir, state, handler, mut render) = engine().await;
 
-    // Trip the watchdog: one frame late by more than two budgets.
-    render.injected_view_delay = Some(TRIP_WORK);
-    let late = render.render_frame(1, Some(TRIP_BUDGET)).view_late_by;
-    assert!(late.is_some_and(|l| l > 2 * TRIP_BUDGET), "{late:?}");
-    assert!(state.fallback_held_by(FallbackSource::Watchdog));
+    watchdog_slate(&state, &mut render);
 
     // New content does not cure lateness: the take leaves the watchdog's
     // slate where it is — its release is the recovery's.
@@ -350,10 +354,7 @@ async fn a_show_load_releases_the_operators_slate() {
 async fn a_load_or_a_false_resync_does_not_release_the_watchdogs_slate() {
     let (dir, state, handler, mut render) = engine().await;
 
-    render.injected_view_delay = Some(TRIP_WORK);
-    let late = render.render_frame(1, Some(TRIP_BUDGET)).view_late_by;
-    assert!(late.is_some_and(|l| l > 2 * TRIP_BUDGET), "{late:?}");
-    assert!(state.fallback_held_by(FallbackSource::Watchdog));
+    watchdog_slate(&state, &mut render);
 
     handler.apply(&load(dir.path(), 2)).await.unwrap();
     handler.apply(&resync(3, false)).await.unwrap();
@@ -382,7 +383,7 @@ async fn a_persisting_render_failure_re_engages_after_any_release() {
     render.fail_view = true;
     render.render_frame(1, Some(ON_TIME));
     assert!(
-        state.fallback_held_by(FallbackSource::Held),
+        state.fallback_held_by(FallbackSource::Draw),
         "precondition: the failure engaged the slate"
     );
 
@@ -402,13 +403,105 @@ async fn a_persisting_render_failure_re_engages_after_any_release() {
     for (i, (what, d)) in releases.into_iter().enumerate() {
         handler.apply(&d).await.unwrap();
         assert!(
-            !state.fallback_held_by(FallbackSource::Held),
-            "{what} released the operator's slate"
+            !state.fallback_active(),
+            "{what} released the slate of a View that could not be drawn"
         );
         render.render_frame(2 + i as u64, Some(ON_TIME));
         assert!(
-            state.fallback_held_by(FallbackSource::Held),
+            state.fallback_held_by(FallbackSource::Draw),
             "the View still fails after {what}: the next failed frame re-engages the slate"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.46 row 73, the operator's fresh-eyes report of 2026-12-28: "the slate
+// can interrupt a healthy show by itself … and after pressing SLATE I can't
+// return straight to the scene I was on."
+// ---------------------------------------------------------------------------
+
+/// Who the engine's tick says holds the slate.
+fn tick_by(state: &EngineState) -> Vec<String> {
+    match nbe_engine::telemetry::build_tick(state) {
+        EngineFrame::EngineTelemetry { fields, .. } => fields.fallback_by,
+        other => panic!("expected engineTelemetry, got {other:?}"),
+    }
+}
+
+fn slate(sv: u64, on: Option<bool>) -> DirectiveFrame {
+    let payload = match on {
+        Some(on) => serde_json::json!({ "on": on }),
+        None => serde_json::json!({}),
+    };
+    directive("view.fallback", sv, serde_json::json!({}), payload)
+}
+
+#[tokio::test]
+async fn the_slate_taken_off_again_shows_the_scene_that_was_on() {
+    let (_dir, state, handler, mut render) = engine().await;
+    assert!(tick_by(&state).is_empty());
+    for (sv, on) in [(2, None), (4, Some(true))] {
+        handler.apply(&slate(sv, on)).await.unwrap();
+        assert_eq!(view_at(&mut render, sv).await, SLATE);
+        assert_eq!(
+            state.view_item.lock().unwrap().as_deref(),
+            Some("A1"),
+            "it is still the View's, under the slate"
+        );
+        assert_eq!(tick_by(&state), ["held"]);
+        handler.apply(&slate(sv + 1, Some(false))).await.unwrap();
+        assert_eq!(view_at(&mut render, sv + 1).await, RED, "it is back");
+        assert!(!tick_fallback(&state) && tick_by(&state).is_empty());
+    }
+    // Off when it is not on: nothing.
+    handler.apply(&slate(6, Some(false))).await.unwrap();
+    assert_eq!(view_at(&mut render, 6).await, RED);
+}
+
+#[tokio::test]
+async fn the_operators_word_does_not_take_off_the_slate_of_a_mac_that_is_behind() {
+    let (_dir, state, handler, mut render) = engine().await;
+    watchdog_slate(&state, &mut render);
+    handler.apply(&slate(2, None)).await.unwrap();
+    assert_eq!(tick_by(&state), ["held", "late"]);
+    handler.apply(&slate(3, Some(false))).await.unwrap();
+    assert_eq!(
+        tick_by(&state),
+        ["late"],
+        "that one goes when it catches up"
+    );
+    assert_eq!(view_at(&mut render, 1).await, SLATE);
+}
+
+#[tokio::test]
+async fn a_view_that_could_not_be_drawn_once_is_back_by_itself() {
+    use nbe_engine::render::DRAW_AGAIN;
+    let (_dir, state, _handler, mut render) = engine().await;
+    let mut f = 1;
+    let mut fails = |render: &mut RenderLoop| {
+        render.fail_view = true;
+        render.render_frame(1_000 + f, Some(ON_TIME));
+        render.fail_view = false;
+        f += 1;
+    };
+    // After a second; and after twice as long when it happens again at once.
+    for (n, frames) in [(1, DRAW_AGAIN), (2, 2 * DRAW_AGAIN)] {
+        fails(&mut render);
+        assert_eq!(tick_by(&state), ["draw"]);
+        for i in 0..frames {
+            assert_eq!(view_at(&mut render, 2_000 + u64::from(i)).await, SLATE);
+        }
+        assert!(!state.fallback_active(), "time {n}: after {frames} frames");
+        assert_eq!(view_at(&mut render, 3_000).await, RED, "time {n}");
+    }
+    // Once it has been well for that long, it is a first time again.
+    for i in 0..2 * DRAW_AGAIN {
+        render.render_frame(4_000 + u64::from(i), Some(ON_TIME));
+    }
+    fails(&mut render);
+    for i in 0..DRAW_AGAIN {
+        assert!(state.fallback_active(), "frame {i}");
+        render.render_frame(5_000 + u64::from(i), Some(ON_TIME));
+    }
+    assert!(!state.fallback_active());
 }

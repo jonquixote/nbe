@@ -1897,6 +1897,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         signals.unidentified(null, "the engine disconnected");
       }
       if (session.render !== null && session.render.hello !== undefined) engineGoneAt = Date.now();
+      if (session.render !== null) state.noteLive(null);
       session.closed = true;
       stopTelemetry();
       session.render?.registration.unregister();
@@ -2153,6 +2154,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
           });
           observeTransport(frame.streamTransportState);
           observeGuests(frame.liveInputs);
+          // v0.4.46 row 73: before the show is loaded there, its cameras are
+          // the last one's.
+          state.noteLive(state.engineNotLoaded() === null ? (frame.liveInputs ?? null) : null);
           // v0.4.39: the loudness target in force, audited on each change the
           // tick shows (a load that applied a new one), and its clearing when
           // the show is unloaded. Only once the engine has applied the load,

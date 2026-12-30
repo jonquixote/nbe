@@ -32,6 +32,10 @@ export interface TelemetryTick {
   recordSpaceMib: number;
   masterClockDriftMs: number;
   fallbackActive: boolean;
+  /** v0.4.46 row 73: who holds the slate (`held`, `late`, `draw`, `live:<source>`); empty when nobody does. */
+  fallbackBy: string[];
+  /** v0.4.46 row 73: the items that would put the slate up now, with the cameras and guests that are not there. */
+  notThere: { itemId: string; sources: string[] }[];
   degradationRung: number;
   /** SPEC §10.3 (v0.4.7): watchdog trips — the fault counter — and its
    *  recoveries. Engine-owned; 0 when no fresh engine report. */
@@ -229,6 +233,8 @@ export function buildTick(
     recordMinutesLeft: f !== null && f.recordSpaceMib > 0 ? recordMinutesLeft(f.recordSpaceMib) : null,
     masterClockDriftMs: f?.masterClockDriftMs ?? 0,
     fallbackActive: f?.fallbackActive ?? state.fallbackActive,
+    fallbackBy: f?.fallbackBy ?? [],
+    notThere: state.itemsNotThere(),
     degradationRung: f?.degradationRung ?? 0,
     watchdogTripsTotal: f?.watchdogTripsTotal ?? 0,
     watchdogClearsTotal: f?.watchdogClearsTotal ?? 0,

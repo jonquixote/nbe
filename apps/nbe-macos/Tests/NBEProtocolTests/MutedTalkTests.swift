@@ -41,7 +41,7 @@ final class MutedTalkTests: XCTestCase {
         let model = ShellModel()
         for _ in 0..<2 { model.heard(tick(-18), at: Date()) }
         XCTAssertTrue(model.mutedTalk.isOn)
-        let notices = Notices.of(status: StatusSnapshot(), telemetry: Telemetry(), slate: false, armed: [], problem: nil, mutedTalk: true)
+        let notices = Notices.of(status: StatusSnapshot(), telemetry: Telemetry(), slate: .off, armed: [], problem: nil, mutedTalk: true)
         XCTAssertEqual(notices.map(\.id), ["mic.muted"])
         XCTAssertTrue(notices[0].detail.contains("MUTE"))
         let muted = InputRow(id: "mic", kind: .microphone, name: "Microphone", detail: "muted", role: .muted, level: nil, muted: true)

@@ -279,7 +279,11 @@ fn every_change_of_the_view_item_republishes_whether_it_has_audio() {
         serde_json::json!({}),
         serde_json::json!({}),
     ));
-    agrees(&state, None, "view.fallback: the slate, no item");
+    agrees(
+        &state,
+        Some(true),
+        "view.fallback: the slate, over the guest that stays the View's item",
+    );
     apply(recall(9, Some("STILL")));
     agrees(&state, Some(false), "snapshot.recall of a still");
     apply(recall(10, Some("GUEST")));

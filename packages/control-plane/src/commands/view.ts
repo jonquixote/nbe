@@ -7,6 +7,9 @@
 import { CpError, TakeDirectivePayloadSchema, type TakeDirectivePayload } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 
+/** The slate off again, as `view.fallback` sends it (v0.4.46 row 73). */
+const SLATE_OFF = { command: "view.fallback", target: {}, payload: { on: false } };
+
 export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
   reg.set("preview.set", {
     forward: true,
@@ -57,7 +60,8 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       const state = ctx.state;
       const preview = state.previewItem;
       if (!preview) throw new CpError("E_FORBIDDEN_STATE", "no preview item armed");
-      const item = state.requireItem(preview);
+      state.requireItem(preview);
+      if (payload.anyway !== true) state.requireLiveThere(preview);
 
       // Build and validate the directive BEFORE the take mutates anything
       // (the take invariant, on `takePayload` below). The transition resolves
@@ -112,6 +116,7 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       const preview = state.previewItem;
       if (!preview) throw new CpError("E_FORBIDDEN_STATE", "nothing is on the Preview to bring in");
       state.requireItem(preview);
+      state.requireLiveThere(preview);
       // Built and validated before the take mutates anything (the take
       // invariant, on `takePayload` below).
       const asked: Record<string, unknown> = { transition: payload.transition ?? "mix" };
@@ -140,9 +145,13 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       state.requireItem(itemRef);
       const cur = state.itemStateOf(itemRef);
       if (cur === "LIVE" || cur === "PLAYING") {
-        return { data: { item: itemRef, state: cur } }; // already on view
+        // Already on the View. Under the slate (v0.4.46 row 73): off with it.
+        const lifted = state.fallbackActive && itemRef === state.viewItem;
+        if (lifted) state.liftSlate();
+        return { data: { item: itemRef, state: cur }, extraDirectives: lifted ? [SLATE_OFF] : [] };
       }
       state.requireShowable(itemRef);
+      if (payload.anyway !== true) state.requireLiveThere(itemRef);
       // Built and validated before the arm and the take mutate anything (the
       // take invariant, on `takePayload` below).
       const directive = {
@@ -158,7 +167,11 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
 
   reg.set("view.fallback", {
     forward: true,
-    handler: (ctx): HandlerOutput => {
+    handler: (ctx, payload): HandlerOutput => {
+      if (payload.on === false) {
+        ctx.state.liftSlate();
+        return { data: { fallbackActive: false } };
+      }
       ctx.state.fallbackActive = true;
       // The slate ends the View item's captions (v0.4.42 row 4).
       const at = ctx.state.estimatedMasterFrame();

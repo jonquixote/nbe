@@ -23,13 +23,15 @@ use std::time::Duration;
 
 /// A generous budget: with no injected work, a frame is on time.
 const ON_TIME: Duration = Duration::from_secs(5);
-/// Trip frames: 700 ms of work against 200 ms — late by at least 500 ms,
-/// `ceil(late / budget)` ≥ 3 > 2, so ONE frame trips, whatever the render
-/// itself costs.
-const TRIP_BUDGET: Duration = Duration::from_millis(200);
-const TRIP_WORK: Duration = Duration::from_millis(700);
+/// Trip frames: 1200 ms of work against 50 ms, so that each is late by 23
+/// frames and counts for 20, a third of the 60 that are three seconds
+/// (§10.3). Three of them are the trouble, the fourth says that it goes on.
+const TRIP_BUDGET: Duration = Duration::from_millis(50);
+const TRIP_WORK: Duration = Duration::from_millis(1200);
+const TRIP_FRAMES: usize = 4;
 /// A late frame that is not a trip on its own: 210 ms against 200.
 const JUST_LATE: Duration = Duration::from_millis(210);
+const JUST_LATE_BUDGET: Duration = Duration::from_millis(200);
 
 fn directive(command: &str, sv: u64, payload: serde_json::Value) -> DirectiveFrame {
     DirectiveFrame {
@@ -112,14 +114,25 @@ async fn engine() -> (
     (dir, state, handler, render, 1)
 }
 
-fn trip(render: &mut RenderLoop, frame: &mut u64) {
+fn trip(state: &EngineState, render: &mut RenderLoop, frame: &mut u64) {
     render.injected_view_delay = Some(TRIP_WORK);
-    let late = render.render_frame(*frame, Some(TRIP_BUDGET)).view_late_by;
-    *frame += 1;
-    assert!(
-        late.is_some_and(|l| l > 2 * TRIP_BUDGET),
-        "a trip frame is late by more than two budgets: {late:?}"
-    );
+    for n in 1..=TRIP_FRAMES {
+        let up_already = state.fallback_held_by(FallbackSource::Watchdog);
+        let late = render.render_frame(*frame, Some(TRIP_BUDGET)).view_late_by;
+        *frame += 1;
+        assert!(
+            late.is_some_and(|l| l >= TRIP_WORK - TRIP_BUDGET),
+            "a trip frame is late by all but one budget of its work: {late:?}"
+        );
+        assert_eq!(
+            state.fallback_held_by(FallbackSource::Watchdog),
+            up_already || n == TRIP_FRAMES,
+            "three seconds of it, and one more: frame {n}"
+        );
+        if up_already {
+            return;
+        }
+    }
 }
 
 fn on_time(render: &mut RenderLoop, frame: &mut u64, n: u64) {
@@ -142,13 +155,18 @@ fn on_time(render: &mut RenderLoop, frame: &mut u64, n: u64) {
 /// restarts the on-time run, and while the slate is up it adds no trip.
 fn just_late(render: &mut RenderLoop, frame: &mut u64) {
     render.injected_view_delay = Some(JUST_LATE);
-    let late = render.render_frame(*frame, Some(TRIP_BUDGET)).view_late_by;
+    let late = render
+        .render_frame(*frame, Some(JUST_LATE_BUDGET))
+        .view_late_by;
     *frame += 1;
     let late = late.unwrap_or_else(|| {
-        panic!("{JUST_LATE:?} of work against {TRIP_BUDGET:?} is late by construction")
+        panic!("{JUST_LATE:?} of work against {JUST_LATE_BUDGET:?} is late by construction")
     });
     if on_the_normative_machine() {
-        assert!(late <= TRIP_BUDGET, "late by at most one budget: {late:?}");
+        assert!(
+            late <= JUST_LATE_BUDGET,
+            "late by at most one budget: {late:?}"
+        );
     } else {
         eprintln!(
             "SKIP normative: a just-late frame late by at most one budget ({late:?}) — a GitHub Actions runner (GITHUB_ACTIONS=true), not the reference machine (SPEC §0.3)"
@@ -172,7 +190,7 @@ fn counts(state: &EngineState) -> (u64, u64) {
 #[tokio::test]
 async fn a_tripped_watchdog_slate_comes_down_after_k_on_time_frames() {
     let (_dir, state, _h, mut render, mut f) = engine().await;
-    trip(&mut render, &mut f);
+    trip(&state, &mut render, &mut f);
     assert!(state.fallback_active(), "the trip puts the slate up");
     assert!(state.fallback_held_by(FallbackSource::Watchdog));
 
@@ -195,8 +213,8 @@ async fn trips_and_clears_are_counted_once_each_and_ride_the_tick() {
     assert_eq!(counts(&state), (0, 0));
 
     // A trip, then more late frames while the slate is up: ONE fault.
-    trip(&mut render, &mut f);
-    trip(&mut render, &mut f);
+    trip(&state, &mut render, &mut f);
+    trip(&state, &mut render, &mut f);
     just_late(&mut render, &mut f);
     assert_eq!(
         counts(&state),
@@ -207,7 +225,7 @@ async fn trips_and_clears_are_counted_once_each_and_ride_the_tick() {
     assert_eq!(counts(&state), (1, 1), "the recovery is counted");
 
     // A second episode.
-    trip(&mut render, &mut f);
+    trip(&state, &mut render, &mut f);
     assert_eq!(counts(&state), (2, 1));
     on_time(&mut render, &mut f, K);
     assert_eq!(counts(&state), (2, 2));
@@ -229,7 +247,7 @@ async fn trips_and_clears_are_counted_once_each_and_ride_the_tick() {
 #[tokio::test]
 async fn one_on_time_frame_does_not_clear_and_a_late_frame_restarts_the_run() {
     let (_dir, state, _h, mut render, mut f) = engine().await;
-    trip(&mut render, &mut f);
+    trip(&state, &mut render, &mut f);
 
     // Hysteresis: one on-time frame in a bad patch clears nothing.
     on_time(&mut render, &mut f, 1);
@@ -262,8 +280,7 @@ async fn the_recovery_never_releases_an_operators_slate() {
         .apply(&directive("view.fallback", 2, serde_json::json!({})))
         .await
         .unwrap();
-    *state.view_item.lock().unwrap() = Some("A1".into());
-    trip(&mut render, &mut f);
+    trip(&state, &mut render, &mut f);
     assert!(state.fallback_held_by(FallbackSource::Held));
     assert!(state.fallback_held_by(FallbackSource::Watchdog));
 
