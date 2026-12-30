@@ -23,12 +23,29 @@ struct ChatPane: View {
     @State private var over = false
     @State private var carries = false
 
+    @State private var fields = false
+
+    private var whose: some View {
+        Text("What your viewers write is read here, and put on the air with a press. Whose chat is it?")
+            .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if chat.rooms.isEmpty, chat.messages.isEmpty {
-                Text("What your viewers write is read here, and put on the air with a press. Whose chat is it?")
-                    .font(.system(size: 13)).foregroundStyle(Color.faint).fixedSize(horizontal: false, vertical: true)
-                ChatFields(model: model, chat: chat)
+                // Whole where there is room; in a low window its fields open beside it.
+                ViewThatFits(in: .vertical) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        whose
+                        ChatFields(model: model, chat: chat)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        whose
+                        Button { fields = true } label: { KeyWord("SET IT UP") }.buttonStyle(BoardButtonStyle(role: .neutral, lit: true))
+                            .help("Your channel on YouTube and on Twitch")
+                            .popover(isPresented: $fields, arrowEdge: .leading) { ChatFields(model: model, chat: chat).frame(width: 340).padding(16) }
+                    }
+                }
                 Spacer(minLength: 0)
             } else if chat.messages.isEmpty {
                 Text("Nothing written yet").font(.system(size: 13)).foregroundStyle(Color.faint)

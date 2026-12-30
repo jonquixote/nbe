@@ -85,18 +85,25 @@ final class RunningOrderTests: XCTestCase {
         XCTAssertEqual(at(l.viewFrame.midX, l.viewFrame.midY, true), .view)
         XCTAssertEqual(at(l.previewFrame.midX, l.previewFrame.midY, true), .preview)
         XCTAssertEqual(at(l.previewFrame.midX, l.previewFrame.midY, false), .nowhere, "the Preview is off")
-        XCTAssertEqual(at(40, 300, true), .nowhere)
+        XCTAssertEqual(at(40, 300, true), .nowhere, "the inputs")
+        XCTAssertEqual(at(l.width - 40, 600, true), .nowhere, "the library")
         let w = l.tilesFrame.width / 6, y = l.tilesFrame.midY
         XCTAssertEqual(at(l.tilesFrame.minX + w * 0.4, y, true), .gap(0))
         XCTAssertEqual(at(l.tilesFrame.minX + w * 0.6, y, true), .gap(1))
         XCTAssertEqual(at(l.tilesFrame.maxX - 2, y, true), .gap(6), "after the last")
-        XCTAssertEqual(at(l.tilesFrame.minX + w * 2.1, l.tilesFrame.minY - 10, true), .gap(2), "a little off the row is the row still")
+        XCTAssertEqual(at(l.tilesFrame.minX + w * 2.1, l.tilesFrame.minY - 7, true), .gap(2), "a little off the row is the row still")
         XCTAssertEqual(at(l.tilesFrame.minX + w * 2.1, l.tilesFrame.minY - 40, true) == .gap(2), false)
+        // Three scenes do not fill the row.
+        let few = { (i: Int, part: Double) in
+            let tile = SceneGrid.frame(i, count: 3, in: l.tilesFrame)
+            return SceneDrag(item: "A", at: CGPoint(x: tile.minX + tile.width * part, y: y)).target(in: l, count: 3, previewOn: true)
+        }
+        XCTAssertEqual([few(1, 0.4), few(1, 0.6), few(2, 0.4), few(2, 0.6), few(2, 2)], [.gap(1), .gap(2), .gap(2), .gap(3), .gap(3)])
     }
 
     func testTheGapsRunOverTheRows() {
-        let l = layout(1024, 680)
-        let count = 9, tiles = l.tilesFrame
+        let l = layout(1180, 760)
+        let count = 11, tiles = l.tilesFrame
         let shape = SceneGrid.shape(count: count, width: tiles.width)
         XCTAssertGreaterThan(shape.rows, 1)
         let second = SceneGrid.frame(shape.columns, count: count, in: tiles)
@@ -105,12 +112,13 @@ final class RunningOrderTests: XCTestCase {
     }
 
     func testTheTargetsAreWhereThePiecesAre() {
-        for (w, h) in [(1024.0, 680.0), (1440, 900), (2560, 1440), (3440, 900)] {
+        for (w, h) in [(1180.0, 760.0), (1440, 900), (2560, 1440), (3440, 900)] {
             let l = layout(w, h)
             XCTAssertGreaterThanOrEqual(l.viewFrame.minX, l.side)
             XCTAssertLessThanOrEqual(l.viewFrame.maxX, l.side + l.centre)
             XCTAssertLessThanOrEqual(l.previewFrame.maxY, l.tilesFrame.minY, "\(w)x\(h)")
-            XCTAssertEqual(l.tilesFrame.maxY, l.height)
+            XCTAssertEqual(l.tilesFrame.maxY, l.slotsFrame.minY)
+            XCTAssertEqual(l.slotsFrame.maxY, l.height)
         }
     }
 

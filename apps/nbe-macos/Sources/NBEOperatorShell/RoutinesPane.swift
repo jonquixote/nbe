@@ -121,12 +121,14 @@ private struct RoutineKey: View {
             .buttonStyle(BoardButtonStyle(role: runs ? .onAir : .neutral, lit: runs, line: line))
             .disabled(!empty && !model.may(press))
             .help(help(runs))
+            .modifier(SlotCarried(kept: .routine(routine.id), name: routine.name) { if empty { edit() } else if model.may(press) { model.run(press) } })
             Button(action: edit) { Image(systemName: "pencil").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: RoutinesPane.keyHeight).contentShape(Rectangle()) }
                 .buttonStyle(.plain).foregroundStyle(runs ? Color(GlassLight.full(.gold).ink).opacity(0.7) : Color.etched)
                 .help("What \(routine.name) does, and when").accessibilityLabel("Change \(routine.name)")
         }
         .contextMenu {
             Button("Change It", action: edit)
+            SlotLines(kept: .routine(routine.id))
             let out = ShellCommand.routineRemove(id: routine.id)
             Button("Remove") { model.run(out) }.disabled(!model.may(out))
         }

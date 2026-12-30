@@ -66,7 +66,7 @@ extension GraphicPage {
         return isWith(previewItem, show) ? .next : .neutral
     }
 
-    private func isUpWith(_ viewItem: String?, _ show: ShowStateView?, _ onAirSeconds: Double?) -> Bool {
+    func isUpWith(_ viewItem: String?, _ show: ShowStateView?, _ onAirSeconds: Double?) -> Bool {
         guard let g = with(viewItem, show) else { return false }
         return g.seconds.map { (onAirSeconds ?? 0) < $0 } ?? true
     }
@@ -202,5 +202,30 @@ public struct Breaking: Equatable, Sendable {
         let after = items.firstIndex { $0.id == viewItem }.map { $0 + 1 } ?? 0
         return .rundownAdd(.scene(home.id), before: items.indices.contains(after) ? items[after].id : nil,
                            graphic: .init(templateId: t.id, fields: words))
+    }
+}
+
+/// How the Graphics side of the library uses its height (v0.4.46 row 77): the
+/// words to be typed whole, and as many kept graphics as there is room for, one
+/// at the least.
+public struct GraphicsPlan: Equatable, Sendable {
+    public static let row = 30.0
+    /// The kept graphics shown at once.
+    public let rows: Int
+    /// The fields side by side.
+    public let beside: Bool
+    public let gap: Double
+
+    /// The templates' keys, a field, SHOW and its row, and WITH's.
+    static let line = 28.5
+
+    static func form(fields: Int, gap: Double) -> Double { Double(3 + fields) * line + Double(2 + fields) * gap }
+
+    public static func of(kept: Int, fields: Int, height: Double) -> GraphicsPlan {
+        func rows(_ fields: Int, _ gap: Double) -> Int { Int((height - form(fields: fields, gap: gap) - gap - 2) / row) }
+        let tall = rows(fields, 7)
+        if tall >= min(kept, 3) { return GraphicsPlan(rows: max(1, tall), beside: false, gap: 7) }
+        let low = rows(1, 4)
+        return low > tall ? GraphicsPlan(rows: max(1, low), beside: true, gap: 4) : GraphicsPlan(rows: max(1, tall), beside: false, gap: 7)
     }
 }

@@ -1,13 +1,15 @@
 import AppKit
+import Combine
 import NBEClient
 import NBEProtocol
 import NBEShell
 import SwiftUI
 
-// The board: the app's one window, laid out as the operator's
-// circulation plan of 2026-12-19. Inputs come in at the left, the program
-// sits in the centre, outputs go out at the right. Red is on air and green
-// is next, in every zone; every module shown is a working control; nothing
+// The board: the app's one window, laid out by when a hand needs a thing
+// (v0.4.46 row 76). The scenes along the foot, over them the Preview and the
+// transitions, and the View on top; the inputs and the scene in hand at the
+// left, the outputs and the library at the right. Red is on air and green is
+// next, in every zone; every module shown is a working control; nothing
 // scrolls.
 //
 // Decisions live in NBEShell (`OperateDesign.swift`), where tests hold them.
@@ -17,6 +19,7 @@ struct OperateBoard: View {
     @StateObject private var preview = ThumbFeed(bus: .preview)
     @StateObject private var viewFeed = ThumbFeed(bus: .view)
     @StateObject private var deck = ArmedFeed()
+    @StateObject private var shots = SceneShots()
     /// The Preview monitor on or off: the safety level (principle 4).
     @AppStorage("operate.previewOn") private var previewOn = true
     /// The transition the operator picked last, by its switch's id.
@@ -40,8 +43,14 @@ struct OperateBoard: View {
     @State private var storyOpen = boardFixture && UserDefaults.standard.string(forKey: "fixture.story") != nil
     @State private var second = SecondPress()
     @State private var slateKey = OnePress()
+    /// The recall strip (v0.4.46 row 77): a double press of a key is one.
+    @State private var slotKeys: [BoardKey: OnePress] = [:]
+    @StateObject private var slotting = SlotDragFeed()
+    /// A field has the keyboard.
+    @State private var typing = false
     /// A graphic put up goes by itself after `GraphicsPane.time` (row 34).
     @AppStorage(GraphicsPane.timedKey) private var graphicsTimed = false
+    @AppStorage("operate.library") private var library = LibraryTab.sounds.rawValue
 
     private var showState: String? { OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState) }
     /// On the View, as the show says; in the Preview, and on the View next,
@@ -64,18 +73,31 @@ struct OperateBoard: View {
                         .frame(height: OperateLayout.strip)
                         .zIndex(2)
                     HStack(alignment: .top, spacing: 0) {
-                        InColumn(model: model, hands: hands, holding: holding, drop: { drop($0, l) }, join: { join($0, $1, $2) }, sourcing: sourcing, put: { drop($0, on: target($0, l)) },
-                                 cue: { drop(SourceDrag(source: $0, at: .zero), on: previewOn ? .preview : .view) }, bring: { atTheEnd($0) })
+                        LeftColumn(model: model, hands: hands, layout: l, join: { join($0, $1, $2) }, sourcing: sourcing, put: { drop($0, l) },
+                                   story: $story, storyOpen: storyOpen, pick: pick, addStory: addStory, close: close)
                             .frame(width: l.side, height: l.body, alignment: .top)
                         centre(l)
                             .frame(width: l.centre, height: l.body, alignment: .top)
-                        OutColumn(model: model, armed: $armed,
-                                  notices: Notices.of(status: model.status, telemetry: model.telemetry, slate: slate,
-                                                      armed: boardFixture ? model.fixtureArmed : deck.keys, problem: model.lastProblem,
-                                                      webcam: model.show?.devices?.webcam, mutedTalk: model.mutedTalk.isOn))
-                            .frame(width: l.side, height: l.body, alignment: .top)
+                        VStack(spacing: 0) {
+                            OutColumn(model: model, armed: $armed, window: l.height,
+                                      notices: Notices.of(status: model.status, telemetry: model.telemetry, slate: slate,
+                                                          armed: boardFixture ? model.fixtureArmed : deck.keys, problem: model.lastProblem,
+                                                          webcam: model.show?.devices?.webcam, mutedTalk: model.mutedTalk.isOn))
+                                .frame(height: l.out, alignment: .top)
+                            LibraryPanel(model: model, width: l.side, holding: holding, drop: { drop($0, l) }, sourcing: sourcing, put: { drop($0, l) },
+                                         cue: { drop(SourceDrag(source: $0, at: .zero), on: previewOn ? .preview : .view) }, bring: { atTheEnd($0) },
+                                         breaking: $breaking, breakingOpen: $breakingOpen, viewItem: viewItem, previewOn: previewOn, goBreaking: goBreaking)
+                                .frame(height: l.library, alignment: .top)
+                        }
+                        .frame(width: l.side, height: l.body, alignment: .top)
                     }
+                    SceneStrip(model: model, shots: shots.shots, viewItem: viewItem, previewItem: model.next, fallback: slate.on, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
+                               media: media, breakingOpen: $breakingOpen, previewOn: previewOn, words: (l.previewFrame.minX, l.previewWidth), tell: tell,
+                               bring: { atTheEnd($0, slideshow: $1) }, click: click, put: { drop($0, on: $1) }) { item, drag in drop(item, drag, l) }
+                        .frame(width: l.width, height: l.scenes)
+                    slotRow.frame(width: l.width, height: l.slotsHeight)
                 }
+                .environment(\.intoSlots, IntoSlots(feed: slotting, drop: { drop($0, l) }, put: { model.putInSlot($0, $1) }))
                 .coordinateSpace(name: BoardSpace.name)
                 .onDrop(of: FileDropping.types, delegate: FileDropping(
                     feed: filing, may: { model.may(.rundownAdd(.scene(""), before: nil)) },
@@ -85,13 +107,11 @@ struct OperateBoard: View {
                                   running: showState == "RUNNING", transition: transition)
                     GraphicDragView(feed: holding, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
                     FileDragView(feed: filing, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem,
-                                 running: showState == "RUNNING", story: storyShown ? story : nil, target: { target($0, l) })
+                                 running: showState == "RUNNING", story: storyOpen ? story : nil, target: { target($0, l) })
                     SourceDragView(feed: sourcing, layout: l, show: model.show, viewItem: viewItem, previewItem: previewItem,
-                                   running: showState == "RUNNING", transition: transition, list: { hands.list?.frame }, story: storyShown ? story : nil, target: { target($0, l) })
+                                   running: showState == "RUNNING", transition: transition, list: { hands.list?.frame }, story: storyOpen ? story : nil, target: { target($0, l) })
+                    SlotDragView(feed: slotting, layout: l)
                 }
-                // What is in the hand may be for any scene, or go between any
-                // two: they are in sight.
-                .onChange(of: holding.drag != nil || filing.drag != nil || sourcing.drag != nil) { held in if held { breakingOpen = false } }
                 .saturation(model.noContact ? 0 : 1)
                 .opacity(model.noContact ? 0.5 : 1)
                 // State as light around the frame (board v2 PR 4).
@@ -113,15 +133,26 @@ struct OperateBoard: View {
             say(r.words, seconds: 6)
             model.lastProblem = nil
         }
-        .background(KeyCatcher(handle: { press($0) }, letGo: { model.muteKey(MuteHold.mic, down: false) }))
+        .background(KeyCatcher(handle: { press($0) }, letGo: { model.muteKey(MuteHold.mic, down: false) }, typing: { typing = $0 },
+                               typed: { say("That was typing: the keys did nothing. Click a field first to type in it") }))
         .modifier(FirstClick())
+        .task {
+            while !Task.isCancelled {
+                if !slate.on { shots.look(.view, item: viewItem, picture: viewFeed.picture) }
+                shots.look(.preview, item: previewItem, picture: preview.picture)
+                try? await Task.sleep(for: .seconds(SceneShots.every))
+            }
+        }
+        .onChange(of: model.status.package?.path) { shots.forget() }
+        // What a story is made of is in the library: it is there to be taken.
+        .onChange(of: storyOpen) { if storyOpen { (library, breakingOpen) = (LibraryTab.media.rawValue, false) } }
     }
 
     /// A key does what a click does (`BoardKey`, `KeyAction`).
     fileprivate func press(_ key: BoardKey) {
-        // Escape puts back what is in the hand, and only that; then the scenes
-        // where breaking news is typed.
-        if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() || sourcing.cancel() { return }
+        // Escape puts back what is in the hand, and only that; then what was
+        // where a story or breaking news is typed.
+        if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() || sourcing.cancel() || slotting.cancel() { return }
         if key == .escape, breakingOpen || storyOpen { return close() }
         switch KeyAction.of(key, show: model.show, viewItem: airing, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
@@ -131,22 +162,88 @@ struct OperateBoard: View {
         case .send(let command): send([command])
         case .slate: pressSlate()
         case .disarm: armed.disarm()
-        case .breaking: (breakingOpen, storyOpen) = (!breakingOpen, false)
-        case .story: (breakingOpen, storyOpen) = (false, !storyOpen)
+        case .breaking: breakingOpen.toggle()
+        case .story: storyOpen.toggle()
         case .mute:
             let mute = ShellCommand.audioBusMute(bus: "mic", muted: model.status.audioBuses?["mic"]?.muted != true)
             guard model.may(mute) else { return say("The microphone cannot be muted now") }
             model.muteKey(MuteHold.mic, [mute], down: true)
+        case .slot(let i): recall(key) { pressSlot(slots[i]) }
+        case .graphic: recall(key) { pressGraphic() }
+        case .clear: recall(key) { pressClear() }
         case .nothing(let why): say(why)
         }
     }
 
+    // MARK: Fast recall (v0.4.46 row 77)
+
+    private var slotsNow: SlotsNow {
+        SlotsNow(show: model.show, visible: Set(model.status.visibleOverlays ?? model.show?.visibleOverlays ?? []),
+                 playing: Set((model.telemetry.soundboardVoices ?? []).map(\.assetId)), viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
+                 onAirSeconds: model.onAirSeconds(rate: boardRate), seconds: graphicsTimed ? GraphicsPane.time : nil)
+    }
+
+    private var slots: [RecallSlot] { RecallSlot.all(model.slots, slotsNow, rate: boardRate) }
+
+    private var slotRow: some View {
+        let now = slotsNow
+        return SlotRow(model: model, slots: RecallSlot.all(model.slots, now, rate: boardRate), graphic: .of(model.graphicKey, now, inputs: model.namedInputs),
+                       clears: !ClearGraphics.of(model.graphicKey, now).commands.isEmpty, typing: typing) { press($0) }
+    }
+
+    /// What goes back and forth on one key: a double press is one press of it.
+    private func recall(_ key: BoardKey, _ go: () -> Void) {
+        guard slotKeys[key, default: OnePress()].counts(now: Date()) else { return }
+        go()
+    }
+
+    private func pressSlot(_ slot: RecallSlot) {
+        switch slot.does {
+        case .send(let command):
+            guard model.may(command) else { return say("\(slot.name) cannot be used now") }
+            send([command])
+        case .cue(let source): drop(SourceDrag(source: source, at: .zero), on: previewOn ? .preview : .view)
+        case .click(let item): click(item)
+        case .find(let asset):
+            if let file = MissingFiles.of(asset, model.show) { say(MissingFiles.words(file), find: file) }
+        case .nothing(let why): say(why)
+        }
+    }
+
+    private func pressGraphic() {
+        let graphic = SceneGraphic.of(model.graphicKey, slotsNow, inputs: model.namedInputs)
+        guard let command = graphic.press else { return say(graphic.why, seconds: 5) }
+        guard model.may(command) else { return say("Graphics cannot be put up now") }
+        model.remember(graphic.after)
+        send([command])
+    }
+
+    private func pressClear() {
+        let (commands, after) = ClearGraphics.of(model.graphicKey, slotsNow)
+        guard !commands.isEmpty else { return say(ClearGraphics.none) }
+        guard commands.allSatisfy({ model.may($0) }) else { return say("Graphics cannot be taken down now") }
+        model.remember(after)
+        send(commands)
+    }
+
+    /// Let go over a slot: it is that key's from now on.
+    private func keep(_ kept: Kept, at: CGPoint, _ l: OperateLayout) -> Bool {
+        guard let slot = l.slots.slot(at: at) else { return false }
+        model.putInSlot(kept, slot)
+        return true
+    }
+
+    /// From the library into a slot, or from one slot to another: what was
+    /// there goes to where this came from.
+    private func drop(_ drag: SlotDrag, _ l: OperateLayout) {
+        guard let slot = l.slots.slot(at: drag.at), slot != drag.from else { return }
+        if let from = drag.from { model.putInSlot(model.slots[slot], from) }
+        model.putInSlot(drag.kept, slot)
+    }
+
     private func close() { (breakingOpen, storyOpen) = (false, false) }
 
-    /// With a graphic in the hand the scenes are in sight: it may be for any.
-    private var storyShown: Bool { storyOpen && holding.drag == nil }
-
-    // MARK: - The centre: the View, the Preview and the bar, the scenes
+    // MARK: - The centre: the View, the Preview and the bar
 
     private func centre(_ l: OperateLayout) -> some View {
         VStack(spacing: 0) {
@@ -165,12 +262,7 @@ struct OperateBoard: View {
             }
             .padding(.leading, OperateLayout.air)
             .frame(width: l.viewWidth + 2 * OperateLayout.air, alignment: .leading)
-            .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
-            SceneStrip(model: model, viewItem: viewItem, previewItem: model.next, fallback: slate.on, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
-                       media: media, breaking: $breaking, breakingOpen: Binding { breakingOpen } set: { (breakingOpen, storyOpen) = ($0, false) }, previewOn: previewOn, goBreaking: goBreaking,
-                       story: $story, storyShown: storyShown, tell: tell, pick: pick, addStory: addStory, close: close,
-                       bring: { atTheEnd($0, slideshow: $1) }, click: click, put: { drop($0, on: $1) }) { item, drag in drop(item, drag, l) }
-            .frame(width: l.centre, height: OperateLayout.scenes)
+            .frame(width: l.centre, height: l.body - OperateLayout.lane, alignment: .top)
         }
     }
 
@@ -191,6 +283,7 @@ struct OperateBoard: View {
 
     /// A dragged scene let go (v0.4.46 row 30).
     private func drop(_ item: ShowStateView.Item, _ drag: SceneDrag, _ l: OperateLayout) {
+        if keep(.scene(item.id), at: drag.at, l) { return }
         drop(item, on: drag.target(in: l, count: model.show?.rundown?.items.count ?? 0, previewOn: previewOn))
     }
 
@@ -202,6 +295,7 @@ struct OperateBoard: View {
 
     /// A dragged graphic let go (v0.4.46 row 34).
     private func drop(_ drag: GraphicDrag, _ l: OperateLayout) {
+        if keep(.graphic(drag.page), at: drag.at, l) { return }
         guard let target = drag.target(in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn),
               let command = drag.drop(on: target, show: model.show, seconds: graphicsTimed ? GraphicsPane.time : nil) else { return }
         guard model.may(command) else { return say("That cannot be done now") }
@@ -212,13 +306,19 @@ struct OperateBoard: View {
     private func target(_ drag: SourceDrag, _ l: OperateLayout) -> SceneDrag.Target {
         if let list = hands.list, list.frame.contains(drag.at) { return .list(list.scene) }
         let target = Loose.target(drag.at, in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
-        return storyShown ? story.target(drag.at, in: l.tilesFrame, else: target) { story.with(drag.source, at: $0, show: model.show) != nil } : target
+        return storyOpen ? story.target(drag.at, in: l.contentsFrame, else: target) { story.with(drag.source, at: $0, show: model.show) != nil } : target
+    }
+
+    private func drop(_ drag: SourceDrag, _ l: OperateLayout) {
+        guard l.slots.slot(at: drag.at) != nil else { return drop(drag, on: target(drag, l)) }
+        guard drag.source.kind == .media else { return say(Kept.onlyScenes) }
+        _ = keep(.media(drag.source.source), at: drag.at, l)
     }
 
     /// Files of the Mac over the board.
     private func target(_ drag: FileDrag, _ l: OperateLayout) -> SceneDrag.Target {
         let target = drag.target(in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
-        return storyShown && drag.cannot == nil ? story.target(drag.at, in: l.tilesFrame, else: target) { story.takes(drag, at: $0) } : target
+        return storyOpen && drag.cannot == nil ? story.target(drag.at, in: l.contentsFrame, else: target) { story.takes(drag, at: $0) } : target
     }
 
     private func drop(_ drag: SourceDrag, on target: SceneDrag.Target) {
@@ -332,7 +432,7 @@ struct OperateBoard: View {
 
     private func tell(_ kind: Story.Kind) {
         story.begin(kind)
-        (breakingOpen, storyOpen) = (false, true)
+        storyOpen = true
     }
 
     private func pick(_ part: Int) {
@@ -488,7 +588,8 @@ struct OperateBoard: View {
             if !slate.on { pictures(.onAir, width: width) }
             if slate.on, step == .stop { SlateNote(model: model, slate: slate, under: tile(viewItem)?.name, width: width, back: pressSlate) }
             // Principle 3: a monitor is a switch. With the show not running,
-            // the View is the way to start it, or to open one.
+            // the key on the View starts it, or opens one; a click beside the
+            // key does nothing (v0.4.46 row 76).
             if step != .stop {
                 TimelineView(.explicit(step == .start ? armed.ticks(start.name) : [.distantPast])) { context in
                     let left = step == .start ? armed.secondsLeft(start.name, now: context.date) : nil
@@ -511,8 +612,6 @@ struct OperateBoard: View {
                 }
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { if step != .stop, ready { go() } }
     }
 
     /// The pictures of the monitor's scene, to be moved where they are.
@@ -1160,11 +1259,14 @@ struct NoticeLine: View {
     }
 }
 
-/// The show's scenes, as tiles in the rundown's order: the scene's own
-/// name, its item small. Gold on air, green in the Preview. One click: the
-/// same gesture everywhere (`SceneClick`).
+/// The show's scenes, as tiles in the rundown's order along the board's foot,
+/// always in sight, and the only place that loads one (v0.4.46 row 76). Gold on
+/// air, green in the Preview. One click: the same gesture everywhere
+/// (`SceneClick`).
 struct SceneStrip: View {
     @ObservedObject var model: ShellModel
+    /// What a monitor has shown of each, by its item.
+    let shots: [String: CGImage]
     let viewItem: String?
     let previewItem: String?
     let fallback: Bool
@@ -1174,16 +1276,11 @@ struct SceneStrip: View {
     let find: (MissingFiles.File) -> Void
     let dragging: SceneDragFeed
     @ObservedObject var media: MediaDesk
-    @Binding var breaking: Breaking
     @Binding var breakingOpen: Bool
     let previewOn: Bool
-    let goBreaking: () -> Void
-    @Binding var story: Story
-    let storyShown: Bool
+    /// Where words about the scenes stand: over the Preview's foot.
+    let words: (x: Double, width: Double)
     let tell: (Story.Kind) -> Void
-    let pick: (Int) -> Void
-    let addStory: (_ next: Bool) -> Void
-    let close: () -> Void
     let bring: ([URL], _ slideshow: Bool) -> Void
     let click: (ShowStateView.Item) -> Void
     /// Onto that monitor, as if carried there.
@@ -1210,15 +1307,12 @@ struct SceneStrip: View {
             // Words about the scenes stand over the Preview's foot, at the left:
             // never over SLATE or TO BLACK, and never in a click's way.
             ZStack(alignment: .topLeading) {
-                if breakingOpen {
-                    BreakingDesk(model: model, breaking: $breaking, viewItem: viewItem, previewOn: previewOn, go: goBreaking) { breakingOpen = false }
-                } else if storyShown {
-                    StoryDesk(model: model, story: $story, pick: pick, add: addStory, close: close)
-                } else if items.isEmpty {
+                GlassTile()
+                if items.isEmpty {
                     Text(model.show?.rundown == nil ? "No scenes: open a show" : "No scenes yet: drop a video or a picture here").font(.system(size: 14)).foregroundStyle(Color.faint)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(GlassTile())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                ForEach(breakingOpen || storyShown ? [] : Array(items.enumerated()), id: \.element.id) { i, item in
+                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                     let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notThere: Slate.notThere(item.id, model.telemetry),
                                          rate: boardRate)
                     let through = t.role == .onAir ? SceneTile.progress(item, startFrame: model.status.viewItemStartFrame, masterFrame: model.telemetry.masterClockFrame) : nil
@@ -1230,7 +1324,10 @@ struct SceneStrip: View {
                                 if let name, let scene = item.sceneRef { model.run(.sceneSet(sceneId: scene, name: name)) }
                             }
                         } else {
-                            SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through) { click(item) }
+                            SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through,
+                                          picture: at.height < SceneGrid.pictured ? nil : ScenePicture(
+                                            scene: item.sceneRef.flatMap { ref in model.show?.scenes?.first { $0.id == ref } }, show: model.show, shot: shots[item.id],
+                                            height: SceneTileView.pictureHeight(at.size))) { click(item) }
                                 .contextMenu { menu(item) }
                                 .modifier(Draggable(feed: dragging, held: { SceneDrag(item: item.id, at: $0) }, click: { click(item) }) { drop(item, $0) })
                         }
@@ -1240,12 +1337,12 @@ struct SceneStrip: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .overlay { if !previewOn, !breakingOpen, !storyShown, !items.isEmpty { LampFrame(lamp: .red) } }
+            .overlay { if !previewOn, !items.isEmpty { LampFrame(lamp: .red) } }
             .overlay(alignment: .topLeading) {
-                if let notice {
+                Group { if let notice {
                     NoticeLine(model: model, words: notice, missing: missing, find: find)
                         // Over the strip: up from its top, as high as its words need.
-                        .frame(maxWidth: g.size.width * 0.78, alignment: .leading)
+                        .frame(maxWidth: words.width, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(height: 0, alignment: .bottomLeading)
                         .offset(y: -7)
@@ -1259,14 +1356,15 @@ struct SceneStrip: View {
                     .padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 9)
                     .background(GlassTile(line: .along(.gold, slow.part, of: 1), cut: Cut(inset: 0, radius: 7, rise: 4, thickness: 2)))
                     .offset(y: -33)
-                } else if !previewOn, !breakingOpen, !storyShown, !items.isEmpty {
+                } else if !previewOn, !items.isEmpty {
                     // The same click does something else now: that is said for
                     // as long as it does (v0.4.46 row 75).
                     Text("A CLICK GOES ON AIR").font(.system(size: 12, weight: .bold)).tracking(0.6).foregroundStyle(Color.core(.red))
                         .padding(.horizontal, 10).frame(height: 24)
                         .background(GlassTile(light: .within(.red), cut: Cut(inset: 0, radius: 7)))
                         .offset(y: -31).allowsHitTesting(false)
-                }
+                } }
+                .padding(.leading, words.x)
             }
         }
     }
@@ -1340,13 +1438,19 @@ struct SceneTileView: View {
     var key: String? = nil
     /// How far through its time it is: its meter runs that far along its foot.
     var progress: Double? = nil
+    /// The scene, small: where the tile has the height for it.
+    var picture: ScenePicture? = nil
     let action: () -> Void
+
+    /// What the name and its line leave, between the number and the marks.
+    static func pictureHeight(_ tile: CGSize) -> Double { max(20, min(tile.height - 54, (tile.width - 2 * 32) * 9 / 16)) }
 
     private var strong: Bool { tile.role == .onAir || tile.role == .next || tile.role == .fallback }
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: compact ? 0 : 2) {
+                if let picture { picture.equatable().padding(.bottom, 2) }
                 Text(tile.name).font(.system(size: compact ? 12.5 : 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                 HStack(spacing: 6) {
                     if !tile.detail.isEmpty { Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary) }
@@ -1366,7 +1470,8 @@ struct SceneTileView: View {
             .padding(.horizontal, compact ? 11 : 2).padding(.bottom, progress != nil && strong ? 5 : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .topLeading) {
-                if let key { Text(key).font(.system(size: 9.5, weight: .medium, design: .monospaced)).foregroundStyle(.secondary).padding(.top, compact ? 5 : 8) }
+                // Read from a chair: it is the key that puts it in the Preview.
+                if let key { Text(key).font(.system(size: compact ? 11 : 17, weight: .semibold, design: .rounded)).foregroundStyle(.secondary).padding(.top, compact ? 4 : 7) }
             }
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 4) {
@@ -1622,6 +1727,10 @@ struct KeyCatcher: NSViewRepresentable {
     let handle: (BoardKey) -> Void
     /// M came up.
     let letGo: () -> Void
+    /// Whether a field has the keyboard.
+    let typing: (Bool) -> Void
+    /// Letters that were typed, not pressed, did nothing (`TypingGuard`).
+    let typed: () -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let v = CatcherView()
@@ -1632,11 +1741,17 @@ struct KeyCatcher: NSViewRepresentable {
     func updateNSView(_ v: CatcherView, context: Context) {
         v.handle = handle
         v.letGo = letGo
+        v.typing = typing
+        v.typed = typed
     }
 
     final class CatcherView: NSView {
         var handle: ((BoardKey) -> Void)?
         var letGo: (() -> Void)?
+        var typing: ((Bool) -> Void)?
+        var typed: (() -> Void)?
+        private var typist = TypingGuard()
+        private var field: AnyCancellable?
         private var monitor: Any?
         private var away: (any NSObjectProtocol)?
         private var isHeld = false
@@ -1645,14 +1760,20 @@ struct KeyCatcher: NSViewRepresentable {
             super.viewDidMoveToWindow()
             forget()
             guard let window else { return }
+            // AppKit's header: "firstResponder is Key Value Observing (KVO) compliant."
+            field = window.publisher(for: \.firstResponder).map { $0 is NSText }.removeDuplicates().receive(on: RunLoop.main)
+                .sink { [weak self] now in MainActor.assumeIsolated { self?.typing?(now) } }
             away = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.release() }
             }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 let menu = !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
                 let (up, again) = (event.type == .keyUp, event.type == .keyDown && event.isARepeat)
+                let (from, at) = (event.window, event.timestamp)
+                if !up, !menu, let characters = event.charactersIgnoringModifiers {
+                    MainActor.assumeIsolated { self?.wrote(characters, in: from, at: at) }
+                }
                 guard let key = BoardKey.of(characters: event.charactersIgnoringModifiers, isRepeat: false, menuModifier: menu && !up) else { return event }
-                let from = event.window
                 let heard = MainActor.assumeIsolated { () -> Bool in
                     guard let self else { return false }
                     if up {
@@ -1663,6 +1784,10 @@ struct KeyCatcher: NSViewRepresentable {
                     guard let from, self.hears(from) else { return false }
                     // Held down: heard, or the Mac would beep at each repeat.
                     if again { return true }
+                    guard self.typist.isPress(key, at: at) else {
+                        self.typed?()
+                        return true
+                    }
                     if key == .mute { self.isHeld = true }
                     self.handle?(key)
                     return true
@@ -1679,6 +1804,12 @@ struct KeyCatcher: NSViewRepresentable {
             return from === window || !(from is NSPanel) && from.parent == nil
         }
 
+        /// Return, Tab and Escape end what is typed in a field.
+        private func wrote(_ characters: String, in from: NSWindow?, at: TimeInterval) {
+            guard let from, from.firstResponder is NSText else { return }
+            typist.field(ends: ["\r", "\u{3}", "\t", "\u{1b}"].contains(characters), at: at)
+        }
+
         private func release() {
             guard isHeld else { return }
             isHeld = false
@@ -1689,7 +1820,7 @@ struct KeyCatcher: NSViewRepresentable {
             release()
             if let monitor { NSEvent.removeMonitor(monitor) }
             if let away { NotificationCenter.default.removeObserver(away) }
-            (monitor, away) = (nil, nil)
+            (monitor, away, field) = (nil, nil, nil)
         }
 
         override func removeFromSuperview() {

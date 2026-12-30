@@ -167,15 +167,14 @@ public struct Story: Equatable, Sendable {
 
     // MARK: Its shape, by hand
 
-    /// The most places there are on the desk: a part each, and one for a name.
+    /// The most parts there are on the desk.
     public static let most = 8
 
-    /// Whether there is room for that part, on a desk with that many places.
-    public func has(roomFor shows: Shows, of most: Int = Self.most) -> Bool { Self.places(shape + [shows]) <= min(most, Self.most) }
-    static func places(_ shape: [Shows]) -> Int { shape.count + shape.filter(\.names).count }
+    /// Whether there is room for one more, on a desk with that many places.
+    public func hasRoom(of most: Int = Self.most) -> Bool { shape.count < min(most, Self.most) }
 
     public mutating func add(_ shows: Shows, after i: Int) {
-        guard has(roomFor: shows), parts.indices.contains(i) else { return }
+        guard hasRoom(), parts.indices.contains(i) else { return }
         parts.insert(Part(shows), at: i + 1)
     }
 
@@ -237,16 +236,11 @@ public struct Story: Equatable, Sendable {
 
     private static func said(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// The part under a hand at `at` while the desk is open in `tiles`: the
-    /// scenes are out of sight, so nothing lands among them. Nil elsewhere.
-    public func target(_ at: CGPoint, in tiles: CGRect, else other: SceneDrag.Target, takes: (Int) -> Bool) -> SceneDrag.Target {
-        if tiles.contains(at) {
-            return StoryDeskPlan.part(at: at, shape, in: tiles).flatMap { takes($0) ? .part($0) : nil } ?? .nowhere
-        }
-        return switch other {
-        case .gap, .tile, .missing: .nowhere
-        default: other
-        }
+    /// The part under a hand at `at` while the desk is open in `desk`;
+    /// elsewhere what is there.
+    public func target(_ at: CGPoint, in desk: CGRect, else other: SceneDrag.Target, takes: (Int) -> Bool) -> SceneDrag.Target {
+        guard desk.contains(at) else { return other }
+        return StoryDeskPlan.part(at: at, shape, in: desk).flatMap { takes($0) ? .part($0) : nil } ?? .nowhere
     }
 
     /// Whether files in the hand can be that part, as far as they are known.
@@ -361,7 +355,7 @@ public struct Story: Equatable, Sendable {
     }
 
     /// "Ana Ruiz, harbour master" is a name and what they do.
-    private static func nameGraphic(_ name: String, _ show: ShowStateView?, _ seconds: Double?) -> ShellCommand.ItemGraphic? {
+    static func nameGraphic(_ name: String, _ show: ShowStateView?, _ seconds: Double?) -> ShellCommand.ItemGraphic? {
         let parts = name.split(separator: ",", maxSplits: 1).map(String.init)
         return graphic("lowerThirdName", parts, show, seconds)
     }
@@ -376,48 +370,59 @@ public struct Story: Equatable, Sendable {
     }
 }
 
-/// Where things are on the desk: a line with the kind and the headline over
-/// the story's parts, in the order they are seen, and the two keys that add it.
+/// Where things are on the desk, in the place of the scene in hand: the kind
+/// and the headline, the story's parts under them in the order they are seen,
+/// and at the foot the two keys that add it.
 public enum StoryDeskPlan {
-    /// NEXT and AT THE END.
-    public static let key = 66.0
-    public static let edge = 8.0
+    /// NEXT and AT END, side by side at the foot.
+    public static let key = 44.0
+    public static let edge = 10.0
     public static let line = 28.0
-    /// Between two parts, with the mark that one comes after the other; a long
-    /// story stands closer together.
-    public static func gap(_ shape: [Story.Shows]) -> Double { Story.places(shape) > 5 ? 8 : 16 }
+    /// Between two parts, with the mark that one comes after the other.
+    public static let gap = 9.0
+    private static let least = 20.0, high = 38.0
 
-    /// How many places a desk this wide has: each shows a mark and the
-    /// beginning of a name.
-    public static func most(in frame: CGRect) -> Int {
-        let (narrowest, between) = (38.0, 8.0)
-        let room: Double = frame.width - 2 * key - 2 * edge + between
-        return min(Story.most, Int(room / (narrowest + between)))
+    /// The kind of story over its headline; beside it in a low desk.
+    public static func isLow(_ frame: CGRect) -> Bool { frame.height < 230 }
+    public static func head(_ frame: CGRect) -> Double { edge + (isLow(frame) ? line : 2 * line + 8) + edge }
+
+    /// Where the parts are, and how many of them go beside each other: one
+    /// under the other as long as a hand can hit them.
+    private static func room(_ frame: CGRect) -> Double { max(0, frame.height - head(frame) - key - edge) }
+    private static func height(_ count: Int, _ columns: Int, _ frame: CGRect) -> Double {
+        let rows = Double((max(1, count) + columns - 1) / columns)
+        return min(high, (room(frame) - (rows - 1) * gap) / rows)
     }
+    public static func columns(_ count: Int, in frame: CGRect) -> Int { (1...2).first { height(count, $0, frame) >= least } ?? 3 }
 
-    /// The parts, each with the field for a name after it where it has one,
-    /// in the scenes' place.
+    /// How many parts such a desk has room for.
+    public static func most(in frame: CGRect) -> Int { (1...Story.most).last { height($0, columns($0, in: frame), frame) >= least } ?? 1 }
+
+    /// The parts, each with the field for a name beside it where it has one.
     public static func parts(_ shape: [Story.Shows], in frame: CGRect) -> (parts: [CGRect], names: [Int: CGRect]) {
-        let (count, gap) = (Story.places(shape), gap(shape))
-        let inner = frame.width - 2 * key - 2 * edge
-        let width = max(0, (inner - Double(count - 1) * gap) / Double(max(1, count)))
-        let height = max(0, frame.height - line - 3 * edge + 4)
-        var x = frame.minX + edge
-        func next() -> CGRect {
-            defer { x += width + gap }
-            return CGRect(x: x, y: frame.maxY - edge - height, width: width, height: height)
-        }
+        let columns = columns(shape.count, in: frame)
+        let height = max(0, height(shape.count, columns, frame))
+        let width = max(0, (frame.width - 2 * edge - Double(columns - 1) * gap) / Double(columns))
         var (parts, names): ([CGRect], [Int: CGRect]) = ([], [:])
         for (i, shows) in shape.enumerated() {
-            parts.append(next())
-            if shows.names { names[i] = next() }
+            let whole = CGRect(x: frame.minX + edge + Double(i % columns) * (width + gap), y: frame.minY + head(frame) + Double(i / columns) * (height + gap),
+                               width: width, height: height)
+            guard shows.names else { parts.append(whole); continue }
+            let half = (width - 6) / 2
+            parts.append(CGRect(x: whole.minX, y: whole.minY, width: half, height: height))
+            names[i] = CGRect(x: whole.maxX - half, y: whole.minY, width: half, height: height)
         }
         return (parts, names)
     }
 
     /// The part under the hand.
     public static func part(at p: CGPoint, _ shape: [Story.Shows], in frame: CGRect) -> Int? {
-        parts(shape, in: frame).parts.firstIndex { $0.insetBy(dx: -gap(shape) / 2, dy: -edge).contains(p) }
+        parts(shape, in: frame).parts.firstIndex { $0.insetBy(dx: -gap / 2, dy: -gap / 2).contains(p) }
+    }
+
+    /// NEXT, or AT END.
+    public static func key(next: Bool, in frame: CGRect) -> CGRect {
+        CGRect(x: next ? frame.minX : frame.midX, y: frame.maxY - key, width: frame.width / 2, height: key)
     }
 }
 

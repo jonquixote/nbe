@@ -9,7 +9,7 @@ If it isn't, that's a bug.
 - **Power and lid.** The Mac is on AC with the lid open. `scripts/nbe check`
   says so and changes nothing.
 - **Camera and microphone.** The show starts with the Mac's own. Each one's
-  row under **IN** says which device it has: click it for the others, before
+  row under **INPUTS** says which device it has: click it for the others, before
   the show or during it.
 - **Headphones.** The show plays on this Mac's output without your own voice in it, so you do
   not hear yourself late. Wear headphones all the same: through speakers, the
@@ -93,8 +93,20 @@ Options you may want:
 
 ## The board
 
-One screen, nothing to scroll. Inputs come in at the left, the View sits
-in the middle, and the outputs go out at the right.
+One screen, nothing to scroll, and nothing changes its place while you work.
+
+- **The scenes** are near the foot, the whole width: the one place that puts a
+  scene in the Preview.
+- **The recall strip** is the foot itself: ten keys for what you may want at
+  any moment, as they lie under your hands (**Q W E R**, **G**, **C**,
+  **U I O P**).
+- **The middle** is the View, the Preview under it, and the switches that put
+  the Preview on air.
+- **At the left** are your **INPUTS**, and under them what the scene in your
+  hand is made of.
+- **At the right** are the show, the stream and the recording, a line that says
+  whether anything needs you, and under them the library: sounds, media,
+  graphics, overlays, routines and chat.
 
 The board is dark glass, lit from within, and the light tells you what a
 thing is doing:
@@ -148,8 +160,8 @@ or shorter, or the show's own. You can change it while the show runs. The
 View's clock counts a scene down to its planned length, then up past it
 (**+0:12 over**).
 
-**In (left).**
-- **IN** lists the microphone, each camera, each guest, each web page,
+**Inputs (left, at the top).**
+- **INPUTS** lists the microphone, each camera, each guest, each web page,
   each screen share and every sound that is playing. Each one has its own controls: **MUTE** for the microphone;
   **CONNECT**, **MUTE** and a link button for a guest; **STOP** for a sound.
   A web page has a place for its address (see **A web page** below).
@@ -158,7 +170,8 @@ View's clock counts a scene down to its planned length, then up past it
   Return to keep it. Clear it and it goes back to the plain name. Names stay
   on this Mac from show to show.
 - **With many inputs each is one line**, its **MUTE** still on it. Click the
-  arrow at the end of a line to open it; the one that was open closes.
+  arrow at the end of a line to open it; the one that was open closes. Your
+  microphone never folds: its level and its keys are always there.
 - **Your microphone is open in every scene**, over a guest, a page or a clip,
   from the moment the show is loaded. **MUTE** is the switch, and it holds
   until you press it again: through every transition, under **SLATE**, and if
@@ -170,7 +183,7 @@ View's clock counts a scene down to its planned length, then up past it
 - **Music makes room for a voice.** While you or a guest speaks the music goes
   down, and it comes back when you stop. Long sounds from **Sounds** (15 seconds
   and more) do the same; stings and hits stay as loud as they are. How far is in
-  **SOUND OUT**, in the row **Music**: **Off**, **Some** or **Low**.
+  **SOUND**, at the right, in the row **Music**: **Off**, **Some** or **Low**.
 - **NOBODY HEARS YOU** comes up when you talk into a muted microphone and the
   show is silent. Press **MUTE**, or **M**.
 - **Which camera, which microphone.** The dark field with the device's name on
@@ -192,74 +205,76 @@ View's clock counts a scene down to its planned length, then up past it
   the show and in what the other guests hear. Drag the silver knob to change
   it; a click alone changes nothing, and a double-click puts it back to 0 dB
   (the tick on the line). A guest who drops and comes back starts again at
-  0 dB. The Sounds tab has one level for every sound, and SOUND OUT has the
-  whole show's.
-- Below it is the library, with a switcher on top:
-  - **Media**: every video and picture there is, small. Click one and it is a
-    scene in the Preview (on air at once with the Preview off). Or carry it:
-    onto a monitor, into a corner of one, onto a scene's tile, between two
-    tiles. Gold is on the air, green is next. A red one is missing: click it
-    and press **FIND**. Files dropped here from the Finder go into the show at
-    its end.
-  - **Sounds**: click one to play it. While it plays it shows in IN. The
-    key left of the sounds' fader says what the fader moves: **EVERY SCENE**,
-    or **THIS SCENE** when the scene on the air has a sound level of its
-    own. Press **EVERY SCENE** to give the scene on the air its own level
-    (it keeps the level you hear), then move the fader; press **THIS SCENE**
-    to put it back on every scene's. When you take a scene, the sounds move
-    to its level over the transition. Loading a show starts every scene on
-    the one level.
-  - **Graphics**: pick a template, fill in its fields, then **SHOW** or
-    **HIDE**. That puts it over whatever is on, and it stays until you hide
-    it. Press the clock (**8 S**) first and it goes by itself after 8
-    seconds.
-    - **WITH** and the scene's name gives it to that scene instead: it comes
-      in with the scene and goes with it, and you see it in the Preview
-      before it airs.
-    - **KEEP** keeps it in the list above for next time. Click a kept one to
-      put it up, and again to take it down. Or drag it: onto the Preview or
-      a scene's tile to give it to that scene, onto the View to put it on
-      the air over every scene. Green means it is waiting with a scene, gold
-      means it is on the air.
-    - A tile with a graphic carries a small **Aa**. The **Scene** list names
-      what comes with a scene; the ✕ beside a name takes it off.
-  - **Overlays**: turn the logo, ticker and clock on or off. Under them is
-    what the ticker says:
-    - **MY LINES**, **NEWS** or **BOTH**: whose words go by. The list below
-      shows them in order, gold for what goes by.
-    - Type a line and press **Return** (or **+**): it joins the end of the
-      ticker. The **bolt** sends it as **BREAKING** instead: it goes by alone,
-      in red, until you take it out.
-    - The **✕** on a line takes it out. One of your own goes back into the
-      field, so you can change it. A headline stays out until you press its
-      **+**.
-    - **FEEDS**: paste the address of an RSS or Atom feed and press **ADD**.
-      Its headlines are read again by themselves every few minutes. Each feed
-      has a switch, and says here when it can't be reached; the headlines it
-      last gave stay on.
-    - The fader is the speed. **Pause** holds the ticker still. **←** and
-      **↑** choose whether the words run past or change one at a time.
-  - **Routines**: one key that does several things, one after the other. Press
-    a key to run it; press it again to stop it where it is.
-    - **WATCH ME** makes one: do it once, as you would in the show, and press
-      **DONE** at the foot. Every press was a step, and a pause of a second or
-      more is kept.
-    - The **pencil** opens one. Give it a name, **ADD** a step from the list,
-      take one out with its **✕**. The clock on a step's line sets how long it
-      waits after the one before it, and moves it earlier or later.
-    - **WHEN** lets it begin by itself too: at a time of day, so long after
-      **START SHOW**, with a scene, after a video, or when a guest joins.
-    - If a step can't be done, the routine stops there and says why. What came
-      after it was meant for a show in which that step had worked.
-    - At the foot of the library, whatever it shows: **BY THEMSELVES**. While
-      it is gold, routines may begin by themselves. One press and none does;
-      one that had begun by itself stops where it is. **STOP** beside it ends
-      the one that runs.
+  0 dB. The Sounds tab has one level for every sound, and SOUND, at the right,
+  has the whole show's.
+
+**The library (right, at the bottom).** A switcher on top says which side of it
+you see:
+- **Media**: every video and picture there is, small. Click one and it is a
+  scene in the Preview (on air at once with the Preview off). Or carry it:
+  onto a monitor, into a corner of one, onto a scene's tile, between two
+  tiles. Gold is on the air, green is next. A red one is missing: click it
+  and press **FIND**. Files dropped here from the Finder go into the show at
+  its end.
+- **Sounds**: click one to play it. While it plays it shows in INPUTS. The
+  key left of the sounds' fader says what the fader moves: **EVERY SCENE**,
+  or **THIS SCENE** when the scene on the air has a sound level of its
+  own. Press **EVERY SCENE** to give the scene on the air its own level
+  (it keeps the level you hear), then move the fader; press **THIS SCENE**
+  to put it back on every scene's. When you take a scene, the sounds move
+  to its level over the transition. Loading a show starts every scene on
+  the one level.
+- **Graphics**: pick a template, fill in its fields, then **SHOW** or
+  **HIDE**. That puts it over whatever is on, and it stays until you hide
+  it. Press the clock (**8 S**) first and it goes by itself after 8
+  seconds.
+  - **WITH** and the scene's name gives it to that scene instead: it comes
+    in with the scene and goes with it, and you see it in the Preview
+    before it airs.
+  - **KEEP** keeps it in the list above for next time. Click a kept one to
+    put it up, and again to take it down. Or drag it: onto the Preview or
+    a scene's tile to give it to that scene, onto the View to put it on
+    the air over every scene. Green means it is waiting with a scene, gold
+    means it is on the air.
+  - A tile with a graphic carries a small **Aa**. The scene's own list names
+    what comes with a scene; the ✕ beside a name takes it off.
+- **Overlays**: turn the logo, ticker and clock on or off. Under them is
+  what the ticker says:
+  - **MY LINES**, **NEWS** or **BOTH**: whose words go by. The list below
+    shows them in order, gold for what goes by.
+  - Type a line and press **Return** (or **+**): it joins the end of the
+    ticker. The **bolt** sends it as **BREAKING** instead: it goes by alone,
+    in red, until you take it out.
+  - The **✕** on a line takes it out. One of your own goes back into the
+    field, so you can change it. A headline stays out until you press its
+    **+**.
+  - **FEEDS**: paste the address of an RSS or Atom feed and press **ADD**.
+    Its headlines are read again by themselves every few minutes. Each feed
+    has a switch, and says here when it can't be reached; the headlines it
+    last gave stay on.
+  - The fader is the speed. **Pause** holds the ticker still. **←** and
+    **↑** choose whether the words run past or change one at a time.
+- **Routines**: one key that does several things, one after the other. Press
+  a key to run it; press it again to stop it where it is.
+  - **WATCH ME** makes one: do it once, as you would in the show, and press
+    **DONE** at the foot. Every press was a step, and a pause of a second or
+    more is kept.
+  - The **pencil** opens one. Give it a name, **ADD** a step from the list,
+    take one out with its **✕**. The clock on a step's line sets how long it
+    waits after the one before it, and moves it earlier or later.
+  - **WHEN** lets it begin by itself too: at a time of day, so long after
+    **START SHOW**, with a scene, after a video, or when a guest joins.
+  - If a step can't be done, the routine stops there and says why. What came
+    after it was meant for a show in which that step had worked.
+  - At the foot of the library, whatever it shows: **BY THEMSELVES**. While
+    it is gold, routines may begin by themselves. One press and none does;
+    one that had begun by itself stops where it is. **STOP** beside it ends
+    the one that runs.
 
 **The View (middle).**
 - **VIEW** is on air: the engine's own picture, shown as soon as the engine
   runs. No stream is needed to see it. While the show isn't running, the
-  View carries **START SHOW**; click it, or anywhere on the View, to start.
+  View carries **START SHOW**; click it to start.
 - **PREVIEW** sits under the View. It's what goes on air next. A clip
   waits there on its first frame, which is where it starts on air; **PLAY**
   on the Preview runs it to check it, and **STOP** puts it back on its first
@@ -309,8 +324,10 @@ View's clock counts a scene down to its planned length, then up past it
 - **NO GUEST** or **NO CAMERA** on a scene: there is nobody in it yet, and on
   air it would be the slate. The board asks before it puts it on; press again
   within five seconds if you mean it.
-- **The scenes** run along the bottom, in the show's order, each by its own
-  name. One click on a scene:
+- **The scenes** run along the foot, in the show's order, each with its number
+  (the key that puts it in the Preview), its name and a small picture: what it
+  looked like when it was last in the Preview or on the air, and until then
+  where the things in it are. One click on a scene:
   - **Preview on**: the scene goes to the Preview. Nothing changes on air
     until you press a switch in the bar.
   - **Preview off** (the eye on the Preview turns it off; click the dark
@@ -342,15 +359,15 @@ View's clock counts a scene down to its planned length, then up past it
 
   **Make a scene.** Press **SCENE** (the **+** at the end of the row) and
   pick what it shows: a camera, a guest, a web page, your screen, a video or a
-  picture, by the names they have in IN. It is a new scene at the end of the show. Every
+  picture, by the names they have in INPUTS. It is a new scene at the end of the show. Every
   camera connected to this Mac is in the list, also one the show has not used
   yet, an iPhone's among them.
   **Empty Scene** starts with nothing in it, and **Show a Scene Again** adds
   one you already have. **New Guest** and **New Web Page** give you one more
-  of either in IN, with its own link or address.
+  of either in INPUTS, with its own link or address.
 
   **Or carry it there.** Take a camera, a guest, a web page or your screen by
-  its name in IN, or a video or a picture from **Media** in the library, and
+  its name in INPUTS, or a video or a picture from **Media** in the library, and
   drag it:
   - **onto a monitor**: it is a scene of its own, waiting in the Preview, or
     on air at once from the View. If the show has that scene already, it is
@@ -360,14 +377,14 @@ View's clock counts a scene down to its planned length, then up past it
     moves to that corner;
   - **onto a scene's tile**: it goes into that scene. **Between two tiles** it is
     a new scene there;
-  - **onto the Scene list**: into the scene the list shows.
+  - **onto the scene's own list**, under the inputs: into the scene it shows.
 
   The place lights up before you let go, and the words say what happens: green
   where nobody sees it yet, **red** with **ON AIR** where viewers would at once.
   **Esc** puts it back. Files from the Finder go to the same places.
 
-  To put more in a scene, click its tile so it is in the Preview, open
-  **Scene** in the library and press **ADD**: the same list. The first thing
+  To put more in a scene, click its tile so it is in the Preview, and press
+  **ADD** under the inputs: the same list. The first thing
   fills the picture; the next ones go in a corner, and you move and size
   them in the Preview. You can also drop a file from the Finder on the list.
   What is higher in the list is in front: drag a name over or under another.
@@ -426,7 +443,7 @@ View's clock counts a scene down to its planned length, then up past it
 
   **How a picture comes and goes.** What you show with the eye, put in with
   **+** or take out comes in softly and goes the same way. Right-click its row
-  in the Scene list, **Comes and Goes**: **Cut**, **Fade**, **Slide** or
+  in the scene's list, **Comes and Goes**: **Cut**, **Fade**, **Slide** or
   **Grow**, and how long. It is for this scene alone, or for every scene when
   the open row says **EVERY SCENE**. A picture you send to one of the seven
   places glides there; one you drag is where your hand is.
@@ -455,7 +472,7 @@ View's clock counts a scene down to its planned length, then up past it
   has **How Loud**: drag it down until your voice is well over it. It is for
   this scene alone, so the same video can be heard in the next one.
 
-  **A picture over your shoulder.** In the Scene list press **+ ADD**, then
+  **A picture over your shoulder.** In the scene's list press **+ ADD**, then
   **Over the Shoulder**: words alone, or any video or picture. It stands
   beside you in a frame, on the side where nothing else is, and its headline
   is ready to be typed in its open row. Press **Return** to put the words in;
@@ -490,8 +507,8 @@ View's clock counts a scene down to its planned length, then up past it
   as not for air is not on the board at all.
 
   **A whole story.** Press **T**, or right-click **+ SCENE** and choose
-  **A Whole Story**. The row of scenes becomes the story's desk; what is on
-  the air stays there. Choose what kind it is, for example **Video, They
+  **A Whole Story**. Its desk opens under the inputs; the scenes and what is on
+  the air stay where they are. Choose what kind it is, for example **Video, They
   Speak**: you read it, you talk over a video, then somebody in a video
   speaks. Type the headline. Drop a video on each part that is still dark,
   from **Media** or from the Finder, or click the part and choose one. The
@@ -521,6 +538,7 @@ View's clock counts a scene down to its planned length, then up past it
     the board says so.
     With nothing in the Preview the bar says **PICK A SCENE**, and a press
     says so too.
+  - **G**, **Q W E R**, **U I O P** and **C**: fast recall (below).
   - **B**: breaking news (above).
   - **S**: the slate, and off again.
   - **T**: a whole story (above).
@@ -541,10 +559,42 @@ View's clock counts a scene down to its planned length, then up past it
   show says no, the reason stands over the scenes for a few seconds, and what
   you had pressed after it is not done.
 
-**Out (right).** **SHOW**, **STREAM** and **RECORDING**, each with its
-state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
+- **Fast recall.** Ten keys along the foot of the board, always in sight. Fill
+  them before the show; on the air you never have to look for anything.
+  - **G** is the graphic of the scene on air. Press it and it is up, press it
+    again and it is down. The key shows its words, and is gold while it is up.
+    A scene with none of its own and a guest in it has the guest's name there.
+    With nothing to show it is dark, and says why.
+  - **Q W E R** and **U I O P** are eight slots, and what is in them is up to
+    you: a graphic, a video, a picture, a sound, a routine, an overlay, a scene.
+    Click an empty one to choose, or carry something onto it from the library
+    or from the scenes. A right-click on anything in the library has **Put in
+    Slot** too.
+  - **C** takes down every graphic that you put up by hand, and breaking news.
+    What came with the scene stays, and so do the logo and the clock.
+
+  One rule for all of them: **what covers the whole picture goes to the
+  Preview** (a video, a picture, a scene) and waits for **Space**. **What goes
+  over the picture, or is a sound, goes at once**, and the same key takes it
+  off again. A slot is gold while its thing is on the air and green while it is
+  in the Preview. It is dark when its file is missing; press it and the board
+  helps you find the file.
+
+  Nothing moves the slots but you: carry one onto another and they change
+  places, right-click one to change or to empty it. They are kept on this Mac,
+  each show its own; a new show starts with eight empty ones. A fast double
+  press counts once.
+
+  While a field is open the letters are words, not keys: the strip says **KEYS
+  ARE TYPING**, and its letters go faint. Letters that come quickly one after
+  the other do nothing either, nor does the rest of a word when its field has
+  just gone away.
+
+**The show, the stream and the recording (right, at the top)**, each with its
+state, its time and one key. **STOP SHOW**, **END STREAM** and **STOP
 REC** take two presses: the first press arms the button (full red, counting
-down from 3) and the second press acts. There is no dialog. **SOUND OUT**
+down from 3) and the second press acts. There is no dialog. **SOUND** says how
+loud the show is; click it and it
 shows the loudness against its target, the peak, and the whole show's level. Under them are the
 two things that hold the sound together for you:
 - **Even out** brings loud moments down so quiet ones are heard: **Off**,
@@ -555,8 +605,11 @@ two things that hold the sound together for you:
 
 Both go back to the show's own settings when a show is loaded.
 
-A refusal from the control plane appears at the foot in red; click it to clear
-it.
+**What needs you** has a line of its own under them. **Nothing needs you** is
+the good news. Otherwise the most urgent thing stands there with its reason, and
+**+2** beside it says that there are two more; click it to read them all.
+
+A press the show refuses is said over the scenes, where your hand is.
 
 The Stream Deck still works beside the board. The deck's keys and the board
 send the same commands.
@@ -617,7 +670,7 @@ see themselves, choose their camera and microphone, press **JOIN**, and hear
 the show without their own voice (headphones, so the show does not hear
 itself through them).
 
-1. In **IN**, press **CONNECT** on the guest's row. The engine starts
+1. In **INPUTS**, press **CONNECT** on the guest's row. The engine starts
    listening for the guest's picture.
 2. Click the link key on that row. The row shows **Invite: 20 joins, address
    hidden** and **Copy invite**. Copy it and send it to the guest.
@@ -646,7 +699,7 @@ pointed at `127.0.0.1:8464` (set `NBE_GUEST_ORIGIN` to its address and
 A news site, a streamed clip, or a page a guest asks you to show, over the
 whole picture.
 
-1. In **IN**, click the web page's address, type or paste one (a site's name
+1. In **INPUTS**, click the web page's address, type or paste one (a site's name
    is enough: `apnews.com`), and press Return or **GO**. Words that are no
    address are searched for. You can drop a link on it too. Nothing is on the
    air yet: the row turns green when the page is up.
@@ -684,7 +737,7 @@ Slides, a video call, an app, or the whole screen of this Mac, in a scene.
 2. Take its scene like any other. In a scene with your camera it comes in a
    corner; move and size it with the mouse.
 
-On its row in **IN**, **CHANGE** opens the list again: viewers see what they saw
+On its row in **INPUTS**, **CHANGE** opens the list again: viewers see what they saw
 until you have chosen. The cross stops sharing, and so does **Stop Sharing** in
 macOS's menu bar: viewers no longer see it at once. If the window is closed or
 put in the Dock, its last picture stays and the row says so.
@@ -784,7 +837,7 @@ is in `~/.nbe/stream-places.json`, which only your account can read.
   the show. The others notice nothing either way. The last one stays on until
   you press END STREAM.
 - **A key turns orange** when its platform is not taking the stream, and the
-  notices at the foot of the column say why. *refused*: it did not take your
+  notices at the right say why. *refused*: it did not take your
   stream key, so paste the key again under KEYS. *no contact*: it cannot be
   reached. *lost*: the connection dropped. Each is tried again by itself.
 - **Custom** is any other server that takes RTMP. Under KEYS, give its address

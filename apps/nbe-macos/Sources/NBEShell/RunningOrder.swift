@@ -158,12 +158,13 @@ public struct SceneDrag: Equatable, Sendable {
         let shape = SceneGrid.shape(count: count, width: tiles.width)
         // A hand that strays a little off the row still means the row.
         guard shape.columns > 0, tiles.insetBy(dx: 0, dy: -Self.stray).contains(at) else { return .nowhere }
-        let column = Int(((at.x - tiles.minX) / (tiles.width / Double(shape.columns))).rounded())
+        // A few scenes do not fill the row: beyond the last is after the last.
+        let column = min(shape.columns, Int(((at.x - tiles.minX) / SceneGrid.frame(0, count: count, in: tiles).width).rounded()))
         let row = min(shape.rows - 1, max(0, Int((at.y - tiles.minY) / (tiles.height / Double(shape.rows)))))
         return .gap(min(count, row * shape.columns + column))
     }
 
-    static let stray = 14.0
+    static let stray = OperateLayout.air - 1
 
     /// What letting go does; nil where it changes nothing. In the row it moves
     /// the scene there. On a monitor it does what a click does with that

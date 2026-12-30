@@ -29,6 +29,8 @@ public final class ShellModel: ObservableObject {
             let path = status.package?.path
             if path != oldValue.package?.path {
                 graphicPages = GraphicPages.load(packagePath: path, from: pageDefaults)
+                slots = SlotStore.load(packagePath: path, from: pageDefaults)
+                graphicKey = .init()
                 fromChat = ChatUse.load(packagePath: path, from: pageDefaults)
                 moderated()
             }
@@ -304,6 +306,7 @@ public final class ShellModel: ObservableObject {
             let ana = GraphicPage(templateId: "tpl_name", values: ["name": "Ana Ruiz", "role": "Reporter, Lisbon"])
             graphicPages = [ana, GraphicPage(templateId: "tpl_name", values: ["name": "Ben Ode", "role": "Economist"]),
                             GraphicPage(templateId: "tpl_name", values: ["name": "Cy Laurent", "role": "Live from the harbour"])]
+            slots = [.graphic(ana), .graphic(graphicPages[1]), .media("field_report"), nil, .sound("bed_news"), .sound("hit_soft"), .routine("1"), .overlay("bug")]
             // One over every scene, one that comes in with the guest.
             show = Fixture.graphics
         case .chatting:
@@ -358,6 +361,25 @@ public final class ShellModel: ObservableObject {
         graphicPages = GraphicPages.adding(page, to: graphicPages)
         GraphicPages.save(graphicPages, packagePath: status.package?.path, to: pageDefaults)
     }
+
+    /// What the eight slots have in them (v0.4.46 row 77), kept the same way,
+    /// and what G did last.
+    @Published public private(set) var slots = SlotStore.load(packagePath: nil)
+    @Published public private(set) var graphicKey = SceneGraphic.Memory()
+
+    /// Nil empties it. A message that a moderator took away while it was in
+    /// the hand goes into none.
+    public func putInSlot(_ kept: Kept?, _ slot: Int) {
+        guard slots.indices.contains(slot) else { return }
+        slots[slot] = kept.flatMap { $0.isGraphic(in: takenAway) ? nil : $0 }
+        SlotStore.save(slots, packagePath: status.package?.path, to: pageDefaults)
+    }
+
+    /// G or C was pressed: what G knows from now on.
+    public func remember(_ memory: SceneGraphic.Memory) { graphicKey = memory.without(takenAway) }
+
+    /// The graphics whose message a moderator took away, by their id.
+    private var takenAway: Set<String> { Set(fromChat.filter(\.gone).map(\.page.id)) }
 
     public func removePage(_ id: String) {
         graphicPages = GraphicPages.removing(id, from: graphicPages)
@@ -729,8 +751,8 @@ public final class ShellModel: ObservableObject {
         if glance != chatGlance { chatGlance = glance }
     }
 
-    /// What a moderator took away on the platform is kept no longer, and
-    /// leaves the air and the scenes it was given to.
+    /// What a moderator took away on the platform is kept no longer, in no
+    /// slot either, and leaves the air and the scenes it was given to.
     private func moderated() {
         let new = fromChat.indices.filter { !fromChat[$0].gone && chat.took(fromChat[$0].message) }
         if !new.isEmpty {
@@ -738,6 +760,10 @@ public final class ShellModel: ObservableObject {
             ChatUse.save(fromChat, packagePath: status.package?.path, to: pageDefaults)
         }
         for use in fromChat where use.gone && graphicPages.contains(where: { $0.id == use.page.id }) { removePage(use.page.id) }
+        // No key brings it back either.
+        let gone = takenAway
+        for (i, kept) in slots.enumerated() where kept?.isGraphic(in: gone) == true { putInSlot(nil, i) }
+        if graphicKey != graphicKey.without(gone) { graphicKey = graphicKey.without(gone) }
         takeDown()
     }
 
@@ -778,13 +804,23 @@ public final class ShellModel: ObservableObject {
         if open, chatGlance.new { chatGlance.new = false }
     }
 
+    /// It is on the air or in a scene, or a press of the board can put it there.
+    private func mayAir(_ page: GraphicPage) -> Bool {
+        graphicPages.contains { $0.id == page.id } || slots.contains { $0?.isGraphic(in: [page.id]) == true }
+            || graphicKey != graphicKey.without([page.id]) || !page.takeAway(show).isEmpty
+    }
+
     /// `message` is about to be put up, given to a scene or kept, as `page`:
     /// when a moderator takes it away, that goes too. False when one has.
     public func using(_ message: ChatFrame.Message, as page: GraphicPage) -> Bool {
         guard chat.mayUse(message) else { return false }
         let use = ChatUse(message: message, page: page)
         if !fromChat.contains(use) {
-            fromChat = (fromChat + [use]).suffix(ChatLog.held)
+            fromChat.append(use)
+            // The oldest is forgotten, but never one that is or can come on the
+            // air, which a moderator may still take away, nor one that was
+            // taken away, which an undo may still bring back.
+            if fromChat.count > ChatLog.held, let i = fromChat.dropLast().firstIndex(where: { !$0.gone && !mayAir($0.page) }) { fromChat.remove(at: i) }
             ChatUse.save(fromChat, packagePath: status.package?.path, to: pageDefaults)
         }
         return true
@@ -960,7 +996,9 @@ public enum Fixture {
           {"id":"C1","kind":"clip","durationFrames":300,"autoFollow":false,"state":"READY","sceneRef":"SCN_FIELD","clip":true,"transitionFrom":{"B2":"wipe"}},
           {"id":"C2","kind":"clip","durationFrames":90,"autoFollow":false,"state":"MISSING","sceneRef":"SCN_CLOSE","clip":true}]},
          "viewItem":"B2","previewItem":"B3",
-         "scenes":[{"id":"SCN_OPEN","name":"Open"},{"id":"SCN_HOST","name":"Host camera"},{"id":"SCN_TWO_SHOT","name":"Host and guest","elements":[
+         "scenes":[{"id":"SCN_OPEN","name":"Open","elements":[{"id":"main","kind":"clip","source":{"kind":"asset","id":"open_titles"},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]},
+                   {"id":"SCN_HOST","name":"Host camera","elements":[{"id":"cam","kind":"camera","source":{"kind":"camera","id":"main"},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]},
+                   {"id":"SCN_TWO_SHOT","name":"Host and guest","elements":[
                      {"id":"name_box","kind":"graphic","source":{"kind":"template","id":"tpl_name"},"visible":true,"opacity":1,"box":{"x":0.06,"y":0.7,"w":0.42,"h":0.16},"boxFixed":true,
                       "entrance":{"kind":"fade","durationFrames":9},"declared":{"entrance":{"kind":"fade","durationFrames":9},"visible":true,"opacity":1,"box":{"x":0.06,"y":0.7,"w":0.42,"h":0.16}},"changedHere":[],"changedEverywhere":[]},
                      {"id":"guest","kind":"guest","source":{"kind":"guest","id":"g1"},"visible":true,"opacity":1,"box":{"x":0.51,"y":0.2,"w":0.46,"h":0.46},"boxFixed":false,
@@ -972,7 +1010,8 @@ public enum Fixture {
                       "entrance":{"kind":"fade","durationFrames":9},"declared":{"entrance":{"kind":"fade","durationFrames":9},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":["visible"],"changedEverywhere":[]}]},
                    {"id":"SCN_GUEST","name":"Guest","elements":[
                      {"id":"guest","kind":"guest","source":{"kind":"guest","id":"g1"},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,
-                      "entrance":{"kind":"fade","durationFrames":9},"declared":{"entrance":{"kind":"fade","durationFrames":9},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]},{"id":"SCN_FIELD","name":"Field report"},{"id":"SCN_CLOSE","name":"Close"}],
+                      "entrance":{"kind":"fade","durationFrames":9},"declared":{"entrance":{"kind":"fade","durationFrames":9},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]},
+                   {"id":"SCN_FIELD","name":"Field report","elements":[{"id":"main","kind":"clip","source":{"kind":"asset","id":"field_report"},"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1},"boxFixed":false,"declared":{"visible":true,"opacity":1,"box":{"x":0,"y":0,"w":1,"h":1}},"changedHere":[],"changedEverywhere":[]}]},{"id":"SCN_CLOSE","name":"Close"}],
          "transitions":[{"id":"mix","kind":"mix","durationFrames":15},{"id":"wipe","kind":"wipe","durationFrames":20},{"id":"move","kind":"move","durationFrames":20},
                          {"id":"slide","kind":"slide","durationFrames":20},{"id":"dip","kind":"dip","durationFrames":30}],
          "switches":[{"kind":"mix","durationFrames":15,"changed":false},{"kind":"wipe","durationFrames":20,"changed":false},{"kind":"move","durationFrames":20,"changed":false},

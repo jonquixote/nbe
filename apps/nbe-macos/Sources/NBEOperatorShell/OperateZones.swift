@@ -4,29 +4,31 @@ import NBEProtocol
 import NBEShell
 import SwiftUI
 
-// Board v3's side columns: the inputs at the entrance (left), the outputs at
-// the door (right). Nothing in them scrolls.
+// The board's side columns, each two panels by when a hand needs them
+// (v0.4.46 row 76). Left: the inputs, over what the scene in hand is made of.
+// Right: the outputs and what needs the operator, over the library. Nothing in
+// them scrolls, and none grows into another.
 
-// MARK: - IN
+// MARK: - The left column
 
-/// The inputs at the entrance: the microphone, the cameras, the guests and
-/// what is playing, each with its own controls; below them the library, a
-/// panel with a switcher on top (principle 9).
-struct InColumn: View {
+/// The microphone, the cameras, the guests and what is playing, each with its
+/// own controls; below them the layers of the scene in hand.
+struct LeftColumn: View {
     @ObservedObject var model: ShellModel
     let hands: ElementHands
-    let holding: GraphicDragFeed
-    let drop: (GraphicDrag) -> Void
+    let layout: OperateLayout
     /// Files for a scene.
     let join: ([URL], InspectedScene, Slideshow.Use) -> Void
     /// A row in the hand, and what letting it go does.
     let sourcing: SourceDragFeed
     let put: (SourceDrag) -> Void
-    /// A video or a picture of the library is pressed, or files are let go over it.
-    let cue: (AddSource) -> Void
-    let bring: ([URL]) -> Void
+    /// A whole story is put together here (row 68).
+    @Binding var story: Story
+    let storyOpen: Bool
+    let pick: (Int) -> Void
+    let addStory: (_ next: Bool) -> Void
+    let close: () -> Void
     @State private var links: [String: GuestLinkInfo] = [:]
-    @AppStorage("operate.library") private var tab = LibraryTab.sounds.rawValue
     /// Principle 7: the operator's names for devices and guests, by source.
     @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
     /// The row that is open while each is a line.
@@ -35,47 +37,57 @@ struct InColumn: View {
     @State private var folded: Bool?
 
     var body: some View {
-        GeometryReader { g in column(g.size) }
-    }
-
-    private func column(_ size: CGSize) -> some View {
         let names = InputNames.decode(namesJSON)
         let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: names)
-        let tight = InputFold.isTight(rows, links: Set(links.keys.map { "guest:\($0)" }), width: size.width, height: size.height)
-        // Nothing folds away from under somebody who types in it.
-        let typing = NSApp.keyWindow?.firstResponder is NSText
-        return VStack(spacing: 0) {
-            // One panel: a row for each input, its own sound at its foot, lit
-            // while it is on air or next.
-            VStack(spacing: 0) {
-                HStack { Plate("IN", size: 9.5); Spacer() }
-                    .padding(.horizontal, 14).padding(.top, 5).frame(height: 24)
-                if rows.isEmpty {
-                    Text("No inputs yet").font(.system(size: 13)).foregroundStyle(Color.faint)
-                        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                ForEach(rows) { row in
-                    InputRowView(model: model, row: row, sourcing: sourcing, put: put, fold: folded ?? tight ? open == row.id ? .open : .line : .whole,
-                                 toggle: { open = open == row.id ? nil : row.id },
-                                 link: links[String(row.id.dropFirst("guest:".count))], newLink: { g, trusted in
-                        // It is there to be copied.
-                        open = row.id
-                        Task {
-                            if let r = await model.request(.guestLink(guestId: g, trusted: trusted)), r.ok,
-                               let info = try? r.data?.decode(GuestLinkInfo.self) {
-                                links[g] = info
-                            }
-                        }
-                    }, rename: { name in
-                        namesJSON = InputNames.encode(
-                            InputNames.renamed(InputNames.decode(namesJSON), id: row.id, to: name, defaultName: row.defaultName))
-                    })
-                    if row.id != rows.last?.id { Color.white.opacity(0.06).frame(height: 1).padding(.horizontal, 14).padding(.vertical, -0.5) }
+        VStack(spacing: 0) {
+            inputs(rows).frame(height: layout.inputs, alignment: .top).background(GlassTile())
+            Group {
+                if storyOpen {
+                    StoryDesk(model: model, story: $story, pick: pick, add: addStory, close: close)
+                } else {
+                    ScenePane(model: model, hands: hands, inputs: rows, join: join)
+                        .padding(.horizontal, 13).padding(.top, 9).padding(.bottom, 11)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(GlassTile())
                 }
             }
-            .background(GlassTile())
-            LibraryPanel(model: model, hands: hands, holding: holding, drop: drop, join: join, inputs: rows, sourcing: sourcing, put: put, cue: cue, bring: bring, tab: Binding(get: { LibraryTab(rawValue: tab) ?? .sounds }, set: { tab = $0.rawValue }))
-                .frame(maxHeight: .infinity, alignment: .top)
+            .frame(height: layout.contentsFrame.height)
+        }
+    }
+
+    /// A row for each input, its own sound at its foot, lit while it is on air
+    /// or next.
+    private func inputs(_ rows: [InputRow]) -> some View {
+        let linked = Set(links.keys.map { "guest:\($0)" })
+        let tight = InputFold.isTight(rows, links: linked, width: layout.side, height: layout.inputs)
+        // Nothing folds away from under somebody who types in it.
+        let typing = NSApp.keyWindow?.firstResponder is NSText
+        let line = InputFold.lines(rows, links: linked, open: open, width: layout.side, height: layout.inputs)
+        return VStack(spacing: 0) {
+            HStack { Plate("INPUTS", size: 9.5); Spacer() }
+                .padding(.horizontal, 14).padding(.top, 5).frame(height: 24)
+            if rows.isEmpty {
+                Text("No inputs yet").font(.system(size: 13)).foregroundStyle(Color.faint)
+                    .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(rows) { row in
+                InputRowView(model: model, row: row, sourcing: sourcing, put: put, fold: InputFold.row(row, tight: folded ?? tight, open: open), line: line,
+                             toggle: { open = open == row.id ? nil : row.id },
+                             link: links[String(row.id.dropFirst("guest:".count))], newLink: { g, trusted in
+                    // It is there to be copied.
+                    open = row.id
+                    Task {
+                        if let r = await model.request(.guestLink(guestId: g, trusted: trusted)), r.ok,
+                           let info = try? r.data?.decode(GuestLinkInfo.self) {
+                            links[g] = info
+                        }
+                    }
+                }, rename: { name in
+                    namesJSON = InputNames.encode(
+                        InputNames.renamed(InputNames.decode(namesJSON), id: row.id, to: name, defaultName: row.defaultName))
+                })
+                if row.id != rows.last?.id { Color.white.opacity(0.06).frame(height: 1).padding(.horizontal, 14).padding(.vertical, -0.5) }
+            }
         }
         .onChange(of: [tight, typing], initial: true) { if !typing { folded = tight } }
     }
@@ -87,6 +99,8 @@ struct InputRowView: View {
     let sourcing: SourceDragFeed
     let put: (SourceDrag) -> Void
     let fold: InputFold.Row
+    /// How high it is as a line.
+    var line = 51.0
     let toggle: () -> Void
     let link: GuestLinkInfo?
     let newLink: (String, Bool) -> Void
@@ -120,8 +134,9 @@ struct InputRowView: View {
                 }
             } else { whole }
         }
-        .padding(.leading, 14).padding(.trailing, 11).padding(.top, 9).padding(.bottom, 12)
+        .padding(.leading, 14).padding(.trailing, 11).padding(.top, fold == .line ? 0 : 9).padding(.bottom, fold == .line ? 3 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: fold == .line ? line : nil)
         .background { RowGlass(line: row.line, light: row.light, cut: Cut(inset: 4, radius: 7, rise: 4, thickness: 2.5, side: 10)) }
     }
 
@@ -557,11 +572,10 @@ struct FaderView: View {
 // MARK: - The library
 
 enum LibraryTab: String, CaseIterable {
-    case scene, media, sounds, graphics, overlays, routines, chat
+    case sounds, media, graphics, overlays, routines, chat
 
     var title: String {
         switch self {
-        case .scene: "Scene"
         case .media: "Media"
         case .sounds: "Sounds"
         case .graphics: "Graphics"
@@ -578,7 +592,7 @@ extension LibraryTab {
     /// is as wide as its word, and what is left over is shared.
     static func rows(_ width: Double) -> [[LibraryTab]] {
         let all = allCases
-        return size(all, width) >= 10 ? [all] : [Array(all.prefix(4)), Array(all.dropFirst(4))]
+        return width >= OutPlan.narrow ? [all] : [Array(all.prefix(3)), Array(all.dropFirst(3))]
     }
     static func letters(_ width: Double) -> Double { rows(width).map { max(9, size($0, width)) }.min()! }
     /// The glass at each side of a word.
@@ -600,63 +614,74 @@ extension LibraryTab {
 /// played from here shows above, in IN, while it plays.
 struct LibraryPanel: View {
     @ObservedObject var model: ShellModel
-    let hands: ElementHands
+    let width: Double
     let holding: GraphicDragFeed
     let drop: (GraphicDrag) -> Void
-    let join: ([URL], InspectedScene, Slideshow.Use) -> Void
-    let inputs: [InputRow]
     let sourcing: SourceDragFeed
     let put: (SourceDrag) -> Void
+    /// A video or a picture is pressed, or files are let go over it.
     let cue: (AddSource) -> Void
     let bring: ([URL]) -> Void
-    @Binding var tab: LibraryTab
-    /// The words are as large as the column lets all of them be.
-    @State private var width = 385.0
+    /// Breaking news is typed here (row 35), over whatever the library shows.
+    @Binding var breaking: Breaking
+    @Binding var breakingOpen: Bool
+    let viewItem: String?
+    let previewOn: Bool
+    let goBreaking: () -> Void
+    @AppStorage("operate.library") private var stored = LibraryTab.sounds.rawValue
+    @AppStorage(InputNames.storageKey) private var namesJSON = "{}"
     /// The routine that is open to be made.
     @State private var routine: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.routine") : nil
 
+    private var tab: LibraryTab { LibraryTab(rawValue: stored) ?? .sounds }
+
     var body: some View {
+        let inputs = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
         let foot = RoutineDesk.foot(model.show?.routines, show: model.show, inputs: inputs)
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 ForEach(LibraryTab.rows(width), id: \.self) { row in
                     HStack(spacing: 0) {
                         ForEach(row, id: \.self) { t in
-                            Button { tab = t } label: {
+                            Button { (stored, breakingOpen) = (t.rawValue, false) } label: {
                                 Text(t.title).font(.system(size: LibraryTab.letters(width), weight: .semibold)).lineLimit(1).fixedSize()
                                     .frame(minHeight: LibraryTab.rows(width).count > 1 ? 26 : 32).contentShape(Rectangle())
                             }
-                            .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t, acts: true, inset: LibraryTab.inset(row, width)))
+                            .buttonStyle(BoardButtonStyle(role: .neutral, lit: tab == t && !breakingOpen, acts: true, inset: LibraryTab.inset(row, width)))
                         }
                     }
                 }
             }
-            .frame(maxWidth: .infinity).padding(.top, LibraryTab.edge)
-            .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
-            VStack(alignment: .leading, spacing: 0) {
-                switch tab {
-                // These count what fits, so they are given all the room.
-                case .scene: ScenePane(model: model, hands: hands, inputs: inputs, join: join).layoutPriority(1)
-                case .media: MediaPane(model: model, sourcing: sourcing, put: put, cue: cue, bring: bring).layoutPriority(1)
-                case .sounds: SoundsPane(model: model).layoutPriority(1)
-                case .graphics: GraphicsPane(model: model, holding: holding, drop: drop)
-                case .overlays: OverlaysPane(model: model).layoutPriority(1)
-                case .routines: RoutinesPane(model: model, inputs: inputs, open: $routine).layoutPriority(1)
-                case .chat: ChatPane(model: model, chat: model.chat, holding: holding, drop: drop).layoutPriority(1)
+            .frame(maxWidth: .infinity).frame(height: OutPlan.libraryKeys(width) - LibraryTab.edge).padding(.top, LibraryTab.edge)
+            if breakingOpen {
+                BreakingDesk(model: model, breaking: $breaking, viewItem: viewItem, previewOn: previewOn, go: goBreaking) { breakingOpen = false }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    // These count what fits, so they are given all the room.
+                    switch tab {
+                    case .media: MediaPane(model: model, sourcing: sourcing, put: put, cue: cue, bring: bring).layoutPriority(1)
+                    case .sounds: SoundsPane(model: model).layoutPriority(1)
+                    case .graphics: GraphicsPane(model: model, holding: holding, drop: drop).layoutPriority(1)
+                    case .overlays: OverlaysPane(model: model).layoutPriority(1)
+                    case .routines: RoutinesPane(model: model, inputs: inputs, open: $routine).layoutPriority(1)
+                    case .chat: ChatPane(model: model, chat: model.chat, holding: holding, drop: drop).layoutPriority(1)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .padding(.horizontal, 13).padding(.top, 11).padding(.bottom, foot == nil ? 11 : 5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).clipped()
             }
-            .padding(.horizontal, 13).padding(.top, 11).padding(.bottom, foot == nil ? 11 : 5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             // Whatever the library shows: what goes by itself, and the press that stops it.
             if let foot {
                 RoutineFoot(model: model, foot: foot) { made in
-                    tab = .routines
+                    (stored, breakingOpen) = (LibraryTab.routines.rawValue, false)
                     routine = made
                 }
             }
         }
-        .background(GlassTile())
+        .background(GlassTile(light: breakingOpen ? .within(.red) : .dark))
+        // Asked for from elsewhere, as the chat is by the top bar.
+        .onChange(of: stored) { breakingOpen = false }
     }
 }
 
@@ -704,7 +729,8 @@ private struct SoundTile: View {
 
     var body: some View {
         let missing = MissingFiles.of(asset, model.show)
-        Button { if let missing { sayMissing(missing) } else { model.run(.soundboardPlay(assetId: asset)) } } label: {
+        let press = { if let missing { sayMissing(missing) } else if model.may(.soundboardPlay(assetId: asset)) { model.run(.soundboardPlay(assetId: asset)) } }
+        Button(action: press) {
             HStack(spacing: 6) {
                 if missing != nil { StateMark(role: .fault, size: 9) } else { Image(systemName: on ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 9.5)) }
                 VStack(alignment: .leading, spacing: 1) {
@@ -718,6 +744,8 @@ private struct SoundTile: View {
         .buttonStyle(BoardButtonStyle(role: on ? .onAir : .neutral, lit: on))
         .disabled(!model.may(.soundboardPlay(assetId: asset)))
         .help(missing.map { MissingFiles.words($0) } ?? "Play \(SoundName.of(asset))")
+        .contextMenu { SlotLines(kept: .sound(asset)) }
+        .modifier(SlotCarried(kept: .sound(asset), name: SoundName.of(asset), click: press))
     }
 }
 
@@ -776,45 +804,52 @@ struct GraphicsPane: View {
             let viewItem = model.monitors.view
             let previewItem = model.ahead.preview
             let home = GraphicHome.of(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
-            VStack(alignment: .leading, spacing: 7) {
-                KeptGraphics(model: model, holding: holding, drop: drop, templates: templates, viewItem: viewItem, previewItem: previewItem,
-                             home: home, seconds: seconds)
-                HStack(spacing: 0) {
-                    ForEach(templates) { x in
-                        let live = GraphicControl.onAir(x, show: model.show)
-                        Button { chosen = x.id } label: {
-                            Text(GraphicControl.title(x)).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                                .frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
-                        }
-                        .buttonStyle(BoardButtonStyle(role: .neutral, lit: x.id == t.id, line: live ? .bead(.gold) : .dark))
-                    }
-                }
-                ForEach(GraphicControl.fields(t)) { f in
-                    TextField(f.label ?? f.name, text: Binding(get: { text["\(t.id).\(f.name)"] ?? "" }, set: { text["\(t.id).\(f.name)"] = $0 }))
-                        .glassField().font(.system(size: 13))
-                }
-                let values = Dictionary(uniqueKeysWithValues: GraphicControl.fields(t).map { ($0.name, text["\(t.id).\($0.name)"] ?? "") })
-                let page = GraphicPage.keep(t, values: values)
-                HStack(spacing: 6) {
+            let kept = model.graphicPages.filter { p in templates.contains { $0.id == p.templateId } }.count
+            GeometryReader { g in
+                let plan = GraphicsPlan.of(kept: kept, fields: GraphicControl.fields(t).count, height: g.size.height)
+                VStack(alignment: .leading, spacing: plan.gap) {
+                    KeptGraphics(model: model, holding: holding, drop: drop, templates: templates, viewItem: viewItem, previewItem: previewItem,
+                                 home: home, seconds: seconds, rows: plan.rows)
                     HStack(spacing: 0) {
-                        RowButton(model: model, title: "SHOW", command: GraphicControl.show(t, values: values, seconds: seconds) ?? GraphicControl.hide(t),
-                                  role: .onAir, lit: onAir, enabled: page != nil,
-                                  tip: "On the air now, over every scene" + (timed ? ", for \(Int(Self.time)) seconds" : ""))
-                        RowButton(model: model, title: "HIDE", command: GraphicControl.hide(t), enabled: onAir, tip: "Off the air")
+                        ForEach(templates) { x in
+                            let live = GraphicControl.onAir(x, show: model.show)
+                            Button { chosen = x.id } label: {
+                                Text(GraphicControl.title(x)).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                                    .frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
+                            }
+                            .buttonStyle(BoardButtonStyle(role: .neutral, lit: x.id == t.id, line: live ? .bead(.gold) : .dark))
+                        }
                     }
-                    Spacer(minLength: 0)
-                    // v0.4.46 row 13: keep these words to put up again with one press.
-                    let kept = page.map { p in model.graphicPages.contains { $0.id == p.id } } ?? false
-                    Button { if let page { model.keepPage(page) } } label: {
-                        KeyWord(kept ? "KEPT" : "KEEP")
+                    // One under the other; in a low window side by side.
+                    (plan.beside ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: plan.gap))) {
+                        ForEach(GraphicControl.fields(t)) { f in
+                            TextField(f.label ?? f.name, text: Binding(get: { text["\(t.id).\(f.name)"] ?? "" }, set: { text["\(t.id).\(f.name)"] = $0 }))
+                                .glassField().font(.system(size: 13))
+                        }
                     }
-                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
-                    .disabled(page == nil || kept)
-                    .help(kept ? "These words are kept above" : "Keep these words above, to put up again with one press")
-                }
-                HStack(spacing: 6) {
-                    WithSceneKey(model: model, page: page, home: home, seconds: seconds)
-                    TimedKey()
+                    let values = Dictionary(uniqueKeysWithValues: GraphicControl.fields(t).map { ($0.name, text["\(t.id).\($0.name)"] ?? "") })
+                    let page = GraphicPage.keep(t, values: values)
+                    HStack(spacing: 6) {
+                        HStack(spacing: 0) {
+                            RowButton(model: model, title: "SHOW", command: GraphicControl.show(t, values: values, seconds: seconds) ?? GraphicControl.hide(t),
+                                      role: .onAir, lit: onAir, enabled: page != nil,
+                                      tip: "On the air now, over every scene" + (timed ? ", for \(Int(Self.time)) seconds" : ""))
+                            RowButton(model: model, title: "HIDE", command: GraphicControl.hide(t), enabled: onAir, tip: "Off the air")
+                        }
+                        Spacer(minLength: 0)
+                        // v0.4.46 row 13: keep these words to put up again with one press.
+                        let kept = page.map { p in model.graphicPages.contains { $0.id == p.id } } ?? false
+                        Button { if let page { model.keepPage(page) } } label: {
+                            KeyWord(kept ? "KEPT" : "KEEP")
+                        }
+                        .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
+                        .disabled(page == nil || kept)
+                        .help(kept ? "These words are kept above" : "Keep these words above, to put up again with one press")
+                    }
+                    HStack(spacing: 6) {
+                        WithSceneKey(model: model, page: page, home: home, seconds: seconds)
+                        TimedKey()
+                    }
                 }
             }
         }
@@ -881,13 +916,18 @@ struct KeptGraphics: View {
     let previewItem: String?
     let home: GraphicHome?
     let seconds: Double?
+    /// As many as there is room for; the others are a page further.
+    let rows: Int
+    @State private var asked = 0
 
     var body: some View {
         let pages = model.graphicPages.compactMap { p in templates.first { $0.id == p.templateId }.map { (p, $0) } }
         let since = model.onAirSeconds(rate: boardRate)
+        let shown = ElementInspector.page(count: pages.count, capacity: rows, asked: asked)
         if !pages.isEmpty {
+            HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(pages, id: \.0.id) { page, t in
+                ForEach(pages[shown.range], id: \.0.id) { page, t in
                     let role = page.role(show: model.show, viewItem: viewItem, previewItem: previewItem, onAirSeconds: since)
                     let press = page.press(show: model.show, viewItem: viewItem, onAirSeconds: since, seconds: seconds)
                     let title = page.title(t)
@@ -897,7 +937,7 @@ struct KeptGraphics: View {
                             Spacer(minLength: 4)
                             KeyNote(GraphicControl.title(t))
                         }
-                        .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+                        .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: GraphicsPlan.row).contentShape(Rectangle())
                     }
                     .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral))
                     .disabled(press.map { !model.may($0) } ?? true)
@@ -906,8 +946,20 @@ struct KeptGraphics: View {
                     .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) }, click: { if let press, model.may(press) { model.run(press) } }, drop: drop))
                 }
             }
+            if shown.of > 1 {
+                (rows > 1 ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))) {
+                    turn("chevron.up", "Those before", shown.number > 0) { asked = shown.number - 1 }
+                    turn("chevron.down", "More: \(pages.count) are kept", shown.number + 1 < shown.of) { asked = shown.number + 1 }
+                }
+            }
+            }
             .padding(.bottom, 2)
         }
+    }
+
+    private func turn(_ symbol: String, _ help: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {
+        Button(action: go) { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).frame(width: 24, height: GraphicsPlan.row).contentShape(Rectangle()) }
+            .buttonStyle(.plain).foregroundStyle(may ? Color.etched : Color.faint.opacity(0.4)).disabled(!may).help(help).accessibilityLabel(help)
     }
 
     @ViewBuilder private func menu(_ page: GraphicPage, _ title: String) -> some View {
@@ -918,6 +970,7 @@ struct KeptGraphics: View {
             Button(there ? "Take Off \(home.name)" : "Bring In with \(home.name)") { model.run(command) }.disabled(!model.may(command))
             Divider()
         }
+        SlotLines(kept: .graphic(page))
         Button("Remove \(title)") { model.removePage(page.id) }
     }
 }
@@ -938,6 +991,7 @@ struct OverlaysPane: View {
                         let on = visible.contains(id)
                         RowButton(model: model, title: OverlayLabel.of(id),
                                   command: on ? .overlayHide(overlayId: id) : .overlayShow(overlayId: id), role: .onAir, lit: on)
+                            .contextMenu { SlotLines(kept: .overlay(id)) }
                     }
                 }
             }
@@ -954,6 +1008,8 @@ struct OverlaysPane: View {
 struct OutColumn: View {
     @ObservedObject var model: ShellModel
     @Binding var armed: ArmedStops
+    /// The board's height.
+    let window: Double
     let notices: [BoardBanner]
     /// v0.4.46 row 14: the delay the next START STREAM uses, kept on this Mac.
     @AppStorage("operate.streamDelaySeconds") private var streamDelay = 0
@@ -971,130 +1027,225 @@ struct OutColumn: View {
     }
 
     var body: some View {
-        let t = model.telemetry, s = model.status
-        let show = OperatorView.pick(telemetry: t.showState, status: s.showState)
-        let running = show == "RUNNING"
-        let outputsMayStart = ShowStep.outputsMayStart(show)
-        let stream = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
-        let rec = OperatorView.pick(telemetry: t.recordState, status: s.recordState)
-        let streamOn = ["live", "starting", "reconnecting"].contains(stream ?? "")
-        let recOn = ["recording", "starting", "held"].contains(rec ?? "")
         VStack(spacing: 0) {
-            OutPiece {
-                let st = ShowStatus.of(show)
-                ZonePanel(title: "SHOW", keyed: true) {
-                    OutLine(role: st.role, word: st.word, detail: "\(t.droppedFramesTotal ?? 0) dropped frames")
-                    // v0.4.46 row 44: what there is to know before START.
-                    if let before = ShowStep.before(model.show, show) {
-                        Text(before).font(.system(size: 11)).foregroundStyle(Color.core(.orange)).lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+            show.frame(height: OutPlan.row)
+            stream.frame(height: OutPlan.stream)
+            recording.frame(height: OutPlan.row)
+            SetUpKeys(model: model).frame(height: OutPlan.more)
+            NoticePlace(notices: notices, low: OutPlan.isLow(window)) { model.lastProblem = nil }.frame(height: OutPlan.notices(window))
+        }
+    }
+
+    private var show: some View {
+        let state = OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState)
+        let st = ShowStatus.of(state), step = ShowStep.of(state), running = state == "RUNNING"
+        // v0.4.46 row 44: what there is to know before START.
+        let before = ShowStep.before(model.show, state)
+        return OutRow(role: st.role, word: st.word, detail: before ?? "Show · \(model.telemetry.droppedFramesTotal ?? 0) dropped frames", trouble: before == nil ? nil : .warning) {
+            // One key, always what can be done next.
+            if step == .open {
+                Button { OpenShow.choose(model) } label: { WideKeyWord(text: step.title) }
+                    .buttonStyle(BoardButtonStyle(role: .next, lit: false, acts: true, cut: .tile))
+                    .disabled(!model.mayOpenShow)
+                    .help("Choose the folder of a show to load")
+            } else {
+                ArmedButton(model: model, armed: $armed, title: step.title,
+                            command: running ? .showStop(force: false) : ShowStep.start(model.show), role: running ? .live : .next,
+                            enabled: !ShowStep.isWaiting(state), acts: true)
+            }
+        }
+        .background(GlassTile())
+    }
+
+    private var recording: some View {
+        let t = model.telemetry, s = model.status
+        let rec = OperatorView.pick(telemetry: t.recordState, status: s.recordState)
+        let on = ["recording", "starting", "held"].contains(rec ?? "")
+        let mayStart = ShowStep.outputsMayStart(OperatorView.pick(telemetry: t.showState, status: s.showState))
+        let o = OutputRole.of(rec)
+        let failure = OperatorView.pick(telemetry: t.recordFailure, status: s.recordFailure)
+        return TimelineView(.beat(1)) { c in
+            let time = BoardSignals.liveFor(t.recordLiveSince, now: c.date)
+            let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
+            let left = t.recordMinutesLeft.map { "\($0) min left" }
+            OutRow(role: o.role, word: on ? o.word : "Recording \(o.word.lowercased())",
+                   detail: failure ?? [on ? time : nil, on ? left ?? free : free].compactMap { $0 }.joined(separator: " · "), trouble: failure == nil ? nil : .fault) {
+                ArmedButton(model: model, armed: $armed, title: on ? "STOP REC" : "START REC",
+                            command: on ? .recordStop : .recordStart(outputId: nil), role: on ? .live : .onAir,
+                            enabled: on || mayStart, acts: true)
+                    .help(on || mayStart ? "" : ShowStep.outputsWait)
+            }
+        }
+        .background(GlassTile(light: light(rec)))
+    }
+
+    /// Top to bottom as it is done before a show: where it goes, each with its
+    /// key, how far behind it runs, and then its start.
+    private var stream: some View {
+        let t = model.telemetry, s = model.status
+        let state = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
+        let on = ["live", "starting", "reconnecting"].contains(state ?? "")
+        let mayStart = ShowStep.outputsMayStart(OperatorView.pick(telemetry: t.showState, status: s.showState))
+        let o = OutputRole.of(state)
+        let behind = on ? (s.streamDelaySeconds ?? 0) : 0
+        let places = StreamPlaces.lines(model.show?.streamPlaces, t.streamPlaces, stream: state)
+        let failure = OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure)
+        // v0.4.46 row 15: the last stream holds the destination until its
+        // audience has seen the end.
+        let finishing = !on && StreamDelay.finishing(t.streamDrainLeftMs) != nil
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                TimelineView(.beat(1)) { c in
+                    let up = BoardSignals.liveFor(t.streamLiveSince, now: c.date)
+                    let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
+                    OutLine(role: o.role, word: on ? o.word : "Stream \(o.word.lowercased())",
+                            detail: failure ?? [on ? up : nil, StreamDelay.behind(behind), on ? buffer : nil,
+                                                on ? nil : StreamDelay.finishing(t.streamDrainLeftMs) ?? StreamPlaces.nowhere(places, own: model.show?.streamOwn)].compactMap { $0 }.joined(separator: " · "),
+                            trouble: failure == nil ? nil : .fault)
                 }
-                // One key, always what can be done next.
-                let step = ShowStep.of(show)
-                if step == .open {
-                    Button { OpenShow.choose(model) } label: { WideKeyWord(text: step.title) }
-                        .buttonStyle(BoardButtonStyle(role: .next, lit: false, acts: true, cut: .tile))
-                        .padding(.horizontal, 6)
-                        .disabled(!model.mayOpenShow)
-                        .help("Choose the folder of a show to load")
-                } else {
-                    ArmedButton(model: model, armed: $armed, title: step.title,
-                                command: running ? .showStop(force: false) : ShowStep.start(model.show), role: running ? .live : .next,
-                                enabled: !ShowStep.isWaiting(show), acts: true)
+                if places != nil {
+                    Button { streamKeys = true } label: {
+                        Text("KEYS").font(.system(size: 10.5, weight: .semibold)).tracking(0.3).padding(.horizontal, 2).padding(.vertical, 5).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
+                    .help("The stream key of each place")
                 }
             }
-            OutPiece(light: light(stream, finishing: streamOn ? nil : t.streamDrainLeftMs)) {
-                let o = OutputRole.of(stream)
-                let behind = streamOn ? (s.streamDelaySeconds ?? 0) : 0
-                let places = StreamPlaces.lines(model.show?.streamPlaces, t.streamPlaces, stream: stream)
-                ZonePanel(title: "STREAM", keyed: true) {
-                    if places != nil {
-                        Button { streamKeys = true } label: { Text("KEYS").font(.system(size: 10.5, weight: .semibold)).tracking(0.3).contentShape(Rectangle()) }
-                            .buttonStyle(.plain).foregroundStyle(Color.etched)
-                            .help("The stream key of each place")
-                    }
-                } content: {
-                    TimelineView(.beat(1)) { c in
-                        let up = BoardSignals.liveFor(t.streamLiveSince, now: c.date)
-                        let buffer = t.streamBufferMs.map { String(format: "buffer %.0f ms", $0) }
-                        OutLine(role: o.role, word: o.word,
-                                detail: [streamOn ? up : nil, StreamDelay.behind(behind), streamOn ? buffer : nil,
-                                         streamOn ? nil : StreamDelay.finishing(t.streamDrainLeftMs) ?? StreamPlaces.nowhere(places, own: model.show?.streamOwn)].compactMap { $0 }.joined(separator: " · "))
-                    }
-                    if let f = OperatorView.pick(telemetry: t.streamFailure, status: s.streamFailure) {
-                        Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
-                    }
-                    if let places {
-                        StreamPlaceKeys(model: model, armed: $armed, lines: places) { streamKeys = true }
-                            .popover(isPresented: $streamKeys, arrowEdge: .leading) {
-                                StreamKeyFields(model: model, lines: places, streaming: streamOn)
-                            }
-                    }
-                    // v0.4.46 row 14: the delay is chosen before the stream goes
-                    // live; while it runs behind, DUMP stands apart from END STREAM.
-                    // One row, always: STOP REC stays put when the stream starts.
-                    Group {
-                        if !streamOn {
-                            DelayChoice(seconds: $streamDelay)
-                        } else if behind > 0 {
-                            RowButton(model: model, title: StreamDelay.dumpTitle(behind), command: .streamDump, role: .warning)
-                                .help(StreamDelay.dumpHelp(behind))
-                        } else {
-                            Text("No delay").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint)
+            .padding(.leading, 14).padding(.trailing, 6).frame(height: 34)
+            Group {
+                if let places {
+                    StreamPlaceKeys(model: model, armed: $armed, lines: places) { streamKeys = true }
+                        .popover(isPresented: $streamKeys, arrowEdge: .leading) {
+                            StreamKeyFields(model: model, lines: places, streaming: on)
                         }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 27, maxHeight: 27, alignment: .leading)
+                } else {
+                    Text(model.show == nil ? "" : "To the show's own address").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 8)
                 }
-                // v0.4.46 row 15: the last stream holds the destination
-                // until its audience has seen the end.
-                let finishing = !streamOn && StreamDelay.finishing(t.streamDrainLeftMs) != nil
-                ArmedButton(model: model, armed: $armed, title: streamOn ? "END STREAM" : "START STREAM",
-                            command: streamOn ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: streamOn ? .live : .onAir,
-                            enabled: streamOn || (outputsMayStart && !finishing), acts: true)
+            }
+            .padding(.horizontal, 6).frame(height: 42)
+            HStack(spacing: 6) {
+                // v0.4.46 row 14: the delay is chosen before the stream goes
+                // live; while it runs behind, DUMP stands apart from END STREAM.
+                Group {
+                    if !on {
+                        DelayChoice(seconds: $streamDelay)
+                    } else if behind > 0 {
+                        Button { model.run(.streamDump) } label: { WideKeyWord(text: StreamDelay.dumpTitle(behind)) }
+                            .buttonStyle(BoardButtonStyle(role: .warning, lit: false, acts: true, light: .within(.orange), cut: .tile))
+                            .disabled(!model.may(.streamDump))
+                            .help(StreamDelay.dumpHelp(behind))
+                    } else {
+                        Text("No delay").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 8)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                ArmedButton(model: model, armed: $armed, title: on ? "END STREAM" : "START STREAM",
+                            command: on ? .streamStop : .streamStart(outputId: nil, delaySeconds: streamDelay), role: on ? .live : .onAir,
+                            enabled: on || (mayStart && !finishing), acts: true)
+                    .frame(maxWidth: .infinity)
                     .help(StreamDelay.endHelp(behind) ?? (finishing ? "Ready once the audience has seen the end of the last stream."
-                                                          : streamOn || outputsMayStart ? "" : ShowStep.outputsWait))
+                                                          : on || mayStart ? "" : ShowStep.outputsWait))
             }
-            OutPiece(light: light(rec)) {
-                let o = OutputRole.of(rec)
-                ZonePanel(title: "RECORDING", keyed: true) {
-                    TimelineView(.beat(1)) { c in
-                        let time = BoardSignals.liveFor(t.recordLiveSince, now: c.date)
-                        let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
-                        let left = t.recordMinutesLeft.map { "\($0) min left" }
-                        OutLine(role: o.role, word: o.word, detail: [recOn ? time : nil, free, recOn ? left : nil].compactMap { $0 }.joined(separator: " · "))
-                    }
-                    if let f = OperatorView.pick(telemetry: t.recordFailure, status: s.recordFailure) {
-                        Text(f).font(.system(size: 11)).foregroundStyle(Color.ink(.fault)).lineLimit(2)
-                    }
+            .padding(.leading, 6).frame(height: 44)
+            Spacer(minLength: 0)
+        }
+        .background(GlassTile(light: light(state, finishing: on ? nil : t.streamDrainLeftMs)))
+    }
+}
+
+/// An output in one line: how it is, and beside it the one key it has.
+struct OutRow<Key: View>: View {
+    let role: BoardRole
+    let word: String
+    let detail: String
+    /// What the detail is, where it is something to act on.
+    var trouble: BoardRole? = nil
+    @ViewBuilder let key: Key
+
+    private var lamp: Lamp? { role == .neutral || role == .done ? nil : Lamp.of(role) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                StateMark(role: role, size: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(word).font(.system(size: 14, weight: .semibold)).tracking(0.3)
+                        .foregroundStyle(lamp.map(Color.core) ?? Color.etched).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(detail).font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(trouble.flatMap(Lamp.of).map(Color.core) ?? Color.faint)
+                        .lineLimit(trouble == nil ? 1 : 2).minimumScaleFactor(0.75)
                 }
-                ArmedButton(model: model, armed: $armed, title: recOn ? "STOP REC" : "START REC",
-                            command: recOn ? .recordStop : .recordStart(outputId: nil), role: recOn ? .live : .onAir,
-                            enabled: recOn || outputsMayStart, acts: true)
-                    .help(recOn || outputsMayStart ? "" : ShowStep.outputsWait)
             }
-            if let camera = CameraOut.line(model.show?.devices?.webcam) { CameraOutPanel(model: model, camera: camera) }
-            // Its meter is the peak, split where a level starts to matter.
-            let out = t.busPeakDbfs?["master"] ?? nil
-            ZonePanel(title: "SOUND OUT", line: .sound(bus: "master", dbfs: out)) {
-                Text(out.map { String(format: "peak %.1f dB", $0) } ?? "no sound")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(out.map { $0 >= -6 ? Color.core(SoundScale.lamp($0)) : Color.faint } ?? Color.faint)
-            } content: {
-                let loud = LoudnessMeter(t)
-                HStack(spacing: 8) {
-                    Text("Loudness").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 56, alignment: .leading)
-                    LightLine(line: .along(Lamp.of(loud.role) ?? .white, loud.level ?? 0, of: 6), mark: loud.mark).frame(height: 12)
-                    Text(loud.caption).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.etched).frame(width: 66, alignment: .trailing)
-                }
-                .help(loud.value)
-                HStack(spacing: 8) {
-                    Text("Level").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 56, alignment: .leading)
-                    FaderView(model: model, bus: "master", title: "The whole show", readoutWidth: 66)
-                }
-                SoundHoldRows(model: model)
+            .help(detail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            key.frame(maxWidth: .infinity)
+        }
+        .padding(.leading, 14)
+        .frame(maxHeight: .infinity)
+    }
+}
+
+/// What is set up before a show and then left alone, folded into a key each:
+/// the sound out, whose level is always in sight, and the camera for Zoom.
+struct SetUpKeys: View {
+    @ObservedObject var model: ShellModel
+    private enum Open { case sound, camera }
+    @State private var open: Open?
+
+    var body: some View {
+        // Its meter is the peak, split where a level starts to matter.
+        let out = model.telemetry.busPeakDbfs?["master"] ?? nil
+        HStack(spacing: 0) {
+            key(.sound, "SOUND", out.map { String(format: "%.1f dB", $0) } ?? "no sound", light: out.map { $0 >= -6 ? SoundScale.lamp($0) : nil } ?? nil, line: .sound(bus: "master", dbfs: out))
+                .help("How loud the whole show is: its level, and how it is held together")
+                .popover(isPresented: shown(.sound), arrowEdge: .leading) { SoundOutPanel(model: model).frame(width: 380).padding(.vertical, 6) }
+            if let camera = CameraOut.line(model.show?.devices?.webcam) {
+                key(.camera, "ZOOM, MEET", camera.on ? "on" : "off", light: camera.trouble ? .orange : nil, line: camera.light)
+                    .help(CameraOut.help)
+                    .popover(isPresented: shown(.camera), arrowEdge: .leading) { CameraOutPanel(model: model, camera: camera).frame(width: 340).padding(.vertical, 6) }
             }
-            NoticeList(notices: notices) { model.lastProblem = nil }
+        }
+    }
+
+    private func shown(_ what: Open) -> Binding<Bool> { Binding { open == what } set: { open = $0 ? what : nil } }
+
+    private func key(_ what: Open, _ title: String, _ word: String, light: Lamp?, line: LampLine) -> some View {
+        Button { open = open == what ? nil : what } label: {
+            HStack(spacing: 7) {
+                Text(title).font(.system(size: 10, weight: .semibold)).tracking(0.3).lineLimit(1)
+                Spacer(minLength: 0)
+                Text(word).font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(light.map(Color.core) ?? Color.faint).lineLimit(1)
+                Image(systemName: "chevron.left").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.faint)
+            }
+            .minimumScaleFactor(0.7).frame(maxWidth: .infinity, maxHeight: .infinity).padding(.bottom, 4).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: .neutral, lit: open == what, line: line, cut: .tile, inset: 8))
+    }
+}
+
+/// The show's sound as it goes out: how loud, its level, and how it is held.
+struct SoundOutPanel: View {
+    @ObservedObject var model: ShellModel
+
+    var body: some View {
+        let out = model.telemetry.busPeakDbfs?["master"] ?? nil
+        ZonePanel(title: "SOUND OUT", line: .sound(bus: "master", dbfs: out)) {
+            Text(out.map { String(format: "peak %.1f dB", $0) } ?? "no sound")
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(out.map { $0 >= -6 ? Color.core(SoundScale.lamp($0)) : Color.faint } ?? Color.faint)
+        } content: {
+            let loud = LoudnessMeter(model.telemetry)
+            HStack(spacing: 8) {
+                Text("Loudness").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 56, alignment: .leading)
+                LightLine(line: .along(Lamp.of(loud.role) ?? .white, loud.level ?? 0, of: 6), mark: loud.mark).frame(height: 12)
+                Text(loud.caption).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.etched).frame(width: 66, alignment: .trailing)
+            }
+            .help(loud.value)
+            HStack(spacing: 8) {
+                Text("Level").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 56, alignment: .leading)
+                FaderView(model: model, bus: "master", title: "The whole show", readoutWidth: 66)
+            }
+            SoundHoldRows(model: model)
         }
     }
 }
@@ -1199,24 +1350,53 @@ struct ChoiceKey: View {
     }
 }
 
-/// The notices, most urgent first, in the room that is left: every one, else
-/// as many as fit and how many more there are.
-struct NoticeList: View {
+/// What needs the operator, always in the same place and never smaller (v0.4.46
+/// row 76): the most urgent notice, how many more there are, and a press on it
+/// for all of them; and that nothing needs them, for most of a show.
+struct NoticePlace: View {
     let notices: [BoardBanner]
+    /// One line of it.
+    let low: Bool
     let clear: () -> Void
+    @State private var all = false
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            ForEach(Array((0...notices.count).reversed()), id: \.self) { n in
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(notices.prefix(n)) { NoticeRow(notice: $0, clear: clear) }
-                    if let rest = Notices.rest(notices.count - n) {
-                        Text(rest).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.faint).padding(.leading, 12).padding(.top, 6)
-                    }
+        if let first = notices.first {
+            let lamp = Lamp.of(first.role) ?? .white
+            HStack(spacing: 8) {
+                StateMark(role: first.role, size: 10)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(first.title).font(.system(size: 13, weight: .semibold)).tracking(0.18).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(Color.core(lamp))
+                    if !low { Text(first.detail).font(.system(size: 10.5, weight: .medium)).lineLimit(2).minimumScaleFactor(0.85).foregroundStyle(.white) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if notices.count > 1 {
+                    Text("+\(notices.count - 1)").font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(Color.core(lamp))
+                        .help(Notices.rest(notices.count - 1) ?? "")
+                } else if first.id == Notices.refusal {
+                    Button(action: clear) { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 24, height: 24).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).help("Clear")
                 }
             }
+            .padding(.leading, 14).padding(.trailing, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(GlassTile(light: .within(lamp)))
+            .contentShape(Rectangle())
+            .onTapGesture { all = true }
+            .help(notices.count > 1 ? "All \(notices.count): press" : first.detail)
+            .popover(isPresented: $all, arrowEdge: .leading) {
+                VStack(spacing: 0) { ForEach(notices) { NoticeRow(notice: $0, clear: clear) } }.frame(width: 360).padding(6)
+            }
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                Text("Nothing needs you").font(.system(size: 11.5, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.faint).padding(.leading, 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(GlassTile())
+            .help("Warnings are shown here")
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -1252,6 +1432,7 @@ struct OutLine: View {
     let role: BoardRole
     let word: String
     let detail: String
+    var trouble: BoardRole? = nil
 
     private var lamp: Lamp? { role == .neutral || role == .done ? nil : Lamp.of(role) }
 
@@ -1261,9 +1442,10 @@ struct OutLine: View {
             Text(word).font(.system(size: 14, weight: .semibold)).tracking(0.3)
                 .foregroundStyle(lamp.map(Color.core) ?? Color.etched).lineLimit(1).fixedSize()
             Spacer(minLength: 4)
-            Text(detail).font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(Color.faint)
+            Text(detail).font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(trouble.flatMap(Lamp.of).map(Color.core) ?? Color.faint)
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
+        .help(detail)
     }
 }
 
@@ -1273,13 +1455,21 @@ struct DelayChoice: View {
     @Binding var seconds: Int
 
     var body: some View {
-        HStack(spacing: 0) {
-            Text("Delay").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.etched).frame(width: 42, alignment: .leading)
+        Menu {
             ForEach(StreamDelay.choices, id: \.self) { c in
-                ChoiceKey(title: StreamDelay.label(c), lit: seconds == c, off: c == 0) { seconds = c }
+                Toggle(c == 0 ? "No Delay" : "\(StreamDelay.label(c)) behind", isOn: Binding { seconds == c } set: { if $0 { seconds = c } })
             }
-            Spacer(minLength: 0)
+        } label: {
+            HStack(spacing: 6) {
+                Text("DELAY").font(.system(size: 11, weight: .semibold)).tracking(0.3)
+                Spacer(minLength: 0)
+                Text(StreamDelay.label(seconds)).font(.system(size: 12, weight: .semibold)).foregroundStyle(seconds == 0 ? Color.faint : Color.core(.gold))
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.faint)
+            }
+            .lineLimit(1).frame(maxWidth: .infinity, minHeight: 38).contentShape(Rectangle())
         }
+        .menuStyle(.button).menuIndicator(.hidden)
+        .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, cut: .tile))
         .help("How far behind the audience runs: time to DUMP what must not air. Chosen before the stream starts.")
     }
 }

@@ -38,7 +38,9 @@ final class StoryTests: XCTestCase {
         // No scene of the host alone: a guest's empty place is nothing to read
         // beside. One is made.
         story.scene = nil
-        XCTAssertEqual(scenes(story, show: Fixture.show), [.made(name: "You: Fire at the harbour", [.source(.camera, "main", box: nil)], graphic: headline("Fire at the harbour"))])
+        var without = Fixture.show
+        without.set(scene: "SCN_HOST", name: nil, elements: [])
+        XCTAssertEqual(scenes(story, show: without), [.made(name: "You: Fire at the harbour", [.source(.camera, "main", box: nil)], graphic: headline("Fire at the harbour"))])
     }
 
     func testWhatIsTalkedOverHasItsSoundOffAndWhoSpeaksIsHeardAndNamed() {
@@ -139,12 +141,15 @@ final class StoryTests: XCTestCase {
         story.put(.has(has("leaf"), .picture), at: 3)
         story.put(.has(has("studio_loop"), .video), at: 4)
         story.parts[4].name = "Bo Lind, fire chief"
-        XCTAssertTrue(story.has(roomFor: .you))
-        XCTAssertFalse(story.has(roomFor: .speaks), "its name would need a place too")
+        XCTAssertTrue(story.hasRoom(of: Story.most))
+        XCTAssertFalse(story.hasRoom(of: 5), "a small desk is full")
         story.add(.you, after: 4)
-        let whole = story
-        story.add(.you, after: 5)
-        XCTAssertEqual(story, whole, "the desk is full")
+        var whole = story
+        for i in 5..<Story.most { whole.add(.you, after: i) }
+        XCTAssertEqual(whole.shape.count, Story.most)
+        let full = whole
+        whole.add(.you, after: 0)
+        XCTAssertEqual(whole, full, "no more than a desk can show")
         XCTAssertEqual(scenes(story)?.map(Self.name), ["SCN_HOST", "Video: Fire", "Ana Ruiz: Fire", "Picture: Fire", "Bo Lind: Fire", "SCN_HOST"])
         XCTAssertEqual(scenes(story)?.map { Self.graphic($0)?.fields.first?.key }.map { $0 == nil }, [false, true, false, true, false, true], "the headline once, each name with its own")
         XCTAssertEqual(scenes(story).map { Self.graphic($0[4])?.fields }, ["name": "Bo Lind", "role": "fire chief"])
@@ -184,39 +189,49 @@ final class StoryTests: XCTestCase {
     // MARK: The desk
 
     func testThePartsFillTheDeskInOrderAtEverySize() {
-        for size in [CGSize(width: 1024, height: 680), CGSize(width: 1440, height: 900), CGSize(width: 2560, height: 1440)] {
-            let tiles = OperateLayout.compute(width: size.width, height: size.height, switches: 6).tilesFrame
+        for size in [CGSize(width: 1180, height: 760), CGSize(width: 1440, height: 900), CGSize(width: 2560, height: 1440)] {
+            let desk = OperateLayout.compute(width: size.width, height: size.height, switches: 6).contentsFrame
             let longest: [Story.Shows] = [.you, .over, .speaks, .over, .speaks, .you]
-            let most = StoryDeskPlan.most(in: tiles)
-            XCTAssertEqual(most, size.width < 1440 ? 6 : Story.most)
-            XCTAssertEqual(Story(.said).has(roomFor: .over, of: most), true)
+            let most = StoryDeskPlan.most(in: desk)
+            XCTAssertGreaterThanOrEqual(most, size.width < 1440 ? 6 : Story.most, "\(size)")
+            XCTAssertTrue(Story(.said).hasRoom(of: most))
             for kind in Story.Kind.allCases.map(\.shape) + (most == Story.most ? [longest] : [[.you, .over, .speaks, .over, .you]]) {
-                let (parts, names) = StoryDeskPlan.parts(kind, in: tiles)
-                let all = (parts + names.values).sorted { $0.minX < $1.minX }
+                let (parts, names) = StoryDeskPlan.parts(kind, in: desk)
                 XCTAssertEqual(parts.count, kind.count)
                 XCTAssertEqual(names.keys.sorted(), kind.indices.filter { kind[$0].names })
-                for (i, name) in names { XCTAssertEqual(name.minX, parts[i].maxX + StoryDeskPlan.gap(kind), accuracy: 0.01, "beside whom it names") }
+                for (i, name) in names { XCTAssertEqual([name.minX, name.midY], [parts[i].maxX + 6, parts[i].midY], "beside whom it names") }
+                let all = parts + names.values
                 for (i, r) in all.enumerated() {
-                    XCTAssertTrue(tiles.contains(r), "\(kind) \(size)")
-                    XCTAssertGreaterThan(r.width, kind.count > 3 ? 38 : 60, "\(kind) \(size)")
-                    XCTAssertGreaterThan(r.height, 24)
-                    XCTAssertGreaterThanOrEqual(r.minY, tiles.minY + StoryDeskPlan.edge - 2 + StoryDeskPlan.line, "clear of the headline")
-                    if i > 0 { XCTAssertEqual(r.minX, all[i - 1].maxX + StoryDeskPlan.gap(kind), accuracy: 0.01) }
+                    XCTAssertTrue(desk.contains(r), "\(kind) \(size)")
+                    // The least window has two parts beside each other.
+                    XCTAssertGreaterThan(r.width, size.width < 1440 ? 50 : 150, "\(kind) \(size)")
+                    XCTAssertGreaterThanOrEqual(r.height, 20, "\(kind) \(size): a hand can hit it")
+                    XCTAssertGreaterThanOrEqual(r.minY, desk.minY + StoryDeskPlan.head(desk), "clear of the headline")
+                    XCTAssertLessThanOrEqual(r.maxY, StoryDeskPlan.key(next: true, in: desk).minY, "and of the keys")
+                    for other in all[(i + 1)...] { XCTAssertFalse(r.intersects(other), "\(kind) \(size)") }
                 }
-                XCTAssertLessThanOrEqual(all.last!.maxX, tiles.maxX - 2 * StoryDeskPlan.key)
+                for (i, r) in parts.enumerated() {
+                    XCTAssertEqual(StoryDeskPlan.part(at: CGPoint(x: r.midX, y: r.midY), kind, in: desk), i)
+                    // One after the other, as one reads.
+                    if i > 0 { XCTAssertTrue(r.minY > parts[i - 1].maxY || (r.minY == parts[i - 1].minY && r.minX > parts[i - 1].maxX)) }
+                }
             }
         }
     }
 
-    func testNothingLandsAmongScenesThatAreOutOfSight() {
+    /// The desk is beside the scenes, not over them (row 76): what lands on a
+    /// scene or in a gap lands there still.
+    func testOnTheDeskAPartIsHitAndEverythingElseIsAsItWas() {
         let l = OperateLayout.compute(width: 1440, height: 900, switches: 6)
         let story = Story(.said)
-        let part = { (i: Int) in StoryDeskPlan.parts(story.shape, in: l.tilesFrame).parts[i] }
-        let target = { (at: CGPoint, other: SceneDrag.Target) in story.target(at, in: l.tilesFrame, else: other) { $0 > 0 } }
-        XCTAssertEqual(target(CGPoint(x: part(2).midX, y: part(2).midY), .tile(3)), .part(2))
-        XCTAssertEqual(target(CGPoint(x: part(0).midX, y: part(0).midY), .tile(0)), .nowhere)
-        XCTAssertEqual(target(CGPoint(x: l.tilesFrame.maxX - 10, y: l.tilesFrame.midY), .gap(6)), .nowhere, "on a key")
-        XCTAssertEqual(target(CGPoint(x: part(2).midX, y: l.tilesFrame.minY - 5), .gap(3)), .nowhere, "a hand that strays off the row")
+        let desk = l.contentsFrame
+        let part = { (i: Int) in StoryDeskPlan.parts(story.shape, in: desk).parts[i] }
+        let target = { (at: CGPoint, other: SceneDrag.Target) in story.target(at, in: desk, else: other) { $0 > 0 } }
+        XCTAssertEqual(target(CGPoint(x: part(2).midX, y: part(2).midY), .nowhere), .part(2))
+        XCTAssertEqual(target(CGPoint(x: part(0).midX, y: part(0).midY), .nowhere), .nowhere, "it takes nothing")
+        XCTAssertEqual(target(CGPoint(x: desk.midX, y: desk.maxY - 10), .nowhere), .nowhere, "on a key")
+        XCTAssertEqual(target(CGPoint(x: l.tilesFrame.maxX - 10, y: l.tilesFrame.midY), .gap(6)), .gap(6))
+        XCTAssertEqual(target(CGPoint(x: l.tilesFrame.minX + 60, y: l.tilesFrame.midY), .tile(0)), .tile(0))
         XCTAssertEqual(target(CGPoint(x: l.viewFrame.midX, y: l.viewFrame.midY), .view), .view)
         let drag = { (names: [String]) in FileDrag(files: names.map { URL(fileURLWithPath: "/tmp/\($0)") }, at: .zero) }
         XCTAssertEqual([drag(["a.mp4"]), drag(["a.png"]), drag(["a.png", "b.mp4"]), drag(["a.txt"]), drag([])].map { story.takes($0, at: 2) }, [true, false, true, false, true])

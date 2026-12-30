@@ -29,6 +29,9 @@ final class BoardHandsTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: "operate.transition")
         _ = NSApplication.shared
         model = ShellModel()
+        // Kept graphics and slots: each test's own, and nobody else's.
+        UserDefaults.standard.removePersistentDomain(forName: "nbe.hands")
+        model.pageDefaults = UserDefaults(suiteName: "nbe.hands")!
         model.loadFixture()
         let hosting = Hosting(rootView: OperateBoard(model: model).frame(width: size.width, height: size.height))
         hosting.frame = CGRect(origin: .zero, size: size)
@@ -66,7 +69,18 @@ final class BoardHandsTests: XCTestCase {
     private func turn(_ seconds: Double = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
     private func mouse(_ type: NSEvent.EventType, _ p: CGPoint) {
+        // Some controls keep a press until the hand lets go, and the test would
+        // wait for its own hand for ever: a press that went astray.
+        let held = Timer(timeInterval: 5, repeats: false) { [window] _ in
+            MainActor.assumeIsolated {
+                XCTFail("a press was kept by a control at \(p)")
+                NSApp.postEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: p.x, y: 900 - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window!.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!, atStart: true)
+            }
+        }
+        RunLoop.main.add(held, forMode: .eventTracking)
         window.sendEvent(at(p, type))
+        held.invalidate()
         turn(0.02)
     }
 
@@ -104,13 +118,18 @@ final class BoardHandsTests: XCTestCase {
         }
     }
 
+    /// When a key goes down: a second after the one before, as a press that is
+    /// meant; words are typed faster (`TypingGuard`).
+    private var clock = ProcessInfo.processInfo.systemUptime
+
     private func event(_ characters: String, _ type: NSEvent.EventType = .keyDown, again: Bool = false) -> NSEvent {
         NSEvent.keyEvent(
-            with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            with: type, location: .zero, modifierFlags: [], timestamp: clock, windowNumber: window.windowNumber,
             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: again, keyCode: 0)!
     }
 
-    private func key(_ characters: String) {
+    private func key(_ characters: String, after seconds: Double = 1) {
+        clock += seconds
         NSApp.sendEvent(event(characters))
         turn(0.02)
     }
@@ -147,6 +166,7 @@ final class BoardHandsTests: XCTestCase {
 
     func testMIsTheMicrophonesMuteTappedOrHeld() {
         let m = { (type: NSEvent.EventType, again: Bool) in
+            if type == .keyDown, !again { self.clock += 1 }
             NSApp.sendEvent(self.event("m", type, again: again))
             self.turn(0.02)
         }
@@ -242,11 +262,13 @@ final class BoardHandsTests: XCTestCase {
         let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show)
         let guest = try XCTUnwrap(rows.firstIndex { $0.kind == .guest && $0.fader != nil })
         XCTAssertEqual(rows[0].fader, "mic")
-        let top = OperateLayout.strip + 24
-        /// The arrow of the line at `row`, with `under` more than a line above it.
-        func arrow(_ row: Int, under: Double = 0) -> CGPoint {
-            CGPoint(x: layout.side - 20, y: top + InputFold.line * Double(row) + under + 21)
+        let page = try XCTUnwrap(rows.firstIndex { $0.kind == .page })
+        /// Where the row at `row` begins while the one named is open.
+        func top(_ row: Int, open: Int?) -> Double {
+            let id = open.map { rows[$0].id }, line = InputFold.lines(rows, open: id, width: layout.side, height: layout.inputs)
+            return rows[..<row].reduce(OperateLayout.strip + 24) { $0 + (InputFold.row($1, tight: true, open: id) == .line ? line : InputFold.height($1, width: layout.side)) }
         }
+        func arrow(_ row: Int, open: Int?) -> CGPoint { CGPoint(x: layout.side - 20, y: top(row, open: open) + 18) }
         /// A hand on a fader there: whose level it moved.
         func moves(_ y: Double) -> [String] {
             let sent = model.fixtureSent.count
@@ -258,23 +280,28 @@ final class BoardHandsTests: XCTestCase {
                 if case .audioBusGain(let bus, _, let guest) = sent { guest.map { "guest:\($0)" } ?? bus } else { "\(sent)" }
             }))
         }
-        let ofMic = top + InputFold.height(rows[0], width: layout.side) - 22, ofGuest = top + InputFold.line * Double(guest) + InputFold.height(rows[guest], width: layout.side) - 22
-        XCTAssertEqual(moves(ofMic), [], "a line has no fader")
-        click(arrow(0))
+        let ofMic = top(0, open: nil) + InputFold.height(rows[0], width: layout.side) - 22
+        func fader(_ row: Int) -> Double { top(row, open: row) + InputFold.height(rows[row], width: layout.side) - 22 }
+        XCTAssertEqual(moves(ofMic), ["mic"], "the microphone never folds")
+        XCTAssertEqual(moves(fader(guest)), [], "a line has no fader")
+        click(arrow(guest, open: nil))
         picture("line-open")
-        XCTAssertEqual(moves(ofMic), ["mic"], "opened, it has")
-        click(arrow(guest, under: InputFold.height(rows[0], width: layout.side) - InputFold.line))
-        XCTAssertEqual(moves(ofMic), [], "another opened: this one is a line again")
-        XCTAssertEqual(moves(ofGuest), [rows[guest].fader!])
-        click(arrow(guest))
-        XCTAssertEqual(moves(ofGuest), [], "and its arrow closes it")
+        XCTAssertEqual(moves(fader(guest)), [rows[guest].fader!], "opened, it has")
+        click(arrow(page, open: guest))
+        XCTAssertEqual(moves(fader(guest)), [], "another opened: this one is a line again")
+        click(arrow(guest, open: page))
+        XCTAssertEqual(moves(fader(guest)), [rows[guest].fader!], "and back")
+        click(arrow(guest, open: guest))
+        XCTAssertEqual(moves(fader(guest)), [], "its own arrow closes it")
+        XCTAssertEqual(moves(ofMic), ["mic"])
     }
 
     // MARK: The slate (v0.4.46 row 73)
 
     /// SLATE, the last key of the bar.
     private var slateKey: CGPoint {
-        CGPoint(x: layout.previewFrame.maxX + OperateLayout.air + layout.bar.width / 2, y: layout.previewFrame.maxY + OperateLayout.air - BarPlan.stop / 2 - 2)
+        // Under TO BLACK in a bar of one column, beside it in one of two.
+        CGPoint(x: layout.previewFrame.maxX + OperateLayout.air + layout.bar.width * (layout.bar.columns == 1 ? 0.5 : 0.75), y: layout.previewFrame.maxY + OperateLayout.air - BarPlan.stop / 2 - 2)
     }
 
     private func slate(_ by: [String]?) {
@@ -504,7 +531,7 @@ final class BoardHandsTests: XCTestCase {
         model.status.previewItem = nil
         model.telemetry.previewItem = nil
         turn(0.3)
-        let words = CGRect(x: layout.tilesFrame.minX + 10, y: layout.tilesFrame.minY - 34, width: 300, height: 24)
+        let words = CGRect(x: layout.previewFrame.minX + 10, y: layout.tilesFrame.minY - 34, width: 300, height: 24)
         let before = light(in: words)
         click(toAir(1))
         XCTAssertEqual(model.fixtureSent, [])
@@ -523,7 +550,7 @@ final class BoardHandsTests: XCTestCase {
         click(shield)
         XCTAssertNotEqual(UserDefaults.standard.object(forKey: "operate.previewOn") as? Bool, false, "the shield never turns it off")
         click(shield)
-        let words = CGRect(x: layout.tilesFrame.minX + 10, y: layout.tilesFrame.minY - 30, width: 140, height: 20)
+        let words = CGRect(x: layout.previewFrame.minX + 10, y: layout.tilesFrame.minY - 30, width: 140, height: 20)
         let before = light(in: words)
         turnThePreviewOff()
         picture("click-airs")
@@ -634,12 +661,10 @@ final class BoardHandsTests: XCTestCase {
 
         turn(1.7)
         let before = model.fixtureSent.count
-        UserDefaults.standard.set("scene", forKey: "operate.library")
-        defer { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.3)
         picture("wall")
         // The first colour of the open row: under the fader of how solid it is.
-        let dot = CGPoint(x: 99, y: 675)
+        let dot = contents(99, 55)
         mouse(.leftMouseDown, dot)
         mouse(.leftMouseUp, dot)
         XCTAssertEqual(Array(model.fixtureSent[before...]), [.elementSet(elementId: "guest", scope: "SCN_GUEST", wall: .init(enabled: true, color: "green"))])
@@ -658,13 +683,10 @@ final class BoardHandsTests: XCTestCase {
 
     func testAClickPicksThePictureAndASecondPutsItBackAsPlanned() throws {
         turnThePreviewOff()
-        UserDefaults.standard.set("sounds", forKey: "operate.library")
-        defer { UserDefaults.standard.removeObject(forKey: "operate.library") }
         let cam = on(layout.viewFrame, 0.15, 0.15)
         mouse(.leftMouseDown, cam)
         mouse(.leftMouseUp, cam)
         XCTAssertEqual(model.fixtureSent, [], "a click moves nothing")
-        XCTAssertEqual(UserDefaults.standard.string(forKey: "operate.library"), "scene", "its row is open in the Scene list")
         mouse(.leftMouseDown, cam)
         mouse(.leftMouseUp, cam)
         XCTAssertEqual(model.fixtureSent, [
@@ -686,12 +708,20 @@ final class BoardHandsTests: XCTestCase {
 
     // MARK: Graphics (row 34) and breaking news (row 35)
 
+    /// So far into the library, under its keys; so far from its foot; and so
+    /// far from the middle of the first row of what a scene is made of.
+    private func library(_ x: Double, _ y: Double) -> CGPoint {
+        CGPoint(x: layout.libraryFrame.minX + x, y: layout.libraryFrame.minY + OutPlan.libraryKeys(layout.side) + y)
+    }
+    private func foot(_ x: Double, _ up: Double) -> CGPoint { CGPoint(x: layout.libraryFrame.minX + x, y: layout.libraryFrame.maxY - up) }
+    private func contents(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: layout.contentsFrame.minY + 72 + y) }
+
     /// The library on its Graphics, with three kept.
     private func keptGraphics() -> (ana: CGPoint, cy: CGPoint) {
         UserDefaults.standard.set("graphics", forKey: "operate.library")
         model.loadFixture(state: .kept)
         turn(0.3)
-        return (CGPoint(x: 150, y: 563), CGPoint(x: 150, y: 627))
+        return (library(150, 27), library(150, 91))
     }
 
     func testAKeptGraphicIsPressedOffTheAirAndDraggedOntoTheSceneItComesWith() {
@@ -728,18 +758,21 @@ final class BoardHandsTests: XCTestCase {
         turn()
         XCTAssertEqual(model.fixtureSent.count, 4, "Escape puts it back")
 
-        // Breaking news is being typed where the scenes are: picking a graphic
-        // up shows them again, so it never lands on one out of sight.
+        // Breaking news is typed in the library's place: the scenes stay where
+        // they are, and so do its words when one is pressed.
         key("b")
         turn(0.3)
         XCTAssertTrue(window.firstResponder is NSText)
-        drag(from: at.cy, to: tile("C1"), letGo: false)
-        turn(0.2)
-        picture("graphic-breaking")
-        XCTAssertFalse(window.firstResponder is NSText, "the scenes are back")
-        mouse(.leftMouseUp, tile("C1"))
+        type("Harbour closed")
+        click(tile("C1"))
+        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: "C1"))
+        picture("breaking-scenes")
+        window.makeFirstResponder(nil)
+        key("\u{1b}")
+        turn(0.3)
+        drag(from: at.cy, to: tile("C1"))
         turn()
-        XCTAssertEqual(model.fixtureSent.last, .rundownGraphic(itemId: "C1", templateId: "tpl_name", fields: cy))
+        XCTAssertEqual(model.fixtureSent.last, .rundownGraphic(itemId: "C1", templateId: "tpl_name", fields: cy), "Escape puts the library back")
     }
 
     /// v0.4.46 row 48: the newest message is at the foot of the library's
@@ -750,7 +783,7 @@ final class BoardHandsTests: XCTestCase {
         model.loadFixture(state: .chatting)
         turn(0.5)
         picture("chat")
-        let theo = CGPoint(x: 150, y: size.height - 91)
+        let theo = foot(150, 88)
         let page = try XCTUnwrap(ChatGraphic.of(try XCTUnwrap(model.chat.messages.last), show: model.show, letters: nil).page)
         XCTAssertEqual(page.values, ["headline": "better now, thanks", "subhead": "Theo"])
         mouse(.leftMouseDown, theo)
@@ -818,9 +851,9 @@ final class BoardHandsTests: XCTestCase {
         type("\r")
         turn(0.3)
         XCTAssertEqual(model.fixtureSent, [
-            .rundownAdd(.scene("SCN_TWO_SHOT"), before: "B3", graphic: .init(templateId: "tpl_banner", fields: ["headline": "Storm 2 b"])),
-            .previewSet(itemRef: "SCN_TWO_SHOT-2"),
-        ], "next in the show, and in the Preview")
+            .rundownAdd(.scene("SCN_HOST"), before: "B3", graphic: .init(templateId: "tpl_banner", fields: ["headline": "Storm 2 b"])),
+            .previewSet(itemRef: "SCN_HOST-2"),
+        ], "over the show's first scene with a camera, next in the show, and in the Preview")
         // The scenes are back, one more of them, and so are the board's keys.
         key("6")
         turn()
@@ -834,7 +867,7 @@ final class BoardHandsTests: XCTestCase {
         type("Storm\r")
         turn(0.3)
         XCTAssertEqual(model.fixtureSent.map(\.name), ["rundown.add", "preview.set", "view.take"], "as a click on its tile does")
-        XCTAssertEqual(model.fixtureSent[1], .previewSet(itemRef: "SCN_TWO_SHOT-2"))
+        XCTAssertEqual(model.fixtureSent[1], .previewSet(itemRef: "SCN_HOST-2"))
     }
 
     func testEscapePutsTheScenesBackAndKeepsTheWords() throws {
@@ -865,12 +898,10 @@ final class BoardHandsTests: XCTestCase {
     // MARK: A whole story (v0.4.46 row 68)
 
     /// The middle of a part of the story on the desk.
-    private func part(_ i: Int, _ kind: Story.Kind) -> CGPoint { middle(StoryDeskPlan.parts(kind.shape, in: layout.tilesFrame).parts[i]) }
+    private func part(_ i: Int, _ kind: Story.Kind) -> CGPoint { middle(StoryDeskPlan.parts(kind.shape, in: layout.contentsFrame).parts[i]) }
 
-    /// AT END and NEXT, at the desk's right.
-    private func storyKey(next: Bool) -> CGPoint {
-        CGPoint(x: layout.tilesFrame.maxX - StoryDeskPlan.key * (next ? 1.5 : 0.5), y: layout.tilesFrame.midY)
-    }
+    /// NEXT and AT END, at the desk's foot.
+    private func storyKey(next: Bool) -> CGPoint { middle(StoryDeskPlan.key(next: next, in: layout.contentsFrame)) }
 
     /// The board drawn anew, with the desk of that kind of story open.
     private func openStory(_ kind: Story.Kind) {
@@ -898,7 +929,7 @@ final class BoardHandsTests: XCTestCase {
         type("\r")
         turn(0.3)
         XCTAssertEqual(model.fixtureSent, [
-            .rundownAdd(.story([.made(name: "You: Fire b 2", [.source(.camera, "main", box: nil)], graphic: .init(templateId: "tpl_headline", fields: ["headline": "Fire b 2"]))]), before: nil),
+            .rundownAdd(.story([.has("SCN_HOST", graphic: .init(templateId: "tpl_headline", fields: ["headline": "Fire b 2"]))]), before: nil),
         ], "what is typed is the headline's, and the story is at the end of the show")
         // The scenes are back, one more of them.
         XCTAssertEqual(model.show?.rundown?.items.count, 7)
@@ -927,7 +958,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.4)
         XCTAssertEqual(model.fixtureSent, [
             .rundownAdd(.story([
-                .made(name: "You", [.source(.camera, "main", box: nil)], graphic: nil),
+                .has("SCN_HOST", graphic: nil),
                 .made(name: "Video", [.quiet(.source(.media, "storm", box: nil))], graphic: nil),
                 .made(name: "They speak", [.source(.media, "storm", box: nil)], graphic: nil),
             ]), before: "B3"),
@@ -943,7 +974,7 @@ final class BoardHandsTests: XCTestCase {
         turn(0.2)
         try choose("A Video You Talk Over", from: "Then", at: part(2, .said))
         let four: [Story.Shows] = [.you, .over, .speaks, .over]
-        let at = { (i: Int) in self.middle(StoryDeskPlan.parts(four, in: self.layout.tilesFrame).parts[i]) }
+        let at = { (i: Int) in self.middle(StoryDeskPlan.parts(four, in: self.layout.contentsFrame).parts[i]) }
         picture("story-shape")
         click(storyKey(next: false))
         XCTAssertEqual(model.fixtureSent, [], "the new part is still empty")
@@ -961,7 +992,7 @@ final class BoardHandsTests: XCTestCase {
         ])
     }
 
-    func testAFileOfTheMacIsDroppedOnItsPartAndAGraphicInTheHandHasTheScenes() throws {
+    func testAFileOfTheMacIsDroppedOnItsPartAndTheScenesAreInSight() throws {
         let files = try someFiles()
         openStory(.report)
         let (no, never) = carry([files.picture], to: part(1, .report))
@@ -978,10 +1009,13 @@ final class BoardHandsTests: XCTestCase {
               case .made("Report", let inside, nil) = scenes[1], case .file(let file, "Storm surge", nil)? = inside.first else { return XCTFail("\(model.fixtureSent)") }
         XCTAssertTrue(file.hasPrefix("storm"), file)
 
-        // A graphic may be for any scene: they are in sight while it is in the
-        // hand, and the story is there again after it.
+        // The story takes no scene's place, and the library is Media with it;
+        // any other side of it is a press away.
         let at = keptGraphics()
         key("t")
+        turn(0.3)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "operate.library"), "media")
+        UserDefaults.standard.set("graphics", forKey: "operate.library")
         turn(0.3)
         self.drag(from: at.cy, to: tile("C1"), letGo: false)
         turn(0.2)
@@ -993,7 +1027,7 @@ final class BoardHandsTests: XCTestCase {
         key("\u{1b}")
         turn(0.2)
         click(tile("C1"))
-        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: "C1"), "Escape puts the scenes back")
+        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: "C1"))
     }
 
     // MARK: Files from the Mac (v0.4.46 row 36)
@@ -1156,9 +1190,9 @@ final class BoardHandsTests: XCTestCase {
         picture("file-refused")
         letGo(drag)
         XCTAssertEqual(model.fixtureSent, [])
-        let (over, no) = carry([URL(fileURLWithPath: "/tmp/storm.mp4")], to: CGPoint(x: 40, y: 500))
+        let (over, no) = carry([URL(fileURLWithPath: "/tmp/storm.mp4")], to: CGPoint(x: size.width - 60, y: 120))
         XCTAssertEqual(no, [], "nowhere to put it there")
-        taker(at: CGPoint(x: 40, y: 500)).draggingExited(over)
+        taker(at: CGPoint(x: size.width - 60, y: 120)).draggingExited(over)
     }
 
     // MARK: Carried from the left (v0.4.46 row 64)
@@ -1167,19 +1201,25 @@ final class BoardHandsTests: XCTestCase {
     private func input(_ id: String) throws -> CGPoint {
         let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show)
         let at = try XCTUnwrap(rows.firstIndex { $0.id == id })
-        let tight = InputFold.isTight(rows, width: layout.side, height: layout.body)
-        let above = rows[..<at].reduce(0) { $0 + (tight ? InputFold.line : InputFold.height($1, width: layout.side)) }
-        return CGPoint(x: 24, y: OperateLayout.strip + 24 + above + 20)
+        let tight = InputFold.isTight(rows, width: layout.side, height: layout.inputs), line = InputFold.lines(rows, open: nil, width: layout.side, height: layout.inputs)
+        let above = rows[..<at].reduce(0) { $0 + (InputFold.row($1, tight: tight, open: nil) == .line ? line : InputFold.height($1, width: layout.side)) }
+        return CGPoint(x: 24, y: OperateLayout.strip + 24 + above + 18)
     }
 
     func testACameraCarriedOntoThePreviewWaitsThereAsASceneOfItsOwn() throws {
+        // The made-up show has a scene of the camera alone: that one waits.
+        drag(from: try input("camera:main"), to: middle(layout.previewFrame))
+        turn(0.4)
+        XCTAssertEqual(model.fixtureSent, [.previewSet(itemRef: "A2")])
+        model.show?.set(scene: "SCN_HOST", name: nil, elements: [])
+        turn(0.3)
         drag(from: try input("camera:main"), to: middle(layout.previewFrame), letGo: false)
         picture("camera-preview")
         mouse(.leftMouseUp, middle(layout.previewFrame))
         turn(0.4)
         let made = model.show?.scenes?.first { $0.name == "Camera 1" }?.id
         let item = try XCTUnwrap(model.show?.rundown?.items.first { $0.sceneRef == made }, "\(model.fixtureSent)")
-        XCTAssertEqual(model.fixtureSent, [.rundownAdd(.made(name: "Camera 1", [.source(.camera, "main", box: nil)]), before: "B3"), .previewSet(itemRef: item.id)])
+        XCTAssertEqual(Array(model.fixtureSent.dropFirst()), [.rundownAdd(.made(name: "Camera 1", [.source(.camera, "main", box: nil)]), before: "B3"), .previewSet(itemRef: item.id)])
     }
 
     func testInACornerOfThePreviewItGoesIntoTheSceneThatIsThere() throws {
@@ -1221,7 +1261,7 @@ final class BoardHandsTests: XCTestCase {
         UserDefaults.standard.set("media", forKey: "operate.library")
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.6)
-        return { CGPoint(x: 72 + Double($0) * 120, y: 595) }
+        return { self.library(72 + Double($0) * 124, 49) }
     }
 
     func testAVideoIsPressedIntoThePreviewAndCarriedIntoACorner() throws {
@@ -1274,10 +1314,8 @@ final class BoardHandsTests: XCTestCase {
     /// the middle of its `n`th row.
     private func sceneList() -> (Int) -> CGPoint {
         model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest"), .source(.camera, "main", box: BoxPreset.topLeft.box)])
-        UserDefaults.standard.set("scene", forKey: "operate.library")
-        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.3)
-        return { CGPoint(x: 130, y: 620 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
+        return { self.contents(130, Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
     }
 
     /// What was last asked to be in a scene, the lowest first.
@@ -1312,19 +1350,17 @@ final class BoardHandsTests: XCTestCase {
     private func slideshow() -> (Int) -> CGPoint {
         model.show?.set(scene: "SCN_GUEST", name: nil, elements: [.has("guest"), .slideshow([.has("one"), .has("two"), .has("three")], box: nil)])
         model.show?.slides = [.init(on: "preview", sceneId: "SCN_GUEST", elementId: "slideshow", assetId: "two")]
-        UserDefaults.standard.set("scene", forKey: "operate.library")
-        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.3)
-        return { CGPoint(x: 130, y: 620 + Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
+        return { self.contents(130, Double($0) * (ElementInspector.rowHeight + ElementInspector.gap)) }
     }
 
     /// Row 62: on its row it goes on and back; open, a press shows a picture
     /// and a drag puts it elsewhere.
     func testASlideshowGoesOnByItsRowAndItsPicturesAreInTheHand() throws {
         let row = slideshow()
-        click(CGPoint(x: 334, y: row(0).y))
+        click(CGPoint(x: layout.side - 49, y: row(0).y))
         XCTAssertEqual(model.fixtureSent.last, .slidesStep(elementId: "slideshow", scope: "SCN_GUEST", .by(1)))
-        click(CGPoint(x: 273, y: row(0).y))
+        click(CGPoint(x: layout.side - 109, y: row(0).y))
         XCTAssertEqual(model.fixtureSent.last, .slidesStep(elementId: "slideshow", scope: "SCN_GUEST", .by(-1)))
         XCTAssertEqual(model.fixtureSent.count, 2, "and its row stays shut")
 
@@ -1456,9 +1492,10 @@ final class BoardHandsTests: XCTestCase {
     private func toAir(_ i: Int) -> CGPoint {
         let l = layout, preview = l.previewFrame
         // The keys and what the space bar does, one under the other, share the height.
-        let room = l.barHeight - BarPlan.title - BarPlan.split - 2 * BarPlan.stop
-        let key = min(BarPlan.mostKey, room / Double(TransitionSwitches.of(model.show).count + 1))
-        return CGPoint(x: preview.maxX + OperateLayout.air + (l.bar.width - 28) / 2, y: preview.minY + BarPlan.title + (Double(i) + 0.5) * key)
+        let columns = l.bar.columns, rows = BarPlan.rows(TransitionSwitches.of(model.show).count, columns: columns)
+        let room = l.barHeight - BarPlan.title - BarPlan.split - (columns == 1 ? 2 : 1) * BarPlan.stop
+        let key = min(BarPlan.mostKey, room / Double(rows + 1)), wide = (l.bar.width - 34) / Double(columns)
+        return CGPoint(x: preview.maxX + OperateLayout.air + 5 + (Double(i % columns) + 0.5) * wide, y: preview.minY + BarPlan.title + (Double(i / columns) + 0.5) * key)
     }
 
     /// Row 61: how a key goes is set by a right-click, and nothing airs by it.
@@ -1576,8 +1613,7 @@ final class BoardHandsTests: XCTestCase {
             return (id, scope, sound)
         }
         // The list is 250 to 480 wide: the speaker stands before the arrow.
-        let size = try XCTUnwrap(window.contentView).bounds.size
-        let end = OperateLayout.compute(width: size.width, height: size.height, switches: 3).side
+        let end = layout.side
         let speaker = CGPoint(x: end - 48, y: row(0).y)
         click(speaker)
         XCTAssertEqual(last(model)?.0, "asset-open_titles")
@@ -1625,9 +1661,9 @@ final class BoardHandsTests: XCTestCase {
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.4)
         picture("ticker")
-        click(CGPoint(x: 122, y: 607))
+        click(library(119, 61))
         XCTAssertEqual(model.fixtureSent, [.tickerSource(.rss)])
-        let field = CGPoint(x: 100, y: 640), first = 674.0, keys = 361.0
+        let end = layout.side - 24, field = library(100, 94), (keys, first) = (library(end, 128).x, library(end, 128).y)
         clickInto(field)
         type("Ships are in")
         picture("ticker-typed")
@@ -1637,7 +1673,7 @@ final class BoardHandsTests: XCTestCase {
         // The field is empty again, and what is typed next can go alone, in red.
         clickInto(field)
         type("Shut")
-        click(CGPoint(x: 357, y: 640))
+        click(library(end - 4, 94))
         XCTAssertEqual(model.fixtureSent.last, .tickerOverride(items: [.init("Shut", breaking: true)], mode: .prepend))
         // The headlines, each with its key; and one that was left out, back again.
         click(CGPoint(x: keys, y: first + 27))
@@ -1652,12 +1688,12 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(model.fixtureSent.last, .tickerOverride(items: [.init("Tonight at nine: the harbour, one year on")], mode: .append))
 
         // How it goes: it stands, it is faster, one at a time.
-        click(CGPoint(x: 357, y: 607))
+        click(library(end - 4, 61))
         XCTAssertEqual(model.fixtureSent.last, .tickerSet(.paused(true)))
-        drag(from: CGPoint(x: 118, y: 846), to: CGPoint(x: 200, y: 846))
+        drag(from: foot(123, 54), to: foot(200, 54))
         guard case .tickerSet(.speed(let speed?))? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent.suffix(1))") }
         XCTAssertGreaterThan(speed, 7)
-        click(CGPoint(x: 357, y: 846))
+        click(foot(end - 4, 54))
         XCTAssertEqual(model.fixtureSent.last, .tickerSet(.way(.flip)))
     }
 
@@ -1669,47 +1705,47 @@ final class BoardHandsTests: XCTestCase {
         addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
         turn(0.4)
         picture("routines")
-        click(Self.routineKeys[0])
+        click(routineKeys[0])
         XCTAssertEqual(model.fixtureSent, [.routineRun(id: "1")])
         model.show?.routines?.list[0].now = .init(step: 1)
         turn(0.3)
         picture("routines-run")
-        click(Self.routineKeys[0])
+        click(routineKeys[0])
         XCTAssertEqual(model.fixtureSent.last, .routineStop(id: "1"))
-        click(Self.footEnd)
+        click(self.footEnd)
         XCTAssertEqual(model.fixtureSent.last, .routineStop(id: "1"), "STOP at the foot")
         XCTAssertEqual(model.fixtureSent.count, 3)
         model.show?.routines?.list[0].now = nil
         turn(0.3)
-        click(Self.itself)
+        click(self.itself)
         XCTAssertEqual(model.fixtureSent.last, .automationHold(true))
         model.show?.routines?.held = true
         turn(0.3)
         picture("routines-held")
-        click(Self.itself)
+        click(self.itself)
         XCTAssertEqual(model.fixtureSent.last, .automationHold(false))
         model.show?.routines?.held = false
 
         // Opened: named, a step out, a step's time, and one more.
         let steps = try XCTUnwrap(model.show?.routines?.list.first).steps
-        click(Self.pencil)
+        click(self.pencil)
         turn(0.3)
         picture("routine-open")
-        clickInto(Self.routineName)
+        clickInto(self.routineName)
         type(" now\r")
         XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", name: "Go to the break now"))
-        click(Self.stepOut(1))
+        click(self.stepOut(1))
         XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: [steps[0], steps[2], steps[3]]))
-        try choose("After 2 s", from: "It Goes", at: Self.step(0))
+        try choose("After 2 s", from: "It Goes", at: self.step(0))
         XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: [.init(.previewSet(itemRef: "A1"), afterMs: 2000)] + steps[1...]))
-        try choose("Later", at: Self.step(0))
+        try choose("Later", at: self.step(0))
         XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: [steps[1], steps[0], steps[2], steps[3]]))
-        try choose("Every sound stops", from: "Sound", at: Self.addStep)
+        try choose("Every sound stops", from: "Sound", at: self.addStep)
         XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: steps + [.init(.soundboardStopAll)]))
-        click(Self.watchStep)
+        click(self.watchStep)
         XCTAssertEqual(model.fixtureSent.last, .routineWatch(on: true, id: "1"))
 
-        click(Self.remove)
+        click(self.remove)
         XCTAssertEqual(model.fixtureSent.last, .routineRemove(id: "1"))
 
         // It is watched: the row says so under every side of the library.
@@ -1717,14 +1753,20 @@ final class BoardHandsTests: XCTestCase {
         UserDefaults.standard.set("sounds", forKey: "operate.library")
         turn(0.4)
         picture("routine-watched")
-        click(Self.footEnd)
+        click(self.footEnd)
         XCTAssertEqual(model.fixtureSent.last, .routineWatch(on: false))
     }
 
-    private static let routineKeys = [CGPoint(x: 90, y: 614)], pencil = CGPoint(x: 179, y: 614), footEnd = CGPoint(x: 345, y: 880), itself = CGPoint(x: 67, y: 880)
-    private static let routineName = CGPoint(x: 200, y: 570), addStep = CGPoint(x: 41, y: 846), watchStep = CGPoint(x: 118, y: 846), remove = CGPoint(x: 353, y: 846)
-    private static func step(_ i: Int) -> CGPoint { CGPoint(x: 150, y: 604 + 27 * Double(i)) }
-    private static func stepOut(_ i: Int) -> CGPoint { CGPoint(x: 361, y: 604 + 27 * Double(i)) }
+    private var routineKeys: [CGPoint] { [library(90, 68)] }
+    private var pencil: CGPoint { library(182, 68) }
+    private var footEnd: CGPoint { foot(layout.side - 40, 20) }
+    private var itself: CGPoint { foot(67, 20) }
+    private var routineName: CGPoint { library(200, 27) }
+    private var addStep: CGPoint { foot(41, 54) }
+    private var watchStep: CGPoint { foot(118, 54) }
+    private var remove: CGPoint { foot(layout.side - 32, 54) }
+    private func step(_ i: Int) -> CGPoint { library(150, 61 + 27 * Double(i)) }
+    private func stepOut(_ i: Int) -> CGPoint { library(layout.side - 24, 61 + 27 * Double(i)) }
 
     /// WHEN: by hand, at a time, so long after the start, with a scene, when a
     /// guest joins; and not now.
@@ -1909,5 +1951,118 @@ final class BoardHandsTests: XCTestCase {
         XCTAssertEqual(contents?.elements, ["guest", "browser-page1", "camera-main", "group of guest and browser-page1 and camera-main"])
         try choose("Ungroup", at: row(0))
         XCTAssertEqual(contents?.elements, ["guest", "browser-page1", "camera-main"])
+    }
+
+    // MARK: Fast recall (v0.4.46 row 77)
+
+    private func slotAt(_ i: Int) -> CGPoint { middle(layout.slots.slots[i]) }
+    private let anasName = GraphicPage(templateId: "tpl_name", values: ["name": "Ana Ruiz", "role": "Reporter, Lisbon"])
+    /// Two presses of one key that are both meant are this far apart.
+    private func pause() { turn(0.75) }
+
+    func testASlotGoesByItsKeyAndByAClickAndADoublePressIsOne() {
+        model.putInSlot(.sound("hit_soft"), 0)
+        model.putInSlot(.media("field_report"), 7)
+        turn(0.2)
+        key("q")
+        XCTAssertEqual(model.fixtureSent, [.soundboardPlay(assetId: "hit_soft")])
+        key("q", after: 0.4)
+        XCTAssertEqual(model.fixtureSent.count, 1, "a fast double press counts once")
+        pause()
+        click(slotAt(0))
+        XCTAssertEqual(model.fixtureSent.count, 2, "a click is a press")
+        let before = model.fixtureSent.count
+        key("p")
+        XCTAssertEqual(model.fixtureSent.last, .previewSet(itemRef: "C1"), "a video waits in the Preview: the scene that is it alone")
+        XCTAssertEqual(model.fixtureSent.count, before + 1)
+        picture("slots-pressed")
+    }
+
+    func testAnEmptySlotSaysWhatToDoAndIsFilledByItsMenu() throws {
+        key("w")
+        XCTAssertEqual(model.fixtureSent, [])
+        XCTAssertGreaterThan(light(in: CGRect(x: layout.previewFrame.minX, y: layout.tilesFrame.minY - 32, width: 200, height: 24)).r, 0.8, "said over the scenes")
+        XCTAssertEqual(opens(slotAt(1)), ["Media", "Sounds", "Routines", "Overlays", "Scenes"], "no graphic is kept yet")
+        XCTAssertEqual(model.slots[1], nil)
+    }
+
+    func testWhatIsCarriedToASlotStaysThereAndTwoChangePlaces() throws {
+        let tiles = try mediaTiles()
+        drag(from: tiles(0), to: slotAt(2), letGo: false)
+        turn(0.1)
+        picture("slots-carried")
+        mouse(.leftMouseUp, slotAt(2))
+        XCTAssertEqual(model.slots[2], .media("storm"))
+        pickUp("A2", to: slotAt(3))
+        mouse(.leftMouseUp, slotAt(3))
+        XCTAssertEqual(model.slots[3], .scene("A2"))
+        XCTAssertEqual(model.fixtureSent, [], "nothing goes on the air and no scene moves")
+        turn(0.2)
+        drag(from: slotAt(2), to: slotAt(3))
+        XCTAssertEqual([model.slots[2], model.slots[3]], [.scene("A2"), .media("storm")])
+        turn(0.2)
+        try choose("Empty Slot E", at: slotAt(2))
+        XCTAssertNil(model.slots[2])
+        XCTAssertEqual(SlotStore.load(packagePath: model.status.package?.path, from: model.pageDefaults), model.slots, "kept on this Mac")
+    }
+
+    func testASoundIsPutInASlotFromItsMenuAndByHand() throws {
+        UserDefaults.standard.set("sounds", forKey: "operate.library")
+        defer { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        turn(0.3)
+        try choose("U", from: "Put in Slot", at: library(80, 28))
+        XCTAssertEqual(model.slots[4], .sound("hit_soft"))
+        drag(from: library(80, 28), to: slotAt(0))
+        XCTAssertEqual(model.slots[0], .sound("hit_soft"))
+        XCTAssertEqual(model.fixtureSent, [], "carried, not played")
+    }
+
+    func testGAndCOnTheKeyboard() {
+        model.show?.graphics = []
+        model.show?.give([.init(templateId: "tpl_name", fields: anasName.values)], to: "B2")
+        turn(0.2)
+        XCTAssertGreaterThan(light(in: layout.slots.graphic).r, 0.9, "it is up")
+        picture("slots-graphic")
+        key("g")
+        XCTAssertEqual(model.fixtureSent, [.rundownGraphic(itemId: "B2", templateId: "tpl_name", fields: nil)])
+        model.show?.give([], to: "B2")
+        pause()
+        key("g")
+        XCTAssertEqual(model.fixtureSent.last, .rundownGraphic(itemId: "B2", templateId: "tpl_name", fields: anasName.values))
+        // C: nothing is up by hand once G's own is seen to be gone.
+        model.show?.give([.init(templateId: "tpl_name", fields: anasName.values)], to: "B2")
+        turn(0.2)
+        key("c")
+        XCTAssertEqual(model.fixtureSent.last, .rundownGraphic(itemId: "B2", templateId: "tpl_name", fields: nil), "G put it up: C takes it down")
+        model.show?.give([], to: "B2")
+        let sent = model.fixtureSent.count
+        pause()
+        key("c")
+        XCTAssertEqual(model.fixtureSent.count, sent, "nothing is up by hand")
+    }
+
+    func testTheBoardSaysThatTheKeysAreTypingAndLettersThenDoNothing() {
+        model.putInSlot(.sound("hit_soft"), 0)
+        model.show?.graphics = []
+        turn(0.2)
+        let g = layout.slots.graphic, line = CGRect(x: g.minX + 30, y: g.midY + 2, width: 120, height: 14)
+        XCTAssertLessThan(light(in: line).r, 0.75, "THIS SCENE, faint")
+        key("b")
+        turn(0.4)
+        XCTAssertTrue(window.firstResponder is NSText)
+        let lit = light(in: line)
+        XCTAssertGreaterThan(lit.r - lit.b, 0.3, "KEYS ARE TYPING, orange")
+        picture("slots-typing")
+        type("Quake")
+        XCTAssertEqual(model.fixtureSent, [])
+        // The field goes away under the hand, and the hand types on.
+        window.makeFirstResponder(nil)
+        turn(0.2)
+        key("q", after: 0.1)
+        XCTAssertEqual(model.fixtureSent, [], "the rest of the word is no press")
+        key("q", after: 2)
+        XCTAssertEqual(model.fixtureSent, [.soundboardPlay(assetId: "hit_soft")])
+        key("w", after: 0.05)
+        XCTAssertEqual(model.fixtureSent.count, 1, "a letter on another's heels is typing")
     }
 }

@@ -2,9 +2,10 @@ import NBEProtocol
 import NBEShell
 import SwiftUI
 
-// Where a whole story is put together (v0.4.46 row 68): in the scenes' own
-// place, as breaking news is, so nothing on the air or next is covered. Its
-// parts stand in the order viewers see them. `NBEShell/Story.swift` decides.
+// Where a whole story is put together (v0.4.46 row 68): in the place of the
+// scene in hand, so that the scenes and the library, whose videos and pictures
+// go into it, stay in sight (row 76). Its parts stand one under the other in
+// the order viewers see them. `NBEShell/Story.swift` decides.
 
 struct StoryDesk: View {
     @ObservedObject var model: ShellModel
@@ -22,30 +23,42 @@ struct StoryDesk: View {
         GeometryReader { g in
             let desk = CGRect(origin: .zero, size: g.size)
             let plan = StoryDeskPlan.parts(story.shape, in: desk)
-            HStack(spacing: 0) {
-                ZStack(alignment: .topLeading) {
-                    GlassTile(light: .within(.gold))
-                    HStack(spacing: 8) {
+            let low = StoryDeskPlan.isLow(desk)
+            ZStack(alignment: .topLeading) {
+                GlassTile(light: .within(.gold))
+                let head = low ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
+                head {
+                    HStack(spacing: 6) {
                         kinds
-                        TextField("Headline", text: $story.headline)
-                            .glassField().font(.system(size: 13, weight: .semibold)).focused($typing, equals: .headline)
-                    }
-                    .frame(height: StoryDeskPlan.line)
-                    .padding(.horizontal, StoryDeskPlan.edge).padding(.top, StoryDeskPlan.edge - 2)
-                    ForEach(Array(story.parts.enumerated()), id: \.offset) { i, part in
-                        let at = plan.parts[i]
-                        if i > 0 { then(before: at) }
-                        self.part(i, part, inputs, StoryDeskPlan.most(in: desk)).frame(width: at.width, height: at.height).offset(x: at.minX, y: at.minY)
-                        if let at = plan.names[i] {
-                            TextField("Name, role", text: Binding { story.parts.indices.contains(i) ? story.parts[i].name : "" } set: { if story.parts.indices.contains(i) { story.parts[i].name = $0 } })
-                                .glassField().font(.system(size: 12)).focused($typing, equals: .name(i))
-                                .frame(width: at.width, height: at.height).offset(x: at.minX, y: at.minY)
-                                .help("Shown under them: their name, and after a comma what they do")
+                        Button(action: close) {
+                            Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.faint).frame(width: 26, height: StoryDeskPlan.line).contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain).help("Back to the scene in hand; what is put together here stays. Escape").accessibilityLabel("Close the story")
+                    }
+                    .frame(maxWidth: low ? 150 : .infinity)
+                    TextField("Headline", text: $story.headline)
+                        .glassField().font(.system(size: 13, weight: .semibold)).focused($typing, equals: .headline)
+                        .frame(height: StoryDeskPlan.line)
+                }
+                .frame(height: StoryDeskPlan.head(desk) - 2 * StoryDeskPlan.edge)
+                .padding(.horizontal, StoryDeskPlan.edge).padding(.top, StoryDeskPlan.edge)
+                ForEach(Array(story.parts.enumerated()), id: \.offset) { i, part in
+                    let at = plan.parts[i]
+                    if i > 0 { then(before: at, after: plan.parts[i - 1]) }
+                    self.part(i, part, inputs, StoryDeskPlan.most(in: desk)).frame(width: at.width, height: at.height).offset(x: at.minX, y: at.minY)
+                    if let at = plan.names[i] {
+                        TextField("Name, role", text: Binding { story.parts.indices.contains(i) ? story.parts[i].name : "" } set: { if story.parts.indices.contains(i) { story.parts[i].name = $0 } })
+                            .glassField().font(.system(size: 12)).focused($typing, equals: .name(i))
+                            .frame(width: at.width, height: at.height).offset(x: at.minX, y: at.minY)
+                            .help("Shown under them: their name, and after a comma what they do")
                     }
                 }
-                key("NEXT", ready: ready, role: .next, help: "Every scene of it, straight after the one on the air") { add(true) }
-                key("AT END", ready: ready, role: .onAir, help: "Every scene of it, at the end of the show. Return") { add(false) }
+                ForEach([true, false], id: \.self) { next in
+                    let at = StoryDeskPlan.key(next: next, in: desk)
+                    key(next ? "NEXT" : "AT END", ready: ready, role: next ? .next : .onAir,
+                        help: next ? "Every scene of it, straight after the one on the air" : "Every scene of it, at the end of the show. Return") { add(next) }
+                        .frame(width: at.width, height: at.height).offset(x: at.minX, y: at.minY)
+                }
             }
         }
         .onSubmit { add(false) }
@@ -70,14 +83,16 @@ struct StoryDesk: View {
         }
         .menuStyle(.button).menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false))
-        .frame(width: 168)
+        .frame(height: StoryDeskPlan.line)
         .help(story.kind.words)
     }
 
     /// One part comes after the other.
-    private func then(before at: CGRect) -> some View {
-        Image(systemName: "chevron.compact.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.faint)
-            .frame(width: StoryDeskPlan.gap(story.shape), height: at.height).offset(x: at.minX - StoryDeskPlan.gap(story.shape), y: at.minY)
+    @ViewBuilder private func then(before at: CGRect, after last: CGRect) -> some View {
+        let beside = at.minY == last.minY, gap = StoryDeskPlan.gap
+        Image(systemName: beside ? "chevron.compact.right" : "chevron.compact.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.faint)
+            .frame(width: beside ? gap : 24, height: beside ? at.height : gap)
+            .offset(x: beside ? at.minX - gap : at.minX + 14, y: beside ? at.minY : at.minY - gap)
             .allowsHitTesting(false)
     }
 
@@ -122,7 +137,7 @@ struct StoryDesk: View {
         Divider()
         Menu("Then") {
             ForEach(Story.Shows.allCases) { shows in
-                Button { story.add(shows, after: i) } label: { Label(shows.title, systemImage: shows.symbol) }.disabled(!story.has(roomFor: shows, of: most))
+                Button { story.add(shows, after: i) } label: { Label(shows.title, systemImage: shows.symbol) }.disabled(!story.hasRoom(of: most))
             }
         }
         Button("Take Out of the Story") { story.takeOut(i) }.disabled(story.parts.count < 2)
@@ -154,7 +169,7 @@ struct StoryDesk: View {
     private func key(_ word: String, ready: Bool, role: BoardRole, help: String, _ press: @escaping () -> Void) -> some View {
         let count = story.parts.count
         return Button(action: press) {
-            VStack(spacing: 1) {
+            HStack(spacing: 8) {
                 KeyWord(word)
                 KeyNote(count == 1 ? "1 scene" : "\(count) scenes")
             }
@@ -163,7 +178,6 @@ struct StoryDesk: View {
         .buttonStyle(BoardButtonStyle(role: role, lit: false, acts: ready && role == .onAir, light: ready && role == .next ? .within(.green) : nil, cut: .tile, inset: 0))
         .disabled(!ready)
         .help(story.missing ?? help)
-        .frame(width: StoryDeskPlan.key)
     }
 }
 
@@ -171,10 +185,10 @@ struct StoryDesk: View {
 struct StoryPartLight: View {
     let part: Int
     let shape: [Story.Shows]
-    let tiles: CGRect
+    let desk: CGRect
 
     var body: some View {
-        let parts = StoryDeskPlan.parts(shape, in: tiles).parts
+        let parts = StoryDeskPlan.parts(shape, in: desk).parts
         if parts.indices.contains(part) {
             let at = parts[part].insetBy(dx: -2, dy: -2)
             LampFrame(lamp: .green, width: 2, radius: 8).frame(width: at.width, height: at.height).offset(x: at.minX, y: at.minY)
@@ -183,7 +197,7 @@ struct StoryPartLight: View {
 }
 
 extension ShellModel {
-    /// The IN column's rows, by the operator's own names for them.
+    /// The inputs' rows, by the operator's own names for them.
     var namedInputs: [InputRow] {
         Inputs.rows(status: status, telemetry: telemetry, show: show,
                     names: InputNames.decode(UserDefaults.standard.string(forKey: InputNames.storageKey) ?? "{}"))
