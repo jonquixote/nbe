@@ -2287,6 +2287,179 @@
       }
     },
     {
+      "name": "routine.remove",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "routineId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "routine.run",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "routineId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "routine.set",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "routineId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "steps": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "keys": {
+                  "command": {
+                    "required": true,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "payload": {
+                    "required": false,
+                    "hasDefault": true,
+                    "nullable": false,
+                    "value": {
+                      "type": "record",
+                      "values": {
+                        "type": "unknown"
+                      }
+                    }
+                  },
+                  "afterMs": {
+                    "required": false,
+                    "hasDefault": false,
+                    "nullable": false,
+                    "value": {
+                      "type": "number",
+                      "integer": true,
+                      "min": 0,
+                      "max": 600000
+                    }
+                  }
+                },
+                "strict": true
+              }
+            }
+          },
+          "when": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": true,
+            "value": {
+              "type": "unknown"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "routine.stop",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "routineId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "routine.watch",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "on": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "routineId": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "rundown.add",
       "roles": [
         "operator",

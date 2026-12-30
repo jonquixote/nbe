@@ -57,6 +57,8 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     if ((graphics(next) !== graphics(was) && ctx.may?.("graphic.show") !== true) || (elements(next) !== elements(was) && ctx.may?.("element.set") !== true)) {
       throw new CpError("E_AUTH", `${onAir.join(" and ")} on the View: this role may not change what is on the air`.trim());
     }
+    // A routine acts as the operator, by itself too: none comes back by a rule, or by the hand of who may not make one.
+    if (JSON.stringify(next.routines) !== JSON.stringify(was.routines) && (ctx.byRule === true || ctx.may?.("routine.set") !== true)) throw new CpError("E_AUTH", "it is a routine, which this role may not make");
     const patches = () => Object.fromEntries(state.elementPatches);
     const before = JSON.stringify(forEngine(state));
     const beforePatches = JSON.stringify(patches());
@@ -318,7 +320,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     sends: true,
     handler: (ctx) => {
       if (Object.keys(planOf(ctx.state).patches).length > 0) mayChangeElements(ctx, "the show as written has its elements as written");
-      return put(ctx, "restore", null, asWritten(ctx.state.itemsAsWritten(), planOf(ctx.state).found));
+      return put(ctx, "restore", null, asWritten(ctx.state.itemsAsWritten(), planOf(ctx.state)));
     },
   });
 

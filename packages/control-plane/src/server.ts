@@ -12,7 +12,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { Duplex } from "node:stream";
 
 import { AuditLog, ON_AIR_COMMANDS, auditReason } from "./audit.js";
-import { buildRegistry, dispatch, type DirectiveOutcome, type DispatchDeps, type UnconfirmedCommand } from "./dispatch.js";
+import { buildRegistry, dispatch, roleAllowed, type DirectiveOutcome, type DispatchDeps, type UnconfirmedCommand } from "./dispatch.js";
 import { CommandQueue } from "./command-queue.js";
 import {
   EngineFrameSchema,
@@ -47,6 +47,7 @@ import {
   snapshot,
   stateChanges,
   type ActionOutcome,
+  type ActionRequest,
   type Cause,
   type Snapshot,
 } from "./automation.js";
@@ -60,6 +61,7 @@ import type { Chat, ChatFrame } from "./chat.js";
 import type { StreamPlaces, StreamTargets } from "./stream-places.js";
 import { ownStreamUrl } from "./stream-url.js";
 import type { News } from "./news.js";
+import { ruleOf, Routines } from "./routines.js";
 import { expireTickerItems, takeNews, tickerLine, tickerPayload } from "./ticker.js";
 
 // ---------------------------------------------------------------------------
@@ -594,6 +596,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     const out = state.adopt(pkg, hello, {}, Date.now());
     syncShowRecord({ adopted: true });
     automation.load(pkg);
+    routinesAsKept();
     try {
       audit.record({
         kind: "command",
@@ -674,6 +677,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     const out = state.adopt(pkg, hello, body, Date.now());
     syncShowRecord({ adopted: true });
     automation.load(pkg);
+    routinesAsKept();
     recovery!.resolved = true;
     opts.persistence.flushNow();
     recoveryRow(
@@ -1183,6 +1187,12 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     ...(opts.streamPlaces !== undefined && { streamPlaces: opts.streamPlaces }),
     ...(opts.chat !== undefined && { chat: opts.chat }),
     ...(opts.news !== undefined && { news: opts.news }),
+    // The evaluator, below, has the one command path.
+    routines: new Routines({
+      desk: state.routineDesk,
+      execute: (req) => execute(req),
+      changed: () => broadcastStateChange(state.stateVersion, ["routines"]),
+    }),
     recordBoundDecision: (d) => {
       audit.record({
         kind: "preflight",
@@ -1234,7 +1244,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     intentSource: string | null;
     systemHooks?: SystemHooks;
     /** Set when a rule (or autoFollow) is acting: audited as kind "automation". */
-    automation?: { actor: string; event: string; detail: Record<string, unknown>; cause: Cause };
+    automation?: { actor: string; event: string; detail: Record<string, unknown>; cause: Cause; wanted?: (() => boolean) | undefined };
   }
   type CommandResult = { ok: true; stateVersion: number; data: Record<string, unknown> } | { ok: false; error: CpError };
 
@@ -1273,6 +1283,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
 
   async function runInTurn(run: CommandRun, release: () => void): Promise<CommandResult> {
     const { envelope } = run;
+    if (run.automation?.wanted?.() === false) return { ok: false, error: new CpError("E_FORBIDDEN_STATE", "it was stopped before its turn came") };
     const before = state.stateVersion;
     const snapBefore = snapshot(state);
     const keys = state.captureKeys();
@@ -1351,6 +1362,9 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       // §5.9.5: a `show.stop` that returns with outputs still active was not
       // acknowledged, and they are held. The lane announces it (v0.4.8 row 8).
       if (command === "show.stop" && state.outputsActive()) signals.held(out.stateVersion);
+      // A routine's steps go as the operator's: what a role that may not make
+      // one did is not seen.
+      if (!run.automation && roleAllowed(run.role, "routine.set")) deps.routines!.saw(command, envelope.payload);
       hotkeyFired(run.intentSource);
       return { ok: true, stateVersion: out.stateVersion, data: out.data };
     } catch (err) {
@@ -1380,22 +1394,23 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
   }
 
   // -- The automation evaluator (SPEC §13, AC-25) ---------------------------
+  // A rule's action and a routine's step: the one command path, as `operator`
+  // — §13.1's "the same preconditions as a human operator's commands".
+  async function execute(req: ActionRequest): Promise<ActionOutcome> {
+    const r = await runCommand({
+      envelope: { v: PROTOCOL_VERSION, id: randomUUID(), command: req.command, payload: req.payload },
+      role: "operator",
+      tokenId: null,
+      connectionId: req.actor,
+      intentSource: null,
+      automation: { actor: req.actor, event: req.auditEvent, detail: req.detail, cause: req.cause, wanted: req.wanted },
+    });
+    return r.ok ? { ok: true, stateVersion: r.stateVersion } : { ok: false, code: r.error.code, message: r.error.message };
+  }
   const automation = new AutomationEvaluator({
     state,
     ...(opts.automationClock ? { clock: opts.automationClock } : {}),
-    // A rule's action: the one command path, as `operator` — §13.1's "the
-    // same preconditions as a human operator's commands".
-    execute: async (req): Promise<ActionOutcome> => {
-      const r = await runCommand({
-        envelope: { v: PROTOCOL_VERSION, id: randomUUID(), command: req.command, payload: req.payload },
-        role: "operator",
-        tokenId: null,
-        connectionId: req.actor,
-        intentSource: null,
-        automation: { actor: req.actor, event: req.auditEvent, detail: req.detail, cause: req.cause },
-      });
-      return r.ok ? { ok: true, stateVersion: r.stateVersion } : { ok: false, code: r.error.code, message: r.error.message };
-    },
+    execute,
     // Review4 step 5: a rule's bookkeeping row never stops the evaluator.
     audit: (rec) =>
       void audit.tryRecord({
@@ -1429,11 +1444,19 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
     else if (command === "show.unload") automation.unload();
     else if (command === "show.start") automation.showStarted();
     else if (command === "show.stop") automation.showStopped();
+    // A show that is over, or another, has none of the last one's running.
+    if (command === "show.stop") deps.routines!.end();
+    else if (command === "show.load" || command === "show.unload") deps.routines!.clear();
     // §13.5 / AC-25 #2: a hold cancels every pending action, in this turn —
     // whichever command engaged it (`automation.hold`, or a `snapshot.recall`
     // restoring a held snapshot).
     const observedAt = automation.now();
-    if (!before.automationHold && after.automationHold) automation.holdEngaged(observedAt);
+    if (!before.automationHold && after.automationHold) {
+      automation.holdEngaged(observedAt);
+      // The one press that stops what goes by itself (§13.5).
+      deps.routines!.end({ by: "itself" });
+    }
+    routinesAsKept();
     for (const e of stateChanges(before, after)) automation.fire(e, cause, observedAt);
     // B3: mediaStart is control-plane-side — the take whose item goes on air,
     // applied. Only a take puts an item on air (§13.4.1's rows: view.take,
@@ -1447,6 +1470,32 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
         if (onAir(to) && !onAir(from)) automation.fire({ kind: "mediaStart", itemRef }, cause, observedAt);
       }
     }
+  }
+
+  /** The routines there are now: one that begins by itself is a rule, and one that is gone runs no more. */
+  function routinesAsKept(): void {
+    const routines = state.pkg ? state.rundownPlan()!.routines : [];
+    automation.setRoutines(routines.flatMap((r) => ruleOf(r) ?? []));
+    for (const id of state.routineDesk.running.keys()) if (!routines.some((r) => r.id === id)) deps.routines!.end({ id });
+  }
+
+  /** A guest's picture this new is here, and one that was here and is this old is gone. */
+  const GUEST_HERE_MS = 1_000;
+  const GUEST_GONE_MS = 10_000;
+  /**
+   * A guest has joined when their picture is here, and has gone when none has
+   * come for a while: a line that stutters is no second arrival. What is here
+   * when a control plane first hears of it is no news.
+   */
+  let guestsHere: Set<string> | undefined;
+  function observeGuests(inputs: ReadonlyArray<{ source: string; framesIn: number; ageMs?: number | null | undefined }> = []): void {
+    const were = guestsHere;
+    const here = inputs
+      .filter((i) => i.source.startsWith("guest:") && i.framesIn > 0)
+      .filter((i) => (i.ageMs ?? Infinity) < (were?.has(i.source.slice("guest:".length)) ? GUEST_GONE_MS : GUEST_HERE_MS))
+      .map((i) => i.source.slice("guest:".length));
+    guestsHere = new Set(here);
+    if (were) for (const guestId of guestsHere) if (!were.has(guestId)) automation.fire({ kind: "guestJoined", guestId }, NO_CAUSE, automation.now());
   }
 
   /**
@@ -2103,6 +2152,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
             masterClockState: frame.masterClockState ?? null,
           });
           observeTransport(frame.streamTransportState);
+          observeGuests(frame.liveInputs);
           // v0.4.39: the loudness target in force, audited on each change the
           // tick shows (a load that applied a new one), and its clearing when
           // the show is unloaded. Only once the engine has applied the load,
@@ -2381,6 +2431,7 @@ export async function createControlPlaneServer(opts: ServerOptions): Promise<Con
       if (chatAgain !== null) clearTimeout(chatAgain);
       opts.chat?.close();
       opts.news?.close();
+      deps.routines!.clear();
       automation.close();
       wss.close();
       if (whepHttp !== null) {

@@ -443,6 +443,26 @@ const OverlayAnimationSchema = z
   })
   .passthrough();
 
+// v0.4.46 row 72, §13.6: a routine, as the board makes one and the journal keeps it.
+export const ROUTINE_STEPS_MAX = 30;
+/** The longest a step waits after the one before it: ten minutes. */
+export const WAIT_MAX_MS = 600_000;
+/** Its number: the key's, and a deck's. */
+export const RoutineIdSchema = z.string().regex(/^[1-9]\d?$/);
+export const RoutineNameSchema = z.string().trim().min(1).max(40);
+export const RoutineStepSchema = z
+  .object({ command: z.string().min(1).max(64), payload: z.record(z.unknown()).default({}), afterMs: z.number().int().min(0).max(WAIT_MAX_MS).optional() })
+  .strict();
+const whenOff = z.literal(true).optional();
+/** What begins it by itself, while the show runs. `off`: not now, and it is kept. */
+export const RoutineWhenSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("clock"), at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), off: whenOff }).strict(),
+  z.object({ kind: z.literal("started"), afterMs: z.number().int().min(1).max(86_400_000), off: whenOff }).strict(),
+  z.object({ kind: z.literal("onAir"), itemRef: id, off: whenOff }).strict(),
+  z.object({ kind: z.literal("ended"), itemRef: id, off: whenOff }).strict(),
+  z.object({ kind: z.literal("guest"), guestId: id.optional(), off: whenOff }).strict(),
+]);
+
 export const CommandPayloadSchemas = {
   // 16.1 show
   "show.load": z.object({ packagePath: z.string().min(1), mode: z.enum(["load", "reload"]).optional() }).strict(),
@@ -794,6 +814,14 @@ export const CommandPayloadSchemas = {
   // 16.10 automation
   "automation.enable": z.object({ ruleId: id }).strict(),
   "automation.disable": z.object({ ruleId: id }).strict(),
+  // 16.10a routines (v0.4.46 row 72): without a routineId, a new one.
+  "routine.set": z
+    .object({ routineId: RoutineIdSchema.optional(), name: RoutineNameSchema.optional(), steps: z.array(RoutineStepSchema).max(ROUTINE_STEPS_MAX).optional(), when: RoutineWhenSchema.nullable().optional() })
+    .strict(),
+  "routine.remove": z.object({ routineId: RoutineIdSchema }).strict(),
+  "routine.run": z.object({ routineId: RoutineIdSchema }).strict(),
+  "routine.stop": z.object({ routineId: RoutineIdSchema.optional() }).strict(),
+  "routine.watch": z.object({ on: z.boolean(), routineId: RoutineIdSchema.optional() }).strict(),
   "automation.hold": z.object({ hold: z.boolean() }).strict(),
 
   // 16.11 snapshot/marker

@@ -29,6 +29,7 @@ import type { BoundDecision } from "./package.js";
 import type { ControlPlaneState, OnAirCapture } from "./state.js";
 import type { Chat } from "./chat.js";
 import type { News } from "./news.js";
+import type { Routines } from "./routines.js";
 import type { StreamPlaces } from "./stream-places.js";
 
 export interface PersistHooks {
@@ -104,6 +105,8 @@ export interface DispatchDeps {
   chat?: Chat;
   /** v0.4.46 row 71: the feeds the ticker follows. Supplied by the server. */
   news?: News;
+  /** v0.4.46 row 72: what runs routines, and watches one being done. Supplied by the server. */
+  routines?: Routines;
   /**
    * Waits for the render node's acknowledgement of EXACTLY `stateVersion`
    * (SPEC §5.9.5, v0.4.8 row 6): `show.stop` waits for its own
@@ -289,6 +292,12 @@ const OPERATOR_COMMANDS = new Set([
   "automation.enable",
   "automation.disable",
   "automation.hold",
+  // v0.4.46 row 72: one key that does several things.
+  "routine.set",
+  "routine.remove",
+  "routine.run",
+  "routine.stop",
+  "routine.watch",
   "record.start",
   "record.stop",
   "stream.start",
@@ -491,6 +500,7 @@ import { rundownHandlers } from "./commands/rundown.js";
 import { chatHandlers } from "./commands/chat.js";
 import { outputHandlers } from "./commands/output.js";
 import { stateHandlers } from "./commands/state.js";
+import { routineHandlers } from "./commands/routine.js";
 import { systemHandlers } from "./commands/system.js";
 
 export type CommandRegistry = Map<CommandName, CommandDef>;
@@ -512,6 +522,7 @@ export function buildRegistry(deps: DispatchDeps): CommandRegistry {
     outputHandlers,
     chatHandlers,
     stateHandlers,
+    routineHandlers,
     systemHandlers,
   ]) {
     m(reg, deps);

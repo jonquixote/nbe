@@ -251,6 +251,11 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "ticker.set",
     "ticker.skip",
     "ticker.feed.set",
+    "routine.set",
+    "routine.remove",
+    "routine.run",
+    "routine.stop",
+    "routine.watch",
     "soundboard.play",
     "soundboard.stop",
     "soundboard.stopAll",
@@ -325,6 +330,8 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "ticker.setSource" => &["source"],
         "ticker.skip" => &["id"],
         "ticker.feed.set" => &["url"],
+        "routine.run" | "routine.remove" => &["routineId"],
+        "routine.watch" => &["on"],
         "soundboard.play" => &["assetId"],
         "audio.bus.set" | "audio.duck" => &["bus"],
         "audio.sceneLevel.set" => &["itemId", "bus", "gainDb"],
@@ -368,6 +375,9 @@ const NOT_FOR_A_SHOW: &[&str] = &[
     "stream.place.set",
     "chat.set",
     "ticker.feed.set",
+    "routine.set",
+    "routine.remove",
+    "routine.watch",
 ];
 
 /// Asking macOS to let a web page be heard (v0.4.46 row 45), or which window

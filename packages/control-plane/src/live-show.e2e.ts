@@ -75,6 +75,8 @@ const takes: { item: string; onAir: boolean }[] = [];
 let headlines = ["Storm closes the coast road until Friday", "New ferry makes its first crossing"];
 const feed = createServer((_, res) => res.end(`<rss><channel><title>The Post</title>${headlines.map((h) => `<item><title>${h}</title></item>`).join("")}</channel></rss>`));
 const tickerSaid: string[] = [];
+/** The routine that was made of what the operator did, as it was after its run. */
+let routineDid: { steps: Array<{ command: string; payload: unknown; afterMs?: number }>; now: unknown; stopped: unknown } | undefined;
 /** What the render node said of the slideshow, at each of its pictures. */
 const slidesSeen: string[] = [];
 /** Moments of the run, ms after the take began recording. */
@@ -374,6 +376,31 @@ before(async () => {
   await sleep(300);
   await run("ticker.clearOverride", { only: "breaking" });
   await run("ticker.setSource", { source: "manual" });
+
+  // v0.4.46 row 72: a name goes up and away while the show watches; one press
+  // does it again, with the same time between.
+  const answered = async (command: string, payload: Record<string, unknown>) => {
+    const reply = await send(command, payload);
+    assert.equal(reply["status"], "ok", `${command}: ${JSON.stringify(reply)}`);
+    return reply["data"] as { routineId?: string };
+  };
+  await answered("routine.watch", { on: true });
+  await run("graphic.show", { templateId: "tpl_name", fields: { name: "One Press", role: "Two things" } });
+  await sleep(2200);
+  await run("graphic.hide", { templateId: "tpl_name" });
+  const { routineId } = await answered("routine.watch", { on: false });
+  const routine = () => (state.showStateView() as { routines: { list: Array<NonNullable<typeof routineDid>> } }).routines.list[0]!;
+  await sleep(700);
+  mark("beforeRoutine");
+  await sleep(1200);
+  await answered("routine.run", { routineId });
+  await sleep(500);
+  mark("routine");
+  for (const end = Date.now() + 5_000; routine().now !== null && Date.now() < end; ) await sleep(20);
+  routineDid = routine();
+  await sleep(700);
+  mark("afterRoutine");
+  await sleep(1200);
 
   // v0.4.46 rows 34 and 35: breaking news. The holding loop again, next, with
   // the banner its own for two seconds: it comes in with the scene and goes.
@@ -1009,6 +1036,20 @@ test("the ticker reads a feed: what it says next comes on behind what is on, and
   };
   const [before, breaking] = [red(frame(n)), red(frame(at("tickerBreaking")))];
   assert.ok(before < 100 && breaking > 1000, `the red word is there with what is breaking: ${before}, then ${breaking} pixels`);
+});
+
+test("what was done once while the show watched is done again by one press (v0.4.46 row 72)", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.deepEqual([routineDid?.steps.map(({ command, payload }) => [command, payload]), routineDid?.stopped], [[
+    ["graphic.show", { templateId: "tpl_name", fields: { name: "One Press", role: "Two things" } }],
+    ["graphic.hide", { templateId: "tpl_name" }],
+  ], null]);
+  const pause = routineDid!.steps[1]!.afterMs ?? 0;
+  assert.ok(pause >= 2000 && pause <= 3000, `it waits as the hand did: ${pause} ms`);
+  const clean = at("clean");
+  const off = (name: string) => changed(frame(at(name, clean)), frame(clean));
+  const [before, during, after] = [off("beforeRoutine"), off("routine"), off("afterRoutine")];
+  assert.ok(before < 2000 && after < 2000 && during > 5000, `the name is there while the routine has it up: ${before}, ${during}, ${after} pixels`);
 });
 
 test("the show's dropped-frame record (AC-5): closed at show.stop, one engine, and the frozen engine's drops are in it", (t) => {

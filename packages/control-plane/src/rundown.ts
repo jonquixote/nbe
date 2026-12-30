@@ -29,6 +29,7 @@ import { z } from "zod";
 import { pictureKind } from "./media.js";
 import { CpError, ElementPatchSchema, MEDIA_FILE, SLIDES_MAX, SOUND_FILE } from "./protocol.js";
 import { fitted, needs, SCENES_MAX, ShowSceneSchema, type ShowScene, type WrittenScenes } from "./scenes.js";
+import { RoutineSchema, ROUTINES_MAX } from "./routines.js";
 import type { PackageItem } from "./state.js";
 import { SWITCHES, SwitchSchema, type Switch, type SwitchKind } from "./transitions.js";
 
@@ -64,9 +65,10 @@ export const RundownPlanSchema = z
     scenes: z.array(ShowSceneSchema).max(1_000).default([]),
     patches: z.record(ElementPatchSchema).default({}),
     switches: z.record(z.enum(SWITCHES), SwitchSchema).default({}),
+    routines: z.array(RoutineSchema).max(ROUTINES_MAX).default([]),
   })
   .strict();
-/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, the files put into the show, the ones found for files the package is without, the scenes made or changed, and what was changed by hand of an element (its key as `elementPatches` has it). */
+/** The operator's running order: every item by id in the order it plays, which of them are skipped, which were added, the graphics given to them, the files put into the show, the ones found for files the package is without, the scenes made or changed, and what was changed by hand of an element (its key as `elementPatches` has it). With it, the routines made for the show. */
 export type RundownPlan = z.infer<typeof RundownPlanSchema>;
 
 /** The most items one show may have added to it by hand. */
@@ -90,9 +92,9 @@ interface Declared {
 }
 const declares = (pkg: Declared, id: string) => pkg.scenes.has(id) || pkg.elements.has(id) || pkg.assets.has(id);
 
-/** The show as the package has it, with the files `found` for the ones it is without. */
-export function asWritten(items: Items, found: readonly FoundFile[] = []): RundownPlan {
-  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [], found: [...found], scenes: [], patches: {}, switches: {} };
+/** The show as the package has it, with what of a plan is no change to it: the files found for the ones it is without, and the routines, which are the operator's tools. */
+export function asWritten(items: Items, { found, routines }: Partial<Pick<RundownPlan, "found" | "routines">> = {}): RundownPlan {
+  return { order: [...items.keys()], skipped: [], added: [], graphics: [], media: [], found: [...(found ?? [])], scenes: [], patches: {}, switches: {}, routines: [...(routines ?? [])] };
 }
 
 export function samePlan(a: RundownPlan, b: RundownPlan): boolean {
@@ -138,6 +140,7 @@ export function fitPlan(plan: RundownPlan, items: Items, pkg: Declared & { templ
     found: plan.found.filter((f) => pkg.missing?.has(f.id)),
     patches: plan.patches,
     switches: plan.switches,
+    routines: plan.routines,
   };
 }
 
@@ -316,6 +319,7 @@ export function removing(plan: RundownPlan, id: string, scenes: WrittenScenes): 
     found: plan.found,
     patches: plan.patches,
     switches: plan.switches,
+    routines: plan.routines,
   };
 }
 

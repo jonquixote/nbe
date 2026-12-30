@@ -56,6 +56,7 @@ import type { Alert } from "./alerts.js";
 import { mediaFolder, openFolder, type MediaKind } from "./media.js";
 import { BOX_FIXED_KINDS } from "./package.js";
 import { ALWAYS, framesOf, isSwitch, ofPreset, SWITCHES, type Switch, type SwitchKind } from "./transitions.js";
+import { emptyDesk } from "./routines.js";
 import { asWritten, fitPlan, itemsOf, sameOrder, samePlan, withFiles, type AddedItem, type RundownPlan, type SceneGraphic, type ShowMedia } from "./rundown.js";
 import { elementsOf, filesOf, groupsOf, picturesIn, sceneNow, scenesIn, type Look, type ShowScene, type Source, type WrittenScenes } from "./scenes.js";
 
@@ -482,7 +483,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
+  did: "routine" | "routineOff" | "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -988,6 +989,8 @@ export class ControlPlaneState {
    * it was left; the package itself is never written.
    */
   rundownPlans = new Map<string, RundownPlan>();
+  /** v0.4.46 row 72: the routines that run, and the one being watched. Of this run. */
+  readonly routineDesk = emptyDesk();
   /** The loaded package's items as it has them; `pkg.items` holds them as the operator does. */
   private writtenItems: Map<string, PackageItem> = new Map();
   /** And its scenes, elements and assets, to which a file put into the show (row 36) adds its own. */
@@ -1388,7 +1391,7 @@ export class ControlPlaneState {
             lengthFrames: this.showLength ?? pkg.lengthFrames ?? null,
             // v0.4.46 row 30: the running order differs from the show as
             // written, and what `edit.undo` and `edit.redo` would do.
-            changed: !samePlan(plan!, asWritten(this.writtenItems, plan!.found)),
+            changed: !samePlan(plan!, asWritten(this.writtenItems, plan!)),
             undo: edit(this.nextEdit("undo")),
             redo: edit(this.nextEdit("redo")),
             items: [...pkg.items.values()].map((i) => ({
@@ -1435,6 +1438,14 @@ export class ControlPlaneState {
       breakingVisible: this.breakingVisible,
       breakingFields: this.breakingFields && { headline: this.breakingFields.headline, ...(this.breakingFields.subhead === undefined ? {} : { subhead: this.breakingFields.subhead }) },
       ftbActive: this.ftbActive,
+      // v0.4.46 row 72: the routines, each with where it is while it runs.
+      routines: pkg
+        ? {
+            list: plan!.routines.map((r) => ({ ...r, now: this.routineDesk.running.get(r.id) ?? null, stopped: this.routineDesk.stopped.get(r.id) ?? null })),
+            watching: this.routineDesk.watching,
+            held: this.automationHold,
+          }
+        : null,
       // v0.4.46 row 71: what the ticker says and how it goes.
       ticker: pkg?.tickerExists ? { ...tickerView(this), ...this.tickerInShow() } : null,
       overlays: pkg ? [...pkg.overlays] : null,

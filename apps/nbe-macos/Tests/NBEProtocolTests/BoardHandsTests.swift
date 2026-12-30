@@ -528,7 +528,7 @@ final class BoardHandsTests: XCTestCase {
         model.loadFixture(state: .chatting)
         turn(0.5)
         picture("chat")
-        let theo = CGPoint(x: 150, y: size.height - 66)
+        let theo = CGPoint(x: 150, y: size.height - 91)
         let page = try XCTUnwrap(ChatGraphic.of(try XCTUnwrap(model.chat.messages.last), show: model.show, letters: nil).page)
         XCTAssertEqual(page.values, ["headline": "better now, thanks", "subhead": "Theo"])
         mouse(.leftMouseDown, theo)
@@ -1432,11 +1432,111 @@ final class BoardHandsTests: XCTestCase {
         // How it goes: it stands, it is faster, one at a time.
         click(CGPoint(x: 357, y: 577))
         XCTAssertEqual(model.fixtureSent.last, .tickerSet(.paused(true)))
-        drag(from: CGPoint(x: 118, y: 866), to: CGPoint(x: 200, y: 866))
+        drag(from: CGPoint(x: 118, y: 846), to: CGPoint(x: 200, y: 846))
         guard case .tickerSet(.speed(let speed?))? = model.fixtureSent.last else { return XCTFail("\(model.fixtureSent.suffix(1))") }
         XCTAssertGreaterThan(speed, 7)
-        click(CGPoint(x: 357, y: 866))
+        click(CGPoint(x: 357, y: 846))
         XCTAssertEqual(model.fixtureSent.last, .tickerSet(.way(.flip)))
+    }
+
+    /// Routines (v0.4.46 row 72): a press runs one and stops it, the pencil
+    /// opens it, a step is taken out, timed and added; and the row at the foot
+    /// is there whatever the library shows.
+    func testARoutineIsRunStoppedOpenedAndChanged() throws {
+        UserDefaults.standard.set("routines", forKey: "operate.library")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "operate.library") }
+        turn(0.4)
+        picture("routines")
+        click(Self.routineKeys[0])
+        XCTAssertEqual(model.fixtureSent, [.routineRun(id: "1")])
+        model.show?.routines?.list[0].now = .init(step: 1)
+        turn(0.3)
+        picture("routines-run")
+        click(Self.routineKeys[0])
+        XCTAssertEqual(model.fixtureSent.last, .routineStop(id: "1"))
+        click(Self.footEnd)
+        XCTAssertEqual(model.fixtureSent.last, .routineStop(id: "1"), "STOP at the foot")
+        XCTAssertEqual(model.fixtureSent.count, 3)
+        model.show?.routines?.list[0].now = nil
+        turn(0.3)
+        click(Self.itself)
+        XCTAssertEqual(model.fixtureSent.last, .automationHold(true))
+        model.show?.routines?.held = true
+        turn(0.3)
+        picture("routines-held")
+        click(Self.itself)
+        XCTAssertEqual(model.fixtureSent.last, .automationHold(false))
+        model.show?.routines?.held = false
+
+        // Opened: named, a step out, a step's time, and one more.
+        let steps = try XCTUnwrap(model.show?.routines?.list.first).steps
+        click(Self.pencil)
+        turn(0.3)
+        picture("routine-open")
+        clickInto(Self.routineName)
+        type(" now\r")
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", name: "Go to the break now"))
+        click(Self.stepOut(1))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: [steps[0], steps[2], steps[3]]))
+        try choose("After 2 s", from: "It Goes", at: Self.step(0))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: [.init(.previewSet(itemRef: "A1"), afterMs: 2000)] + steps[1...]))
+        try choose("Later", at: Self.step(0))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: [steps[1], steps[0], steps[2], steps[3]]))
+        try choose("Every sound stops", from: "Sound", at: Self.addStep)
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "1", steps: steps + [.init(.soundboardStopAll)]))
+        click(Self.watchStep)
+        XCTAssertEqual(model.fixtureSent.last, .routineWatch(on: true, id: "1"))
+
+        click(Self.remove)
+        XCTAssertEqual(model.fixtureSent.last, .routineRemove(id: "1"))
+
+        // It is watched: the row says so under every side of the library.
+        model.show?.routines?.watching = .init(routineId: "1", steps: [.init(.soundboardPlay(assetId: "bed_news"))])
+        UserDefaults.standard.set("sounds", forKey: "operate.library")
+        turn(0.4)
+        picture("routine-watched")
+        click(Self.footEnd)
+        XCTAssertEqual(model.fixtureSent.last, .routineWatch(on: false))
+    }
+
+    private static let routineKeys = [CGPoint(x: 90, y: 584)], pencil = CGPoint(x: 179, y: 584), footEnd = CGPoint(x: 345, y: 880), itself = CGPoint(x: 67, y: 880)
+    private static let routineName = CGPoint(x: 200, y: 540), addStep = CGPoint(x: 41, y: 846), watchStep = CGPoint(x: 118, y: 846), remove = CGPoint(x: 353, y: 846)
+    private static func step(_ i: Int) -> CGPoint { CGPoint(x: 150, y: 574 + 27 * Double(i)) }
+    private static func stepOut(_ i: Int) -> CGPoint { CGPoint(x: 361, y: 574 + 27 * Double(i)) }
+
+    /// WHEN: by hand, at a time, so long after the start, with a scene, when a
+    /// guest joins; and not now.
+    func testWhenARoutineBeginsIsPressedOrTyped() {
+        let board = window.contentView
+        defer { window.contentView = board }
+        window.contentView = NSHostingView(rootView: WhenFields(model: model, routineId: "3", inputs: []).padding(14).frame(width: 340, alignment: .leading)
+            .frame(width: size.width, height: size.height, alignment: .topLeading).background(Color.black).environment(\.colorScheme, .dark))
+        turn(0.4)
+        picture("routine-when")
+        let line = { (i: Int) in CGPoint(x: 70, y: 28 + 36 * Double(i)) }
+        click(line(0))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "3", when: .byHand))
+        clickInto(CGPoint(x: 190, y: line(1).y))
+        window.firstResponder?.tryToPerform(#selector(NSText.selectAll(_:)), with: nil)
+        type("9:30 pm\r")
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "3", when: .itself(.init(.clock, at: "21:30"))))
+        clickInto(CGPoint(x: 170, y: line(2).y))
+        type("1:30\r")
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "3", when: .itself(.init(.started, afterMs: 90_000))))
+        click(line(3))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "3", when: .itself(.init(.onAir, itemRef: "A1"))))
+        click(line(4))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "3", when: .itself(.init(.ended, itemRef: "A1"))))
+        click(line(5))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "3", when: .itself(.init(.guest))))
+        let sent = model.fixtureSent.count
+        clickInto(CGPoint(x: 190, y: line(1).y))
+        window.firstResponder?.tryToPerform(#selector(NSText.selectAll(_:)), with: nil)
+        type("soon\r")
+        XCTAssertEqual(model.fixtureSent.count, sent, "that is no time")
+        picture("routine-when-wrong")
+        click(CGPoint(x: 70, y: line(6).y + 10))
+        XCTAssertEqual(model.fixtureSent.last, .routineSet(id: "3", when: .itself(.init(.clock, at: "20:00", off: true))))
     }
 
     /// The feeds are behind the key FEEDS: each on or off, one taken out,
