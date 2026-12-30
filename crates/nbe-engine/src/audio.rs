@@ -17,6 +17,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::record::PartOf;
+
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Interleaved stereo throughout.
 pub const CHANNELS: usize = 2;
@@ -30,6 +32,19 @@ pub const MAX_RAMP_MS: f32 = 50.0;
 /// window ([`MAX_RAMP_MS`]) is far too short for. Content never changes
 /// during a fade, so its length is a matter of taste, not of clicks.
 pub const MAX_FADE_MS: f32 = 10_000.0;
+
+/// The whole show's mute, as it is when this block begins, on what is written
+/// down of a part of it: the captions' microphone, or its track in the take. A
+/// show that is muted gives nothing, whichever way its sound is kept.
+fn hush(part: &mut [f32], mut open: Ramp) {
+    if open.value() == 1.0 && open.target == 1.0 {
+        return;
+    }
+    for frame in part.as_chunks_mut::<CHANNELS>().0 {
+        let g = open.advance();
+        frame.iter_mut().for_each(|v| *v *= g);
+    }
+}
 
 /// SPEC §8.1's bus table. The names are the wire names the control plane
 /// validates in `audio.bus.set`; a second spelling of `guestReturn` would be a
@@ -598,6 +613,8 @@ pub struct AudioGraph {
     /// Scratch buffers, allocated once so `render` allocates nothing.
     scratch: Vec<f32>,
     guest_scratch: BTreeMap<String, Vec<f32>>,
+    /// The guests with no track of their own in the take, together (row 91).
+    others_scratch: Vec<f32>,
     /// Per-guest return feeds, their scratch, and each return's peak (linear)
     /// since the meters were last reset (PR D; the guest return's meter, the
     /// user's ruling of 2026-11-15 17:30, item 7a).
@@ -688,6 +705,7 @@ impl AudioGraph {
             pending_swaps: Vec::with_capacity(8),
             scratch: vec![0.0; 8192],
             voice_scratch: vec![0.0; 8192],
+            others_scratch: vec![0.0; 8192],
             voice_block: 0,
             voice_base: 0,
             next_sample: 0,
@@ -1302,6 +1320,9 @@ impl AudioGraph {
         if self.voice_scratch.len() < samples {
             self.voice_scratch.resize(samples, 0.0);
         }
+        if self.others_scratch.len() < samples {
+            self.others_scratch.resize(samples, 0.0);
+        }
         if let Some(ifb) = &mut self.ifb {
             if ifb.block.len() < samples {
                 ifb.block.resize(samples, 0.0);
@@ -1379,6 +1400,7 @@ impl AudioGraph {
             ended,
             ended_overflow,
             guest_scratch,
+            others_scratch,
             house_frame_rate,
             rendered_samples,
             record_tap,
@@ -1430,6 +1452,7 @@ impl AudioGraph {
         // device-audio build: the voices had their own pass after this loop,
         // which advanced the sfx ramps a second time on every frame a voice
         // sounded, so an sfx fade or mute ran at twice its duration's speed.)
+        let open = buses[&BusId::Master].mute;
         for id in BusId::ALL {
             if !id.feeds_master() {
                 continue;
@@ -1437,6 +1460,9 @@ impl AudioGraph {
             let bus_sources = sources.get(id);
             let with_voices = *id == BusId::Sfx && !voices.is_empty();
             let written = voice_tap.as_ref().filter(|_| *id == BusId::Mic);
+            // v0.4.46 row 91: its track in the take. One that gives nothing
+            // sends nothing: the take has silence there.
+            let part = record_tap.as_ref().and_then(|t| t.of(&PartOf::Bus(*id)));
             if bus_sources.is_none() && !with_voices {
                 // No source, but the ramps still advance.
                 if let Some(bus) = buses.get_mut(id) {
@@ -1544,7 +1570,7 @@ impl AudioGraph {
                             v
                         };
                     }
-                    if with_voices || written.is_some() {
+                    if with_voices || written.is_some() || part.is_some() {
                         // The bus's level after its gain, kept in place for
                         // the voices' line below and for what is written down
                         // (scratch is refilled by the next bus).
@@ -1553,9 +1579,6 @@ impl AudioGraph {
                 }
             }
             bus.trace_len = if traced { frames } else { 0 };
-            if let Some(tap) = written {
-                tap.push_at(scratch, base);
-            }
 
             if with_voices {
                 // Each voice that peaked in this block: the bus's level at
@@ -1592,11 +1615,20 @@ impl AudioGraph {
                     }
                 }
             }
+            if written.is_some() || part.is_some() {
+                hush(scratch, open);
+            }
+            for tap in written.map(|t| &**t).into_iter().chain(part) {
+                tap.push_at(scratch, base);
+            }
         }
 
         // Guest buses sum into the program mix. `guests` and `guest_scratch`
         // are separate fields, so each guest's buffer is reachable without
         // cloning its id or its sources.
+        let others = record_tap.as_ref().and_then(|t| t.of(&PartOf::OtherGuests));
+        let others_mix = &mut others_scratch[..out.len()];
+        let mut others_here = false;
         for (gid, (bus, guest_sources)) in guests.iter_mut() {
             let Some(buf) = guest_scratch.get_mut(gid) else {
                 continue;
@@ -1609,6 +1641,13 @@ impl AudioGraph {
             }
             bus.power = 0.0;
             let traced = bus.trace.len() >= frames;
+            // `buf` stays as it came in: the others' returns read it.
+            let part = record_tap.as_ref().and_then(|t| t.of_guest(gid));
+            let among_others = part.is_none() && others.is_some();
+            if among_others && !others_here {
+                others_mix.fill(0.0);
+                others_here = true;
+            }
             for f in 0..frames {
                 let g = bus.next_gain();
                 if traced {
@@ -1622,9 +1661,22 @@ impl AudioGraph {
                     if let Some((mix, _, _)) = &mut ifb {
                         mix[f * CHANNELS + c] += v;
                     }
+                    if part.is_some() {
+                        scratch[f * CHANNELS + c] = v;
+                    } else if among_others {
+                        others_mix[f * CHANNELS + c] += v;
+                    }
                 }
             }
             bus.trace_len = if traced { frames } else { 0 };
+            if let Some(tap) = part {
+                hush(scratch, open);
+                tap.push_at(scratch, base);
+            }
+        }
+        if let (Some(tap), true) = (others, others_here) {
+            hush(others_mix, open);
+            tap.push_at(others_mix, base);
         }
 
         // Who spoke, for the music in the next block (v0.4.46 row 55).

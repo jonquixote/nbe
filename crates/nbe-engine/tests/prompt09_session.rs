@@ -34,6 +34,8 @@ use nbe_protocol::{DirectiveFrame, DirectiveKind, EngineFrame, PROTOCOL_VERSION}
 
 #[path = "common/ffmpeg_tools.rs"]
 mod ffmpeg_tools;
+#[path = "common/take_streams.rs"]
+mod take_streams;
 
 fn directive(
     command: &str,
@@ -518,10 +520,7 @@ async fn record_stop_finishes_file_synchronously_then_acks() {
     );
     if let Some(ffprobe) = ffprobe_or_skip() {
         let v = ffprobe_streams(&ffprobe, &video_path);
-        let streams = v["streams"].as_array().expect("streams array");
-        assert_eq!(streams.len(), 2, "exactly 1 video + 1 audio stream");
-        assert!(streams.iter().any(|s| s["codec_name"] == "h264"));
-        assert!(streams.iter().any(|s| s["codec_name"] == "aac"));
+        take_streams::assert_streams(&v, &["Guests"], "the take");
     } else {
         assert_moov_present(&video_path);
     }
@@ -586,8 +585,7 @@ async fn record_stop_failure_withholds_ack_and_keeps_file() {
     assert!(state.record_session.lock().unwrap().is_none());
     // File kept as-is: prior fragments parse without any finalization.
     let v = ffprobe_streams(&ffprobe, &video_path);
-    let streams = v["streams"].as_array().unwrap();
-    assert_eq!(streams.len(), 2, "kept file retains both streams");
+    take_streams::assert_streams(&v, &["Guests"], "a take whose end failed");
     // Sabotage cleanup for the leaked tempdir's siblings (file assertions done).
     std::fs::remove_dir(nbe_engine::record::markers::sidecar_path(&video_path)).ok();
     nbe_engine::record::markers::clear();
@@ -718,10 +716,7 @@ async fn show_stop_on_recording_show_leaves_playable_file() {
     assert!(acked(&outgoing, 3));
     if let Some(ffprobe) = ffprobe_or_skip() {
         let v = ffprobe_streams(&ffprobe, &video_path);
-        let streams = v["streams"].as_array().expect("streams array");
-        assert_eq!(streams.len(), 2, "quiesced file keeps both streams");
-        assert!(streams.iter().any(|s| s["codec_name"] == "h264"));
-        assert!(streams.iter().any(|s| s["codec_name"] == "aac"));
+        take_streams::assert_streams(&v, &["Guests"], "a take ended by show.stop");
     } else {
         assert_moov_present(&video_path);
     }

@@ -26,6 +26,11 @@
 //! Audio samples are raw AAC-LC packets from `super::aac` (1024 frames each,
 //! 48 kHz stereo). No PCM-in-MP4 path exists anywhere in this file.
 //!
+//! The first sound track is the whole show, and the one a player plays. The
+//! show's parts may follow (v0.4.46 row 91), each a track of its own that is
+//! as long as the whole: named, turned off, and the whole's alternates, so
+//! that a player has one of them at a time and an editor has them all.
+//!
 //! AAC priming trim (mux-time, no edit list): the encoder carries the
 //! standard 2112-sample (~44 ms) delay, and the writer drops the first
 //! [`AAC_PRIMING_TRIM_PACKETS`] packets (2048 samples) at mux time. The
@@ -224,12 +229,19 @@ fn ftyp_box() -> Vec<u8> {
 struct DurationPatches {
     mvhd: usize,
     tkhd_video: usize,
-    tkhd_audio: usize,
     mdhd_video: usize,
-    mdhd_audio: usize,
+    /// Each sound track's `tkhd` and `mdhd`, in the tracks' order.
+    sounds: Vec<(usize, usize)>,
 }
 
-fn mvhd_box(buf: &mut Vec<u8>) -> usize {
+/// What `moov` says of a sound track.
+struct SoundHead<'a> {
+    /// The codec's `esds` content.
+    asc: &'a [u8],
+    title: &'a str,
+}
+
+fn mvhd_box(buf: &mut Vec<u8>, next_track: u32) -> usize {
     let off = start_box(buf, b"mvhd");
     full(buf, 0, 0);
     be32(buf, 0); // creation
@@ -246,14 +258,22 @@ fn mvhd_box(buf: &mut Vec<u8>) -> usize {
         be32(buf, v);
     }
     buf.extend_from_slice(&[0u8; 24]); // pre_defined
-    be32(buf, 3); // next_track_ID
+    be32(buf, next_track);
     end_box(buf, off);
     dur_off
 }
 
-fn tkhd_box(buf: &mut Vec<u8>, track_id: u32, is_video: bool, w: u16, h: u16) -> usize {
+/// `group`: the tracks of one are alternates, of which a player plays one (0
+/// is no group); `on`: the one it starts with.
+fn tkhd_box(
+    buf: &mut Vec<u8>,
+    track_id: u32,
+    is_video: bool,
+    (w, h): (u16, u16),
+    (group, on): (u16, bool),
+) -> usize {
     let off = start_box(buf, b"tkhd");
-    full(buf, 0, 7); // enabled | in_movie | in_preview
+    full(buf, 0, if on { 7 } else { 6 }); // enabled | in_movie | in_preview
     be32(buf, 0);
     be32(buf, 0);
     be32(buf, track_id);
@@ -262,7 +282,7 @@ fn tkhd_box(buf: &mut Vec<u8>, track_id: u32, is_video: bool, w: u16, h: u16) ->
     be32(buf, 0); // duration (patched at finish)
     buf.extend_from_slice(&[0u8; 8]); // reserved
     be16(buf, 0); // layer
-    be16(buf, 0); // alternate_group
+    be16(buf, group); // alternate_group
     be16(buf, if is_video { 0 } else { 0x0100 }); // volume
     be16(buf, 0); // reserved
     for v in [0x0001_0000u32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000] {
@@ -324,7 +344,7 @@ fn empty_table(buf: &mut Vec<u8>, typ: &[u8; 4], entry_bytes: usize) {
 fn moov_box(
     sps: &[u8],
     pps: &[u8],
-    asc: &[u8],
+    sounds: &[SoundHead<'_>],
     params: &RecordParams,
 ) -> Result<(Vec<u8>, DurationPatches), RecordError> {
     let mut moov = Vec::new();
@@ -333,18 +353,24 @@ fn moov_box(
     let mut patches = DurationPatches::default();
 
     // All offsets below are moov-relative here; made absolute at the end.
-    let mvhd_rel = mvhd_box(&mut moov);
+    let mvhd_rel = mvhd_box(&mut moov, AUDIO_TRACK_ID + sounds.len() as u32);
     patches.mvhd = file_base + moff + mvhd_rel;
 
-    for (track_id, is_video) in [(VIDEO_TRACK_ID, true), (AUDIO_TRACK_ID, false)] {
+    let tracks = std::iter::once((VIDEO_TRACK_ID, None))
+        .chain((AUDIO_TRACK_ID..).zip(sounds.iter().map(Some)));
+    for (track_id, sound) in tracks {
+        let is_video = sound.is_none();
+        let group = u16::from(!is_video && sounds.len() > 1);
         let toff = start_box(&mut moov, b"trak");
-        let _ = toff;
         let tkhd_rel = tkhd_box(
             &mut moov,
             track_id,
             is_video,
-            params.width.min(0xFFFF) as u16,
-            params.height.min(0xFFFF) as u16,
+            (
+                params.width.min(0xFFFF) as u16,
+                params.height.min(0xFFFF) as u16,
+            ),
+            (group, track_id <= AUDIO_TRACK_ID),
         );
         let mdia = start_box(&mut moov, b"mdia");
         let mdhd_rel = mdhd_box(
@@ -355,14 +381,14 @@ fn moov_box(
                 AUDIO_TIMESCALE
             },
         );
-        if is_video {
-            patches.tkhd_video = file_base + moff + tkhd_rel;
-            patches.mdhd_video = file_base + moff + mdhd_rel;
-            hdlr_box(&mut moov, b"vide", b"VideoHandler");
+        let base = file_base + moff;
+        if let Some(sound) = sound {
+            patches.sounds.push((base + tkhd_rel, base + mdhd_rel));
+            hdlr_box(&mut moov, b"soun", sound.title.as_bytes());
         } else {
-            patches.tkhd_audio = file_base + moff + tkhd_rel;
-            patches.mdhd_audio = file_base + moff + mdhd_rel;
-            hdlr_box(&mut moov, b"soun", b"SoundHandler");
+            patches.tkhd_video = base + tkhd_rel;
+            patches.mdhd_video = base + mdhd_rel;
+            hdlr_box(&mut moov, b"vide", b"VideoHandler");
         }
         let minf = start_box(&mut moov, b"minf");
         if is_video {
@@ -383,10 +409,10 @@ fn moov_box(
         let stsd = start_box(&mut moov, b"stsd");
         full(&mut moov, 0, 0);
         be32(&mut moov, 1); // entry_count
-        if is_video {
-            moov.extend_from_slice(&avcc_box(sps, pps, params)?);
+        if let Some(sound) = sound {
+            moov.extend_from_slice(&mp4a_box(sound.asc));
         } else {
-            moov.extend_from_slice(&mp4a_box(asc));
+            moov.extend_from_slice(&avcc_box(sps, pps, params)?);
         }
         end_box(&mut moov, stsd);
         empty_table(&mut moov, b"stts", 0);
@@ -401,11 +427,19 @@ fn moov_box(
         end_box(&mut moov, stbl);
         end_box(&mut moov, minf);
         end_box(&mut moov, mdia);
+        if let Some(sound) = sound.filter(|_| group != 0) {
+            // A track's name, as QuickTime keeps it.
+            let udta = start_box(&mut moov, b"udta");
+            let name = start_box(&mut moov, b"name");
+            moov.extend_from_slice(sound.title.as_bytes());
+            end_box(&mut moov, name);
+            end_box(&mut moov, udta);
+        }
         end_box(&mut moov, toff);
     }
 
     let mvex = start_box(&mut moov, b"mvex");
-    for track_id in [VIDEO_TRACK_ID, AUDIO_TRACK_ID] {
+    for track_id in VIDEO_TRACK_ID..AUDIO_TRACK_ID + sounds.len() as u32 {
         let troff = start_box(&mut moov, b"trex");
         full(&mut moov, 0, 0);
         be32(&mut moov, track_id);
@@ -459,17 +493,10 @@ struct FragTrack<'a> {
     data: &'a [u8],
 }
 
-fn write_fragment(
-    file: &mut File,
-    seq: u32,
-    video: &FragTrack<'_>,
-    audio: &FragTrack<'_>,
-) -> Result<(), RecordError> {
+/// One `moof` and `mdat`: the picture's track first, then each sound's.
+fn write_fragment(file: &mut File, seq: u32, tracks: &[FragTrack<'_>]) -> Result<(), RecordError> {
     // Assemble moof with placeholder data_offsets, fix them up once moof
     // length is known, then write moof + mdat + flush (crash-safe point).
-    let (vtrun, vrel) = trun_box(video.samples);
-    let (atrun, arel) = trun_box(audio.samples);
-
     let mut moof = Vec::new();
     let moff = start_box(&mut moof, b"moof");
     let mhoff = start_box(&mut moof, b"mfhd");
@@ -477,9 +504,8 @@ fn write_fragment(
     be32(&mut moof, seq);
     end_box(&mut moof, mhoff);
 
-    let mut v_field = 0usize;
-    let mut a_field = 0usize;
-    for track in [video, audio] {
+    let mut fields = Vec::with_capacity(tracks.len());
+    for track in tracks {
         let troff = start_box(&mut moof, b"traf");
         let thoff = start_box(&mut moof, b"tfhd");
         full(&mut moof, 0, 0x020000); // default-base-is-moof
@@ -489,41 +515,30 @@ fn write_fragment(
         full(&mut moof, 1, 0); // 64-bit decode time
         be64(&mut moof, track.base_ticks);
         end_box(&mut moof, tdoff);
-        let field = moof.len()
-            + if track.id == VIDEO_TRACK_ID {
-                vrel
-            } else {
-                arel
-            };
-        moof.extend_from_slice(if track.id == VIDEO_TRACK_ID {
-            &vtrun
-        } else {
-            &atrun
-        });
+        let (trun, rel) = trun_box(track.samples);
+        fields.push(moof.len() + rel);
+        moof.extend_from_slice(&trun);
         end_box(&mut moof, troff);
-        if track.id == VIDEO_TRACK_ID {
-            v_field = field;
-        } else {
-            a_field = field;
-        }
     }
     end_box(&mut moof, moff);
 
-    // data_offset is moof-relative: video starts after moof + mdat header,
-    // audio after the video payload.
-    let v_data_off = (moof.len() + 8) as u32;
-    let a_data_off = v_data_off + video.data.len() as u32;
-    moof[v_field..v_field + 4].copy_from_slice(&v_data_off.to_be_bytes());
-    moof[a_field..a_field + 4].copy_from_slice(&a_data_off.to_be_bytes());
+    // data_offset is moof-relative: the first track starts after moof + mdat
+    // header, each other after the payload of the one before it.
+    let mut at = moof.len() + 8;
+    for (field, track) in fields.into_iter().zip(tracks) {
+        moof[field..field + 4].copy_from_slice(&(at as u32).to_be_bytes());
+        at += track.data.len();
+    }
 
+    let mdat_len = (at - moof.len()) as u32;
     file.write_all(&moof).map_err(disk)?;
-    let mdat_len = (8 + video.data.len() + audio.data.len()) as u32;
     let mut mdat_head = Vec::with_capacity(8);
     be32(&mut mdat_head, mdat_len);
     mdat_head.extend_from_slice(b"mdat");
     file.write_all(&mdat_head).map_err(disk)?;
-    file.write_all(video.data).map_err(disk)?;
-    file.write_all(audio.data).map_err(disk)?;
+    for track in tracks {
+        file.write_all(track.data).map_err(disk)?;
+    }
     file.flush().map_err(disk)?;
     Ok(())
 }
@@ -545,12 +560,116 @@ struct BufferedVideo {
     keyframe: bool,
 }
 
+/// One sound track as it is written.
+struct SoundTrack {
+    title: String,
+    aac: AacEncoder,
+    asc: Vec<u8>,
+    /// Unconsumed AAC payload bytes + per-packet lengths in order.
+    data: Vec<u8>,
+    lens: Vec<usize>,
+    /// Packets in the file so far.
+    emitted: u64,
+    /// Packets shed under the window caps above (drop-oldest, counted).
+    dropped: u64,
+    /// Priming packets still to drop at mux time (counts down from
+    /// [`AAC_PRIMING_TRIM_PACKETS`]). Dropped packets never reach the
+    /// fragment timeline, so the first retained packet starts at audio time
+    /// 0 with only the 64-sample residual.
+    priming_to_skip: u64,
+}
+
+impl SoundTrack {
+    fn new(title: &str) -> Result<Self, RecordError> {
+        let aac = AacEncoder::new().map_err(|e| RecordError::Aac(e.to_string()))?;
+        Ok(Self {
+            // In the file it ends at a NUL.
+            title: title.chars().filter(|c| !c.is_control()).collect(),
+            asc: aac.esds_content(),
+            aac,
+            data: Vec::new(),
+            lens: Vec::new(),
+            emitted: 0,
+            dropped: 0,
+            priming_to_skip: AAC_PRIMING_TRIM_PACKETS,
+        })
+    }
+
+    fn encode(&mut self, pcm_f32: &[f32]) -> Result<(), RecordError> {
+        let frames = self
+            .aac
+            .encode_interleaved_f32(pcm_f32)
+            .map_err(|e| RecordError::Aac(e.to_string()))?;
+        self.ingest(frames);
+        Ok(())
+    }
+
+    /// The encoder's last packets.
+    fn flush(&mut self) -> Result<(), RecordError> {
+        let tail = self
+            .aac
+            .flush()
+            .map_err(|e| RecordError::Aac(e.to_string()))?;
+        self.ingest(tail);
+        Ok(())
+    }
+
+    /// Store AAC packets after the mux-time priming trim: the first
+    /// [`AAC_PRIMING_TRIM_PACKETS`] packets are dropped (never counted toward
+    /// `emitted`, so the retained timeline starts at 0 with the 64-sample
+    /// residual). Dropped packets are priming delay, not content.
+    fn ingest(&mut self, frames: Vec<super::aac::AacFrame>) {
+        for f in frames {
+            if self.priming_to_skip > 0 {
+                self.priming_to_skip -= 1;
+                continue;
+            }
+            self.lens.push(f.data.len());
+            self.data.extend_from_slice(&f.data);
+        }
+    }
+
+    /// Shed the oldest down to the caps.
+    fn shed(&mut self) {
+        while self.lens.len() > MAX_BUFFERED_AUDIO_PACKETS
+            || self.data.len() > MAX_BUFFERED_AUDIO_BYTES
+        {
+            let Some(len) = self.lens.first().copied() else {
+                break;
+            };
+            self.lens.remove(0);
+            self.data.drain(..len.min(self.data.len()));
+            self.dropped += 1;
+        }
+    }
+
+    /// The oldest `n` packets (or all there are), as a fragment has them.
+    fn take(&mut self, n: usize) -> (Vec<OutSample>, Vec<u8>) {
+        let n = n.min(self.lens.len());
+        let samples: Vec<OutSample> = self
+            .lens
+            .drain(..n)
+            .map(|len| OutSample {
+                duration: FRAMES_PER_PACKET as u32,
+                size: len as u32,
+                flags: 0x0200_0000,
+            })
+            .collect();
+        let bytes: usize = samples.iter().map(|s| s.size as usize).sum();
+        (samples, self.data.drain(..bytes).collect())
+    }
+
+    fn ticks(&self) -> u64 {
+        self.emitted * FRAMES_PER_PACKET as u64
+    }
+}
+
 pub struct RecordingWriter {
     file: File,
     path: PathBuf,
     params: RecordParams,
-    aac: Option<AacEncoder>,
-    asc: Vec<u8>,
+    /// The whole show's first, then its parts'.
+    sounds: Vec<SoundTrack>,
     header_written: bool,
     patches: DurationPatches,
     pre_idr: Vec<EncodedUnit>,
@@ -560,25 +679,20 @@ pub struct RecordingWriter {
     video: Vec<BufferedVideo>,
     pts_base: Option<f64>,
     prev_pts: Option<f64>,
-    /// Unconsumed AAC payload bytes + per-packet lengths in order.
-    audio_data: Vec<u8>,
-    audio_packet_lens: Vec<usize>,
     video_ticks_emitted: u64,
-    audio_packets_emitted: u64,
     /// Buffered-but-unshed samples dropped under the window caps above
     /// (drop-oldest, counted — telemetry, never errors).
     dropped_video: u64,
-    dropped_audio_packets: u64,
-    /// Priming packets still to drop at mux time (counts down from
-    /// [`AAC_PRIMING_TRIM_PACKETS`]). Dropped packets never reach the
-    /// fragment timeline, so the first retained packet starts at audio time
-    /// 0 with only the 64-sample residual.
-    priming_to_skip: u64,
     seq: u32,
 }
 
 impl RecordingWriter {
     pub fn create(params: &RecordParams) -> Result<Self, RecordError> {
+        Self::create_with_parts(params, &[])
+    }
+
+    /// With a track beside the whole show's for each part of it, by its title.
+    pub fn create_with_parts(params: &RecordParams, parts: &[&str]) -> Result<Self, RecordError> {
         super::ensure_final_dir(&params.directory)?;
         let path = params.directory.join(super::recording_filename(params));
         let file = File::create(&path).map_err(disk)?;
@@ -590,14 +704,20 @@ impl RecordingWriter {
                 "AudioToolbox AAC refused the probe; refusing to record".into(),
             ));
         }
-        let aac = AacEncoder::new().map_err(|e| RecordError::Aac(e.to_string()))?;
-        let asc = aac.esds_content();
+        let whole = if parts.is_empty() {
+            "SoundHandler"
+        } else {
+            "The whole show"
+        };
+        let sounds = std::iter::once(&whole)
+            .chain(parts)
+            .map(|title| SoundTrack::new(title))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             file,
             path,
             params: params.clone(),
-            aac: Some(aac),
-            asc,
+            sounds,
             header_written: false,
             patches: DurationPatches::default(),
             pre_idr: Vec::new(),
@@ -605,13 +725,8 @@ impl RecordingWriter {
             video: Vec::new(),
             pts_base: None,
             prev_pts: None,
-            audio_data: Vec::new(),
-            audio_packet_lens: Vec::new(),
             video_ticks_emitted: 0,
-            audio_packets_emitted: 0,
             dropped_video: 0,
-            dropped_audio_packets: 0,
-            priming_to_skip: AAC_PRIMING_TRIM_PACKETS,
             seq: 1,
         })
     }
@@ -627,7 +742,7 @@ impl RecordingWriter {
 
     /// Buffered-but-unemitted AAC packets currently held between windows.
     pub fn buffered_audio_packets(&self) -> usize {
-        self.audio_packet_lens.len()
+        self.sounds[0].lens.len()
     }
 
     /// Window-cap sheds so far: video samples dropped oldest-first.
@@ -637,7 +752,7 @@ impl RecordingWriter {
 
     /// Window-cap sheds so far: AAC packets dropped oldest-first.
     pub fn dropped_audio_packets(&self) -> u64 {
-        self.dropped_audio_packets
+        self.sounds[0].dropped
     }
 
     /// Install the stream's real parameter sets (WU-pipe: captured by the
@@ -682,8 +797,16 @@ impl RecordingWriter {
             self.pre_idr.clear();
             validate_parameter_sets(&self.params.sps, &self.params.pps)?;
             self.file.write_all(&ftyp_box()).map_err(disk)?;
+            let heads: Vec<_> = self
+                .sounds
+                .iter()
+                .map(|s| SoundHead {
+                    asc: &s.asc,
+                    title: &s.title,
+                })
+                .collect();
             let (moov, patches) =
-                moov_box(&self.params.sps, &self.params.pps, &self.asc, &self.params)?;
+                moov_box(&self.params.sps, &self.params.pps, &heads, &self.params)?;
             self.file.write_all(&moov).map_err(disk)?;
             self.file.flush().map_err(disk)?;
             self.patches = patches;
@@ -711,37 +834,42 @@ impl RecordingWriter {
     }
 
     pub fn push_audio(&mut self, pcm_f32: &[f32]) -> Result<(), RecordError> {
-        if pcm_f32.is_empty() {
+        self.push_sound(pcm_f32, &[])
+    }
+
+    /// The whole show's sound, and what each part gave of it, in the parts'
+    /// order. A part that is not given, or not as long, is silent there: the
+    /// tracks are all as long as the whole.
+    pub fn push_sound(&mut self, whole: &[f32], parts: &[Vec<f32>]) -> Result<(), RecordError> {
+        if whole.is_empty() {
             return Ok(());
         }
-        if !pcm_f32.len().is_multiple_of(2) {
+        if !whole.len().is_multiple_of(2) {
             return Err(RecordError::Input(
                 "audio must be whole stereo frames".into(),
             ));
         }
-        let aac = self.aac.as_mut().expect("encoder lives until finish");
-        let frames = aac
-            .encode_interleaved_f32(pcm_f32)
-            .map_err(|e| RecordError::Aac(e.to_string()))?;
-        self.ingest_aac_frames(frames);
+        let silence = vec![
+            0.0;
+            if self.sounds.len() > 1 {
+                whole.len()
+            } else {
+                0
+            }
+        ];
+        for (n, track) in self.sounds.iter_mut().enumerate() {
+            let pcm = match n.checked_sub(1) {
+                None => whole,
+                Some(part) => parts
+                    .get(part)
+                    .filter(|p| p.len() == whole.len())
+                    .unwrap_or(&silence),
+            };
+            track.encode(pcm)?;
+        }
         self.try_emit(false)?;
         self.enforce_buffer_caps();
         Ok(())
-    }
-
-    /// Store AAC packets after the mux-time priming trim: the first
-    /// [`AAC_PRIMING_TRIM_PACKETS`] packets are dropped (never counted toward
-    /// `audio_packets_emitted`, so the retained timeline starts at 0 with the
-    /// 64-sample residual). Dropped packets are priming delay, not content.
-    fn ingest_aac_frames(&mut self, frames: Vec<super::aac::AacFrame>) {
-        for f in frames {
-            if self.priming_to_skip > 0 {
-                self.priming_to_skip -= 1;
-                continue;
-            }
-            self.audio_packet_lens.push(f.data.len());
-            self.audio_data.extend_from_slice(&f.data);
-        }
     }
 
     /// Shed buffered windows down to the caps (drop-oldest, counted). Runs
@@ -753,15 +881,8 @@ impl RecordingWriter {
             self.video.drain(..excess);
             self.dropped_video += excess as u64;
         }
-        while self.audio_packet_lens.len() > MAX_BUFFERED_AUDIO_PACKETS
-            || self.audio_data.len() > MAX_BUFFERED_AUDIO_BYTES
-        {
-            let Some(len) = self.audio_packet_lens.first().copied() else {
-                break;
-            };
-            self.audio_packet_lens.remove(0);
-            self.audio_data.drain(..len.min(self.audio_data.len()));
-            self.dropped_audio_packets += 1;
+        for track in &mut self.sounds {
+            track.shed();
         }
     }
 
@@ -775,7 +896,9 @@ impl RecordingWriter {
             } else {
                 self.video.len().saturating_sub(1)
             };
-            if fixed == 0 && !(finishing && !self.audio_packet_lens.is_empty()) {
+            // What sound is left, on whichever track has the most.
+            let left = self.sounds.iter().map(|s| s.lens.len()).max().unwrap_or(0);
+            if fixed == 0 && !(finishing && left > 0) {
                 break;
             }
             let fstart = self.video_ticks_emitted;
@@ -795,10 +918,9 @@ impl RecordingWriter {
                 // No video for this window: at finish with leftover audio,
                 // drain it in ≤1 s chunks (empty video trun, legal); while
                 // streaming, wait for video.
-                if finishing && !self.audio_packet_lens.is_empty() {
+                if finishing && left > 0 {
                     // 46 packets ≈ 0.98 s of AAC.
-                    let take = self.audio_packet_lens.len().min(46);
-                    self.emit_fragment(0, take)?;
+                    self.emit_fragment(0, left.min(46))?;
                     continue;
                 }
                 break;
@@ -813,10 +935,10 @@ impl RecordingWriter {
             // Audio packets starting before the video span's end join this
             // fragment (interleaved per §9.3).
             let vend_secs = t as f64 / VIDEO_TIMESCALE as f64;
+            let whole = &self.sounds[0];
             let mut want = 0usize;
-            while want < self.audio_packet_lens.len() {
-                let start = (self.audio_packets_emitted + want as u64) as f64
-                    * FRAMES_PER_PACKET as f64
+            while want < whole.lens.len() {
+                let start = (whole.emitted + want as u64) as f64 * FRAMES_PER_PACKET as f64
                     / AUDIO_TIMESCALE as f64;
                 if start >= vend_secs {
                     break;
@@ -824,8 +946,7 @@ impl RecordingWriter {
                 want += 1;
             }
             if !finishing {
-                let audio_end = (self.audio_packets_emitted + want as u64) as f64
-                    * FRAMES_PER_PACKET as f64
+                let audio_end = (whole.emitted + want as u64) as f64 * FRAMES_PER_PACKET as f64
                     / AUDIO_TIMESCALE as f64;
                 if audio_end < vend_secs {
                     // Audio hasn't caught up to this window yet.
@@ -856,36 +977,28 @@ impl RecordingWriter {
             consumed_ticks += duration as u64;
             vdata.extend_from_slice(&s.data);
         }
-        let mut asamples = Vec::with_capacity(n_audio);
-        let mut adata = Vec::new();
-        for len in self.audio_packet_lens.drain(..n_audio) {
-            asamples.push(OutSample {
-                duration: FRAMES_PER_PACKET as u32,
-                size: len as u32,
-                flags: 0x0200_0000,
+        let sounds: Vec<_> = self.sounds.iter_mut().map(|s| s.take(n_audio)).collect();
+        let mut tracks = vec![FragTrack {
+            id: VIDEO_TRACK_ID,
+            base_ticks: self.video_ticks_emitted,
+            samples: &vsamples,
+            data: &vdata,
+        }];
+        for ((track, (samples, data)), id) in self.sounds.iter().zip(&sounds).zip(AUDIO_TRACK_ID..)
+        {
+            tracks.push(FragTrack {
+                id,
+                base_ticks: track.ticks(),
+                samples,
+                data,
             });
-            adata.extend_from_slice(&self.audio_data[..len]);
-            self.audio_data.drain(..len);
         }
-        write_fragment(
-            &mut self.file,
-            self.seq,
-            &FragTrack {
-                id: VIDEO_TRACK_ID,
-                base_ticks: self.video_ticks_emitted,
-                samples: &vsamples,
-                data: &vdata,
-            },
-            &FragTrack {
-                id: AUDIO_TRACK_ID,
-                base_ticks: self.audio_packets_emitted * FRAMES_PER_PACKET as u64,
-                samples: &asamples,
-                data: &adata,
-            },
-        )?;
+        write_fragment(&mut self.file, self.seq, &tracks)?;
         self.seq += 1;
         self.video_ticks_emitted += consumed_ticks;
-        self.audio_packets_emitted += n_audio as u64;
+        for (track, (samples, _)) in self.sounds.iter_mut().zip(&sounds) {
+            track.emitted += samples.len() as u64;
+        }
         Ok(())
     }
 
@@ -903,9 +1016,9 @@ impl RecordingWriter {
         if let (Some(d), Some(last)) = (tail_duration, self.video.last_mut()) {
             last.duration_ticks = Some(d);
         }
-        let aac = self.aac.as_mut().expect("encoder lives until finish");
-        let tail = aac.flush().map_err(|e| RecordError::Aac(e.to_string()))?;
-        self.ingest_aac_frames(tail);
+        for track in &mut self.sounds {
+            track.flush()?;
+        }
         self.try_emit(true)?;
         self.patch_durations()?;
         self.file.flush().map_err(disk)?;
@@ -919,23 +1032,19 @@ impl RecordingWriter {
 
     fn patch_durations(&mut self) -> Result<(), RecordError> {
         let video_ticks = self.video_ticks_emitted;
-        let audio_ticks = self.audio_packets_emitted * FRAMES_PER_PACKET as u64;
         let video_ms = (video_ticks * MVHD_TIMESCALE as u64 / VIDEO_TIMESCALE as u64) as u32;
-        let audio_ms = (audio_ticks * MVHD_TIMESCALE as u64 / AUDIO_TIMESCALE as u64) as u32;
-        let mvhd_ms = video_ms.max(audio_ms);
-        let patches = [
-            (self.patches.mvhd, mvhd_ms),
+        let audio_ms = |ticks: u64| (ticks * MVHD_TIMESCALE as u64 / AUDIO_TIMESCALE as u64) as u32;
+        let clamped = |ticks: u64| ticks.min(u32::MAX as u64) as u32;
+        let longest = self.sounds.iter().map(|s| audio_ms(s.ticks())).max();
+        let mut patches = vec![
+            (self.patches.mvhd, video_ms.max(longest.unwrap_or(0))),
             (self.patches.tkhd_video, video_ms),
-            (self.patches.tkhd_audio, audio_ms),
-            (
-                self.patches.mdhd_video,
-                video_ticks.min(u32::MAX as u64) as u32,
-            ),
-            (
-                self.patches.mdhd_audio,
-                audio_ticks.min(u32::MAX as u64) as u32,
-            ),
+            (self.patches.mdhd_video, clamped(video_ticks)),
         ];
+        for (track, &(tkhd, mdhd)) in self.sounds.iter().zip(&self.patches.sounds) {
+            patches.push((tkhd, audio_ms(track.ticks())));
+            patches.push((mdhd, clamped(track.ticks())));
+        }
         for (off, val) in patches {
             self.file.seek(SeekFrom::Start(off as u64)).map_err(disk)?;
             self.file.write_all(&val.to_be_bytes()).map_err(disk)?;

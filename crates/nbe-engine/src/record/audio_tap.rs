@@ -52,7 +52,30 @@ pub const CHANNELS: usize = 2;
 /// fills, so the bound only engages on writer stalls, not in steady state.
 pub const DEFAULT_CAPACITY_SAMPLES: usize = 48_000 * 2 * 5;
 
+/// Whose sound a [`Part`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartOf {
+    Bus(crate::audio::BusId),
+    /// By their `guestId`.
+    Guest(String),
+    /// Every guest who has no part of their own, together: a take's tracks are
+    /// fixed as it starts, and a guest may come later.
+    OtherGuests,
+}
+
+/// One voice of the show beside the whole of it (v0.4.46 row 91): what it gave
+/// the show, after its fader and its mute, for a track of its own in the take.
+pub struct Part {
+    pub of: PartOf,
+    /// What an editor reads on its track.
+    pub title: String,
+    pub tap: AudioTap,
+}
+
 pub struct AudioTap {
+    /// What the show is made of, each on the master clock as the whole is.
+    /// Empty: the whole alone.
+    parts: Vec<Part>,
     /// Preallocated sample slots as raw `f32` bits. Sized once at
     /// construction; neither path allocates after that.
     buf: Box<[AtomicU32]>,
@@ -115,6 +138,7 @@ impl AudioTap {
             buf.push(AtomicU32::new(0.0f32.to_bits()));
         }
         Self {
+            parts: Vec::new(),
             buf: buf.into_boxed_slice(),
             capacity,
             head: AtomicUsize::new(0),
@@ -130,6 +154,35 @@ impl AudioTap {
             end: AtomicI64::new(NO_POS),
             discontinuities: AtomicU64::new(0),
         }
+    }
+
+    /// With a tap for each of these beside the whole.
+    pub fn with_parts(mut self, parts: impl IntoIterator<Item = (PartOf, String)>) -> Self {
+        self.parts = parts
+            .into_iter()
+            .map(|(of, title)| Part {
+                of,
+                title,
+                tap: Self::new(),
+            })
+            .collect();
+        self
+    }
+
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The tap of a part, if there is one. For the audio thread, as the two
+    /// below are: a look at a handful, no lock and nothing made.
+    pub fn of(&self, whose: &PartOf) -> Option<&AudioTap> {
+        Some(&self.parts.iter().find(|p| p.of == *whose)?.tap)
+    }
+
+    /// A guest's own, by their id.
+    pub fn of_guest(&self, id: &str) -> Option<&AudioTap> {
+        let theirs = |p: &&Part| matches!(&p.of, PartOf::Guest(g) if g == id);
+        Some(&self.parts.iter().find(theirs)?.tap)
     }
 
     /// [`Self::push`], placing the block on the master clock: `pos` is the

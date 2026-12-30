@@ -2207,7 +2207,7 @@ impl DirectiveHandler {
         let start_timestamp = default_timestamp();
         // The shared tap: published here, attached to the live graph by the
         // audio driver, drained by the record thread.
-        let tap = Arc::new(crate::record::AudioTap::new());
+        let tap = Arc::new(crate::record::AudioTap::new().with_parts(self.take_parts()));
         let open_started = Instant::now();
         let session = crate::record::RecordSession::open(
             &dir,
@@ -4433,6 +4433,46 @@ impl DirectiveHandler {
                 )))),
             });
         Ok(())
+    }
+
+    /// The tracks a take has beside the whole show's (v0.4.46 row 91): what
+    /// the show is made of, and each guest by the name they have now, whether
+    /// the show has a place for them or they are here without one.
+    fn take_parts(&self) -> Vec<(crate::record::PartOf, String)> {
+        use crate::audio::BusId;
+        use crate::record::PartOf;
+        let bus = |id, title: &str| (PartOf::Bus(id), title.to_string());
+        let mut parts = vec![
+            bus(BusId::Mic, "Microphone"),
+            bus(BusId::Clip, "Videos and pages"),
+            bus(BusId::Music, "Music"),
+            bus(BusId::Sfx, "Sounds"),
+        ];
+        let package = self.state.package.locked();
+        let mut guests = package.as_ref().map(|p| p.guest_ids()).unwrap_or_default();
+        drop(package);
+        let names = self.state.live.guest_names.locked();
+        guests.extend(names.keys().filter_map(|source| {
+            let id = crate::live::guest_of_source(source)?;
+            Some(id.to_string())
+        }));
+        let later = if guests.is_empty() {
+            "Guests"
+        } else {
+            "Other guests"
+        };
+        for id in guests {
+            let name = names.get(&crate::live::guest_source_id(&id));
+            let name = name.map(|n| n.locked().clone()).unwrap_or_default();
+            let title = if name.is_empty() {
+                format!("Guest {id}")
+            } else {
+                name
+            };
+            parts.push((PartOf::Guest(id), title));
+        }
+        parts.push((PartOf::OtherGuests, later.to_string()));
+        parts
     }
 
     /// `guest.placeholder` with a `name` (v0.4.46 row 90): what the viewers

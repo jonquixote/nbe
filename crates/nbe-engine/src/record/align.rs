@@ -98,6 +98,18 @@ impl TakeAudio {
         self.pending.drain(..n as usize * CHANNELS).collect()
     }
 
+    /// Exactly the audio from the cursor up to master frame `limit`, silence
+    /// where none has come: for a part of the show, which gives nothing while
+    /// it is silent and is as long as the whole all the same.
+    pub fn take_exactly(&mut self, limit: i64) -> Vec<f32> {
+        let mut out = self.take_until(limit);
+        let short = (limit - self.cursor).max(0);
+        out.resize(out.len() + short as usize * CHANNELS, 0.0);
+        self.cursor += short;
+        self.stats.padded += short as u64;
+        out
+    }
+
     /// The take's end at master frame `end`: the rest up to `end`, padded
     /// with silence where the tap fell short; anything past `end` is dropped.
     pub fn finish(mut self, end: i64) -> (Vec<f32>, AlignStats) {
@@ -195,6 +207,16 @@ mod tests {
         );
         assert_eq!(lefts(&out)[7..], [0.0, 0.0, 0.0]);
         assert_eq!(stats.padded_tail, 3);
+    }
+
+    #[test]
+    fn a_part_is_as_long_as_the_whole_whatever_it_gives() {
+        let mut a = TakeAudio::new(100);
+        assert_eq!(a.take_exactly(104), [0.0; 8], "it has said nothing yet");
+        a.accept(102, &frames(102, 4));
+        assert_eq!(lefts(&a.take_exactly(108)), [104.0, 105.0, 0.0, 0.0]);
+        assert!(a.take_exactly(108).is_empty());
+        assert_eq!(a.cursor(), 108);
     }
 
     #[test]

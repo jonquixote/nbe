@@ -857,6 +857,11 @@ pub fn guest_source_id(guest_id: &str) -> String {
     format!("guest:{guest_id}")
 }
 
+/// The guest a layer id is of, if it is one's.
+pub fn guest_of_source(source_id: &str) -> Option<&str> {
+    source_id.strip_prefix("guest:")
+}
+
 /// Whether a live source on the View with no fresh frame puts the fallback
 /// slate up (SPEC §11.5; v0.4.45 row 1). `rects` are the source's layers on
 /// the View, as normalized (x, y, w, h).

@@ -41,7 +41,7 @@ pub mod tap_path;
 pub mod thread;
 pub mod writer;
 
-pub use audio_tap::{AudioTap, DEFAULT_CAPACITY_SAMPLES};
+pub use audio_tap::{AudioTap, Part, PartOf, DEFAULT_CAPACITY_SAMPLES};
 pub use feed::{
     begin_tap_frame, encode_after_draw, end_take_on_chain_loss, end_tap_frame,
     handoff_record_frame, handoff_record_surface, restore_view, should_skip_record_frame,

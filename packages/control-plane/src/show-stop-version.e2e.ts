@@ -44,6 +44,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { leg, type LegResult, type Observed } from "./show-stop.harness.js";
+import { assertTakeTracks } from "./take-tracks.harness.js";
 
 function report(r: LegResult, outputs: object): void {
   console.log(`SSV-LEG ${JSON.stringify({ outputs, ...r.observed, concurrent: r.concurrent })}`);
@@ -101,7 +102,7 @@ test("[queue 2] E1, record and stream active: show.stop alone stops both; the st
     },
     "E1 under (C)",
   );
-  if (o.finalized) assert.equal(o.finalized.streams, 2, "the finished take reads: video and audio");
+  if (o.finalized) assertTakeTracks(o.finalized.streams, null);
   if (o.finalized) assert.ok(o.finalized.durationS > 0, "the finished take has a duration");
 });
 
@@ -147,7 +148,7 @@ test("[queue 2] E3, record only: show.stop alone finalizes the take with its sid
     },
     "E3 under (C)",
   );
-  if (o.finalized) assert.equal(o.finalized.streams, 2, "the finished take reads: video and audio");
+  if (o.finalized) assertTakeTracks(o.finalized.streams, null);
   if (o.finalized) assert.ok(o.finalized.durationS > 0, "the finished take has a duration");
 });
 
