@@ -7,6 +7,8 @@
 #   scripts/nbe down             stop everything, delete this session's tokens
 #   scripts/nbe app              make nbe.app in ~/Applications: opened from there or from the
 #                                Dock it starts all of this, or joins what is running
+#   scripts/nbe-build stable|latest   make the command nbe-stable or nbe-latest: a build that is
+#                                ready, from any folder (see there)
 #   scripts/nbe fetch-mediamtx   download the pinned MediaMTX (sha256-verified) into $NBE_HOME/cache
 #
 # up options:
@@ -146,6 +148,9 @@ mediamtx_ports() { [ "$MEDIAMTX" = 1 ] && echo "$RTMP_PORT $RTSP_PORT $WEBRTC_PO
 
 BOARD_BUILT=$REPO/apps/nbe-macos/.build/debug/nbe-operator-shell
 engine_bin() { printf '%s' "${NBE_ENGINE_BIN:-$REPO/target/release/nbe-engine}"; }
+# The checker the control plane asks before it opens a show. Built with the
+# engine: an older one refuses a show that has what it does not know yet.
+checker_bin() { printf '%s' "${NBE_PREFLIGHT_BIN:-$REPO/target/release/nbe-preflight}"; }
 # The helper that keeps a web page for the engine (SPEC v0.4.46 row 28).
 page_bin() { printf '%s' "${NBE_PAGE_BIN:-$REPO/apps/nbe-macos/.build/debug/nbe-page}"; }
 mediamtx_bin() {
@@ -190,11 +195,13 @@ fetch_mediamtx() {
   echo "installed MediaMTX v$MTX_VERSION: $MTX_CACHE/mediamtx ($("$MTX_CACHE/mediamtx" --version 2>/dev/null || echo 'version unknown'))"
 }
 
-# The newest engine source, as a path, when it is newer than the binary.
+# Whether the engine, or the show checker that goes with it, is older than its
+# sources.
 engine_stale() {
   local bin; bin=$(engine_bin)
   [ -n "${NBE_ENGINE_BIN:-}" ] && return 1   # a named binary is taken as given
-  [ -x "$bin" ] || return 0
+  [ -x "$bin" ] && [ -x "$(checker_bin)" ] || return 0
+  [ "$(checker_bin)" -ot "$bin" ] && [ -z "${NBE_PREFLIGHT_BIN:-}" ] && bin=$(checker_bin)
   [ -n "$(find "$REPO/crates" "$REPO/Cargo.lock" "$REPO/Cargo.toml" -newer "$bin" \
       \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name '*.wgsl' \) \
       -print -quit 2>/dev/null)" ]
@@ -226,11 +233,12 @@ check() {
   local bin; bin=$(engine_bin)
   if [ -x "$bin" ]; then
     if engine_stale; then
-      if [ "$BUILD" = 1 ]; then warn "engine is older than its sources; up will rebuild it (cargo build --release)"
-      else warn "engine is older than its sources and --no-build was given"; fi
+      if [ "$BUILD" = 1 ]; then warn "the engine or the show checker is older than its sources; up will build them (cargo build --release)"
+      elif [ ! -x "$(checker_bin)" ]; then fail "the show checker is not built, and --no-build was given: $(checker_bin)"
+      else warn "the engine or the show checker is older than its sources, and --no-build was given"; fi
     else ok "engine: $bin"; fi
   elif [ "$BUILD" = 1 ] && [ -z "${NBE_ENGINE_BIN:-}" ]; then
-    warn "engine not built; up will build it (cargo build --release -p nbe-engine)"
+    warn "engine not built; up will build it, and the show checker (cargo build --release)"
   else fail "engine binary not found: $bin"; fi
 
   if [ "$MEDIAMTX" = 1 ]; then
@@ -350,6 +358,22 @@ make_tokens() {
   fi
 }
 
+# The build this is: said before anything starts, on the board's window, and by
+# `status`. A build of scripts/nbe-build has a name and has said it already.
+which_build() {
+  if [ -z "${NBE_BUILD_NAME:-}" ]; then
+    local at branch behind
+    at=$(git -C "$REPO" rev-parse --short=8 HEAD 2>/dev/null) || at=
+    branch=$(git -C "$REPO" branch --show-current 2>/dev/null)
+    NBE_BUILD_NAME="${branch:-checkout} ${at:-of no commit}"
+    echo "NBE from $REPO: $NBE_BUILD_NAME$([ -z "$at" ] || git -C "$REPO" log -1 --format=' of %cd, "%s"' --date=format:'%Y-%m-%d %H:%M')"
+    [ -z "$(git -C "$REPO" status --porcelain -uno 2>/dev/null)" ] || echo "  with changes that are not committed"
+    behind=$(git -C "$REPO" rev-list --count HEAD..origin/main 2>/dev/null)
+    [ "${behind:-0}" = 0 ] || echo "  main is $behind further: this is not the newest"
+  fi
+  export NBE_BUILD_NAME
+}
+
 up() {
   local _rc
   trap 'interrupt_up' INT TERM
@@ -360,11 +384,12 @@ up() {
     # are all there is of it.
     if [ -e "$TOK" ] && ! ours cp && ! ours engine; then say "step leftover"; down; fi
   fi
+  which_build
   say "step check"
   check || { [ "$FORCE" = 1 ] && echo "--force: starting despite the FAIL lines above" || die "fix the FAIL lines above, or pass --force"; }
   if [ "$BUILD" = 1 ] && engine_stale; then
-    if [ "$DRY" = 1 ]; then echo "  would build: cargo build --release -p nbe-engine"
-    else say "step build"; echo "building the engine (cargo build --release -p nbe-engine)"; (cd "$REPO" && cargo build --release -p nbe-engine) || die "engine build failed"; fi
+    if [ "$DRY" = 1 ]; then echo "  would build: cargo build --release -p nbe-engine -p nbe-preflight"
+    else say "step build"; echo "building the engine and the show checker (cargo build --release)"; (cd "$REPO" && cargo build --release -p nbe-engine -p nbe-preflight) || die "engine build failed"; fi
   fi
   # node may have moved since nbe.app was told where it is.
   [ "$APP" = 1 ] || [ "$DRY" = 1 ] || [ ! -f "$NBE_HOME/path" ] || app_path
@@ -383,6 +408,7 @@ up() {
   fi
   [ "$DRY" = 1 ] || mkdir -p "$RUN" || die "cannot make $RUN"
   make_tokens
+  [ "$DRY" = 1 ] || printf '%s\n' "$NBE_BUILD_NAME" > "$RUN/build"
   local rec; rec=$(record_dir)
   # The engine makes the record directory itself but never a parent (§9.3.2).
   [ -n "$rec" ] && [ "$DRY" != 1 ] && mkdir -p "$(dirname "$rec")"
@@ -415,6 +441,7 @@ up() {
     ( cd "$CP_DIR" || exit 1
       export NBE_PORT="$CP_PORT" NBE_HOST=127.0.0.1 NBE_AUDIT_LOG="$RUN/audit.jsonl" \
         NBE_STATE_DIR="$RUN/state" NBE_ALLOW_TEMP_STATE=1 NBE_SHOW_RECORD_DIR="$RUN/shows"
+      [ -z "${NBE_ENGINE_BIN:-}" ] && [ -x "$(checker_bin)" ] && export NBE_PREFLIGHT_BIN="$(checker_bin)"
       [ "$MEDIAMTX" = 1 ] && export NBE_WHEP_PROGRAM_PATH="$PROGRAM_PATH" NBE_WHEP_MEDIA="http://127.0.0.1:$WEBRTC_PORT"
       # The guest portal (row 19), on loopback: a guest on this Mac opens it
       # as is; a guest anywhere reaches it through the operator's tunnel.
@@ -493,7 +520,7 @@ up() {
   [ "$LAN" = 1 ] && echo "  the program and the Preview over WHEP on this network: POST http://<this Mac's address>:$WHEP_PORT/nbe/v0.3/whep/program (or /whep/preview), Authorization: Bearer <a controller token from $TOK>"
   trap - INT TERM
   say "up"
-  echo "NBE is up. Status: scripts/nbe status. Stop: scripts/nbe down. Logs: $RUN"
+  echo "NBE is up. Status: ${NBE_SAID_AS:-scripts/nbe} status. Stop: ${NBE_SAID_AS:-scripts/nbe} down. Logs: $RUN"
   echo "Running the show: docs/run-your-show.md"
 }
 
@@ -549,6 +576,7 @@ status() {
     elif [ -f "$RUN/$n.pid" ]; then echo "  $n: stopped (its log: $RUN/$n.log)"; fi
   done
   [ "$any" = 0 ] && echo "  nothing is running"
+  [ "$any" = 1 ] && [ -s "$RUN/build" ] && echo "  build: $(head -1 "$RUN/build")"
   if port_busy "$CP_PORT"; then
     curl -fsS "http://127.0.0.1:$CP_PORT/nbe/v0.3/status" 2>/dev/null \
       | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log("  show: "+(j.showState??"?")+", stateVersion "+(j.stateVersion??"?"))}catch{}})'
@@ -598,7 +626,7 @@ down() {
   # Tokens are deleted only once every component of this session is
   # confirmed gone; a survivor still holds them in its environment.
   if [ "$failed" = 0 ]; then
-    rm -rf "$TOK" "$RUN/board.env"
+    rm -rf "$TOK" "$RUN/board.env" "$RUN/build"
   else
     echo "  FAIL tokens kept: a component is still running; run scripts/nbe down again"
   fi
