@@ -232,7 +232,12 @@ public final class ShellModel: ObservableObject {
         case .fallback:
             loadFixture()
             telemetry.fallbackActive = true
+            telemetry.fallbackBy = ["held"]
             status.fallbackActive = true
+        case .guestAway:
+            loadFixture()
+            // The guest in the Preview has not joined.
+            telemetry.notThere = [NotThere(itemId: "B3", sources: ["guest:g1"])]
         case .lost:
             loadFixture()
             connection = .lost(since: Date().addingTimeInterval(-3))
@@ -730,6 +735,8 @@ public enum FixtureState: String, CaseIterable, Sendable {
     case missing
     /// Three guests, a page and a sound (v0.4.46 row 59): each input a line.
     case panel
+    /// The guest whose scene is next has not joined (v0.4.46 row 73).
+    case guestAway
 }
 
 /// What the shell draws with no control plane (`--fixture`): the spec's own

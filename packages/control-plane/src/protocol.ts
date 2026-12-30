@@ -488,6 +488,9 @@ export const CommandPayloadSchemas = {
   "preview.play": z.object({ playing: z.boolean() }).strict(),
   "view.take": z
     .object({
+      // v0.4.46 row 73: also when the camera or the guest that fills the
+      // picture is not there, which is refused without it.
+      anyway: z.boolean().optional(),
       // No default here: an omitted transition takes the preset's kind, and
       // only then "cut" (resolveTransition). A zod default made every
       // preset-only take a cut.
@@ -521,7 +524,7 @@ export const CommandPayloadSchemas = {
         .optional(),
     })
     .strict(),
-  "view.cut": z.object({ itemRef: id }).strict(),
+  "view.cut": z.object({ itemRef: id, anyway: z.boolean().optional() }).strict(),
   // v0.4.46 row 9: the T-bar. `position` 0 (the top) to 1 (the end); the
   // first move off the top brings the Preview in as a timed take the hand
   // holds (a mix, a wipe; a move since row 18; a slide, a swipe or a dip
@@ -537,7 +540,9 @@ export const CommandPayloadSchemas = {
       color: DipColorSchema.optional(),
     })
     .strict(),
-  "view.fallback": z.object({ reason: z.string().optional() }).strict(),
+  // v0.4.46 row 73: `on: false` takes the slate off again, and what was on
+  // the View is there as it was.
+  "view.fallback": z.object({ on: z.boolean().optional(), reason: z.string().optional() }).strict(),
   // SPEC §16.2, §7.16 (v0.4.20 row 1): fade the whole View to black, or back.
   "view.ftb": z.object({ on: z.boolean(), durationFrames: z.number().int().min(1).max(600).optional() }).strict(),
 
@@ -1084,6 +1089,9 @@ export const LiveInputLineSchema = z
     micFramesIn: z.number().int(),
     micUnderrunFrames: z.number().int(),
     micTrimmedFrames: z.number().int(),
+    // v0.4.46 row 73: it gives no picture, by the render node's own judgement
+    // (what puts the slate up when it fills the View).
+    lost: z.boolean().default(false),
   })
   .strict();
 export type LiveInputLine = z.infer<typeof LiveInputLineSchema>;
@@ -1131,6 +1139,8 @@ export const EngineTelemetryFrameSchema = z
     recordSpaceMib: z.number(),
     masterClockDriftMs: z.number(),
     fallbackActive: z.boolean(),
+    // v0.4.46 row 73: who holds the slate (`held`, `late`, `draw`, `live:<source>`).
+    fallbackBy: z.array(z.string()).optional(),
     degradationRung: z.number().int(),
     /** The watchdog's fault counter and its recoveries (SPEC §10.3, v0.4.7). */
     watchdogTripsTotal: z.number().int().nonnegative().default(0),

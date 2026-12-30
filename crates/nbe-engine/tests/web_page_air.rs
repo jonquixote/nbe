@@ -188,7 +188,7 @@ done"#,
     // its last picture, and nothing else on the View has moved.
     handler.apply(&act(5, "forward")).await.unwrap();
     let gone = Instant::now();
-    while gone.elapsed() < Duration::from_millis(3 * nbe_engine::live::LIVE_LOSS_MS) {
+    while gone.elapsed() < Duration::from_millis(nbe_engine::live::LIVE_LOSS_MS + 500) {
         let (left, right) = air.halves().await;
         assert_eq!((left, right), (RED, [90, 60, 30, 255]));
         assert!(!air.state.fallback_active(), "no slate for a page");

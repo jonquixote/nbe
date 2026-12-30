@@ -7531,6 +7531,14 @@
             "value": {
               "type": "string"
             }
+          },
+          "anyway": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
           }
         },
         "strict": true
@@ -7545,6 +7553,14 @@
       "payload": {
         "type": "object",
         "keys": {
+          "on": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
           "reason": {
             "required": false,
             "hasDefault": false,
@@ -7598,6 +7614,14 @@
       "payload": {
         "type": "object",
         "keys": {
+          "anyway": {
+            "required": false,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          },
           "transition": {
             "required": false,
             "hasDefault": false,

@@ -423,7 +423,7 @@ struct AddSceneKey: View {
         .menuIndicator(.hidden)
         .buttonStyle(BoardButtonStyle(role: .neutral, lit: false, cut: .tile, inset: 0))
         .disabled(model.show?.rundown == nil || !model.may(.rundownAdd(.scene(""), before: nil)))
-        .help("Add a scene: a camera, a guest, a web page, your screen, a video, a picture or a slideshow, or a whole story (key S). Files can be dropped on the board too")
+        .help("Add a scene: a camera, a guest, a web page, your screen, a video, a picture or a slideshow, or a whole story (key T). Files can be dropped on the board too")
     }
 }
 

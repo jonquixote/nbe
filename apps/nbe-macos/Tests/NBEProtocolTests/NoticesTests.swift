@@ -12,19 +12,19 @@ final class NoticesTests: XCTestCase {
 
     func testWhatIsBrokenComesBeforeARefusalAndARefusalBeforeAWarning() throws {
         let t = try telemetry([("record.lowSpace", "warning"), ("item.failed", "critical")])
-        let n = Notices.of(status: StatusSnapshot(), telemetry: t, slate: true, armed: [], problem: "take: E_INVALID_STATE nothing is staged")
+        let n = Notices.of(status: StatusSnapshot(), telemetry: t, slate: Slate(on: true, by: ["held"]), armed: [], problem: "take: E_INVALID_STATE nothing is staged")
         XCTAssertEqual(n.map(\.id), ["fallback", "item.failed", Notices.refusal, "record.lowSpace"])
         XCTAssertEqual(n[0].title, "SLATE ON AIR", "the word on this board's key")
         XCTAssertEqual(n[2].detail, "Nothing is staged")
-        let warned = Notices.of(status: StatusSnapshot(), telemetry: try telemetry([("record.lowSpace", "warning")]), slate: false, armed: [],
+        let warned = Notices.of(status: StatusSnapshot(), telemetry: try telemetry([("record.lowSpace", "warning")]), slate: .off, armed: [],
                                 problem: "x")
         XCTAssertEqual(warned.map(\.id), [Notices.refusal, "record.lowSpace"], "the answer to the last press leads a warning")
-        XCTAssertEqual(Notices.of(status: StatusSnapshot(), telemetry: Telemetry(), slate: false, armed: [], problem: nil), [], "quiet")
+        XCTAssertEqual(Notices.of(status: StatusSnapshot(), telemetry: Telemetry(), slate: .off, armed: [], problem: nil), [], "quiet")
     }
 
     func testAStopArmedOnTheDeckLeadsTheSlate() throws {
         let keys = [ArmedKey(key: "k", command: "record.stop", armedAtMs: 0, remainingMs: 2000)]
-        let n = Notices.of(status: StatusSnapshot(), telemetry: Telemetry(), slate: true, armed: keys, problem: nil)
+        let n = Notices.of(status: StatusSnapshot(), telemetry: Telemetry(), slate: Slate(on: true, by: ["held"]), armed: keys, problem: nil)
         XCTAssertEqual(n.map(\.role), [.armed, .fallback])
     }
 

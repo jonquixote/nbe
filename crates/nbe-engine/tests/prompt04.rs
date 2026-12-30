@@ -259,7 +259,7 @@ async fn mix_interpolates_across_its_duration_and_never_mid_frame() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_late_view_frame_counts_and_trips_the_watchdog_via_the_loop() {
+async fn a_late_view_frame_counts_and_costs_the_preview_first() {
     let dir = tempfile::tempdir().unwrap();
     make_package(dir.path(), [10, 20, 30, 255]);
     let (state, _h, mut render) = loaded_engine(dir.path()).await;
@@ -289,8 +289,8 @@ async fn a_late_view_frame_counts_and_trips_the_watchdog_via_the_loop() {
         "every master frame in {frames:?} is one dropped frame (SPEC §10.2)"
     );
     assert!(
-        state.fallback_active(),
-        "sustained misses must engage the fallback slate (SPEC §10.3)"
+        !state.fallback_active(),
+        "a View that is a moment behind is still the show (SPEC §10.3, v0.4.46 row 73)"
     );
     assert_eq!(
         state.degradation_rung(),
@@ -299,89 +299,50 @@ async fn a_late_view_frame_counts_and_trips_the_watchdog_via_the_loop() {
     );
 }
 
-// SPEC §10.3's trip, both directions (v0.4.7 row 5; the user's decision (b),
-// 2026-09-27). The watchdog sums `ceil(late / budget)` over consecutive late
-// View frames and trips when the sum exceeds 2 (`render.rs`:
-// `Watchdog::new(state, 2)`; the deadline arm): a single frame late by 1–2
-// budgets does not trip, and three frames each under one budget late trip on
-// the third. These pin that law. History: they were written in Prompt 11 WU5
-// as evidence, when §10.3 still read "misses a deadline by more than 1 frame"
-// and the tree disagreed with it both ways (docs/prompt-map-07-13.md, WU5).
-
+/// SPEC §10.3 (v0.4.46 row 73): a View that has all but stopped for three
+/// seconds gets the slate, through the loop itself with the clock running, and
+/// not before the three seconds are over.
 #[tokio::test]
-async fn one_frame_late_by_one_and_a_half_budgets_does_not_trip_the_watchdog() {
+async fn a_view_that_has_all_but_stopped_gets_the_slate_via_the_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    make_package(dir.path(), [10, 20, 30, 255]);
+    let (state, _h, mut render) = loaded_engine(dir.path()).await;
+    *state.view_item.lock().unwrap() = Some("A1".into());
+    render.render_frame(0, None);
+
+    // Two pictures a second.
+    render.injected_view_delay = Some(Duration::from_millis(500));
+    state.clock.lock().unwrap().start();
+    let mut frames = Vec::new();
+    nbe_engine::tick::run_loop(&mut render, &state, 30, |r| {
+        frames.push(r.master_frame.expect("the clock runs"));
+        !state.fallback_active() && frames.len() < 20
+    })
+    .await;
+
+    assert!(state.fallback_active(), "after {frames:?}");
+    let span = frames.last().unwrap() - frames.first().unwrap();
+    assert!(
+        span >= 90 - 15,
+        "three seconds of it, less the frame it began in: {frames:?}"
+    );
+}
+
+/// A frame's lateness is the loop's own measurement, and what the watchdog is
+/// told: some late frames, however late each is, leave the show on. (Until
+/// v0.4.46 row 73 a sum above 2 was a slate, so each of these was.)
+#[tokio::test]
+async fn a_few_late_frames_keep_the_show_on() {
     let dir = tempfile::tempdir().unwrap();
     make_package(dir.path(), [10, 20, 30, 255]);
     let (state, _h, mut render) = loaded_engine(dir.path()).await;
     *state.view_item.lock().unwrap() = Some("A1".into());
 
-    // 750 ms of work against a 300 ms budget: on an unstalled machine late by
-    // ~450 ms, 1.5 budgets, so the deadline arm counts ceil(1.5) = 2 missed
-    // frames, and 2 is not above the threshold of 2. Read in frames, R15's
-    // construction (#64) for its sibling: `late_frames` asserts the frame is
-    // late and dropped, and that the slate is up exactly when the frames
-    // counted exceed 2, whatever the wall clock did. A stall that makes the
-    // frame count 3 puts the slate up, and the law agrees.
-    let budget = Duration::from_millis(300);
-    let counts = late_frames(&mut render, &state, budget, &[Duration::from_millis(750)]);
-    // The wall-clock bound measures the machine (R15's siblings, R9's class).
-    if on_the_normative_machine() {
-        assert_eq!(
-            counts,
-            [2],
-            "late by more than one frame and at most two, so it counts 2"
-        );
-        assert!(
-            !state.fallback_active(),
-            "a single frame late by 1–2 budgets counts 2, which is not above 2: no trip (§10.3, v0.4.7)"
-        );
-    } else {
-        eprintln!(
-            "SKIP normative: one frame late by 1–2 budgets (counts {counts:?}) — a GitHub Actions runner (GITHUB_ACTIONS=true), not the reference machine (SPEC §0.3)"
-        );
-    }
-}
-
-// R15 (docs/soak-protocol.md): the three-frame pin asserted its wall-clock
-// bound, each frame late by at most one budget, and a runner that stalled
-// inside one frame failed it (late by 277–841 ms on CI). The user's ruling of
-// 2026-10-21: correctness by construction, not by wall-clock arrival. So the
-// trip is read in frames. The loop's own measurement of each frame is counted
-// as the deadline arm counts it, and the slate must agree with §10.3's law
-// applied to those counts, frame by frame. A stall makes a frame count more,
-// and the law moves the trip with it, so a stall cannot fail the
-// construction. A late frame lost from the accounting, or a watchdog that
-// does not hear the measured lateness, fails it on every run. The bound
-// itself is asserted on the normative machine only.
-
-/// A late frame's lateness in frames, as the deadline arm counts it for the
-/// watchdog (`render.rs`): `ceil(late / budget)`, at least 1. `late` is
-/// without the time in which the engine stood still.
-fn frames_late(late: Duration, budget: Duration) -> u64 {
-    ((late.as_secs_f64() / budget.as_secs_f64()).ceil() as u64).max(1)
-}
-
-/// Frames 1, 2, … each with its injected View work, after a warm-up frame.
-/// For each frame, in order, it asserts what holds whatever the wall clock
-/// did: the loop drew the frame asked for; the frame is late, because `sleep`
-/// sleeps at least as long as asked and every delay exceeds the budget; the
-/// render alone counts no dropped frame (§10.2 is the loop's, against the
-/// running clock, ruled 2026-10-28; this clock is stopped); and the slate is
-/// up exactly when the frames counted so far exceed 2 (§10.3). Returns each frame's count, and prints
-/// them (`R15-COUNTS`) so a stall stays visible in a green run's log.
-fn late_frames(
-    render: &mut RenderLoop,
-    state: &EngineState,
-    budget: Duration,
-    delays: &[Duration],
-) -> Vec<u64> {
-    // The warm-up has no deadline, so it is on time by construction. It takes
-    // a cold adapter's first render (143 ms on the CI runner, run 36356479347)
-    // out of frame 1, and an on-time frame resets the watchdog's sum.
+    // The warm-up has no deadline, so it is on time by construction.
     assert!(render.render_frame(0, None).view_late_by.is_none());
-    let mut counts = Vec::new();
-    for (i, &delay) in delays.iter().enumerate() {
-        assert!(delay > budget, "every frame is made late: {delay:?}");
+    let budget = Duration::from_millis(200);
+    for (i, ms) in [210, 210, 210, 1_500].into_iter().enumerate() {
+        let delay = Duration::from_millis(ms);
         let frame = i as u64 + 1;
         render.injected_view_delay = Some(delay);
         let report = render.render_frame(frame, Some(budget));
@@ -389,118 +350,19 @@ fn late_frames(
         let late = report.view_late_by.unwrap_or_else(|| {
             panic!("frame {frame}: {delay:?} of work against {budget:?} is late by construction")
         });
+        assert!(late >= delay - budget, "frame {frame}: {late:?}");
         assert_eq!(
             state.dropped_frames_total.load(Ordering::SeqCst),
             0,
             "a render alone counts no dropped frame; the loop counts them against the clock (SPEC §10.2): frame {frame}"
         );
-        counts.push(frames_late(
-            late.saturating_sub(report.view_stood_still),
-            budget,
-        ));
-        let sum: u64 = counts.iter().sum();
-        assert_eq!(
-            state.fallback_active(),
-            sum > 2,
-            "the slate is up exactly when the frames counted exceed 2 (§10.3): frame {frame}, counts {counts:?}"
-        );
+        assert!(!state.fallback_active(), "frame {frame}: late by {late:?}");
     }
-    eprintln!("R15-COUNTS counts={counts:?} budget={budget:?} delays={delays:?}");
-    counts
-}
-
-/// Strict unless a GitHub Actions runner (`GITHUB_ACTIONS=true`): the one
-/// helper, shared (#84; ruled 2026-11-04, night).
-#[path = "common/machine.rs"]
-mod machine;
-use machine::on_the_normative_machine;
-
-#[tokio::test]
-async fn three_frames_each_late_by_under_one_budget_trip_the_watchdog() {
-    let dir = tempfile::tempdir().unwrap();
-    make_package(dir.path(), [10, 20, 30, 255]);
-    let (state, _h, mut render) = loaded_engine(dir.path()).await;
-    *state.view_item.lock().unwrap() = Some("A1".into());
-
-    // 210 ms of work against a 200 ms budget: each frame is late, and on an
-    // unstalled machine by far less than one frame, so none "misses a
-    // deadline by more than 1 frame" — and the sum of three single misses
-    // exceeds 2.
-    let budget = Duration::from_millis(200);
-    let counts = late_frames(
-        &mut render,
-        &state,
-        budget,
-        &[Duration::from_millis(210); 3],
-    );
     assert!(
-        state.fallback_active(),
-        "three late frames trip the watchdog by the third: each counts at least 1, and 3 > 2"
+        state.degradation_rung() > 0,
+        "it is the Preview that gives way"
     );
-    // The wall-clock bound measures the machine (R15, R9's class).
-    if on_the_normative_machine() {
-        assert_eq!(
-            counts,
-            [1, 1, 1],
-            "each frame is late by at most one frame, so the slate engages on the third consecutive miss, not before"
-        );
-    } else {
-        eprintln!(
-            "SKIP normative: each frame late by at most one budget (counts {counts:?}) — a GitHub Actions runner (GITHUB_ACTIONS=true), not the reference machine (SPEC §0.3)"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_stalled_late_frame_moves_the_trip_to_where_the_frames_counted_say() {
-    let dir = tempfile::tempdir().unwrap();
-    make_package(dir.path(), [10, 20, 30, 255]);
-    let (state, _h, mut render) = loaded_engine(dir.path()).await;
-    *state.view_item.lock().unwrap() = Some("A1".into());
-
-    // A long frame: the second one carries 600 ms more work, so it is late by
-    // at least 610 ms of its own (by 510 when a standstill begins just as it
-    // ends, which is known from 100 ms on) and counts at least 3 — the shape of
-    // every CI sighting of R15. The trip comes by the second frame, where the
-    // counts put it. A watchdog fed a constant instead of the measured count
-    // would sum 2 there and not trip.
-    let budget = Duration::from_millis(200);
-    let counts = late_frames(
-        &mut render,
-        &state,
-        budget,
-        &[
-            Duration::from_millis(210),
-            Duration::from_millis(810),
-            Duration::from_millis(210),
-        ],
-    );
-    assert!(counts[1] >= 3, "late by at least 610 ms: {counts:?}");
-    assert!(state.fallback_active());
-}
-
-#[tokio::test]
-async fn the_loops_watchdog_sums_frames_missed_and_trips_above_two() {
-    let dir = tempfile::tempdir().unwrap();
-    make_package(dir.path(), [10, 20, 30, 255]);
-    let (state, _h, mut render) = loaded_engine(dir.path()).await;
-
-    // §10.3's law with no clock at all: the loop's own watchdog, at the
-    // loop's threshold, hears frame counts as the deadline arm reports them.
-    // A single frame late by 1–2 budgets counts 2, which is not above 2.
-    render.watchdog.report_frame(2);
-    assert!(!state.fallback_active(), "2 is not above 2: no trip");
-    // An on-time frame resets the sum.
-    render.watchdog.report_frame(0);
-    // Three single misses: the sum passes 2 on the third, not before.
-    for n in 0..3 {
-        render.watchdog.report_frame(1);
-        assert_eq!(
-            state.fallback_active(),
-            n == 2,
-            "the slate engages on the third consecutive single miss, not before (miss {n})"
-        );
-    }
+    assert_eq!(state.watchdog_trips_total.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

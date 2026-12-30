@@ -241,12 +241,50 @@ async fn every_applied_directive_is_acknowledged_not_only_the_resync() {
 /// queue that is simply asleep.
 #[tokio::test]
 async fn an_ack_does_not_wait_for_the_telemetry_tick() {
+    let latency = after_the_slate_goes_up(|v| {
+        v["kind"] == "appliedStateVersion" && v["stateVersion"].as_u64() == Some(2)
+    })
+    .await
+    .expect("the engine acknowledged stateVersion 2 within two intervals");
+    // A quarter of the interval is generous: the pump's own work is a drain and
+    // a serialize. Anything near a full interval means the ack rode the tick.
+    assert!(
+        latency < Duration::from_millis(INTERVAL_MS / 4),
+        "§5.9.5's ack arrived {latency:?} after the directive, against a \
+         {INTERVAL_MS} ms telemetry interval — the pump is holding acks until \
+         its next tick instead of draining when one is queued"
+    );
+}
+
+/// v0.4.46 row 73: the operator's board says that the slate is up, and who put
+/// it there, when it goes up: not at the next second.
+#[tokio::test]
+async fn the_slate_is_told_when_it_goes_up() {
+    let latency = after_the_slate_goes_up(|v| {
+        v["kind"] == "engineTelemetry"
+            && v["fallbackActive"] == true
+            && v["fallbackBy"] == serde_json::json!(["held"])
+    })
+    .await
+    .expect("a report of it");
+    assert!(
+        latency < Duration::from_millis(INTERVAL_MS / 4),
+        "{latency:?}"
+    );
+}
+
+/// The production cadence.
+const INTERVAL_MS: u64 = 1000;
+
+/// How long after `view.fallback` was sent the engine's first frame that
+/// `is_it` came; `None` when none did within two telemetry intervals.
+async fn after_the_slate_goes_up(
+    is_it: impl Fn(&serde_json::Value) -> bool + Send + 'static,
+) -> Option<Duration> {
     use futures_util::{SinkExt, StreamExt};
     use nbe_engine::channel::{self, EngineConfig};
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::Message;
-
-    const INTERVAL_MS: u64 = 1000; // production cadence
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -267,8 +305,8 @@ async fn an_ack_does_not_wait_for_the_telemetry_tick() {
             .await
             .unwrap();
 
-        // Drain whatever the resync produced, so the next ack we see is the
-        // one this test times.
+        // Drain whatever the resync produced, so the next frame we see is one
+        // this times. Its last tick is a whole interval away then.
         let settle = tokio::time::Instant::now() + Duration::from_millis(200);
         while tokio::time::Instant::now() < settle {
             let _ = tokio::time::timeout(Duration::from_millis(20), ws.next()).await;
@@ -283,7 +321,6 @@ async fn an_ack_does_not_wait_for_the_telemetry_tick() {
             .await
             .unwrap();
 
-        // Wait for the ack for stateVersion 2, up to two telemetry intervals.
         let deadline = tokio::time::Instant::now() + Duration::from_millis(INTERVAL_MS * 2);
         while tokio::time::Instant::now() < deadline {
             if let Ok(Some(Ok(msg))) =
@@ -296,9 +333,7 @@ async fn an_ack_does_not_wait_for_the_telemetry_tick() {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
-                if v.get("kind").and_then(|k| k.as_str()) == Some("appliedStateVersion")
-                    && v.get("stateVersion").and_then(|x| x.as_u64()) == Some(2)
-                {
+                if is_it(&v) {
                     return Some(sent_at.elapsed());
                 }
             }
@@ -321,16 +356,7 @@ async fn an_ack_does_not_wait_for_the_telemetry_tick() {
         .expect("the test server finished")
         .expect("the test server did not panic");
     engine.abort();
-
-    let latency = latency.expect("the engine acknowledged stateVersion 2 within two intervals");
-    // A quarter of the interval is generous: the pump's own work is a drain and
-    // a serialize. Anything near a full interval means the ack rode the tick.
-    assert!(
-        latency < Duration::from_millis(INTERVAL_MS / 4),
-        "§5.9.5's ack arrived {latency:?} after the directive, against a \
-         {INTERVAL_MS} ms telemetry interval — the pump is holding acks until \
-         its next tick instead of draining when one is queued"
-    );
+    latency
 }
 
 // ---------------------------------------------------------------------------

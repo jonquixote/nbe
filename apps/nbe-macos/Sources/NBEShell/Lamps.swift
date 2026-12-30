@@ -481,10 +481,10 @@ public enum TopBar {
     /// - delaySeconds: what the next stream starts with (the STREAM panel's).
     /// - frames: the engine's last two minutes, as this board heard them.
     public static func cells(status s: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?, rows: [InputRow],
-                             previewOn: Bool, fallback: Bool, delaySeconds: Int = 0, frames: FrameLog = FrameLog(), rate: Int = 30,
+                             previewOn: Bool, slate: Slate = .off, delaySeconds: Int = 0, frames: FrameLog = FrameLog(), rate: Int = 30,
                              chat: ChatGlance = ChatGlance(), mutedTalk: Bool = false, now: Date = Date()) -> [TopBarCell] {
         [host(s, rows, mutedTalk), guests(s, show, rows), cameras(rows), sound(t), self.chat(chat), record(s, t, now),
-         stream(s, t, delaySeconds, now), engine(t, frames, rate), destination(s, t), safety(previewOn: previewOn, fallback: fallback)]
+         stream(s, t, delaySeconds, now), engine(t, frames, rate), destination(s, t), safety(previewOn: previewOn, slate: slate)]
             .map { cell in
                 // No mark is dead under a hand: with nothing to send, a press
                 // holds open what the piece knows.
@@ -771,12 +771,19 @@ public enum TopBar {
     }
 
     /// Principle 4: the monitors showing set the safety.
-    static func safety(previewOn: Bool, fallback: Bool) -> TopBarCell {
-        if fallback {
-            var c = TopBarCell(.safety, "Safety", "the slate is on air")
+    static func safety(previewOn: Bool, slate: Slate) -> TopBarCell {
+        if slate.on {
+            // While it is up this is about it, and never about the Preview
+            // (v0.4.46 row 73): a press takes it off, or says what will.
+            var c = TopBarCell(.safety, "Slate", "on air. \(slate.why)")
             c.lamp = .blue
             c.line = .on(.blue)
-            c.here = .previewSwitch
+            if case .send(let off) = slate.press {
+                c.press = [off]
+                c.pressWords = "Press to take it off"
+            } else {
+                c.details = [.init(name: "Then", value: slate.ends)]
+            }
             return c
         }
         var c = TopBarCell(.safety, "Safety", previewOn ? "on: scenes wait in the Preview first" : "off: a scene you click goes straight to air")

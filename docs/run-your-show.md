@@ -78,9 +78,9 @@ it says so when it is. It rebuilds the engine and the show checker if their
 sources are newer, starts
 MediaMTX, the control plane, the engine and the Companion bridge, loads the
 show and opens the board. macOS then asks for the camera and the microphone in
-your terminal app's name. If the View shows the fallback slate where your
-camera should be, run `scripts/nbe down`, then `scripts/nbe up` again: the
-engine only gets the camera once access is granted.
+your terminal app's name. If the View says, over the slate, that your
+camera **gives no picture**, run `scripts/nbe down`, then `scripts/nbe up`
+again: the engine only gets the camera once access is granted.
 
 Options you may want:
 
@@ -266,8 +266,7 @@ View's clock counts a scene down to its planned length, then up past it
   frame.
 - **The bar** on the Preview's right:
   - **CUT**, **MIX**, **WIPE**, **MOVE**, **SLIDE** and **DIP** put the
-    Preview on air. This is the only way anything gets to the View while
-    the Preview is on. **MOVE** flies what is in both scenes from where it
+    Preview on air. **MOVE** flies what is in both scenes from where it
     is to where it goes (the host's camera into its box in Host and guest)
     and fades the rest. **SLIDE** pushes the scene on air out of the frame
     to the right as the new one comes in from the left. **DIP** goes
@@ -276,8 +275,10 @@ View's clock counts a scene down to its planned length, then up past it
     comes in over the old one, which stays still.
   - **TO BLACK** fades the View to black; it takes two presses. **FROM
     BLACK** brings it back.
-  - **SLATE** puts the fallback slate on air at once. The next transition
-    clears it. It covers the picture only: the sound goes on, and your
+  - **SLATE** covers the View with the slate at once, for when something has
+    gone wrong. Press it again, or press **BACK TO** on the View, or click the
+    scene that is under it, and that scene is back as it was. Any transition
+    clears it too. It covers the picture only: the sound goes on, and your
     microphone with it unless you **MUTE** it.
   - **The T-bar**, the tall bar beside the switches (Preview on): drag it
     down to bring the Preview on air by hand. It mixes (or wipes, moves,
@@ -287,6 +288,20 @@ View's clock counts a scene down to its planned length, then up past it
     scene shows, it is on air. At the bottom the scene is fully on air and
     the bar springs back to the top. The sound comes in over the switch's
     length from your first move; it does not yet follow your hand.
+- **When the slate goes up by itself**, the View says why, and whether it goes
+  by itself:
+  - The camera or the guest that is the whole picture has given nothing for
+    three seconds. Until then the last picture stays. It is back a moment after
+    they are; or put another scene on.
+  - This Mac has fallen so far behind that the picture had all but stopped for
+    three seconds. It goes when the Mac has kept up for a second.
+  - A video's file is gone. Put another scene on.
+
+  In a scene with more than one person, one who drops out never brings the
+  slate: the rest of the picture goes on.
+- **NO GUEST** or **NO CAMERA** on a scene: there is nobody in it yet, and on
+  air it would be the slate. The board asks before it puts it on; press again
+  within five seconds if you mean it.
 - **The scenes** run along the bottom, in the show's order, each by its own
   name. One click on a scene:
   - **Preview on**: the scene goes to the Preview. Nothing changes on air
@@ -494,7 +509,8 @@ View's clock counts a scene down to its planned length, then up past it
     the board says so.
     Nothing in the Preview means nothing happens.
   - **B**: breaking news (above).
-  - **S**: a whole story (above).
+  - **S**: the slate, and off again.
+  - **T**: a whole story (above).
   - **M**: mutes your microphone, or opens it. Hold it to cough.
   - **Esc**: an armed button (STOP SHOW, END STREAM, STOP REC, TO BLACK)
     stands down; a scene, a picture, a graphic or a file in your hand goes

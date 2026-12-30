@@ -38,23 +38,26 @@ struct OperateBoard: View {
     /// A whole story as it is put together (row 68); it stays until it goes.
     @State private var story = Story(boardFixture ? UserDefaults.standard.string(forKey: "fixture.story").flatMap(Story.Kind.init) ?? .reading : .reading)
     @State private var storyOpen = boardFixture && UserDefaults.standard.string(forKey: "fixture.story") != nil
+    @State private var second = SecondPress()
+    @State private var slateKey = OnePress()
     /// A graphic put up goes by itself after `GraphicsPane.time` (row 34).
     @AppStorage(GraphicsPane.timedKey) private var graphicsTimed = false
 
     private var showState: String? { OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState) }
     private var viewItem: String? { OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem) }
     private var previewItem: String? { OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem) }
-    private var fallback: Bool { model.status.fallbackActive == true || model.telemetry.fallbackActive == true }
+    private var slate: Slate { .of(status: model.status, telemetry: model.telemetry, show: model.show, name: model.inputName) }
     private var switches: [TransitionChoice] { TransitionSwitches.of(model.show) }
     private var transition: TransitionChoice { TransitionSwitches.inForce(model.show, picked: picked) }
 
     var body: some View {
+        let slate = slate
         GeometryReader { geo in
             let l = OperateLayout.compute(width: geo.size.width, height: geo.size.height, switches: switches.count)
             ZStack(alignment: .top) {
                 Ground().ignoresSafeArea()
                 VStack(spacing: 0) {
-                    TopBarView(model: model, previewOn: $previewOn, fallback: fallback, armed: $armed, leading: boardFixture ? 24 : 80)
+                    TopBarView(model: model, previewOn: $previewOn, slate: slate, pressSlate: pressSlate, armed: $armed, leading: boardFixture ? 24 : 80)
                         .frame(height: OperateLayout.strip)
                         .zIndex(2)
                     HStack(alignment: .top, spacing: 0) {
@@ -64,7 +67,7 @@ struct OperateBoard: View {
                         centre(l)
                             .frame(width: l.centre, height: l.body, alignment: .top)
                         OutColumn(model: model, armed: $armed,
-                                  notices: Notices.of(status: model.status, telemetry: model.telemetry, slate: fallback,
+                                  notices: Notices.of(status: model.status, telemetry: model.telemetry, slate: slate,
                                                       armed: boardFixture ? model.fixtureArmed : deck.keys, problem: model.lastProblem,
                                                       webcam: model.show?.devices?.webcam, mutedTalk: model.mutedTalk.isOn))
                             .frame(width: l.side, height: l.body, alignment: .top)
@@ -90,7 +93,7 @@ struct OperateBoard: View {
                 .opacity(model.noContact ? 0.5 : 1)
                 // State as light around the frame (board v2 PR 4).
                 if !model.noContact {
-                    let rings = BoardEdge.rings(status: model.status, telemetry: model.telemetry, fallback: fallback)
+                    let rings = BoardEdge.rings(status: model.status, telemetry: model.telemetry, fallback: slate.on)
                     EdgeRingsView(rings: rings)
                         .ignoresSafeArea().allowsHitTesting(false)
                 }
@@ -115,9 +118,8 @@ struct OperateBoard: View {
         case .click(let item, let note):
             click(item)
             if let note { say(note) }
-        case .send(let command):
-            notice = nil
-            model.run(command)
+        case .send(let command): send([command])
+        case .slate: pressSlate()
         case .disarm: armed.disarm()
         case .breaking: (breakingOpen, storyOpen) = (!breakingOpen, false)
         case .story: (breakingOpen, storyOpen) = (false, !storyOpen)
@@ -146,14 +148,15 @@ struct OperateBoard: View {
                     TransitionBar(model: model, previewOn: previewOn, switches: switches, inForce: transition,
                                   spaceGoes: TransitionSwitches.spaceGoes(show: model.show, viewItem: viewItem,
                                                                           previewItem: previewItem, previewOn: previewOn),
-                                  hasPreview: previewItem != nil, plan: l.bar, media: media, say: { say($0) }, picked: $picked, armed: $armed)
+                                  hasPreview: previewItem != nil, plan: l.bar, media: media, slate: slate, pressSlate: pressSlate,
+                                  send: { send([$0]) }, say: { say($0) }, picked: $picked, armed: $armed)
                         .frame(width: l.bar.width, height: l.barHeight)
                 }
             }
             .padding(.leading, OperateLayout.air)
             .frame(width: l.viewWidth + 2 * OperateLayout.air, alignment: .leading)
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
-            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
+            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: slate.on, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
                        media: media, breaking: $breaking, breakingOpen: Binding { breakingOpen } set: { (breakingOpen, storyOpen) = ($0, false) }, previewOn: previewOn, goBreaking: goBreaking,
                        story: $story, storyShown: storyShown, tell: tell, pick: pick, addStory: addStory, close: close,
                        bring: { atTheEnd($0, slideshow: $1) }, click: click) { item, drag in drop(item, drag, l) }
@@ -173,7 +176,7 @@ struct OperateBoard: View {
     private func click(_ item: ShowStateView.Item) {
         if let file = MissingFiles.of(item.media?.id, model.show) { return say(MissingFiles.words(file), find: file) }
         let pair = TransitionSwitches.pair(to: item, from: viewItem, show: model.show)
-        act(SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition, pair: pair))
+        act(SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition, pair: pair, slate: slate))
     }
 
     /// A dragged scene let go (v0.4.46 row 30).
@@ -213,7 +216,7 @@ struct OperateBoard: View {
         switch drag.drop(on: target, show: model.show, viewItem: viewItem, previewItem: previewItem, running: showState == "RUNNING") {
         case .send(let commands):
             guard commands.allSatisfy({ model.may($0) }) else { return say("That cannot be done now") }
-            Task { await model.runSequence(commands) }
+            send(commands)
         case .take(let item): drop(item, on: target)
         case .make(let add): Task { if let item = await model.addScene(add).item { drop(item, on: target) } }
         case .nothing(let why): say(why)
@@ -393,31 +396,53 @@ struct OperateBoard: View {
 
     private func act(_ does: SceneClick) {
         switch does {
-        case .send(let commands):
+        case .send(let commands): send(commands)
+        case .nothing(let why): say(why)
+        }
+    }
+
+    /// `commands`, unless they would put on air a scene whose camera or guest
+    /// is not there, which is the slate: that is asked first, and a second
+    /// press sends it (v0.4.46 row 73).
+    private func send(_ commands: [ShellCommand]) {
+        var commands = commands
+        if let item = Slate.airing(commands, previewItem: previewItem), item != viewItem, let away = Slate.notThere(item, model.telemetry).first {
+            guard second.press(item, now: Date()) else { return say(Slate.asks(away, model.inputName(away)), seconds: SecondPress.window) }
+            commands = commands.map(\.allTheSame)
+        }
+        notice = nil
+        if commands.count == 1 { model.run(commands[0]) } else { Task { await model.runSequence(commands) } }
+    }
+
+    /// The slate up, or off again.
+    private func pressSlate() {
+        guard slateKey.counts(now: Date()) else { return }
+        switch slate.press {
+        case .send(let command):
             notice = nil
-            Task { await model.runSequence(commands) }
-        case .nothing(let why):
-            say(why)
+            model.run(command)
+        case .nothing(let why): say(why, seconds: 5)
         }
     }
 
     /// A word over the scenes for three seconds: why nothing happened. With a
     /// file to be found, the key that finds it, and longer to reach it.
-    private func say(_ why: String, find file: MissingFiles.File? = nil) {
+    private func say(_ why: String, find file: MissingFiles.File? = nil, seconds: TimeInterval = 3) {
         notice = why
         finding = file?.id
         Task {
-            try? await Task.sleep(for: .seconds(file == nil ? 3 : 8))
+            try? await Task.sleep(for: .seconds(file == nil ? seconds : 8))
             if notice == why { notice = nil }
         }
     }
 
     private func tile(_ id: String?) -> SceneTile? {
         guard let id, let item = model.show?.rundown?.items.first(where: { $0.id == id }) else { return nil }
-        return SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
+        return SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: slate.on, rate: boardRate)
     }
 
     private func viewMonitor(width: Double) -> some View {
+        let slate = slate
         let program = ProgramMonitor.decide(
             streamState: OperatorView.pick(telemetry: model.telemetry.streamState, status: model.status.streamState),
             url: ProcessInfo.processInfo.environment["NBE_MONITOR_URL"])
@@ -442,14 +467,15 @@ struct OperateBoard: View {
             if !ArmedStops.needsArming(start) || armed.press(start.name, now: Date()) { model.run(start) }
         }
         return Monitor(
-            role: fallback ? .fallback : running ? .live : .done,
-            tag: fallback ? "VIEW · SLATE" : running ? "VIEW · ON AIR" : "VIEW",
-            title: fallback ? "Slate" : tile(viewItem)?.name, detail: fallback ? nil : viewItem, clock: running ? clock : nil,
+            role: slate.on ? .fallback : running ? .live : .done,
+            tag: slate.on ? "VIEW · SLATE" : running ? "VIEW · ON AIR" : "VIEW",
+            title: slate.on ? "Slate" : tile(viewItem)?.name, detail: slate.on ? nil : viewItem, clock: running ? clock : nil,
             picture: picture, fixtureItem: viewItem, width: width, prominent: true
         ) {
             EmptyView()
         } floating: {
-            if !fallback { pictures(.onAir, width: width) }
+            if !slate.on { pictures(.onAir, width: width) }
+            if slate.on, step == .stop { SlateNote(model: model, slate: slate, under: tile(viewItem)?.name, width: width, back: pressSlate) }
             // Principle 3: a monitor is a switch. With the show not running,
             // the View is the way to start it, or to open one.
             if step != .stop {
@@ -667,6 +693,9 @@ struct TransitionBar: View {
     let hasPreview: Bool
     let plan: BarPlan
     let media: MediaDesk
+    let slate: Slate
+    let pressSlate: () -> Void
+    let send: (ShellCommand) -> Void
     let say: (String) -> Void
     @Binding var picked: String
     @Binding var armed: ArmedStops
@@ -697,12 +726,11 @@ struct TransitionBar: View {
             .padding(.leading, 5).padding(.trailing, 1)
             // Principle 10: what ends the picture stands apart.
             Color.clear.frame(height: BarPlan.split)
-            let stops = plan.columns == 1 ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            let stops = plan.columns == 1 ? AnyLayout(VStackLayout(spacing: BarPlan.split)) : AnyLayout(HStackLayout(spacing: BarPlan.split))
             stops {
                 ArmedButton(model: model, armed: $armed, title: black ? "FROM BLACK" : "TO BLACK", command: .viewFtb(on: !black),
                             role: .warning, lit: black, compact: true)
-                ArmedButton(model: model, armed: $armed, title: "SLATE", command: .viewFallback(reason: "operator"),
-                            role: .fallback, compact: true)
+                SlateKey(model: model, slate: slate, press: pressSlate)
             }
             .padding(.leading, 5).padding(.trailing, 1)
         }
@@ -720,7 +748,7 @@ struct TransitionBar: View {
         let usable = previewOn ? hasPreview && model.may(s.take) : true
         return Button {
             picked = s.id
-            if previewOn { model.run(s.take) }
+            if previewOn { send(s.take) }
         } label: {
             GeometryReader { g in
                 let tall = g.size.height >= 34
@@ -998,6 +1026,55 @@ struct ArmedButton: View {
     }
 }
 
+/// SLATE: at once, and lit while the slate is up, when a press takes it off
+/// (v0.4.46 row 73).
+struct SlateKey: View {
+    @ObservedObject var model: ShellModel
+    let slate: Slate
+    let press: () -> Void
+
+    var body: some View {
+        Button(action: press) { WideKeyWord(text: slate.on && slate.comesOff ? "SLATE OFF" : "SLATE", compact: true) }
+            .buttonStyle(BoardButtonStyle(role: .fallback, lit: slate.on, cut: .key))
+            .disabled(!model.may(.viewFallback()))
+            .help(slate.on ? "The slate is on air. \(slate.words). Key S"
+                  : "The slate on air at once, for when something has gone wrong. Press again to go back to the scene that was on. Key S")
+    }
+}
+
+/// Over the slate in the View, on this board only: why it is up, whether it
+/// goes by itself, and the key that goes back to what was on air.
+struct SlateNote: View {
+    @ObservedObject var model: ShellModel
+    let slate: Slate
+    let under: String?
+    let width: Double
+    let back: () -> Void
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 12) {
+                Text(slate.comesOff ? slate.why : slate.words).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.core(.blue))
+                    .lineLimit(2).minimumScaleFactor(0.8)
+                if slate.comesOff {
+                    Button(action: back) {
+                        Text(under.map { "BACK TO \($0)" } ?? "SLATE OFF").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            .padding(.horizontal, 12).padding(.vertical, 10).contentShape(Rectangle())
+                    }
+                    .buttonStyle(BoardButtonStyle(role: .onAir, lit: true, acts: true))
+                    .disabled(!model.may(.viewFallback(on: false)))
+                    .help("Take the slate off: the scene under it is on air again, as it was. Key S")
+                }
+            }
+            .padding(.leading, 14).padding(.trailing, slate.comesOff ? 0 : 14).padding(.vertical, slate.comesOff ? 0 : 10)
+            .background(GlassTile(light: .within(.blue), cut: Cut(inset: 0, radius: 7)))
+            .frame(maxWidth: width * 0.9)
+        }
+        .padding(.bottom, 14)
+    }
+}
+
 /// What is written on a key as wide as its zone.
 struct WideKeyWord: View {
     let text: String
@@ -1026,7 +1103,7 @@ struct NoticeLine: View {
         let file = missing.flatMap { MissingFiles.canFind($0) ? $0 : nil }
         HStack(spacing: 10) {
             Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.core(.orange))
-                .lineLimit(1).truncationMode(.middle).allowsHitTesting(false)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
             if let file {
                 Button { find(file) } label: {
                     Text("FIND").font(.system(size: 12, weight: .semibold)).tracking(0.3)
@@ -1099,7 +1176,8 @@ struct SceneStrip: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(GlassTile())
                 }
                 ForEach(breakingOpen || storyShown ? [] : Array(items.enumerated()), id: \.element.id) { i, item in
-                    let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, rate: boardRate)
+                    let t = SceneTile.of(item, show: model.show, viewItem: viewItem, previewItem: previewItem, fallback: fallback, notThere: Slate.notThere(item.id, model.telemetry),
+                                         rate: boardRate)
                     let through = t.role == .onAir ? SceneTile.progress(item, startFrame: model.status.viewItemStartFrame, masterFrame: model.telemetry.masterClockFrame) : nil
                     let at = SceneGrid.frame(i, count: items.count, in: CGRect(origin: .zero, size: g.size))
                     Group {
@@ -1118,10 +1196,15 @@ struct SceneStrip: View {
                         .offset(x: at.minX, y: at.minY)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .overlay(alignment: .topLeading) {
                 if let notice {
                     NoticeLine(model: model, words: notice, missing: missing, find: find)
-                        .frame(maxWidth: g.size.width * 0.62, alignment: .leading)
-                        .offset(y: missing == nil ? -30 : -36)
+                        // Over the strip: up from its top, as high as its words need.
+                        .frame(maxWidth: g.size.width * 0.78, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(height: 0, alignment: .bottomLeading)
+                        .offset(y: -7)
                 } else if let slow = media.making.last {
                     // v0.4.46 row 36: how far it has come is its meter.
                     HStack(spacing: 10) {
@@ -1212,7 +1295,7 @@ struct SceneTileView: View {
                 Text(tile.name).font(.system(size: compact ? 12.5 : 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                 HStack(spacing: 6) {
                     if !tile.detail.isEmpty { Text(tile.detail).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary) }
-                    if strong || tile.waits || tile.role == .fault || tile.role == .done {
+                    if strong || tile.waits || tile.away || tile.role == .fault || tile.role == .done {
                         Text(tile.word).font(.system(size: compact ? 9.5 : 10.5, weight: .semibold)).tracking(0.18)
                     } else if let comesIn = tile.comesIn {
                         // v0.4.46 row 10: the scene's own way on air.

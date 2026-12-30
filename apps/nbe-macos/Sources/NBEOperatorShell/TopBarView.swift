@@ -11,7 +11,8 @@ import SwiftUI
 struct TopBarView: View {
     @ObservedObject var model: ShellModel
     @Binding var previewOn: Bool
-    let fallback: Bool
+    let slate: Slate
+    let pressSlate: () -> Void
     @Binding var armed: ArmedStops
     /// Room on the left for the window's own buttons.
     var leading = 22.0
@@ -22,6 +23,9 @@ struct TopBarView: View {
     /// The piece whose words are held open by a press.
     @State private var held: String? = boardFixture ? UserDefaults.standard.string(forKey: "fixture.bar") : nil
 
+    /// When the shield took the slate off.
+    @State private var shield: Date?
+
     static let globeId = "link"
 
     var body: some View {
@@ -29,7 +33,7 @@ struct TopBarView: View {
         TimelineView(.beat(0.5)) { context in
             let rows = Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show, names: InputNames.decode(namesJSON))
             let cells = TopBar.cells(status: model.status, telemetry: model.telemetry, show: model.show, rows: rows,
-                                     previewOn: previewOn, fallback: fallback, delaySeconds: streamDelay, frames: model.frames,
+                                     previewOn: previewOn, slate: slate, delaySeconds: streamDelay, frames: model.frames,
                                      rate: boardRate, chat: model.chatGlance, mutedTalk: model.mutedTalk.isOn, now: context.date)
             let link = TopBar.link(model.connection)
             GeometryReader { g in
@@ -65,6 +69,14 @@ struct TopBarView: View {
     }
 
     private func press(_ cell: TopBarCell) {
+        if cell.kind == .safety {
+            // The second click of a double one is not about the Preview.
+            if slate.on, slate.comesOff {
+                shield = Date()
+                return pressSlate()
+            }
+            if let shield, Date().timeIntervalSince(shield) < 1 { return }
+        }
         if let here = cell.here {
             switch here {
             case .previewSwitch: previewOn.toggle()

@@ -203,9 +203,9 @@ public enum RoutineDesk {
         return [
             group("Scene to the Preview", items.map { .previewSet(itemRef: $0.id) }) { c in if case .previewSet(let id) = c { scene(id, show) } else { "" } },
             group("Preview to the View", TransitionSwitches.of(show).map(\.take)) { c in
-                if case .take(let kind, let frames) = c { TransitionChoice(kind: kind, durationFrames: frames).label(rate: rate) } else { "" }
+                if case .take(let kind, let frames, _) = c { TransitionChoice(kind: kind, durationFrames: frames).label(rate: rate) } else { "" }
             },
-            group("Cut to a Scene", items.map { .cut(itemRef: $0.id) }) { c in if case .cut(let id) = c { scene(id, show) } else { "" } },
+            group("Cut to a Scene", items.map { .cut(itemRef: $0.id) }) { c in if case .cut(let id, _) = c { scene(id, show) } else { "" } },
             group("Graphic", pages.map { page in templates.first { $0.id == page.templateId }.flatMap { GraphicControl.show($0, values: page.values) } } + templates.map(GraphicControl.hide)),
             group("Overlay", (show?.overlays ?? []).flatMap { [.overlayShow(overlayId: $0), .overlayHide(overlayId: $0)] }),
             group("Sound", (show?.sounds ?? []).map { .soundboardPlay(assetId: $0) } + [.soundboardStopAll]),

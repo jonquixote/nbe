@@ -49,8 +49,8 @@ const EVIDENCE = process.env.NBE_LIVE_SHOW_EVIDENCE;
 const APPLY_MS = 20_000;
 /** How long the engine is frozen near the end of the show (AC-5's record). */
 const FREEZE_MS = 400;
-/** And with the host's camera on the air: past `LIVE_LOSS_MS` (500). */
-const STILL_MS = 800;
+/** And with the host's camera on the air: past `LIVE_LOSS_MS` (3000). */
+const STILL_MS = 3_300;
 const showRecordDir = tempDir("nbe-live-show-records-");
 /** Frames are read at half size: 960x540 RGB24. */
 const W = 960;
@@ -147,14 +147,16 @@ const without: Record<string, unknown> = {};
 /** The inputs' devices during the show, and what a choice of none there is got. */
 let devicesThen: unknown[] = [];
 let notConnected = "";
+/** What a take of a guest who has not joined got. */
+let notJoined = "";
 
 const mark = (name: string): void => {
   marks.set(name, Date.now() - recordAt);
 };
 
-async function take(item: string, transition: "cut" | "mix" | "wipe" | "move" = "cut"): Promise<void> {
+async function take(item: string, transition: "cut" | "mix" | "wipe" | "move" = "cut", anyway = false): Promise<void> {
   await run("preview.set", { itemRef: item });
-  await run("view.take", { transition, ...(transition === "mix" || transition === "move" ? { durationFrames: 15 } : {}) });
+  await run("view.take", { transition, ...(transition === "mix" || transition === "move" ? { durationFrames: 15 } : {}), ...(anyway ? { anyway } : {}) });
   const end = Date.now() + 5000;
   while (state.viewItem !== item && Date.now() < end) await sleep(50);
   takes.push({ item, onAir: state.viewItem === item });
@@ -312,7 +314,20 @@ before(async () => {
   await sleep(600);
   mark("A3");
   await sleep(600);
-  await take("B1");
+  // v0.4.46 row 73: the slate goes up by hand and comes off again; the scene
+  // under it is there as it was.
+  await run("view.fallback", { reason: "operator" });
+  await sleep(400);
+  mark("slated");
+  await sleep(300);
+  await run("view.fallback", { on: false });
+  await sleep(400);
+  mark("unslated");
+  await sleep(300);
+  // The guest alone, who has not joined: not by one press.
+  await run("preview.set", { itemRef: "B1" });
+  notJoined = JSON.stringify((await send("view.take", { transition: "cut" }))["error"] ?? "");
+  await take("B1", "cut", true);
   await sleep(600);
   mark("B1");
   await sleep(600);
@@ -781,6 +796,22 @@ test("a guest who has not joined: in a box the program stays on air, full frame 
   const solo = frame(at("B1"));
   const bar = px(solo, W / 2, H / 2);
   assert.ok(gold(bar) && !gold(px(solo, ...LOGO_AT)), `B1: the slate's bar at the centre, got rgb(${bar.join(",")})`);
+});
+
+test("a scene that is only a guest who has not joined goes on air when it is asked for anyway", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.match(notJoined, /is not connected: this would put the slate on air/);
+});
+
+test("the slate put up by hand comes off again, and the scene is there as it was", (t) => {
+  if (skipReason) return t.skip(skipReason);
+  const slate = frame(at("slated"));
+  assert.ok(gold(px(slate, W / 2, H / 2)) && !gold(px(slate, ...LOGO_AT)), "the slate");
+  const back = frame(at("unslated"));
+  assert.ok(gold(px(back, ...LOGO_AT)), "the scene, with its overlays");
+  const was = frame(at("A3"));
+  // Its boxes are where they were: the pictures in them move.
+  assert.deepEqual(px(back, 4, H - 4), px(was, 4, H - 4));
 });
 
 for (const name of ["name", "headline", "breaking"]) {

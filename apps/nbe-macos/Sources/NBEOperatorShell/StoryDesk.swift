@@ -188,4 +188,9 @@ extension ShellModel {
         Inputs.rows(status: status, telemetry: telemetry, show: show,
                     names: InputNames.decode(UserDefaults.standard.string(forKey: InputNames.storageKey) ?? "{}"))
     }
+
+    /// What one of them is called, there or not.
+    func inputName(_ source: String) -> String {
+        namedInputs.first { $0.id == source }?.name ?? (source.hasPrefix("guest:") ? "The guest" : "The camera")
+    }
 }

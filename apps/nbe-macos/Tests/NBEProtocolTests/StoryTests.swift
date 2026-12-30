@@ -226,7 +226,7 @@ final class StoryTests: XCTestCase {
 
     func testTheKeyAndTheUndoSayStory() {
         let act = { (show: ShowStateView?, may: Bool) in KeyAction.of(.story, show: show, viewItem: nil, previewItem: nil, previewOn: true, transition: .cut, may: { _ in may }) }
-        XCTAssertEqual(BoardKey.of(characters: "s", isRepeat: false, menuModifier: false), .story)
+        XCTAssertEqual(BoardKey.of(characters: "t", isRepeat: false, menuModifier: false), .story)
         XCTAssertEqual([act(show, true), act(show, false), act(nil, true)], [.story, .nothing("A scene cannot be added now"), .nothing("Open a show first")])
         var s = show
         s.rundown?.undo = .init(did: "story", itemId: "A2")

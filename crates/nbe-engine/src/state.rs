@@ -114,6 +114,9 @@ pub struct EngineState {
     /// `fetch_or` / `fetch_and`, so the directive thread engaging and the
     /// render thread releasing cannot lose each other's write.
     pub fallback_sources: AtomicU8,
+    /// The live sources on the View that are lost, while they hold the slate
+    /// (v0.4.46 row 73): `camera:<id>`, `guest:<id>`.
+    pub live_away: Mutex<Vec<String>>,
     /// SPEC §10.3's fault counter: watchdog trips (Prompt 11 WU8). On the
     /// §10.1 tick as `watchdogTripsTotal`.
     pub watchdog_trips_total: AtomicU64,
@@ -554,6 +557,7 @@ impl EngineState {
             package_path: Mutex::new(None),
             fallback: Mutex::new(None),
             fallback_sources: AtomicU8::new(0),
+            live_away: Mutex::default(),
             watchdog_trips_total: AtomicU64::new(0),
             frame_work_sum_us: AtomicU64::new(0),
             frame_work_max_us: AtomicU64::new(0),
@@ -827,6 +831,35 @@ impl EngineState {
             .fetch_or(source as u8, Ordering::SeqCst);
     }
 
+    /// New content on the View, or the operator's own word: the slates that are
+    /// about what was there go. Never the watchdog's or a lost source's, which
+    /// go when their cause does.
+    pub fn release_operators_fallback(&self) {
+        self.release_fallback(FallbackSource::Held);
+        self.release_fallback(FallbackSource::Draw);
+    }
+
+    /// Who holds the slate, for the §10.1 tick (v0.4.46 row 73): `"held"`,
+    /// `"late"`, `"draw"`, and `"live:<source>"` for each source on the View
+    /// that is away.
+    pub fn fallback_by(&self) -> Vec<String> {
+        let named = [
+            (FallbackSource::Held, "held"),
+            (FallbackSource::Watchdog, "late"),
+            (FallbackSource::Draw, "draw"),
+        ];
+        let mut by: Vec<String> = named
+            .into_iter()
+            .filter(|(source, _)| self.fallback_held_by(*source))
+            .map(|(_, name)| name.to_string())
+            .collect();
+        if self.fallback_held_by(FallbackSource::LiveLoss) {
+            let away = self.live_away.locked();
+            by.extend(away.iter().map(|id| format!("live:{id}")));
+        }
+        by
+    }
+
     /// `source` lets go of the slate. It stays on air while another source
     /// holds it.
     pub fn release_fallback(&self, source: FallbackSource) {
@@ -1056,12 +1089,11 @@ pub struct FrameSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum FallbackSource {
-    /// The operator's `view.fallback`, a resync snapshot that says so, or a
-    /// View render failure. Released exactly where the control plane clears
-    /// `fallbackActive`: a take or cut (`on_take`), a `show.load`
-    /// (`on_show_load`), and a resync that reports `false` (`on_resync`) —
-    /// PR #34's fix round. A render failure that persists re-engages it on the
-    /// next failed frame.
+    /// The operator's `view.fallback`, a resync snapshot that says so, or the
+    /// file of the item on air gone. Released exactly where the control plane
+    /// clears `fallbackActive`: `view.fallback` with `on: false` (v0.4.46 row
+    /// 73), a take or cut (`on_take`), a `show.load` (`on_show_load`), and a
+    /// resync that reports `false` (`on_resync`) — PR #34's fix round.
     Held = 0b01,
     /// The frame watchdog: engaged on a trip, released by its recovery
     /// (`watchdog.rs`, `WATCHDOG_CLEAR_AFTER_ON_TIME`).
@@ -1071,6 +1103,10 @@ pub enum FallbackSource {
     /// released after `LIVE_RECOVER_MS` of fresh ones, or when no live source
     /// is on the View any more.
     LiveLoss = 0b100,
+    /// The View could not be drawn. Released with `Held`, or by itself a while
+    /// after, to draw it again (v0.4.46 row 73): one that still cannot be is
+    /// under the slate again with the next frame.
+    Draw = 0b1000,
 }
 
 /// What the directive handler needs to emit back to the control plane.

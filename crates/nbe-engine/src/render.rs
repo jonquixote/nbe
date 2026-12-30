@@ -664,13 +664,15 @@ pub enum Rung {
 pub const RUNG1_AFTER_LATE: u32 = 2;
 /// Late View frames, counted from the moment rung 1 engaged, that engage rung
 /// 2 (off-air loops shed): rung 1 was in force and the View still missed this
-/// many more deadlines. Counted since rung 1, NOT consecutively — the
-/// watchdog trips on three consecutive misses (§10.3, threshold 2), so a
-/// consecutive rung-2 threshold would sit behind the fallback slate and never
-/// do anything; sustained-but-intermittent pressure is the ladder's domain.
+/// many more deadlines. Counted since rung 1, NOT consecutively: pressure that
+/// lets a frame through now and then is pressure all the same. The slate is
+/// not a rung: it waits until the View has all but stopped (§10.3).
 pub const RUNG2_AFTER_LATE: u32 = 2;
 /// Consecutive on-time frames that restore the ladder to nominal.
 pub const RESTORE_AFTER_ON_TIME: u32 = 30;
+/// Frames under the slate after which a View that could not be drawn is tried
+/// again (v0.4.46 row 73); twice as many each time, up to thirty times these.
+pub const DRAW_AGAIN: u32 = 30;
 
 /// A loop cache the ladder shed or re-acquired, for the record (§10.5/AC-27:
 /// each rung's effect is observable). Kept on the render loop, counted in
@@ -984,6 +986,10 @@ pub struct RenderLoop {
     /// True while the View is in a failure episode, so the log is written
     /// once per episode rather than once per frame.
     view_failing: bool,
+    /// How many frames the slate of a View that could not be drawn stays, and
+    /// how many of them are left ([`Self::draw_again`]).
+    slate_for: u32,
+    slate_left: u32,
     /// When set, the View draws into this shared IOSurface instead of the
     /// built-in target — the zero-copy record tap (ZERO-COPY Phase 3b, step 4).
     ///
@@ -1107,7 +1113,7 @@ impl RenderLoop {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let watchdog = Watchdog::new(state.clone(), 2);
+        let watchdog = Watchdog::new(state.clone());
         let house_rate = state.house_rate();
         let text_prep = crate::text_prep::TextPrep::spawn(
             gpu.device.clone(),
@@ -1160,6 +1166,8 @@ impl RenderLoop {
             consecutive_on_time: 0,
             late_at_rung1: 0,
             view_failing: false,
+            slate_for: 0,
+            slate_left: 0,
             view_surface: None,
             clean_feed: false,
             clean_surface: None,
@@ -2063,6 +2071,7 @@ impl RenderLoop {
                     tracing::info!(frame, "view render recovered");
                     self.view_failing = false;
                 }
+                self.draw_again();
             }
             Err(e) => {
                 // Log once per fault episode: a persistent failure at frame
@@ -2071,8 +2080,13 @@ impl RenderLoop {
                     tracing::error!(err = %e, frame, "view render failed; engaging fallback");
                     self.view_failing = true;
                 }
-                self.state
-                    .engage_fallback(crate::state::FallbackSource::Held);
+                let draw = crate::state::FallbackSource::Draw;
+                if !self.state.fallback_held_by(draw) {
+                    self.state.engage_fallback(draw);
+                    let longer = self.slate_for.saturating_mul(2);
+                    self.slate_for = longer.clamp(DRAW_AGAIN, 30 * DRAW_AGAIN);
+                }
+                self.slate_left = self.slate_for;
             }
         }
         let elapsed = started.elapsed();
@@ -2159,11 +2173,12 @@ impl RenderLoop {
                 view_stood_still = crate::stood_still::between(started, started + elapsed);
                 let own = late.saturating_sub(view_stood_still);
                 let frames_missed = (own.as_secs_f64() / budget.as_secs_f64()).ceil() as u64;
-                self.watchdog.report_frame(frames_missed.max(1));
+                self.watchdog.report_frame(frames_missed.max(1), budget);
                 Some(late)
             }
             _ => {
-                self.watchdog.report_frame(0);
+                self.watchdog
+                    .report_frame(0, deadline.unwrap_or(crate::watchdog::TICK));
                 None
             }
         };
@@ -2179,6 +2194,30 @@ impl RenderLoop {
             read_ahead,
             read_ahead_uploads,
             view_submitted_at: Some(view_submitted_at),
+        }
+    }
+
+    /// A View frame was drawn. Under the slate of one that could not be, the
+    /// View itself is tried again after a while, each time after twice as long
+    /// (v0.4.46 row 73): what failed once may never again, and nobody should
+    /// have to notice to get the show back.
+    fn draw_again(&mut self) {
+        if !self
+            .state
+            .fallback_held_by(crate::state::FallbackSource::Draw)
+        {
+            // Drawn for as long as it was last under the slate: it is well.
+            self.slate_left = self.slate_left.saturating_sub(1);
+            if self.slate_left == 0 {
+                self.slate_for = 0;
+            }
+            return;
+        }
+        self.slate_left = self.slate_left.saturating_sub(1);
+        if self.slate_left == 0 {
+            self.slate_left = self.slate_for;
+            self.state
+                .release_fallback(crate::state::FallbackSource::Draw);
         }
     }
 
@@ -3860,6 +3899,15 @@ impl RenderLoop {
                 there.push(id);
             }
         }
+        {
+            let ids = self.live_uploaders.keys();
+            let away: std::collections::BTreeSet<&String> =
+                ids.filter(|id| !there.contains(id)).collect();
+            let mut said = self.state.live.lost.locked();
+            if !said.iter().eq(away.iter().copied()) {
+                *said = away.into_iter().cloned().collect();
+            }
+        }
         let lost: Vec<&String> = on_view
             .iter()
             .filter(|id| !there.contains(id))
@@ -3877,6 +3925,12 @@ impl RenderLoop {
             .fallback_held_by(crate::state::FallbackSource::LiveLoss);
         if !lost.is_empty() {
             self.live_fresh_since = None;
+            {
+                let mut away = self.state.live_away.locked();
+                if !away.iter().eq(lost.iter().copied()) {
+                    *away = lost.iter().map(|id| id.to_string()).collect();
+                }
+            }
             if !held {
                 // The age of the newest frame when the slate went up: the
                 // claim (§10.3, one frame after the deadline) is about this
@@ -3897,9 +3951,12 @@ impl RenderLoop {
             return resync;
         }
         let since = *self.live_fresh_since.get_or_insert_with(Instant::now);
-        if on_view.is_empty()
-            || since.elapsed() >= Duration::from_millis(crate::live::LIVE_RECOVER_MS)
-        {
+        // Another scene that has none of those lost is on at once.
+        let left = {
+            let away = self.state.live_away.locked();
+            !away.iter().any(|id| on_view.contains(id))
+        };
+        if left || since.elapsed() >= Duration::from_millis(crate::live::LIVE_RECOVER_MS) {
             tracing::info!(
                 frame,
                 "live source recovered (or left the View): slate released"

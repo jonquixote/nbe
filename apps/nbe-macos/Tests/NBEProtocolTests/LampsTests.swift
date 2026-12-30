@@ -172,10 +172,10 @@ final class LampsTests: XCTestCase {
     // MARK: The top bar
 
     private func cells(status: String = "{}", telemetry: String = "{}", show: ShowStateView = ShowStateView(), previewOn: Bool = true,
-                       fallback: Bool = false, delay: Int = 0) throws -> [TopBarCell.Kind: TopBarCell] {
+                       slate: Slate = .off, delay: Int = 0) throws -> [TopBarCell.Kind: TopBarCell] {
         let s: StatusSnapshot = try decode(status), t: Telemetry = try decode(telemetry)
         let all = TopBar.cells(status: s, telemetry: t, show: show, rows: Inputs.rows(status: s, telemetry: t, show: show),
-                               previewOn: previewOn, fallback: fallback, delaySeconds: delay)
+                               previewOn: previewOn, slate: slate, delaySeconds: delay)
         XCTAssertEqual(all.map(\.kind), TopBarCell.Kind.allCases, "always the ten, in the picture's order")
         return Dictionary(uniqueKeysWithValues: all.map { ($0.kind, $0) })
     }
@@ -281,7 +281,7 @@ final class LampsTests: XCTestCase {
         XCTAssertEqual(on.here, .previewSwitch)
         XCTAssertEqual(on.line, .bead(.green))
         XCTAssertEqual(off.line, .bead(.orange), "off: a click goes straight to air, so look")
-        XCTAssertEqual(try cells(fallback: true)[.safety]?.line, .on(.blue))
+        XCTAssertEqual(try cells(slate: Slate(on: true, by: ["held"]))[.safety]?.line, .on(.blue))
     }
 
     func testEveryPieceDoesSomethingAndSaysWhat() throws {
@@ -297,7 +297,7 @@ final class LampsTests: XCTestCase {
 
     /// The bar never scrolls and drops nothing: narrower marks where it must.
     func testTheTopBarFillsItsWidthAtEverySize() throws {
-        let all = TopBar.cells(status: StatusSnapshot(), telemetry: Telemetry(), show: nil, rows: [], previewOn: true, fallback: false)
+        let all = TopBar.cells(status: StatusSnapshot(), telemetry: Telemetry(), show: nil, rows: [], previewOn: true)
         for w in [1024.0, 1280, 1512, 2560, 3840] {
             for globe in [72.0, 190] {
                 let p = TopBar.plan(all, width: w, nameLeast: 98, globeLeast: globe)
