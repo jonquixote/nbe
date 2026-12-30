@@ -329,7 +329,7 @@ public enum ShellCommand: Equatable, Sendable {
 
     /// What `browser.control` asks of a page.
     public enum PageAction: String, CaseIterable, Equatable, Sendable {
-        case back, forward, reload, fill, unfill, bigger, smaller, showControls, hideControls, hear, choose
+        case back, forward, reload, fill, unfill, seeThrough, solid, bigger, smaller, showControls, hideControls, hear, choose
     }
 
     /// The uses a board-minted guest link carries (`LINK_USES_MAX`).

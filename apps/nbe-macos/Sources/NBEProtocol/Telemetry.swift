@@ -76,6 +76,8 @@ public struct BrowserLine: Decodable, Equatable, Sendable {
     public let canGoForward: Bool?
     /// A clip in the page fills the whole picture.
     public let filled: Bool?
+    /// It is shown without its background (v0.4.46 row 88).
+    public let seeThrough: Bool?
     /// The operator's window onto the page is showing.
     public let controlsShown: Bool?
     /// Why it did not open, in plain words.

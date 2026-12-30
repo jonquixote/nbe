@@ -1009,6 +1009,9 @@ pub struct BrowserLine {
     pub can_go_forward: bool,
     /// A clip in the page fills the picture.
     pub filled: bool,
+    /// The page is shown without its background (v0.4.46 row 88).
+    #[serde(default)]
+    pub see_through: bool,
     /// The operator's window onto the page is showing.
     pub controls_shown: bool,
     /// Why the page did not open, in plain words.

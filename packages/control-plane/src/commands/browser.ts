@@ -6,7 +6,7 @@
 //! (`resyncSnapshot`'s `browserPages` and `browserLevels`). What the page is doing (its title, whether it loads, why
 //! it did not) is the render node's to say, on the tick's `browsers`.
 
-import { CpError } from "../protocol.js";
+import { CpError, SCREEN } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerOutput } from "../dispatch.js";
 import type { ControlPlaneState } from "../state.js";
 
@@ -29,8 +29,7 @@ export function browserHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
     handler: (ctx, payload): HandlerOutput => {
       const browserId = String(payload.browserId);
       mustBeInTheShow(ctx.state, browserId);
-      ctx.state.pages.set(browserId, String(payload.url));
-      return {};
+      return ctx.state.openPage(browserId, String(payload.url)) ? { carries: { seeThrough: true } } : {};
     },
   });
 
@@ -42,6 +41,11 @@ export function browserHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       if (ctx.byRule && payload.action === "hear") throw new CpError("E_AUTH", "a rule may not ask for a page to be heard");
       if (ctx.byRule && payload.action === "choose") throw new CpError("E_AUTH", "a rule may not ask which window the show has");
       mustBeOpen(ctx.state, browserId);
+      // v0.4.46 row 88: a page's background, taken away or put back.
+      if (payload.action === "seeThrough" || payload.action === "solid") {
+        if (ctx.state.pages.get(browserId) === SCREEN) throw new CpError("E_FORBIDDEN_STATE", "a window or a screen of this Mac is shown as it is");
+        ctx.state.seePageThrough(browserId, payload.action === "seeThrough", !ctx.byRule);
+      }
       return {};
     },
   });

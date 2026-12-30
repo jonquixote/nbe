@@ -74,3 +74,24 @@ enum Fill {
     })();
     """
 }
+
+/// The page's own background, taken away or put back (v0.4.46 row 88): what
+/// is on the page stays. The sheet WebKit lays under a page is the host's to
+/// take away (`PageHost.dress`).
+enum SeeThrough {
+    static func script(_ on: Bool) -> String {
+        """
+        (() => {
+          window.__nbeClear?.remove();
+          window.__nbeClear = null;
+          if (!\(on)) return;
+          const none = document.createElement('style');
+          none.textContent = 'html,body{background:transparent!important}';
+          window.__nbeClear = none;
+          const put = () => { if (window.__nbeClear === none && !none.isConnected) document.documentElement?.append(none); };
+          put();
+          document.addEventListener('DOMContentLoaded', put);
+        })();
+        """
+    }
+}

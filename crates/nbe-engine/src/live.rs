@@ -1257,8 +1257,9 @@ impl LiveInputs {
     }
 
     /// Open an address in the page `browser_id`: the one that is there, or a
-    /// new one in `program`, heard at `level`. Whether it is a new one: its
-    /// sound is then new to whatever is on the View.
+    /// new one in `program`, heard at `level`; with its background, or
+    /// without (v0.4.46 row 88). Whether it is a new one: its sound is then
+    /// new to whatever is on the View.
     pub fn open_page(
         &self,
         browser_id: &str,
@@ -1266,14 +1267,21 @@ impl LiveInputs {
         program: std::path::PathBuf,
         rate: u32,
         level: crate::page::PageLevel,
+        see_through: bool,
     ) -> bool {
         if let Some(page) = self.page(browser_id) {
-            page.open(url);
+            page.open(url, see_through);
             return false;
         }
         let mailbox = Arc::new(FrameMailbox::default());
-        let (session, page) =
-            crate::page::PageSession::start(browser_id, program, rate, url, mailbox.clone());
+        let (session, page) = crate::page::PageSession::start(
+            browser_id,
+            program,
+            rate,
+            url,
+            see_through,
+            mailbox.clone(),
+        );
         page.set_level(level);
         live_audio_registry()
             .locked()

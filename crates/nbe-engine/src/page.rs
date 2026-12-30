@@ -82,6 +82,8 @@ pub enum PageAct {
     Forward,
     Reload,
     Fill(bool),
+    /// Its background is taken away, or put back (v0.4.46 row 88).
+    SeeThrough(bool),
     Bigger,
     Smaller,
     Controls(bool),
@@ -104,6 +106,8 @@ impl PageAct {
             "reload" => Self::Reload,
             "fill" => Self::Fill(true),
             "unfill" => Self::Fill(false),
+            "seeThrough" => Self::SeeThrough(true),
+            "solid" => Self::SeeThrough(false),
             "bigger" => Self::Bigger,
             "smaller" => Self::Smaller,
             "showControls" => Self::Controls(true),
@@ -120,6 +124,7 @@ impl PageAct {
             Self::Forward => ("forward", None),
             Self::Reload => ("reload", None),
             Self::Fill(on) => ("fill", Some(on)),
+            Self::SeeThrough(on) => ("seeThrough", Some(on)),
             Self::Bigger => ("bigger", None),
             Self::Smaller => ("smaller", None),
             Self::Controls(on) => ("controls", Some(on)),
@@ -225,6 +230,8 @@ pub struct Page {
     /// The page to open again when the helper is replaced: the one asked for,
     /// then wherever its links have led.
     want: Mutex<String>,
+    /// And whether it is shown without its background (v0.4.46 row 88).
+    see_through: AtomicBool,
     line: Mutex<BrowserLine>,
     /// Pictures taken in, over every helper this page has had.
     pictures: AtomicU64,
@@ -269,14 +276,24 @@ impl PageLevel {
 }
 
 impl Page {
-    /// Open an address, in the page that is there.
-    pub fn open(&self, url: &str) {
+    /// Open an address, in the page that is there: with its background, or
+    /// without.
+    pub fn open(&self, url: &str, see_through: bool) {
         *self.want.locked() = url.to_string();
-        tracing::info!(page = %self.id, site = %site(url), "a web page opens");
-        self.say(&open_line(url));
+        self.see_through.store(see_through, Ordering::SeqCst);
+        tracing::info!(page = %self.id, site = %site(url), see_through, "a web page opens");
+        self.say(&open_line(url, see_through));
+    }
+
+    /// Whether the page is asked for without its background.
+    pub fn is_seen_through(&self) -> bool {
+        self.see_through.load(Ordering::SeqCst)
     }
 
     pub fn act(&self, act: PageAct) {
+        if let PageAct::SeeThrough(on) = act {
+            self.see_through.store(on, Ordering::SeqCst);
+        }
         let mut orders = self.orders.locked();
         // The window is asked for in the same breath as the page it is for,
         // whose helper is still starting: that one question waits for it.
@@ -346,7 +363,7 @@ impl Page {
         orders.to = to;
         let want = self.want.locked().clone();
         if !want.is_empty() {
-            Self::send(&mut orders, &open_line(&want));
+            Self::send(&mut orders, &open_line(&want, self.is_seen_through()));
         }
         if self.line.locked().controls_shown {
             Self::send(&mut orders, &PageAct::Controls(true).line());
@@ -517,6 +534,7 @@ impl Page {
             can_go_back: on("back"),
             can_go_forward: on("forward"),
             filled: on("filled"),
+            see_through: on("seeThrough"),
             controls_shown: on("controls"),
             error: page
                 .get("error")
@@ -602,8 +620,12 @@ impl Page {
     }
 }
 
-fn open_line(url: &str) -> String {
-    serde_json::json!({ "do": "open", "url": url }).to_string()
+fn open_line(url: &str, see_through: bool) -> String {
+    let mut line = serde_json::json!({ "do": "open", "url": url });
+    if see_through {
+        line["seeThrough"] = true.into();
+    }
+    line.to_string()
 }
 
 fn watched_line(on: bool) -> String {
@@ -624,12 +646,14 @@ pub struct PageSession {
 impl CaptureHandle for PageSession {}
 
 impl PageSession {
-    /// Start a helper on `url`. Its pictures go to `mailbox`.
+    /// Start a helper on `url`, with its background or without. Its pictures
+    /// go to `mailbox`.
     pub fn start(
         browser_id: &str,
         program: PathBuf,
         rate: u32,
         url: &str,
+        see_through: bool,
         mailbox: Arc<FrameMailbox>,
     ) -> (Self, Arc<Page>) {
         let (sound, into) = LiveAudio::new();
@@ -645,6 +669,7 @@ impl PageSession {
             orders: Mutex::default(),
             heard: Mutex::new((Instant::now(), SLOW_START)),
             want: Mutex::new(url.to_string()),
+            see_through: AtomicBool::new(see_through),
             line: Mutex::new(BrowserLine::opening(browser_id)),
             pictures: AtomicU64::new(0),
             sound,
@@ -728,6 +753,8 @@ mod tests {
             ("reload", r#"{"do":"reload"}"#),
             ("fill", r#"{"do":"fill","on":true}"#),
             ("unfill", r#"{"do":"fill","on":false}"#),
+            ("seeThrough", r#"{"do":"seeThrough","on":true}"#),
+            ("solid", r#"{"do":"seeThrough","on":false}"#),
             ("bigger", r#"{"do":"bigger"}"#),
             ("smaller", r#"{"do":"smaller"}"#),
             ("showControls", r#"{"do":"controls","on":true}"#),
@@ -739,8 +766,12 @@ mod tests {
         }
         assert!(PageAct::named("format").is_none());
         assert_eq!(
-            open_line("https://example.com/\"q\""),
+            open_line("https://example.com/\"q\"", false),
             r#"{"do":"open","url":"https://example.com/\"q\""}"#
+        );
+        assert_eq!(
+            open_line("https://example.com/", true),
+            r#"{"do":"open","seeThrough":true,"url":"https://example.com/"}"#
         );
     }
 }

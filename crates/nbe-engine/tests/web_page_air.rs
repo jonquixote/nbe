@@ -116,6 +116,8 @@ while read -r line; do
   echo "$line" >> "$LOG"
   case "$line" in
     *back*) say '{"on":"frame","slot":1,"seq":2}' ;;
+    *seeThrough*) say '{"on":"frame","slot":0,"seq":3}' ;;
+    *reload*) say '{"on":"frame","slot":1,"seq":4}' ;;
     *forward*) exit 1 ;;
   esac
 done"#,
@@ -184,9 +186,19 @@ done"#,
     air.right_half_reads([90, 60, 30, 255], "the second picture")
         .await;
 
+    // Row 88: a page without its background, half see-through here. macOS
+    // draws such a picture with its transparency in its colours.
+    paint(0, [100, 50, 25, 128]);
+    handler.apply(&act(5, "seeThrough")).await.unwrap();
+    air.right_half_reads([25 + 127, 50, 100, 255], "over what is behind it")
+        .await;
+    handler.apply(&act(6, "reload")).await.unwrap();
+    air.right_half_reads([90, 60, 30, 255], "the second picture again")
+        .await;
+
     // The helper ends. Well past a camera's deadline the page still shows
     // its last picture, and nothing else on the View has moved.
-    handler.apply(&act(5, "forward")).await.unwrap();
+    handler.apply(&act(7, "forward")).await.unwrap();
     let gone = Instant::now();
     while gone.elapsed() < Duration::from_millis(nbe_engine::live::LIVE_LOSS_MS + 500) {
         let (left, right) = air.halves().await;
@@ -201,7 +213,7 @@ done"#,
     handler
         .apply(&directive(
             "browser.close",
-            6,
+            8,
             serde_json::json!({ "browserId": "WEB" }),
         ))
         .await

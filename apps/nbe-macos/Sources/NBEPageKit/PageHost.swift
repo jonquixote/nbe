@@ -42,6 +42,10 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
     /// The address has changed and the page behind it has not come yet: the
     /// title is still the last page's.
     private var turning = false
+    /// A page has been here: until then there is nothing at all.
+    private var begun = false
+    /// The page on its way is to be without its background (v0.4.46 row 88).
+    private var clearNext = false
     private let say: @Sendable (PageSays) -> Void
 
     public convenience init(rate: Int, frames: SharedFrames, say: @escaping @Sendable (PageSays) -> Void) {
@@ -63,7 +67,6 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
         c.preferences.isElementFullscreenEnabled = false
         // Sites serve Safari's pages to a browser that says it is Safari.
         c.applicationNameForUserAgent = "Version/18.6 Safari/605.1.15"
-        c.userContentController.addUserScript(WKUserScript(source: Fill.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))
         web = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: c)
         super.init()
         // One page pixel is one picture pixel, whatever screen this Mac has.
@@ -71,12 +74,12 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
         // The page runs as if it were in front, though no one can see its window.
         BrowserSettings.set(web, "_setWindowOcclusionDetectionEnabled:", false)
         web.pageZoom = zoom
-        web.underPageBackgroundColor = .black
         siteKey.serve(web)
         web.navigationDelegate = self
         web.uiDelegate = self
         parked.contentView = web
-        parked.backgroundColor = .black
+        dress()
+        teach()
         controls = ControlWindow(driver: self)
         controls.onShown = { [weak self] on in
             self?.report.controls = on
@@ -103,7 +106,7 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
         // The page keeps its speed in the background, and the screen the
         // capture rides on does not sleep while a page is held.
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled], reason: "a web page is ready for the show")
-        web.loadHTMLString("<html><body style='background:#000'></body></html>", baseURL: nil)
+        web.loadHTMLString("<html><body></body></html>", baseURL: nil)
         say(.ready(width: frames.width, height: frames.height, surfaces: frames.ids))
         tell()
         // Said from the page's own thread, a menu or a drag open or not: a
@@ -175,8 +178,10 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
 
     public func order(_ order: PageOrder) {
         switch order {
-        case let .open(url):
+        case let .open(url, seeThrough):
             guard WebAddress.isWeb(url) else { return }
+            clearNext = seeThrough
+            teach()
             report.error = nil
             report.filled = false
             (here, turning) = (false, true)
@@ -187,6 +192,11 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
             report.error = nil
             web.reload()
         case let .fill(on): fill(on)
+        case let .seeThrough(on):
+            clearNext = on
+            teach()
+            web.evaluateJavaScript(SeeThrough.script(on), in: nil, in: world)
+            turnClear()
         case .bigger: resize(PageZoom.bigger(than: zoom))
         case .smaller: resize(PageZoom.smaller(than: zoom))
         case let .controls(on): controls.show(on)
@@ -200,6 +210,35 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
         case .choose, .screen: break
         }
         tell()
+    }
+
+    /// What every page is told before anything of it is there.
+    private func teach() {
+        let scripts = web.configuration.userContentController
+        scripts.removeAllUserScripts()
+        scripts.addUserScript(WKUserScript(source: Fill.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))
+        guard clearNext else { return }
+        scripts.addUserScript(WKUserScript(source: SeeThrough.script(true), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
+    }
+
+    /// The page that is here is without its background, or has it. What is
+    /// made to lie over a picture is made at the picture's own size.
+    private func turnClear() {
+        if report.seeThrough != clearNext {
+            report.seeThrough = clearNext
+            resize(clearNext ? PageZoom.over : PageZoom.start)
+        }
+        dress()
+    }
+
+    /// What is under the page: a sheet of white with the window's black round
+    /// it, as a browser has, or nothing at all.
+    private func dress() {
+        let paper = begun && !report.seeThrough
+        BrowserSettings.set(web, "_setDrawsBackground:", paper)
+        web.underPageBackgroundColor = paper ? .black : .clear
+        parked.isOpaque = paper
+        parked.backgroundColor = paper ? .black : .clear
     }
 
     private func resize(_ z: Double) {
@@ -281,6 +320,10 @@ public final class PageHost: NSObject, PageDriver, WKNavigationDelegate, WKUIDel
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         turning = false
         report.filled = false
+        if web.url?.absoluteString != "about:blank" {
+            begun = true
+            turnClear()
+        }
         read()
     }
 

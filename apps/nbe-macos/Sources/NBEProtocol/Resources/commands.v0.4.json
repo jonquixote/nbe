@@ -569,6 +569,8 @@
                 "reload",
                 "fill",
                 "unfill",
+                "seeThrough",
+                "solid",
                 "bigger",
                 "smaller",
                 "showControls",

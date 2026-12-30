@@ -6,7 +6,7 @@ use crate::belt::Item;
 use crate::entrance::{Entrance, Showing};
 use crate::lock::LockExt;
 use crate::media::{GivenMedia, Landing, Picture};
-use crate::page::PageLevel;
+use crate::page::{PageAct, PageLevel};
 use crate::render::{VIEW_H, VIEW_W};
 use crate::state::{FallbackSlate, RecordState, SharedEngineState, SharedOutgoing, StreamState};
 use nbe_protocol::{DirectiveFrame, EngineFrame, ItemEvent, ResyncViewItemEnd, TakePayload};
@@ -3345,7 +3345,8 @@ impl DirectiveHandler {
         // v0.4.46 row 28: the open web pages, the whole set, once the package
         // that has them is there.
         if let Some(pages) = snapshot.get("browserPages").and_then(|v| v.as_object()) {
-            self.reconcile_pages(pages, snapshot.get("browserLevels"));
+            let see_through = snapshot.get("browserSeeThrough").and_then(|v| v.as_array());
+            self.reconcile_pages(pages, snapshot.get("browserLevels"), see_through);
         }
         // SPEC v0.4.8 row 5: the package the snapshot names is not loaded, so
         // the on-air item cannot render. Say so through the surface the
@@ -4454,7 +4455,13 @@ impl DirectiveHandler {
     /// Open `url` in the web page `id` (v0.4.46 row 28). Never blocks: the
     /// helper starts and the page loads on their own time, and the telemetry
     /// line says how it goes.
-    fn open_page(&self, id: &str, url: &str, level: PageLevel) -> Result<(), DirectiveError> {
+    fn open_page(
+        &self,
+        id: &str,
+        url: &str,
+        level: PageLevel,
+        see_through: bool,
+    ) -> Result<(), DirectiveError> {
         if !crate::page::is_page_address(url) {
             // The address is not repeated: it may hold a private link.
             return Err(DirectiveError::Invalid(
@@ -4468,7 +4475,8 @@ impl DirectiveHandler {
             )
         })?;
         let rate = self.state.house_rate();
-        if self.state.live.open_page(id, url, program, rate, level) {
+        let live = &self.state.live;
+        if live.open_page(id, url, program, rate, level, see_through) {
             self.hear_page(id);
         }
         Ok(())
@@ -4503,7 +4511,9 @@ impl DirectiveHandler {
             .get("url")
             .and_then(|v| v.as_str())
             .ok_or_else(|| DirectiveError::Invalid("browser.open missing url".into()))?;
-        self.open_page(id, url, PageLevel::default())
+        // Row 88: as the operator last had this address.
+        let see_through = d.payload.get("seeThrough").and_then(|v| v.as_bool());
+        self.open_page(id, url, PageLevel::default(), see_through.unwrap_or(false))
     }
 
     /// `browser.control`: back, forward, fill and the rest, in the page that
@@ -4514,7 +4524,7 @@ impl DirectiveHandler {
             .payload
             .get("action")
             .and_then(|v| v.as_str())
-            .and_then(crate::page::PageAct::named)
+            .and_then(PageAct::named)
             .ok_or_else(|| {
                 DirectiveError::Invalid(
                     "E_BAD_PAYLOAD: browser.control names no action a web page has".into(),
@@ -4542,11 +4552,13 @@ impl DirectiveHandler {
     /// pages, id to address. A page this engine has stays where its links
     /// have led; one it lacks opens; one the snapshot lacks closes. A page
     /// that cannot open is logged and does not refuse the resync. Each is as
-    /// loud as `levels` has it, a new one from its first sound (row 45).
+    /// loud as `levels` has it, a new one from its first sound (row 45), and
+    /// without its background if `see_through` has it (row 88).
     fn reconcile_pages(
         &self,
         pages: &serde_json::Map<String, serde_json::Value>,
         levels: Option<&serde_json::Value>,
+        see_through: Option<&Vec<serde_json::Value>>,
     ) {
         // One that is of this Mac where the snapshot has a web page, or the
         // other way about, is not the one it means.
@@ -4565,14 +4577,19 @@ impl DirectiveHandler {
                 .is_some_and(|p| p.has_browser(id));
             let given = levels.and_then(|l| l.get(id));
             let level = given.map_or_else(PageLevel::default, |l| PageLevel::default().with(l));
+            let clear = see_through.is_some_and(|ids| ids.iter().any(|i| i == id.as_str()));
             if let Some(page) = self.state.live.page(id) {
                 page.set_level(level);
+                if page.is_seen_through() != clear {
+                    page.act(PageAct::SeeThrough(clear));
+                }
                 continue;
             }
             if !known {
                 continue;
             }
-            if let Err(e) = self.open_page(id, url.as_str().unwrap_or_default(), level) {
+            let url = url.as_str().unwrap_or_default();
+            if let Err(e) = self.open_page(id, url, level, clear) {
                 tracing::warn!(page = %id, error = %e, "show.resync: a web page did not open again");
             }
         }

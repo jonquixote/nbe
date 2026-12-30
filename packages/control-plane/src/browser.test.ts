@@ -17,7 +17,7 @@ import { buildRegistry, dispatch, roleAllowed, type DispatchDeps } from "./dispa
 import { ControlPlaneState, type PackageInfo } from "./state.js";
 import { MockRenderBridge } from "./render-bridge.js";
 import { indexPackage } from "./package.js";
-import { journalOf } from "./persistence.js";
+import { journalOf, StatePersistence } from "./persistence.js";
 import { buildTick, ingestEngineFrame, newWorldTelemetry, ENGINE_TELEMETRY_TTL_MS } from "./telemetry.js";
 import { EngineTelemetryFrameSchema, PROTOCOL_VERSION, SCREEN, isPageAddress, isWebAddress } from "./protocol.js";
 
@@ -212,6 +212,73 @@ test("a rule may steer a page, but not ask for it to be heard or which window to
   assert.deepEqual(sent(bridge).map((d) => d.payload.action), ["reload", "hear"]);
 });
 
+/** SPEC v0.4.46 row 88: a page without its background, and an address that is so whenever it is opened. */
+test("a page seen through is so again whenever its address is opened, in any show and after a restart", async () => {
+  const ALERTS = "https://alerts.example/box?token=abc";
+  const { deps, bridge, state } = makeDeps("WEB", "WEB2");
+  const opened = async (browserId: string, url: string): Promise<unknown> => {
+    bridge.drain();
+    await run(deps, "browser.open", { browserId, url });
+    return sent(bridge)[0]?.payload.seeThrough;
+  };
+  const turn = (action: string, byRule = false) => run(deps, "browser.control", { browserId: "WEB", action }, byRule);
+  assert.equal(await opened("WEB", ALERTS), undefined, "an address nobody has said anything of has its background");
+  // The site sends it on to another address, and the operator takes its background away there.
+  state.notePages([{ browserId: "WEB", url: "https://alerts.example/v4/box" }]);
+  bridge.drain();
+  await turn("seeThrough");
+  assert.deepEqual(sent(bridge), [{ command: "browser.control", payload: { browserId: "WEB", action: "seeThrough" } }]);
+  assert.deepEqual(state.resyncSnapshot().browserSeeThrough, ["WEB"], "a render node that restarts has it so");
+
+  // Another address in the same page has its own, and the first is as it was left: anywhere on it, in another page too.
+  assert.equal(await opened("WEB", NEWS), undefined);
+  assert.deepEqual(state.resyncSnapshot().browserSeeThrough, []);
+  assert.equal(await opened("WEB2", `${ALERTS}#top`), true);
+  assert.equal(await opened("WEB", "https://alerts.example/v4/box"), true);
+  await run(deps, "browser.close", { browserId: "WEB" });
+  assert.deepEqual(state.resyncSnapshot().browserSeeThrough, ["WEB2"], "one that is closed is not among them");
+
+  // It is this Mac's: the journal has it, without the address, and the next control plane reads it there.
+  const journal = JSON.parse(JSON.stringify(journalOf(state))) as Record<string, unknown>;
+  assert.equal((journal.seeThroughAddresses as string[]).length, 2);
+  assert.ok(!JSON.stringify(journal.seeThroughAddresses).includes("alerts"));
+  const file = join(mkdtempSync(join(tmpdir(), "nbe-see-through-")), "state.json");
+  const kept = new StatePersistence(state, file);
+  await kept.onCommitted("browser.control");
+  await kept.flush();
+  const next = new ControlPlaneState();
+  new StatePersistence(next, file).restore();
+  next.loadPackage(showWith("WEB3"));
+  assert.equal(next.openPage("WEB3", ALERTS), true);
+  assert.equal(next.openPage("WEB3", NEWS), false);
+
+  // Put back, it has its background the next time.
+  assert.equal(await opened("WEB", ALERTS), true);
+  await turn("solid");
+  assert.deepEqual(state.resyncSnapshot().browserSeeThrough, ["WEB2"]);
+  assert.equal(await opened("WEB", ALERTS), undefined);
+
+  // A show's rule does it for now, and does not decide it for the next show.
+  await turn("seeThrough", true);
+  assert.deepEqual(state.resyncSnapshot().browserSeeThrough, ["WEB2", "WEB"]);
+  assert.equal(await opened("WEB", ALERTS), undefined);
+
+  // A window or a screen of this Mac has no background to take away.
+  await run(deps, "browser.open", { browserId: "WEB", url: SCREEN });
+  await assert.rejects(turn("seeThrough"), { code: "E_FORBIDDEN_STATE" });
+});
+
+test("the newest two hundred addresses are kept, and no more", () => {
+  const { state } = makeDeps("WEB");
+  for (let i = 0; i < 230; i++) {
+    state.openPage("WEB", `https://site${i}.example/`);
+    state.seePageThrough("WEB", true, true);
+  }
+  assert.equal(state.seeThroughAddresses.size, 200);
+  assert.equal(state.openPage("WEB", "https://site229.example/"), true);
+  assert.equal(state.openPage("WEB", "https://site0.example/"), false);
+});
+
 test("a load keeps the pages the new show has, as the engine does; an unload closes them all", async () => {
   const { deps, state } = makeDeps("WEB", "WEB2");
   await run(deps, "browser.open", { browserId: "WEB", url: NEWS });
@@ -265,6 +332,7 @@ test("the journal keeps the open pages for a control plane that takes over", asy
     {
       ...journal,
       pages: { WEB: NEWS, GONE: NEWS, WEB2: "file:///etc/passwd", WEB3: SCREEN },
+      seeThroughPages: ["WEB", "GONE", 7],
       audioBuses: { ...(journal.audioBuses as Record<string, unknown>), "browser:GONE": { muted: true } },
     },
     Date.now(),
@@ -272,6 +340,7 @@ test("the journal keeps the open pages for a control plane that takes over", asy
   // The render node that is taken over goes on with its show, and with what is shown in it.
   assert.deepEqual(adopted.resyncSnapshot().browserPages, { WEB: NEWS, WEB3: SCREEN });
   assert.deepEqual(adopted.resyncSnapshot().browserLevels, { WEB: { muted: true } });
+  assert.deepEqual(adopted.resyncSnapshot().browserSeeThrough, ["WEB"]);
 });
 
 test("the board is told the show's pages, what each starts from, and which are on a bus", () => {

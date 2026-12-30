@@ -115,6 +115,9 @@ export function journalOf(state: ControlPlaneState): Record<string, unknown> {
     guests: obj(state.withNoHands().guests),
     // v0.4.46 row 28: where each open web page is, so a restart opens it again.
     pages: obj(state.pages),
+    // Row 88: which are without their background, and which addresses always are.
+    seeThroughPages: [...state.seeThroughPages],
+    seeThroughAddresses: [...state.seeThroughAddresses],
     // v0.4.46 row 39: the devices the operator chose.
     inputSettings: obj(state.inputSettings),
     // v0.4.46 row 51: whether the show is a camera in other programs.
@@ -302,8 +305,9 @@ export class StatePersistence implements PersistenceHooks {
    * newest journal whose checksum holds is read: the file, then the
    * previous one. With them come the operator's running orders (v0.4.46 row
    * 30): preparation, not a state of the air, and each waits for its show.
-   * And the cameras and the microphone they chose (row 39), which are this
-   * Mac's whatever the show.
+   * And the cameras and the microphone they chose (row 39), and the web
+   * addresses they see through (row 88), which are this Mac's whatever the
+   * show.
    */
   restore(): boolean {
     this.restoredFrom = null;
@@ -331,6 +335,8 @@ export class StatePersistence implements PersistenceHooks {
         const setting = InputSettingSchema.safeParse(kept);
         if (setting.success) this.state.inputSettings.set(input, setting.data);
       }
+      const clear = this.restored?.journal.seeThroughAddresses;
+      if (Array.isArray(clear)) this.state.seeThroughAddresses = new Set(clear.filter((m) => typeof m === "string"));
       this.state.webcam = this.restored?.journal.webcam === true;
       this.state.captionsOut = captionsOutOf(this.restored?.journal.captionsOut);
       const { tickerShow, ...journal } = this.restored?.journal ?? {};
