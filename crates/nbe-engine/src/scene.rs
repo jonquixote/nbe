@@ -126,6 +126,13 @@ pub enum LayerSource {
         element_id: String,
         slides: crate::slides::Slides,
     },
+    /// The lines of a file of numbers (§7.20, v0.4.46 row 70), addressed by
+    /// its asset, and how they are shown now.
+    Chart {
+        asset_id: String,
+        data: crate::chart::Data,
+        seen: crate::chart::Seen,
+    },
     /// Pictures that are drawn together first and shown as one (v0.4.46 row
     /// 60): those of another scene (§7.7), or a group of this one's (§7.6).
     Together {
@@ -368,6 +375,8 @@ pub struct PackageIndex {
     pub template_order: Vec<String>,
     /// asset id → decoded image, for `image`-kind assets only.
     pub images: HashMap<String, DecodedImage>,
+    /// asset id → its numbers, for `chart`-kind assets only (§7.20).
+    pub charts: HashMap<String, crate::chart::Data>,
     /// asset id → kind, so video references can be skipped by scope, not error.
     pub asset_kind: HashMap<String, String>,
     /// The manifest's requested quality profile (SPEC §10.1.1).
@@ -444,6 +453,8 @@ pub struct ElementPatch {
     pub effects: Named,
     /// What was changed of its `frame` (v0.4.46 row 69).
     pub frame: FrameNamed,
+    /// What was changed of how its `chart` is shown (v0.4.46 row 70).
+    pub chart: crate::chart::Named,
     /// How it comes and goes (v0.4.46 row 65).
     pub entrance: Option<Entrance>,
     /// How loud its own sound is, and whether it is on (v0.4.46 row 67).
@@ -488,7 +499,7 @@ pub struct PatchRefusal {
 
 impl ElementPatch {
     /// Read a patch as the control plane sends one: `{ visible?, opacity?,
-    /// transform?, crop?, chromaKey?, effects?, entrance?, audio?, frame? }`: the
+    /// transform?, crop?, chromaKey?, effects?, entrance?, audio?, frame?, chart? }`: the
     /// box and the part of the picture in it are two, so that a move leaves
     /// the part as it is.
     pub fn read(v: &serde_json::Value) -> Result<Self, PatchRefusal> {
@@ -521,6 +532,7 @@ impl ElementPatch {
                 "chromaKey" => patch.key = Some(Key::read(value).map_err(bad)?),
                 "effects" => patch.effects = Named::read(value).map_err(bad)?,
                 "frame" => patch.frame = FrameNamed::read(value).map_err(bad)?,
+                "chart" => patch.chart = crate::chart::Named::read(value).map_err(bad)?,
                 "entrance" => patch.entrance = Some(Entrance::read(value).map_err(bad)?),
                 "audio" => patch.sound = Sound::read(value).map_err(bad)?,
                 other => {
@@ -542,6 +554,7 @@ impl ElementPatch {
         self.key = over.key.or(self.key);
         self.effects = self.effects.with(over.effects);
         self.frame = std::mem::take(&mut self.frame).with(&over.frame);
+        self.chart.merge(&over.chart);
         self.entrance = over.entrance.or(self.entrance);
         self.sound = Sound {
             gain_db: over.sound.gain_db.or(self.sound.gain_db),
@@ -577,6 +590,7 @@ impl ElementPatch {
             key: if other.key.is_some() { None } else { self.key },
             effects: self.effects.without(other.effects),
             frame: self.frame.without(&other.frame),
+            chart: self.chart.without(&other.chart),
             entrance: if other.entrance.is_some() {
                 None
             } else {
@@ -730,6 +744,8 @@ pub struct ElementSpec {
     pub effects: Effects,
     /// `frame` (§7.19).
     pub frame: Frame,
+    /// `chart` (§7.20): how one shows its numbers.
+    pub chart: crate::chart::Way,
     pub opacity: f32,
     /// `enterAnimation.durationFrames`, if the element declares one. The
     /// overlay level reads these to bound a show/hide animation (§7.10); the
@@ -777,6 +793,11 @@ impl ElementSpec {
     /// Words in a frame, and no picture (§7.19).
     pub fn is_card(&self) -> bool {
         self.kind == "card"
+    }
+
+    /// The lines of a file of numbers (§7.20).
+    pub fn is_chart(&self) -> bool {
+        self.kind == "chart"
     }
 }
 
@@ -905,6 +926,18 @@ impl PackageIndex {
                     }
                     Err(e) => {
                         tracing::warn!(asset = id, error = %e, "font asset unreadable; skipping")
+                    }
+                }
+                continue;
+            }
+            if kind == "chart" {
+                // Preflight has refused one that does not read.
+                match nbe_core::chart::ChartData::read(&package_root.join(src)) {
+                    Ok(data) => {
+                        idx.charts.insert(id.to_string(), data.into());
+                    }
+                    Err(why) => {
+                        tracing::warn!(asset = id, %why, "chart asset unreadable; skipping")
                     }
                 }
                 continue;
@@ -1217,6 +1250,7 @@ impl PackageIndex {
                     .iter()
                     .any(|(layer, _)| match &layer.source {
                         LayerSource::Image(a) => a == asset_id,
+                        LayerSource::Chart { asset_id: a, .. } => a == asset_id,
                         LayerSource::Video { asset_id: a, .. } => a == asset_id,
                         // A solid shows no asset, whatever the element names.
                         LayerSource::Solid(_) => false,
@@ -1584,7 +1618,7 @@ impl PackageIndex {
         self.asset_kind
             .insert(id.to_string(), kind.as_str().to_string());
         let element = element_spec(&serde_json::json!({
-            "id": id, "kind": "clip", "z": 0, "assetId": id,
+            "id": id, "kind": kind.element(), "z": 0, "assetId": id,
         }));
         self.media_shapes.remove(id);
         let mut own: Vec<ElementSpec> = element.into_iter().collect();
@@ -1622,6 +1656,7 @@ impl PackageIndex {
         }
         self.asset_kind.remove(id);
         self.images.remove(id);
+        self.charts.remove(id);
         self.media_shapes.remove(id);
         if let Some(kind) = self.missing.get(id) {
             self.asset_kind.insert(id.to_string(), kind.clone());
@@ -1641,6 +1676,7 @@ impl PackageIndex {
     pub fn load_without(&mut self, ids: &[String]) {
         for id in ids {
             self.images.remove(id);
+            self.charts.remove(id);
             if let Some(kind) = self.asset_kind.get(id) {
                 self.missing.insert(id.clone(), kind.clone());
             }
@@ -1755,14 +1791,28 @@ impl PackageIndex {
     fn at_rest(&self, e: &ElementSpec, patch: &ElementPatch) -> (Look, Frame) {
         let rect = patch.rect.unwrap_or(e.rect);
         let frame = patch.frame.on(&e.frame);
+        let shape = frame.on(rect, !e.is_card());
+        let chart = self.chart_of(e).map(|data| {
+            let place = shape.map_or(rect, |s| crate::frame::part_of(rect, s.plan.picture));
+            let way = patch.chart.on(&e.chart);
+            let shape = crate::chart::Shape::of(data.numbers(), &way, place, shape.as_ref());
+            crate::chart::Seen::there(shape)
+        });
         let look = Look {
             alpha: patch.opacity.unwrap_or(e.opacity),
             rect,
             crop: patch.crop.unwrap_or(e.crop),
             effects: patch.effects.on(e.effects),
-            frame: frame.on(rect, !e.is_card()),
+            frame: shape,
+            chart,
         };
         (look, frame)
+    }
+
+    /// The numbers `e` shows, when it is a chart and they are there.
+    fn chart_of(&self, e: &ElementSpec) -> Option<&crate::chart::Data> {
+        let file = e.asset_id.as_deref().filter(|_| e.is_chart());
+        self.charts.get(file?)
     }
 
     /// The frame round `e` as it is drawn, `look` being what is seen of it.
@@ -1789,13 +1839,14 @@ impl PackageIndex {
         Some(Framed { shape, lines })
     }
 
-    /// The words in the frames of the show, as they are laid out where each is
-    /// to be: those of `element`, in `scene` or wherever it is, with `patch`
-    /// laid over it, or all there are.
+    /// The words in the frames of the show, and those of its charts, as they are
+    /// laid out where each is to be: those of `element`, in `scene` or wherever
+    /// it is, with `patch` laid over it, or all there are.
     pub fn framed_words(
         &self,
         element: Option<(&str, Option<&str>, &ElementPatch)>,
-    ) -> Vec<crate::frame::Line> {
+    ) -> Vec<crate::text_prep::Said> {
+        use crate::text_prep::Said;
         let scenes = self.scenes.iter().map(|(id, els)| (Some(id.as_str()), els));
         let places = scenes.chain(self.overlays.values().map(|els| (None, els)));
         let mut out = Vec::new();
@@ -1811,7 +1862,13 @@ impl PackageIndex {
                 let (there, frame) = self.at_rest(e, &patch);
                 if let Some(shape) = &there.frame {
                     let id = scene_patch_key(scene.unwrap_or_default(), &e.id);
-                    out.extend(frame.lines(&id, there.rect, shape));
+                    let lines = frame.lines(&id, there.rect, shape);
+                    out.extend(lines.into_iter().map(Said::Line));
+                }
+                if let (Some(data), Some(seen)) = (self.chart_of(e), &there.chart) {
+                    let sheet = data.sheet(&seen.to);
+                    let scene = scene.unwrap_or_default().to_string();
+                    out.push(Said::Sheet { scene, sheet });
                 }
             }
         }
@@ -2063,6 +2120,15 @@ impl PackageIndex {
             },
             // Words in a frame: there is no picture in it.
             "card" => LayerSource::Solid([0.0; 4]),
+            // How it is seen now is in its look, below.
+            "chart" => {
+                let data = self.chart_of(e)?.clone();
+                LayerSource::Chart {
+                    asset_id: e.asset_id.clone()?,
+                    seen: self.look_at(e, scene, at)?.chart?,
+                    data,
+                }
+            }
             // Those of its pictures that are there: one that is still loading,
             // or that the show is without, is passed over.
             "slideshow" => {
@@ -2233,6 +2299,11 @@ fn element_spec(e: &serde_json::Value) -> Option<ElementSpec> {
             .and_then(|v| Effects::read(v).ok())
             .unwrap_or_default(),
         frame,
+        chart: e
+            .get("chart")
+            .and_then(|v| crate::chart::Named::read(v).ok())
+            .unwrap_or_default()
+            .on(&Default::default()),
         opacity,
         // Preflight has refused one that does not read.
         entrance: e.get("entrance").and_then(|v| Entrance::read(v).ok()),
@@ -2477,6 +2548,7 @@ fn move_key(source: &LayerSource) -> Option<String> {
         LayerSource::Live { source_id } => Some(format!("live:{source_id}")),
         LayerSource::Video { asset_id, .. } => Some(format!("video:{asset_id}")),
         LayerSource::Image(asset_id) => Some(format!("image:{asset_id}")),
+        LayerSource::Chart { asset_id, .. } => Some(format!("chart:{asset_id}")),
         LayerSource::Text(t) => Some(format!("text:{}", t.element_id)),
         LayerSource::Slides { element_id, .. } => Some(format!("slides:{element_id}")),
         LayerSource::Together { scene, .. } => scene.as_ref().map(|s| format!("scene:{s}")),
@@ -2601,6 +2673,18 @@ pub fn move_between(
                         lerp(a[2], b[2]),
                         lerp(a[3], b[3]),
                     ]),
+                    (
+                        LayerSource::Chart { seen: a, .. },
+                        LayerSource::Chart {
+                            asset_id,
+                            data,
+                            seen: b,
+                        },
+                    ) => LayerSource::Chart {
+                        asset_id: asset_id.clone(),
+                        data: data.clone(),
+                        seen: crate::chart::Seen::between(Some(*a), Some(*b), e).unwrap_or(*b),
+                    },
                     _ => l.source.clone(),
                 };
                 let from_to = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| lerp(a[i], b[i]));

@@ -63,7 +63,7 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     public internal(set) var hasWall = true
     /// Its colours and its edges, those that are not as they came (row 66).
     public internal(set) var effects: [ShowStateView.Effect: Double] = [:]
-    /// Those it can have: words have no picture, a slideshow shows its own as
+    /// Those it can have: words have no picture, a slideshow and a chart show their own as
     /// they are, and a group is a picture as large as the frame, whose corners
     /// are not those of what is in it.
     public internal(set) var canHave: [ShowStateView.Effect] = []
@@ -81,6 +81,12 @@ public struct ElementRow: Equatable, Sendable, Identifiable {
     public internal(set) var canWear = false
     public internal(set) var wears: ShowStateView.Frame? = nil
     public internal(set) var isCard = false
+    /// How it is shown, where it is a chart, and what there is to choose of it
+    /// (v0.4.46 row 70); nil until its file is read.
+    public internal(set) var chart: ShowStateView.Chart? = nil
+    public internal(set) var facts: ShowStateView.ChartFacts? = nil
+    /// Its place can have any shape: it fills it.
+    public var fills: Bool { wears != nil || chart != nil }
     /// Its pictures and how they go, where it is a slideshow (v0.4.46 row 62).
     public internal(set) var slides: ShowStateView.Slides? = nil
     /// Several things of the scene as one (v0.4.46 row 60). Its rows follow it.
@@ -205,7 +211,10 @@ public enum WallColor: String, CaseIterable, Sendable, Identifiable {
 /// is, its colours, its edges; in a low window its line takes turns with
 /// another, which is one of them then.
 public enum RowDial: Hashable, Sendable {
-    case solid, sound, effect(ShowStateView.Effect), frame(FramePart), background, slides
+    case solid, sound, effect(ShowStateView.Effect), frame(FramePart), background, slides, chart
+
+    /// Not the fader's, but the line's below, whose turn it is.
+    public var isBelow: Bool { self == .background || self == .slides || self == .chart }
 
     public var word: String {
         switch self {
@@ -213,6 +222,7 @@ public enum RowDial: Hashable, Sendable {
         case .sound: "Sound"
         case .background: "Remove"
         case .slides: "Goes"
+        case .chart: "Shown"
         case .effect(.brightness): "Light"
         case .effect(.contrast): "Contrast"
         case .effect(.saturation): "Color"
@@ -231,6 +241,7 @@ public enum RowDial: Hashable, Sendable {
         case .sound: "How Loud"
         case .background: "Remove a Color"
         case .slides: "How It Goes"
+        case .chart: "How It Is Shown"
         case .effect(.corners): "Round Corners"
         case .effect(.sharpness): "Sharpness"
         case .effect: word
@@ -250,6 +261,7 @@ public enum RowDial: Hashable, Sendable {
         case .sound: "How loud the sound of \(name) is: at 100% as it came. Drag to change it; double-click for as it came"
         case .background: "What is taken out of the picture behind \(name)"
         case .slides: "How \(name) goes from one picture to the next"
+        case .chart: "Whether each line of \(name) has a panel of its own"
         case .effect(.brightness): "How light \(name) is: a dark picture lighter, a bright one darker. \(back)"
         case .effect(.contrast): "How far the light and the dark of \(name) are apart. \(back)"
         case .effect(.saturation): "How full the colors of \(name) are: at -100% it is black and white. \(back)"
@@ -329,14 +341,21 @@ public enum ElementInspector {
     private static func row(_ e: ShowStateView.SceneElement, show: ShowStateView?, inputs: [InputRow], names: [String: String], package: String?) -> ElementRow {
         // v0.4.46 row 36: a file put into the show goes by its own name.
         let file = show?.files?.first { e.source?.kind == "asset" && $0.id == e.source?.id }
-        let (name, detail, symbol) = file.map { ($0.name, $0.kind == "video" ? "video" : "picture", $0.kind == "video" ? "film.fill" : "photo.fill") }
+        let (name, detail, symbol) = file.map { f in
+            switch MediaFiles.kind(f.kind) {
+            case .chart: (f.name, "chart", ChartLook.symbol)
+            case .picture: (f.name, "picture", "photo.fill")
+            case .video, .sound: (f.name, "video", "film.fill")
+            }
+        }
             ?? words(e, show: show, inputs: inputs)
         let input = e.source.flatMap { s in inputs.first { $0.id == "\(s.kind):\(s.id ?? "")" } }
         let key = InputNames.element(e.id, show: package)
         let (crop, planned, plan) = (e.crop ?? .all, e.declared.crop ?? .all, e.declared.box)
-        // A camera, a guest and a page have the View's shape; a file has the
-        // one the show gave it, or its own where that is a frame's.
-        let shape: Double = if e.source?.kind != "asset" || plan.w <= 0 || plan.h <= 0 {
+        // A camera, a guest and a page have the View's shape, and a chart that
+        // of its place; a file has the one the show gave it, or its own where
+        // that is a frame's.
+        let shape: Double = if e.source?.kind != "asset" || e.kind == "chart" || plan.w <= 0 || plan.h <= 0 {
             1
         } else if e.declared.frame?.isThere == true {
             show?.media?.first { $0.id == e.source?.id }?.shape ?? 1
@@ -351,15 +370,17 @@ public enum ElementInspector {
             movable: !e.boxFixed,
             changed: e.visible != e.declared.visible || abs(e.opacity - e.declared.opacity) > 0.0005 || e.box != e.declared.box
                 || crop != planned || e.wall != e.declared.wall || effects(e.effects) != effects(e.declared.effects) || e.sound != e.declared.sound || e.entrance != e.declared.entrance
-                || (e.frame ?? .none) != (e.declared.frame ?? .none),
+                || (e.frame ?? .none) != (e.declared.frame ?? .none) || e.chart != e.declared.chart,
             declared: e.declared)
         row.isCard = e.kind == "card"
         row.canWear = row.movable && e.kind != "group" && !row.isCard
         row.wears = row.isCard ? e.frame ?? .none : row.canWear && e.frame?.isThere == true ? e.frame : nil
-        row.hasWall = row.canWear && e.kind != "sceneRef" && e.kind != "slideshow"
+        row.hasWall = row.canWear && e.kind != "sceneRef" && e.kind != "slideshow" && e.kind != "chart"
+        row.chart = e.chart
+        row.facts = e.chart == nil ? nil : show?.media?.first { $0.id == e.source?.id }?.chart
         row.slides = e.slides
         // In a frame it is the frame's corners that are round.
-        row.canHave = !row.movable || row.isCard || e.kind == "slideshow" ? [] : ShowStateView.Effect.allCases.filter { $0 != .corners || (e.kind != "group" && row.wears == nil) }
+        row.canHave = !row.movable || row.isCard || e.kind == "slideshow" || e.kind == "chart" ? [] : ShowStateView.Effect.allCases.filter { $0 != .corners || (e.kind != "group" && row.wears == nil) }
         row.effects = effects(e.effects)
         row.sound = e.sound
         row.entrance = e.entrance
@@ -384,6 +405,8 @@ public enum ElementInspector {
             return (row?.name ?? "Web page", "web page", "globe")
         case ("asset", let id?) where show?.media?.contains { $0.id == id && $0.kind == "image" } == true:
             return (SoundName.of(id), "picture", "photo.fill")
+        case ("asset", let id?) where e.kind == "chart":
+            return (SoundName.of(id), "chart", ChartLook.symbol)
         case ("asset", let id?):
             return (SoundName.of(id), e.kind == "videoLoop" ? "video, looping" : "clip", "film.fill")
         case ("scene", let id?):
@@ -422,7 +445,7 @@ public enum ElementInspector {
 
     /// `shown`: it is seen from now on, where it was hidden: it comes there.
     public static func place(_ preset: BoxPreset, _ row: ElementRow, in scene: InspectedScene, everyScene: Bool, shown: Bool = false) -> ShellCommand {
-        .elementSet(elementId: row.id, scope: scope(scene, everyScene), visible: shown && !row.visible ? true : nil, box: row.kept(at: preset.box(for: row)), over: row.wears == nil ? glide : boxGlide)
+        .elementSet(elementId: row.id, scope: scope(scene, everyScene), visible: shown && !row.visible ? true : nil, box: row.kept(at: preset.box(for: row)), over: row.fills ? boxGlide : glide)
     }
 
     /// Where the hand has it, at once: it is the hand that moves it. `crop`:
@@ -476,9 +499,19 @@ public enum ElementInspector {
     /// `low`: the line below has no room of its own.
     public static func dials(_ row: ElementRow, low: Bool) -> [[RowDial]] {
         let effects = [row.canHave.filter(\.bothWays), row.canHave.filter { !$0.bothWays }].map { $0.map(RowDial.effect) }
-        let below: [RowDial] = !low ? [] : row.slides != nil ? [.slides] : row.hasWall ? [.background] : []
+        let below: [RowDial] = !low ? [] : row.slides != nil ? [.slides] : row.chart != nil ? [.chart] : row.hasWall ? [.background] : []
         let frame = row.wears == nil ? [] : FramePart.allCases.map(RowDial.frame)
         return ([row.sound == nil ? [.solid] : [.solid, .sound]] + [frame] + effects + [below]).filter { !$0.isEmpty }
+    }
+
+    /// What the fader's line is on: what was chosen, never something the row has
+    /// none of. Until something is chosen it is how solid the element is; where
+    /// how a chart is shown takes turns with that, it goes first, as what a hand
+    /// comes to a chart for.
+    public static func on(_ chosen: RowDial?, _ row: ElementRow, low: Bool) -> RowDial {
+        let has = dials(row, low: low).joined()
+        if let chosen, has.contains(chosen) { return chosen }
+        return has.contains(.chart) ? .chart : .solid
     }
 
     /// The words of one in that menu: one that does something says how much.
@@ -545,7 +578,8 @@ public enum ElementInspector {
                            wall: row.declared.wall == row.wall ? nil : .init(row.declared.wall), effects: others.isEmpty ? nil : others,
                            sound: row.declared.sound == row.sound ? nil : row.declared.sound.map { .init(gainDb: $0.gainDb, muted: $0.muted) },
                            entrance: row.declared.entrance == row.entrance ? nil : row.declared.entrance.map { .init(kind: $0.kind, durationFrames: $0.durationFrames) },
-                           frame: (row.declared.frame ?? .none) == (row.wears ?? .none) ? nil : .init(row.declared.frame ?? .none), over: glide)
+                           frame: (row.declared.frame ?? .none) == (row.wears ?? .none) ? nil : .init(row.declared.frame ?? .none),
+                           chart: row.declared.chart == row.chart ? nil : row.declared.chart.map { .init($0) }, over: glide)
     }
 
     // MARK: The room it has
@@ -569,7 +603,8 @@ public enum ElementInspector {
     public static let gap = 4.0
     /// The open row's controls: opacity, background, places, and the plan. In
     /// a low window the first two take turns on one line. A slideshow has how
-    /// it goes in the background's place, and a line of its pictures.
+    /// it goes in the background's place, and a line of its pictures; a chart
+    /// how it is shown, and its lines.
     static let openHeight = 132.0, lowOpenHeight = 100.0
     static let slidesHeight = Slideshow.pictureHeight + 8
     /// What is in a frame has two lines for its words.
@@ -578,7 +613,7 @@ public enum ElementInspector {
 
     /// The most that one of `rows` has more than others when it is open.
     public static func more(_ rows: [ElementRow]) -> Double {
-        rows.map { ($0.slides == nil ? 0 : slidesHeight) + ($0.wears == nil ? 0 : wordsHeight) }.max() ?? 0
+        rows.map { ($0.slides == nil ? 0 : slidesHeight) + ($0.wears == nil ? 0 : wordsHeight) + ChartLook.height($0) }.max() ?? 0
     }
 
     /// Whether `count` rows with all of the open one's controls are too high;

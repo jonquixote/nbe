@@ -903,6 +903,14 @@ fn rust_and_typescript_agree_on_the_media_fields() {
         }),
         duration_frames: Some(74),
         has_audio: true,
+        chart: Some(nbe_protocol::ChartFacts {
+            title: "Two runs".into(),
+            lines: vec![nbe_protocol::ChartLine {
+                id: "people".into(),
+                name: "World population".into(),
+            }],
+            cases: vec!["Business as usual".into()],
+        }),
         reason: Some("words".into()),
     };
     let bare = nbe_protocol::MediaReport {
@@ -910,6 +918,7 @@ fn rust_and_typescript_agree_on_the_media_fields() {
         transform: None,
         duration_frames: None,
         has_audio: false,
+        chart: None,
         reason: None,
         ..report.clone()
     };
@@ -922,7 +931,8 @@ fn rust_and_typescript_agree_on_the_media_fields() {
         value,
         serde_json::json!({"v": PROTOCOL_VERSION, "kind": "media", "media": [
             {"id": "media-storm", "state": "ready", "transform": {"x": 0.25, "y": 0.0, "w": 0.5, "h": 1.0},
-             "durationFrames": 74, "hasAudio": true, "reason": "words"},
+             "durationFrames": 74, "hasAudio": true, "reason": "words",
+             "chart": {"title": "Two runs", "lines": [{"id": "people", "name": "World population"}], "cases": ["Business as usual"]}},
             {"id": "media-storm", "state": "loading", "hasAudio": false},
         ]})
     );

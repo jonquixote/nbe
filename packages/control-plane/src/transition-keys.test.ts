@@ -171,7 +171,8 @@ test("what is set of a key is kept beside what is not, and a shape and a picture
     [{ kind: "wipe", color: "#ffffff" }, /a wipe has no color/],
     [{ kind: "wipe", shape: "circle", picture: { assetId: "ramp" } }, /not both/],
     [{ kind: "wipe", picture: { assetId: "clip" } }, /not a picture/],
-    [{ kind: "wipe", picture: { file: "storm-1.mp4", name: "Storm" } }, /not by a video/],
+    [{ kind: "wipe", picture: { file: "storm-1.mp4", name: "Storm" } }, /by a picture, and by nothing else/],
+    [{ kind: "wipe", picture: { file: "ships-1.csv", name: "Ships" } }, /by a picture, and by nothing else/],
     [{ kind: "wipe", shape: "star" }, /./],
   ] as const) {
     await assert.rejects(run("transition.set", payload), code("E_BAD_PAYLOAD", says), JSON.stringify(payload));

@@ -77,14 +77,17 @@ struct FileDropping: DropDelegate {
         }
     }
 
+    /// The files with numbers that the show draws as a chart (v0.4.46 row 70).
+    private static let charts: [UTType] = [.json, .commaSeparatedText]
+
     /// The Mac's own window for picking files, beside the board and not over
     /// its keys: the show goes on under it.
     @MainActor
     static func pick(_ what: String, _ picked: @escaping ([URL]) -> Void) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .image]
+        panel.allowedContentTypes = [.movie, .image] + charts
         panel.allowsMultipleSelection = true
-        panel.message = "Videos and pictures \(what)"
+        panel.message = "Videos, pictures and charts \(what). A chart is a .json or a .csv with numbers"
         panel.prompt = "Add"
         panel.begin { if $0 == .OK { picked(panel.urls) } }
     }
@@ -94,7 +97,7 @@ struct FileDropping: DropDelegate {
     @MainActor
     static func part(pictures: Bool, _ picked: @escaping ([URL]) -> Void) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = pictures ? [.movie, .image] : [.movie]
+        panel.allowedContentTypes = pictures ? [.movie, .image] + charts : [.movie]
         panel.allowsMultipleSelection = pictures
         panel.message = pictures ? "What shows while you go on talking. Several pictures are a slideshow" : "The video for this part of the story"
         panel.prompt = "Use This"
@@ -127,7 +130,7 @@ struct FileDropping: DropDelegate {
     @MainActor
     static func find(_ file: MissingFiles.File, show folder: String?, _ picked: @escaping ([URL]) -> Void) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = file.kind == "audio" ? [.audio] : [.movie, .image]
+        panel.allowedContentTypes = file.kind == "audio" ? [.audio] : file.kind == "chart" ? charts : [.movie, .image]
         panel.allowsMultipleSelection = true
         panel.message = "Find \(MissingFiles.name(file)), or a file to use in its place. Others that are missing are found beside it."
         panel.prompt = "Use This"

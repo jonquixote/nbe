@@ -103,6 +103,9 @@ pub struct AssetReport {
     pub cadence_ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<LoudnessSummary>,
+    /// v0.4.46 row 70: what there is to choose of a chart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<crate::chart::ChartFacts>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

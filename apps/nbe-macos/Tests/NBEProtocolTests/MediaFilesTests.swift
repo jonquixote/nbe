@@ -66,6 +66,7 @@ final class MediaFilesTests: XCTestCase {
         let kind = { (name: String) in MediaFiles.kind(URL(fileURLWithPath: "/x/\(name)")) }
         for v in ["a.mp4", "a.MOV", "a.m4v", "a.avi"] { XCTAssertEqual(kind(v), .video, v) }
         for p in ["a.png", "a.jpg", "a.HEIC", "a.gif", "a.webp", "a.tiff"] { XCTAssertEqual(kind(p), .picture, p) }
+        for c in ["a.json", "a.CSV"] { XCTAssertEqual(kind(c), .chart, c) }
         for n in ["a.pdf", "a.mp3", "a.wav", "a.txt", "a", "a.key"] { XCTAssertNil(kind(n), n) }
         XCTAssertEqual(MediaFiles.slug("Café: über—Clip (1)"), "cafe-uber-clip-1")
         XCTAssertEqual(MediaFiles.slug("日本"), "file")
@@ -110,6 +111,20 @@ final class MediaFilesTests: XCTestCase {
         XCTAssertEqual(try read(small, x: 0, y: 0).0, CGSize(width: 300, height: 200), "never made larger")
     }
 
+    /// Row 70: what is in it the render node says; the show's own copy is the file.
+    func testATableIsCopiedAsItIsUnlessItIsFarTooLarge() async throws {
+        let large = root.appendingPathComponent("large.json")
+        try Data(count: MediaFiles.mostOfAChart + 1).write(to: large)
+        let why = await refusal(large)
+        XCTAssertEqual(why, "large.json is too large for a chart")
+        let file = root.appendingPathComponent("Rain, by year.CSV")
+        try Data("year,Rain\n2000,1\n2001,2\n".utf8).write(to: file)
+        let name = try await MediaFiles.bring(file, into: folder)
+        XCTAssertNotNil(name.wholeMatch(of: #/rain-by-year-[0-9a-z]+-[0-9a-z]+\.csv/#), name)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name)), try Data(contentsOf: file))
+        XCTAssertEqual(there, [name])
+    }
+
     func testWhatCannotGoInSaysWhyAndLeavesNothing() async throws {
         let write = { (name: String, bytes: Data) -> URL in
             let u = self.root.appendingPathComponent(name)
@@ -118,11 +133,11 @@ final class MediaFilesTests: XCTestCase {
         }
         let words = Data("not a video".utf8)
         var why = await refusal(try write("notes.pdf", words))
-        XCTAssertEqual(why, "notes.pdf cannot be shown: drop a video or a picture")
+        XCTAssertEqual(why, "notes.pdf cannot be shown: drop a video, a picture or a chart")
         why = await refusal(try write("broken.mp4", words))
         XCTAssertEqual(why, "broken.mp4 is not a video this Mac can play. Save it as .mp4 or .mov")
         why = await refusal(try write("broken.png", words))
-        XCTAssertEqual(why, "broken.png cannot be shown: drop a video or a picture")
+        XCTAssertEqual(why, "broken.png cannot be shown: drop a video, a picture or a chart")
         why = await refusal(try write("empty.mp4", Data()))
         XCTAssertEqual(why, "empty.mp4 cannot be read")
         why = await refusal(root.appendingPathComponent("gone.mov"))

@@ -1310,6 +1310,40 @@
                     "strict": true
                   }
                 },
+                "chart": {
+                  "required": false,
+                  "hasDefault": false,
+                  "nullable": false,
+                  "value": {
+                    "type": "object",
+                    "keys": {
+                      "look": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "string",
+                          "enum": [
+                            "panels",
+                            "combined"
+                          ]
+                        }
+                      },
+                      "lines": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": true,
+                        "value": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "strict": true
+                  }
+                },
                 "entrance": {
                   "required": false,
                   "hasDefault": false,
@@ -3049,6 +3083,40 @@
                                 },
                                 "strict": true
                               }
+                            },
+                            "chart": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "look": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "panels",
+                                        "combined"
+                                      ]
+                                    }
+                                  },
+                                  "lines": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": true,
+                                    "value": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
                             }
                           },
                           "strict": true
@@ -3266,6 +3334,40 @@
                                         "house",
                                         "show"
                                       ]
+                                    }
+                                  }
+                                },
+                                "strict": true
+                              }
+                            },
+                            "chart": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "object",
+                                "keys": {
+                                  "look": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "string",
+                                      "enum": [
+                                        "panels",
+                                        "combined"
+                                      ]
+                                    }
+                                  },
+                                  "lines": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": true,
+                                    "value": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
                                     }
                                   }
                                 },
@@ -4274,6 +4376,40 @@
                                       },
                                       "strict": true
                                     }
+                                  },
+                                  "chart": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "object",
+                                      "keys": {
+                                        "look": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string",
+                                            "enum": [
+                                              "panels",
+                                              "combined"
+                                            ]
+                                          }
+                                        },
+                                        "lines": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": true,
+                                          "value": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string"
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "strict": true
+                                    }
                                   }
                                 },
                                 "strict": true
@@ -4491,6 +4627,40 @@
                                               "house",
                                               "show"
                                             ]
+                                          }
+                                        }
+                                      },
+                                      "strict": true
+                                    }
+                                  },
+                                  "chart": {
+                                    "required": false,
+                                    "hasDefault": false,
+                                    "nullable": false,
+                                    "value": {
+                                      "type": "object",
+                                      "keys": {
+                                        "look": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": false,
+                                          "value": {
+                                            "type": "string",
+                                            "enum": [
+                                              "panels",
+                                              "combined"
+                                            ]
+                                          }
+                                        },
+                                        "lines": {
+                                          "required": false,
+                                          "hasDefault": false,
+                                          "nullable": true,
+                                          "value": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string"
+                                            }
                                           }
                                         }
                                       },
@@ -5748,6 +5918,40 @@
                           },
                           "strict": true
                         }
+                      },
+                      "chart": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "look": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "panels",
+                                  "combined"
+                                ]
+                              }
+                            },
+                            "lines": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": true,
+                              "value": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
                       }
                     },
                     "strict": true
@@ -5965,6 +6169,40 @@
                                   "house",
                                   "show"
                                 ]
+                              }
+                            }
+                          },
+                          "strict": true
+                        }
+                      },
+                      "chart": {
+                        "required": false,
+                        "hasDefault": false,
+                        "nullable": false,
+                        "value": {
+                          "type": "object",
+                          "keys": {
+                            "look": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": false,
+                              "value": {
+                                "type": "string",
+                                "enum": [
+                                  "panels",
+                                  "combined"
+                                ]
+                              }
+                            },
+                            "lines": {
+                              "required": false,
+                              "hasDefault": false,
+                              "nullable": true,
+                              "value": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
                               }
                             }
                           },

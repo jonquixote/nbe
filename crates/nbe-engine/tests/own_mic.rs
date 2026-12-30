@@ -273,16 +273,20 @@ impl Desk {
     }
 }
 
-/// The level of the tone `hz` in `buf`, in dBFS: its power in each twentieth of
-/// a second, and the mean of those. Over all of it at once, a hole of a
-/// thousandth of a second in the test microphone turns the rest of a 440 Hz
-/// tone against what came before it, and a voice that is there measures as none
-/// (two CI runs on 2026-12-23).
+/// The level of the tone `hz` in `buf`, in dBFS: its power in each fortieth of
+/// a second (whole waves of every tone here), and the mean of those. Over all
+/// of it at once, a hole of a thousandth of a second in the test microphone
+/// turns the rest of a 440 Hz tone against what came before it, and a voice
+/// that is there measures as none (two CI runs on 2026-12-23).
+///
+/// Such a hole also sounds at every other pitch for that moment, and a guest
+/// who is muted measured as -64.6 dBFS (two CI runs on 2026-12-28). So where no
+/// part has more than a hole puts there, it is the level of the middle one: a
+/// tone that is there at all, in any part, still counts in full.
 fn tone_at(buf: &[f32], hz: f64) -> f32 {
-    let part = (SAMPLE_RATE as usize / 20 * CHANNELS).min(buf.len());
-    let parts = buf.chunks_exact(part);
-    let n = parts.len() as f64;
-    let power: f64 = parts
+    let part = (SAMPLE_RATE as usize / 40 * CHANNELS).min(buf.len());
+    let mut parts: Vec<f64> = buf
+        .chunks_exact(part)
         .map(|p| {
             let (mut re, mut im) = (0.0f64, 0.0f64);
             for (i, frame) in p.as_chunks::<CHANNELS>().0.iter().enumerate() {
@@ -292,8 +296,49 @@ fn tone_at(buf: &[f32], hz: f64) -> f32 {
             }
             (re * re + im * im) * (2.0 * CHANNELS as f64 / part as f64).powi(2)
         })
-        .sum();
-    (10.0 * (power / n).max(1e-18).log10()) as f32
+        .collect();
+    parts.sort_by(f64::total_cmp);
+    let power = match parts.last() {
+        Some(loudest) if *loudest < SMEARED => parts[parts.len() / 2],
+        _ => parts.iter().sum::<f64>() / parts.len() as f64,
+    };
+    (10.0 * power.max(1e-18).log10()) as f32
+}
+
+/// The most that a hole in another tone of -20 dBFS puts at this one's pitch,
+/// in a fortieth of a second: -44 dBFS (computed for every place, length and
+/// phase of a hole, for 440, 880 and 1000 Hz). -40, as a power.
+const SMEARED: f64 = 1e-4;
+
+#[test]
+fn a_hole_in_one_tone_is_not_another_tone() {
+    // `on` with a hole every 70 ms, each of another length, and for `also` ms
+    // a tone of 1000 Hz beside it.
+    let heard = |also: usize| {
+        let ms = SAMPLE_RATE as usize / 1000;
+        let wave = |hz: f64, i: usize| {
+            0.1 * (2.0 * std::f64::consts::PI * hz * i as f64 / SAMPLE_RATE as f64).sin()
+        };
+        let mut played = 0;
+        let mut buf = Vec::new();
+        for i in 0..300 * ms {
+            let (nth, at) = (i / (70 * ms), i % (70 * ms));
+            let mut now = 0.0;
+            if !(30 * ms..30 * ms + (nth + 1) * 24).contains(&at) {
+                now = wave(440.0, played);
+                played += 1;
+            }
+            if i < also * ms {
+                now += wave(1_000.0, i);
+            }
+            buf.extend([now as f32; CHANNELS]);
+        }
+        tone_at(&buf, 1_000.0)
+    };
+    assert!(heard(0) < SILENT, "none there: {:.1}", heard(0));
+    // In one of its twelve parts it is there, and counts.
+    assert!((-32.0..-30.0).contains(&heard(25)), "{:.1}", heard(25));
+    assert!((-21.0..-19.0).contains(&heard(300)), "{:.1}", heard(300));
 }
 
 fn voice(buf: &[f32]) -> f32 {

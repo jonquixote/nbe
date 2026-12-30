@@ -212,16 +212,12 @@ struct Told {
     inputs: Vec<nbe_protocol::InputReport>,
 }
 
-/// The level of the tone `hz` in `buf`, in dBFS: its power in each twentieth of
-/// a second, and the mean of those. Over all of it at once, a hole of a
-/// thousandth of a second in the test microphone turns the rest of a 440 Hz
-/// tone against what came before it, and a voice that is there measures as none
-/// (two CI runs on 2026-12-23).
+/// The level of the tone `hz` in `buf`, in dBFS, whatever holes the test
+/// microphone has on a busy machine: as in `own_mic.rs`, which says why.
 fn tone_at(buf: &[f32], hz: f64) -> f32 {
-    let part = (SAMPLE_RATE as usize / 20 * CHANNELS).min(buf.len());
-    let parts = buf.chunks_exact(part);
-    let n = parts.len() as f64;
-    let power: f64 = parts
+    let part = (SAMPLE_RATE as usize / 40 * CHANNELS).min(buf.len());
+    let mut parts: Vec<f64> = buf
+        .chunks_exact(part)
         .map(|p| {
             let (mut re, mut im) = (0.0f64, 0.0f64);
             for (i, frame) in p.as_chunks::<CHANNELS>().0.iter().enumerate() {
@@ -231,9 +227,19 @@ fn tone_at(buf: &[f32], hz: f64) -> f32 {
             }
             (re * re + im * im) * (2.0 * CHANNELS as f64 / part as f64).powi(2)
         })
-        .sum();
-    (10.0 * (power / n).max(1e-18).log10()) as f32
+        .collect();
+    parts.sort_by(f64::total_cmp);
+    let power = match parts.last() {
+        Some(loudest) if *loudest < SMEARED => parts[parts.len() / 2],
+        _ => parts.iter().sum::<f64>() / parts.len() as f64,
+    };
+    (10.0 * power.max(1e-18).log10()) as f32
 }
+
+/// The most that a hole in another tone of -20 dBFS puts at this one's pitch,
+/// in a fortieth of a second: -44 dBFS (computed for every place, length and
+/// phase of a hole, for 440, 880 and 1000 Hz). -40, as a power.
+const SMEARED: f64 = 1e-4;
 
 /// The test microphones are at -20 dBFS; a busy machine has room.
 fn heard(level: f32) -> bool {

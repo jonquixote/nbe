@@ -9,7 +9,7 @@
 import { CpError, ELEMENT_PATCHES_DIRECTIVE, RUNDOWN_ITEMS_DIRECTIVE, type AskedElement, type AskedSlides } from "../protocol.js";
 import type { CommandRegistry, DispatchDeps, HandlerCtx, HandlerOutput } from "../dispatch.js";
 import { scenePatchKey, type ControlPlaneState, type Edit } from "../state.js";
-import { asked, asWas, elementsOf, nestingFault, sceneIdFor, sceneNow, slidesIn, stayingPut, whatChanged, type Look, type ShowScene, type SlidesChange, type Wanted } from "../scenes.js";
+import { asked, asWas, elementsOf, nestingFault, sceneIdFor, sceneNow, slidesIn, stayingPut, whatChanged, type Look, type ShowScene, type SlidesChange, type Source, type Wanted } from "../scenes.js";
 import { mediaKind, mustBeInFolder } from "../media.js";
 import { has, sameWay, type Switch, type SwitchKind } from "../transitions.js";
 import { adding, asWritten, moved, removing, skipping, withFound, withGraphic, withMedia, withNewScene, withoutGraphic, withScene, withSwitch, type RundownPlan, type SceneGraphic } from "../rundown.js";
@@ -106,7 +106,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
           if (!has.includes(p.assetId)) state.requirePicture(p.assetId);
           return p.assetId;
         }
-        if (mediaKind(p.file) !== "image") throw new CpError("E_BAD_PAYLOAD", "a slideshow shows pictures, not videos");
+        if (mediaKind(p.file) !== "image") throw new CpError("E_BAD_PAYLOAD", "a slideshow shows pictures, and nothing else");
         const put = withFile(state, plan, p.file, p.name);
         plan = put.plan;
         return put.sceneId;
@@ -129,7 +129,11 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const { file: _, name: __, ...as } = w;
       return { ...as, source: { kind: "media", id: put.sceneId } };
     });
-    return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), (id) => (plan.media.some((m) => m.id === id) ? { kind: "media", id } : state.ownMedia(id))) };
+    const media = (id: string): Source | null => {
+      const put = plan.media.find((m) => m.id === id);
+      return put ? { kind: "media", id, ...(put.kind === "chart" && { own: "chart" }) } : state.ownMedia(id);
+    };
+    return { plan, elements: asked(want, now, plan.scenes, state.writtenScenes(), media) };
   };
   /** A graphic as a command carries it: from a template of the loaded show. */
   const graphicOf = (state: ControlPlaneState, given: Record<string, unknown>): Omit<SceneGraphic, "itemId"> => {
@@ -249,6 +253,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
         if (gone.kind === "alphaVideo") throw new CpError("E_FORBIDDEN_STATE", `${gone.source} is a see-through video: put it back in the show's folder and open the show again`);
         const kind = mediaKind(file);
         if ((gone.kind === "audio") !== (kind === "audio")) throw new CpError("E_BAD_PAYLOAD", gone.kind === "audio" ? `${gone.source} is a sound: choose a sound` : `${gone.source} is not a sound: choose a video or a picture`);
+        if ((gone.kind === "chart") !== (kind === "chart")) throw new CpError("E_BAD_PAYLOAD", gone.kind === "chart" ? `${gone.source} is a chart: choose a .json or a .csv` : `${gone.source} is not a chart: choose a video or a picture`);
         mustHaveFile(state, file);
         return { id: assetId, file, name, kind };
       });
@@ -293,7 +298,7 @@ export function rundownHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const { matteAssetId: was, ...now } = plan.switches[kind] ?? state.writtenSwitch(kind);
       let matteAssetId = given.shape === undefined ? was : undefined;
       if (picture && "file" in picture) {
-        if (mediaKind(picture.file) !== "image") throw new CpError("E_BAD_PAYLOAD", "a wipe goes by a picture, not by a video");
+        if (mediaKind(picture.file) !== "image") throw new CpError("E_BAD_PAYLOAD", "a wipe goes by a picture, and by nothing else");
         const added = withFile(state, plan, picture.file, picture.name);
         plan = added.plan;
         matteAssetId = added.sceneId;

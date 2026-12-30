@@ -104,6 +104,24 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
                     "badSlides: {what} \"{hid}\" element \"{eid}\" shows \"{picture}\", {why} (SPEC §7.17)"
                 ));
             }
+            // v0.4.46 row 70: a chart is a file of numbers, and nothing else
+            // shows one.
+            let of = el.get("assetId").and_then(|a| a.as_str()).unwrap_or("");
+            let file = assets.iter().find(|a| id_of(a) == of);
+            let is_chart = file.map(|a| a.get("kind").and_then(|k| k.as_str()) == Some("chart"));
+            let why = match (kind, is_chart) {
+                ("chart", None) => Some("which the package does not declare"),
+                ("chart", Some(false)) => Some("which is not a chart (a chart asset)"),
+                ("clip" | "videoLoop", Some(true)) => {
+                    Some("which is a chart: only an element of kind \"chart\" shows one")
+                }
+                _ => None,
+            };
+            if let Some(why) = why {
+                error(format!(
+                    "badChart: {what} \"{hid}\" element \"{eid}\" shows \"{of}\", {why} (SPEC §7.20)"
+                ));
+            }
             let does_nothing = match kind {
                 "slideshow" => Some((
                     "Slides",
@@ -114,6 +132,11 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
                     "Card",
                     "is words in a frame, which have no picture to colour".to_string(),
                     "7.19",
+                )),
+                "chart" => Some((
+                    "Chart",
+                    "is a chart, which has the colours that tell its lines apart".to_string(),
+                    "7.20",
                 )),
                 "graphic" | "ticker" | "clock" => Some((
                     "NoPicture",
@@ -144,6 +167,10 @@ pub fn unbuilt_findings(manifest: &serde_json::Value) -> Vec<Finding> {
             } else if kind == "card" {
                 warnings.push(format!(
                     "chromaKeyCard: {what} \"{hid}\" element \"{eid}\" is words in a frame, which have no picture to take a background out of: its chromaKey does nothing (SPEC §7.19)"
+                ));
+            } else if kind == "chart" {
+                warnings.push(format!(
+                    "chromaKeyChart: {what} \"{hid}\" element \"{eid}\" is a chart, which has no background to take out: its chromaKey does nothing (SPEC §7.20)"
                 ));
             } else if matches!(kind, "graphic" | "ticker" | "clock") {
                 warnings.push(format!(

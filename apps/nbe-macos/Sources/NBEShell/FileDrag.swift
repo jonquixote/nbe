@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import NBEProtocol
 
-// A video or a picture dragged onto the board from the Mac (v0.4.46 row 36).
+// A video, a picture or a chart dragged onto the board from the Mac (v0.4.46 rows 36 and 70).
 // It lands where a scene's tile would (`SceneDrag`), and does there what that
 // tile would do: among the scenes it is in the show, on the Preview it is next,
 // on the View it goes on air.
@@ -25,13 +25,13 @@ public struct FileDrag: Equatable, Sendable {
         let good = files.filter { MediaFiles.kind($0) != nil }
         names = good.map(MediaFiles.name)
         pictures = good.filter { MediaFiles.kind($0) == .picture }.count
-        cannot = files.isEmpty || !good.isEmpty ? nil : files.count == 1 ? MediaFiles.cannot(files[0]).words : "None of these is a video or a picture"
+        cannot = files.isEmpty || !good.isEmpty ? nil : files.count == 1 ? MediaFiles.cannot(files[0]).words : "None of these is a video, a picture or a chart"
         self.at = at
     }
 
     /// What the hand carries, in a few words.
     public var title: String {
-        guard let first = names.first else { return cannot ?? "A video or a picture" }
+        guard let first = names.first else { return cannot ?? "A video, a picture or a chart" }
         return names.count == 1 ? first : "\(first) and \(names.count - 1) more"
     }
 
@@ -122,7 +122,7 @@ public final class MediaDesk: ObservableObject {
     /// The pictures among `files`, in the show's media folder.
     public func pictures(_ files: [URL], model: ShellModel) async -> (pictures: [ShellCommand.Picture], why: String?) {
         var out: [ShellCommand.Picture] = []
-        var why = files.contains { MediaFiles.kind($0) == .video } ? "A slideshow shows pictures, not videos" : nil
+        var why = files.contains { MediaFiles.kind($0) == .video } ? "A slideshow shows pictures, not videos" : files.contains { MediaFiles.kind($0) == .chart } ? "A slideshow shows pictures, not charts" : nil
         for file in files where MediaFiles.kind(file) == .picture {
             let (there, not) = await fetch(file, model: model)
             if let there { out.append(.file(there, name: MediaFiles.name(file))) }

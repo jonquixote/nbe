@@ -44,7 +44,7 @@ public enum ShellCommand: Equatable, Sendable {
     /// (row 65), or at once.
     case elementSet(elementId: String, scope: String?, visible: Bool? = nil, opacity: Double? = nil, box: ShowStateView.Box? = nil,
                     crop: ShowStateView.Crop? = nil, wall: WallChange? = nil, effects: [ShowStateView.Effect: Double]? = nil,
-                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, frame: FrameChange? = nil, over: Int? = nil)
+                    sound: SoundChange? = nil, entrance: EntranceChange? = nil, frame: FrameChange? = nil, chart: ChartChange? = nil, over: Int? = nil)
     /// v0.4.46 row 62: a slideshow one picture on or back, or to one of them,
     /// in the scene `scope` where that is on a monitor.
     case slidesStep(elementId: String, scope: String? = nil, SlidesStep)
@@ -504,7 +504,7 @@ public enum ShellCommand: Equatable, Sendable {
     /// `element.set`'s: what is named, and nothing else.
     private static func changing(
         _ id: String, _ scope: String?, _ visible: Bool?, _ opacity: Double?, _ box: ShowStateView.Box?, _ crop: ShowStateView.Crop?, _ wall: WallChange?,
-        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ frame: FrameChange?, _ over: Int?
+        _ effects: [ShowStateView.Effect: Double]?, _ sound: SoundChange?, _ entrance: EntranceChange?, _ frame: FrameChange?, _ chart: ChartChange?, _ over: Int?
     ) -> [String: JSONValue] {
         var patch: [String: JSONValue] = [:]
         if let visible { patch["visible"] = .bool(visible) }
@@ -523,6 +523,7 @@ public enum ShellCommand: Equatable, Sendable {
         if let sound { patch["audio"] = .object(sound.json) }
         if let entrance { patch["entrance"] = .object(entrance.json) }
         if let frame { patch["frame"] = .object(frame.json) }
+        if let chart { patch["chart"] = .object(chart.json) }
         var payload: [String: JSONValue] = ["elementId": .string(id), "patch": .object(patch)]
         if let scope { payload["scope"] = .string(scope) }
         if let over { payload["overFrames"] = .number(Double(over)) }
@@ -613,8 +614,8 @@ public enum ShellCommand: Equatable, Sendable {
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
                 .merging(visible.map { ["visible": .bool($0)] } ?? [:]) { a, _ in a }
-        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let frame, let over):
-            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, frame, over)
+        case .elementSet(let id, let scope, let visible, let opacity, let box, let crop, let wall, let effects, let sound, let entrance, let frame, let chart, let over):
+            Self.changing(id, scope, visible, opacity, box, crop, wall, effects, sound, entrance, frame, chart, over)
         case .slidesStep(let id, let scope, let step):
             ["elementId": .string(id)]
                 .merging(scope.map { ["scope": .string($0)] } ?? [:]) { a, _ in a }
@@ -822,6 +823,26 @@ public struct FrameChange: Equatable, Sendable {
         for (key, value) in [("width", width), ("corners", corners), ("opacity", opacity), ("shadow", shadow)] { if let value { out[key] = .number(value) } }
         if let band { out["accent"] = band.accent.map(JSONValue.string) ?? .null }
         if let whole { out["whole"] = .bool(whole) }
+        return out
+    }
+}
+
+/// What a press changes about a chart (v0.4.46 row 70).
+public struct ChartChange: Equatable, Sendable {
+    public enum Lines: Equatable, Sendable { case all, only([String]) }
+
+    public var look: ShowStateView.Chart.Look?
+    public var lines: Lines?
+
+    public init(look: ShowStateView.Chart.Look? = nil, lines: Lines? = nil) { (self.look, self.lines) = (look, lines) }
+
+    /// All of it as `c` has it.
+    public init(_ c: ShowStateView.Chart) { self.init(look: c.look, lines: c.lines.map(Lines.only) ?? .all) }
+
+    fileprivate var json: [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        if let look { out["look"] = .string(look.rawValue) }
+        if let lines { out["lines"] = if case .only(let ids) = lines { .array(ids.map(JSONValue.string)) } else { .null } }
         return out
     }
 }

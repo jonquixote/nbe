@@ -99,9 +99,16 @@ export function elementHandlers(reg: CommandRegistry, _deps: DispatchDeps): void
       const { crop, ...transform } = moved ?? {};
       const ofItsPicture = chromaKey !== undefined || crop !== undefined || effects !== undefined;
       const kind = ctx.state.kindOf(elementId, scope);
-      if (ofItsPicture && (kind === "slideshow" || kind === "card")) {
-        const what = kind === "card" ? "is words in a frame, and has no picture" : "is a slideshow, which shows its pictures as they are";
-        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} ${what}. Nothing changed`);
+      const asItIs: Record<string, string> = {
+        slideshow: "is a slideshow, which shows its pictures as they are",
+        card: "is words in a frame, and has no picture",
+        chart: "is a chart, which is drawn whole and in its own colours",
+      };
+      if (ofItsPicture && kind !== undefined && kind in asItIs) {
+        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} ${asItIs[kind]}. Nothing changed`);
+      }
+      if (rest.chart !== undefined && kind !== "chart") {
+        throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is no chart. Nothing changed`);
       }
       if (rest.frame !== undefined && kind === "group") {
         throw new CpError("E_UNSUPPORTED_FEATURE", `element ${elementId} is a group: what is in it has a frame, each its own. Nothing changed`);

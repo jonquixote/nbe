@@ -340,7 +340,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.state = state
         }
     }
-    /// v0.4.46 row 64: every video and picture there is to put into a scene, the
+    /// v0.4.46 row 64: every video, picture and chart there is to put into a scene, the
     /// show's own before the files put into it.
     public var media: [Media]?
     public struct Media: Decodable, Equatable, Sendable, Identifiable {
@@ -348,7 +348,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public let id: String
         /// What the operator calls it; nil for one of the show's own.
         public let name: String?
-        /// video, image.
+        /// video, image, chart.
         public let kind: String
         /// loading, ready, failed, missing.
         public let state: String
@@ -359,7 +359,10 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// v0.4.46 row 69: how high its picture is by its width, 1 for one
         /// shaped as the View; nil for one that is not measured yet.
         public let shape: Double?
-        public init(id: String, name: String? = nil, kind: String, state: String = "ready", path: String? = nil, durationFrames: Int? = nil, shape: Double? = nil) {
+        /// v0.4.46 row 70: what there is to choose of a chart, once it is read.
+        public let chart: ChartFacts?
+        public init(id: String, name: String? = nil, kind: String, state: String = "ready", path: String? = nil, durationFrames: Int? = nil, shape: Double? = nil,
+                    chart: ChartFacts? = nil) {
             self.id = id
             self.name = name
             self.kind = kind
@@ -367,7 +370,20 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.path = path
             self.durationFrames = durationFrames
             self.shape = shape
+            self.chart = chart
         }
+    }
+    /// A chart's lines, and the cases each of them has.
+    public struct ChartFacts: Decodable, Equatable, Sendable {
+        public struct Line: Decodable, Equatable, Sendable, Identifiable {
+            public let id: String
+            public let name: String
+            public init(id: String, name: String) { (self.id, self.name) = (id, name) }
+        }
+        public let title: String
+        public let lines: [Line]
+        public let cases: [String]
+        public init(title: String, lines: [Line], cases: [String]) { (self.title, self.lines, self.cases) = (title, lines, cases) }
     }
     /// v0.4.46 row 44: the files the show was opened without. Nil without a
     /// show and from an older control plane.
@@ -504,6 +520,15 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public var isThere: Bool { width > 0 || opacity > 0 || shadow > 0 || hasWords }
     }
 
+    /// How a chart is shown (v0.4.46 row 70): each of its lines in a panel of
+    /// its own, or all in one; and which of them, nil for all.
+    public struct Chart: Decodable, Equatable, Sendable {
+        public enum Look: String, Decodable, Sendable, CaseIterable { case panels, combined }
+        public var look: Look
+        public var lines: [String]?
+        public init(look: Look = .panels, lines: [String]? = nil) { (self.look, self.lines) = (look, lines) }
+    }
+
     /// How an element comes into the picture, and goes the same way back
     /// (v0.4.46 row 65).
     public struct Entrance: Decodable, Equatable, Sendable {
@@ -550,8 +575,9 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             public let sound: Sound?
             public let entrance: Entrance?
             public let frame: Frame?
+            public let chart: Chart?
             public init(visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil, effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil,
-                        frame: Frame? = nil) {
+                        frame: Frame? = nil, chart: Chart? = nil) {
                 self.visible = visible
                 self.opacity = opacity
                 self.box = box
@@ -561,11 +587,12 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
                 self.sound = sound
                 self.entrance = entrance
                 self.frame = frame
+                self.chart = chart
             }
             /// Seen, all of it, at `box`, and it comes and goes as most do:
             /// as anything put in a scene is.
-            init(_ box: Box, sound: Sound? = nil, frame: Frame? = nil) {
-                self.init(visible: true, opacity: 1, box: box, sound: sound, entrance: .init(kind: .fade, durationFrames: 9), frame: frame)
+            init(_ box: Box, sound: Sound? = nil, frame: Frame? = nil, chart: Chart? = nil) {
+                self.init(visible: true, opacity: 1, box: box, sound: sound, entrance: .init(kind: .fade, durationFrames: 9), frame: frame, chart: chart)
             }
         }
         public let id: String
@@ -590,13 +617,15 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         /// What is round it, and its words (v0.4.46 row 69); nil where nothing
         /// was ever said of one.
         public private(set) var frame: Frame?
+        /// How it is shown, where it is a chart (v0.4.46 row 70).
+        public let chart: Chart?
         public private(set) var declared: Declared
         /// The fields this scene's own change holds, and those the change to
         /// every element with the id holds.
         public let changedHere: [String]
         public let changedEverywhere: [String]
         public init(id: String, kind: String, source: Source?, group: String? = nil, visible: Bool, opacity: Double, box: Box, crop: Crop? = nil, wall: Wall? = nil,
-                    effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil, frame: Frame? = nil, boxFixed: Bool, declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
+                    effects: [String: Double]? = nil, sound: Sound? = nil, entrance: Entrance? = nil, frame: Frame? = nil, chart: Chart? = nil, boxFixed: Bool, declared: Declared, changedHere: [String] = [], changedEverywhere: [String] = []) {
             self.id = id
             self.kind = kind
             self.source = source
@@ -610,6 +639,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             self.sound = sound
             self.entrance = entrance
             self.frame = frame
+            self.chart = chart
             self.boxFixed = boxFixed
             self.declared = declared
             self.changedHere = changedHere
@@ -627,7 +657,7 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
         public func wearing(_ frame: Frame) -> SceneElement {
             var e = self
             let d = declared
-            (e.frame, e.declared) = (frame, .init(visible: d.visible, opacity: d.opacity, box: d.box, crop: d.crop, wall: d.wall, effects: d.effects, sound: d.sound, entrance: d.entrance, frame: frame))
+            (e.frame, e.declared) = (frame, .init(visible: d.visible, opacity: d.opacity, box: d.box, crop: d.crop, wall: d.wall, effects: d.effects, sound: d.sound, entrance: d.entrance, frame: frame, chart: d.chart))
             return e
         }
 
@@ -824,9 +854,11 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
             let (inner, frame): (ShellCommand.SceneContent, Frame?) = if case .framed(let inner, let change) = given { (inner, Frame.none.after(change)) } else { (given, nil) }
             let (content, quiet) = if case .quiet(let inner) = inner { (inner, true) } else { (inner, false) }
             let made = { (kind: String, source: String, asset: String, box: Box?) in
-                let still = files?.first { $0.id == asset }.map { $0.kind == "image" } ?? asset.hasSuffix(".png")
-                let at = Declared(box ?? .full, sound: kind == "clip" && !still ? .init(gainDb: 0, muted: quiet) : nil)
-                return SceneElement(id: "\(source)-\(asset)", kind: kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, sound: at.sound, entrance: at.entrance, boxFixed: false, declared: at)
+                let is_ = files?.first { $0.id == asset }?.kind ?? Self.kind(asset)
+                let chart = kind == "clip" && is_ == "chart"
+                let at = Declared(box ?? .full, sound: kind == "clip" && is_ == "video" ? .init(gainDb: 0, muted: quiet) : nil, chart: chart ? Chart() : nil)
+                return SceneElement(id: "\(source)-\(asset)", kind: chart ? "chart" : kind, source: .init(kind: source, id: asset), visible: true, opacity: 1, box: at.box, sound: at.sound, entrance: at.entrance,
+                                    chart: at.chart, boxFixed: false, declared: at)
             }
             let element: SceneElement? = switch content {
             case .has(let e), .holds(let e, _): was.elements?.first { $0.id == e }?.within(groups[e])
@@ -849,13 +881,18 @@ public struct ShowStateView: Decodable, Equatable, Sendable {
 
     private typealias Declared = SceneElement.Declared
 
+    /// What a file of a fixture's show is, by its name.
+    private static func kind(_ file: String) -> String {
+        file.hasSuffix(".png") ? "image" : file.hasSuffix(".json") || file.hasSuffix(".csv") ? "chart" : "video"
+    }
+
     /// How far a fixture's file has come.
     @discardableResult
     public mutating func come(_ item: String, _ media: Item.Media) -> Item? {
         guard let i = rundown?.items.firstIndex(where: { $0.id == item }) else { return nil }
         rundown?.items[i].media = media
         rundown?.items[i].added = true
-        rundown?.items[i].clip = !media.file.hasSuffix(".png")
+        rundown?.items[i].clip = Self.kind(media.file) == "video"
         return rundown?.items[i]
     }
 

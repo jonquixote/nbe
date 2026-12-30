@@ -17,15 +17,15 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, frameSchema, soundSchema, type AskedElement, type FramePart, type Slides } from "./protocol.js";
+import { BOX_MOST, CpError, ElementBoxSchema, ElementSourceSchema, PLAIN_SLIDES, SCREEN, SlidesSchema, chartSchema, frameSchema, soundSchema, type AskedElement, type ChartPart, type FramePart, type Slides } from "./protocol.js";
 import type { ElementBox, PackageElement } from "./state.js";
 
 /** As the manifest's `Id`: an element's change in one scene is keyed `<scene>/<element>`. */
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/).max(128);
 
 
-/** As a show keeps what an element made on the board shows: of a file, which kind of the package's own it is (v0.4.46 row 64); one put into the show says nothing more. */
-const SourceSchema = ElementSourceSchema.extend({ own: z.enum(["clip", "loop", "still"]).optional() });
+/** As a show keeps what an element made on the board shows: of a file, which kind of the package's own it is (v0.4.46 row 64), or that it is a chart (row 70); another one put into the show says nothing more. */
+const SourceSchema = ElementSourceSchema.extend({ own: z.enum(["clip", "loop", "still", "chart"]).optional() });
 export type Source = z.infer<typeof SourceSchema>;
 /** The file of the show by an id, as an element made on the board shows it; null for what is none. */
 export type Media = (id: string) => Source | null;
@@ -36,10 +36,13 @@ const children = z.array(id).min(1).max(1_000);
 /** The frame of an element made here (row 69), as it was said. */
 const frame = frameSchema.partial();
 
+/** How a chart made here is shown (row 70), as it was said. */
+const chart = chartSchema.partial();
+
 /** An element as scene `of` has it, one made here, a slideshow, a group or words in a frame made here; `box`, where it is, when that is not where it was, or not the whole View (of a file: its picture, whole); `audio`, how a video made part of a story is heard in it (row 68). */
 const SceneElementSchema = z.union([
   z.object({ id, of: id, box: ElementBoxSchema.optional(), children: children.optional(), slides: SlidesSchema.optional() }).strict(),
-  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: frame.optional() }).strict(),
+  z.object({ id, source: SourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: frame.optional(), chart: chart.optional() }).strict(),
   z.object({ id, slides: SlidesSchema, box: ElementBoxSchema.optional(), frame: frame.optional() }).strict(),
   z.object({ id, children }).strict(),
   z.object({ id, frame, box: ElementBoxSchema.optional() }).strict(),
@@ -146,7 +149,7 @@ function sourceOf(e: PackageElement, media: Media): Source | null {
   if (e.kind === "browser" && e.browserId !== undefined) return { kind: e.url === SCREEN ? "screen" : "browser", id: e.browserId };
   if (e.kind === "sceneRef" && e.sceneRef !== undefined) return { kind: "scene", id: e.sceneRef };
   // A graphic may name a file it does not show.
-  return e.assetId !== undefined && (e.kind === "clip" || e.kind === "videoLoop") ? media(e.assetId) : null;
+  return e.assetId !== undefined && (e.kind === "clip" || e.kind === "videoLoop" || e.kind === "chart") ? media(e.assetId) : null;
 }
 
 const same = (a: Source | null, b: Source): boolean => a !== null && a.kind === b.kind && a.id === b.id;
@@ -163,6 +166,7 @@ function declared(source: Source): Partial<PackageElement> & { kind: string } {
     case "screen":
       return { kind: "browser", browserId: source.id, url: SCREEN };
     case "media":
+      if (source.own === "chart") return { kind: "chart", assetId: source.id };
       return { kind: source.own === "loop" ? "videoLoop" : "clip", assetId: source.id, ...(source.own === undefined ? {} : { whole: true, still: source.own === "still" }) };
     case "scene":
       return { kind: "sceneRef", sceneRef: source.id };
@@ -181,7 +185,7 @@ export function elementsOf(scene: ShowScene, scenes: WrittenScenes): PackageElem
     }
     if ("children" in e) return [{ id: e.id, z, kind: "group", children: e.children }];
     const own = { id: e.id, z, ...(e.box && { transform: e.box }), ...(e.frame && { frame: e.frame }) };
-    if ("source" in e) return [{ ...own, ...(e.audio && { audio: e.audio }), ...declared(e.source) }];
+    if ("source" in e) return [{ ...own, ...(e.audio && { audio: e.audio }), ...(e.chart && { chart: e.chart }), ...declared(e.source) }];
     return [{ ...own, ...("slides" in e ? { kind: "slideshow", slides: e.slides } : { kind: "card" }) }];
   });
   // What was taken out of the scene is in no group of it, and a group with
@@ -269,11 +273,14 @@ export function asked(want: readonly Wanted[], now: ShowScene | undefined, chang
       if (!source) throw new CpError("E_NOT_FOUND", `the show has no video or picture ${w.source.id}`);
       if (w.audio && source.kind !== "media") throw new CpError("E_BAD_PAYLOAD", "only a video comes with its sound set: a microphone is the show's");
       if (w.source.kind === "scene" && !sceneNow(changed, scenes, w.source.id)) throw new CpError("E_NOT_FOUND", `the show has no scene ${w.source.id}`);
+      const isChart = "own" in source && source.own === "chart";
+      if (w.audio && isChart) throw new CpError("E_BAD_PAYLOAD", "a chart has no sound");
+      if (w.chart && !isChart) throw new CpError("E_BAD_PAYLOAD", `${source.id} is no chart`);
       const byIt = [...known].find(([id, shows]) => !taken.has(id) && shows.some((s) => same(s, w.source)));
       const stem = w.source.kind === "media" ? w.source.id.slice(0, 120) : `${w.source.kind}-${w.source.id}`.slice(0, 120);
       const elementId = byIt?.[0] ?? free(stem);
       taken.add(elementId);
-      out.push({ id: elementId, source, ...(w.audio === undefined ? {} : { audio: w.audio }), ...placed(w) });
+      out.push({ id: elementId, source, ...(w.audio === undefined ? {} : { audio: w.audio }), ...(w.chart === undefined ? {} : { chart: w.chart }), ...placed(w) });
       continue;
     }
     if ("group" in w) {

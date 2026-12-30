@@ -1833,6 +1833,21 @@ pub struct MediaBox {
     pub h: f64,
 }
 
+/// What there is to choose of a chart: its lines, and the cases each of them
+/// has, when there is more than one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartFacts {
+    pub title: String,
+    pub lines: Vec<ChartLine>,
+    pub cases: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartLine {
+    pub id: String,
+    pub name: String,
+}
+
 /// One file of [`EngineFrame::Media`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaReport {
@@ -1850,6 +1865,9 @@ pub struct MediaReport {
     pub duration_frames: Option<u64>,
     #[serde(rename = "hasAudio")]
     pub has_audio: bool,
+    /// Of a chart, once ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<ChartFacts>,
     /// Why it failed, for the operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

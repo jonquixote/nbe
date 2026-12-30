@@ -566,6 +566,7 @@ impl DirectiveHandler {
                     transform: None,
                     duration_frames: None,
                     has_audio: false,
+                    chart: None,
                     reason: Some(reason),
                 },
             };
@@ -877,6 +878,15 @@ impl DirectiveHandler {
                         });
                     }
                 }
+                Picture::Chart(_) => {
+                    if on_the_card {
+                        media.land(Landing::Chart {
+                            id: id.clone(),
+                            strips: std::mem::take(&mut textures),
+                            landed,
+                        });
+                    }
+                }
                 Picture::None => {}
             }
             if let Some(sound) = sound {
@@ -906,6 +916,9 @@ impl DirectiveHandler {
                 Picture::Still(img) => {
                     index.images.insert(id.clone(), img);
                 }
+                Picture::Chart(data) => {
+                    index.charts.insert(id.clone(), data);
+                }
                 Picture::None => {}
             }
             let rect = match report.transform {
@@ -916,6 +929,7 @@ impl DirectiveHandler {
             index.soften(before, None, self.state.house_rate());
             Self::item_audio_of(index)
         };
+        self.ask_for_frames();
         // Its sound is new to every item that shows it: one already on the
         // View (an engine that came back) starts to sound where it should be.
         self.refresh_item_audio(audio);
@@ -3638,14 +3652,14 @@ impl DirectiveHandler {
             let shape = move || {
                 for line in &seen {
                     match until.saturating_duration_since(Instant::now()) {
-                        Duration::ZERO => prep.request_line(line),
-                        left => drop(prep.prepare_line(line, left)),
+                        Duration::ZERO => prep.request_said(line),
+                        left => drop(prep.prepare_said(line, left)),
                     }
                 }
             };
             let _ = tokio::task::spawn_blocking(shape).await;
         }
-        others.iter().for_each(|line| prep.request_line(line));
+        others.iter().for_each(|line| prep.request_said(line));
     }
 
     /// Ask for the words of every frame in the show, and wait for none.
@@ -3657,7 +3671,7 @@ impl DirectiveHandler {
             Some(index) => index.framed_words(None),
             None => return,
         };
-        words.iter().for_each(|line| prep.request_line(line));
+        words.iter().for_each(|line| prep.request_said(line));
     }
 
     /// Publish a runtime graphic once its text exists, up for `seconds` from
@@ -4006,6 +4020,10 @@ impl DirectiveHandler {
                     Some(format!(
                         "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is no picture to put in a frame; nothing changed"
                     ))
+                } else if !patch.chart.is_empty() && named.iter().any(|e| !e.is_chart()) {
+                    Some(format!(
+                        "E_UNSUPPORTED_FEATURE: {command}: element {element_id} is no chart; nothing changed"
+                    ))
                 } else if patch.rect.is_some() || patch.crop.is_some() || patch.key.is_some() {
                     named.iter().find(|e| e.box_fixed_on_air()).map(|e| {
                         format!(
@@ -4026,7 +4044,7 @@ impl DirectiveHandler {
                 return Err(DirectiveError::Invalid(why));
             }
             // Its words are broken into other lines when its box is another.
-            let other = !patch.frame.is_empty() || patch.rect.is_some();
+            let other = !patch.frame.is_empty() || !patch.chart.is_empty() || patch.rect.is_some();
             let words = match other {
                 true => index.framed_words(Some((element_id, scope, &patch))),
                 false => Vec::new(),
@@ -4761,8 +4779,8 @@ struct BreakingWords {
     seconds: Option<f64>,
 }
 
-/// The words of frames that are on a monitor, and the others.
-type FrameWords = (Vec<crate::frame::Line>, Vec<crate::frame::Line>);
+/// The words of frames and charts that are on a monitor, and the others.
+type FrameWords = (Vec<crate::text_prep::Said>, Vec<crate::text_prep::Said>);
 
 /// The text a graphic needs shaped, when it draws any.
 fn text_job(g: &crate::graphics::RuntimeGraphic) -> Option<TextJob> {

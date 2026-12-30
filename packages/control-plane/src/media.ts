@@ -1,6 +1,6 @@
 //! Files put into the running show (SPEC v0.4.46 row 36).
 //!
-//! A clip or a picture dropped on the board joins the show as a scene of its
+//! A clip, a picture or a chart dropped on the board joins the show as a scene of its
 //! own. The board, on the same Mac, puts the file in the show's media folder;
 //! a command names it there by its file name alone, never by a path, so nothing
 //! outside that folder can be asked for. The running order's plan keeps which
@@ -11,10 +11,11 @@ import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { CpError, MEDIA_FILE, SOUND_FILE } from "./protocol.js";
 
-export type MediaKind = "video" | "image" | "audio";
+export type MediaKind = "video" | "image" | "chart" | "audio";
 
 /** What a file that makes a scene shows. */
-export function pictureKind(file: string): "video" | "image" {
+export function pictureKind(file: string): "video" | "image" | "chart" {
+  if (/\.(json|csv)$/.test(file)) return "chart";
   return file.endsWith(".png") ? "image" : "video";
 }
 
@@ -55,7 +56,7 @@ export function openFolder(folder: string, inUse: ReadonlySet<string>, now = Dat
 
 /** Refuses a name that is not a file of the show's folder: a link, a folder, nothing. */
 export function mustBeInFolder(folder: string, file: string): void {
-  if (!isOurs(file)) throw new CpError("E_BAD_PAYLOAD", `${file} is not the name of a video, a picture or a sound`);
+  if (!isOurs(file)) throw new CpError("E_BAD_PAYLOAD", `${file} is not the name of a video, a picture, a chart or a sound`);
   let isFile = false;
   try {
     isFile = lstatSync(join(folder, file)).isFile();

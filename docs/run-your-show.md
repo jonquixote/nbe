@@ -387,6 +387,23 @@ View's clock counts a scene down to its planned length, then up past it
   its frame or puts it in one: your camera, a guest, a web page. Two guests in
   frames with their names under them are two boxes side by side.
 
+  **A chart.** Drop a table (`.csv`, as any spreadsheet saves one) or a chart
+  file (`.json`) on the board like a video, on a scene, a monitor or the
+  Media side. The first column is the years, or whatever the lines go along;
+  each other one is a line. It is drawn for the place it is in, so put it
+  **Over the Shoulder** and its words are still read. In its open row each
+  line is a key: press one to take it out, press it again to bring it back;
+  a right-click shows only that one. **PANELS** gives each line its own
+  small chart in its own unit, **TOGETHER** puts them on one. For the two
+  looks in one story, have a scene with it over your shoulder in panels and
+  the next with it full screen, together, and press **MOVE**: the one becomes
+  the other.
+
+  Under it there is always what the file says about itself ("Model scenario,
+  not a forecast") and where the numbers are from. In a table those are lines
+  before it: `# title: …`, `# label: …`, `# source: …`. A line the file marks
+  as not for air is not on the board at all.
+
   **A whole story.** Press **S**, or right-click **+ SCENE** and choose
   **A Whole Story**. The row of scenes becomes the story's desk; what is on
   the air stays there. Choose what kind it is, for example **Video, They

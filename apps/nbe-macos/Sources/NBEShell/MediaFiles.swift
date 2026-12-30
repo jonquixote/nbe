@@ -5,8 +5,8 @@ import ImageIO
 import UniformTypeIdentifiers
 import VideoToolbox
 
-// A video or a picture put into the running show from the Mac (v0.4.46 row
-// 36). The board makes the show's own copy of it, in the folder the control
+// A video, a picture or a chart put into the running show from the Mac (v0.4.46 rows
+// 36 and 70). The board makes the show's own copy of it, in the folder the control
 // plane names, and the show plays that: the file can be moved, or the disk it
 // came on pulled out, and nothing on the air is touched.
 
@@ -16,14 +16,22 @@ public struct MediaRefusal: Error, Equatable {
 }
 
 public enum MediaFiles {
-    public enum Kind: Equatable, Sendable { case video, picture, sound }
+    public enum Kind: Equatable, Sendable { case video, picture, chart, sound }
 
     /// What of a drop can go in, by the file's type; nil for anything else.
     public static func kind(_ file: URL) -> Kind? {
+        if charts.contains(file.pathExtension.lowercased()) { return .chart }
         guard let type = UTType(filenameExtension: file.pathExtension) else { return nil }
         if type.conforms(to: .image) { return .picture }
         return type.conforms(to: .movie) ? .video : nil
     }
+
+    /// The same by the control plane's word for it.
+    static func kind(_ told: String) -> Kind { told == "chart" ? .chart : told == "image" ? .picture : .video }
+
+    /// Numbers the show draws (SPEC §7.20), and the most of them it reads.
+    static let charts = ["json", "csv"]
+    static let mostOfAChart = 8 << 20
 
     /// The sounds the show plays, by their files' endings.
     static let sounds = ["wav", "mp3", "m4a", "aif", "aiff"]
@@ -39,7 +47,7 @@ public enum MediaFiles {
     }
 
     static func cannot(_ file: URL) -> MediaRefusal {
-        .init(words: "\(file.lastPathComponent) cannot be shown: drop a video or a picture")
+        .init(words: "\(file.lastPathComponent) cannot be shown: drop a video, a picture or a chart")
     }
 
     /// The View, which nothing needs to be larger than.
@@ -68,6 +76,10 @@ public enum MediaFiles {
         switch kind {
         case .picture:
             return try place("\(base).png", in: folder) { try picture(file, to: $0) }
+        case .chart:
+            // Whether it is one, the render node says: it is what reads it.
+            guard size <= mostOfAChart else { throw MediaRefusal(words: "\(file.lastPathComponent) is too large for a chart") }
+            return try place("\(base).\(file.pathExtension.lowercased())", in: folder) { try FileManager.default.copyItem(at: file, to: $0) }
         case .sound:
             try hasRoom(for: Int64(size), from: file, in: folder)
             return try place("\(base).\(file.pathExtension.lowercased())", in: folder) { try FileManager.default.copyItem(at: file, to: $0) }

@@ -43,6 +43,10 @@ import {
   type Effects,
   IN_PARTS,
   NO_FRAME,
+  PLAIN_CHART,
+  type Chart,
+  type ChartFacts,
+  type ChartPart,
   type Frame,
   type FramePart,
   type Crop,
@@ -171,6 +175,8 @@ export interface PackageElement {
   audio?: { gainDb?: number | undefined; muted?: boolean | undefined } | undefined;
   /** v0.4.46 row 69: the frame it wears; of a `card`, words in one are all it is. */
   frame?: FramePart | undefined;
+  /** v0.4.46 row 70: how a `chart` is shown. */
+  chart?: ChartPart | undefined;
   assetId?: string | undefined;
   templateId?: string | undefined;
   /** v0.4.46 row 36: a `clip` element whose file is a picture: nothing of it plays. */
@@ -196,9 +202,10 @@ function firstOf(waits: ReadonlyArray<NotReady | undefined>): NotReady | undefin
 /** What a package names things by, to which the operator adds. */
 type Declarations = Pick<PackageInfo, "scenes" | "elements" | "assets"> & { browsers: Map<string, string | null> };
 
-/** A video or a picture of the package: what it is, and as preflight measured it, a still's shape (its own box in the whole View; a video has the View's) and a clip's length in house frames. */
+/** A video, a picture or a chart of the package: what it is, and as preflight measured it, a still's shape (its own box in the whole View; a video has the View's), a clip's length in house frames, and what there is to choose of a chart. */
 export interface OwnMedia {
-  is: "clip" | "loop" | "still";
+  is: "clip" | "loop" | "still" | "chart";
+  chart?: ChartFacts | undefined;
   shape?: ElementBox | undefined;
   frames?: number | undefined;
 }
@@ -263,6 +270,10 @@ function frameOf(e: PackageElement, ...said: Array<FramePart | undefined>): Fram
   const all: Partial<Frame> = Object.assign({}, e.frame, ...said);
   return wearsFrame(e) && Object.keys(all).length > 0 ? { ...NO_FRAME, ...all } : null;
 }
+/** How a chart is shown, each part as the last of `said` that names it; null for what is none. */
+function chartOf(e: PackageElement, ...said: Array<ChartPart | undefined>): Chart | null {
+  return e.kind === "chart" ? Object.assign({ ...PLAIN_CHART }, e.chart, ...said) : null;
+}
 /** Whether its box is all of a frame, which the picture fills as the frame has it, rather than a place its picture is shown whole in: there is something to see of the frame it was made with (the render node's `Frame::is_there`). */
 function boxIsFrames(e: PackageElement): boolean {
   const f = frameOf(e);
@@ -305,13 +316,15 @@ export interface SceneElementView {
   sound: { gainDb: number; muted: boolean } | null;
   /** The frame round it (row 69); null for one that never had any. */
   frame: Frame | null;
+  /** How a chart is shown (row 70); null for what is none. */
+  chart: Chart | null;
   /** How it comes into the scene, and leaves it (row 65). */
   entrance: Entrance;
   /** Its box cannot move on air in this build (a graphic, a ticker, a clock). */
   boxFixed: boolean;
   /** How a slideshow goes, and its pictures in their order, each with where it is on this Mac (row 62); null for what is none. */
   slides: (Omit<Slides, "assetIds"> & { pictures: Array<{ id: string; name: string; state: MissingFile["state"]; path: string }> }) | null;
-  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "effects" | "sound" | "frame" | "entrance">;
+  declared: Pick<SceneElementView, "visible" | "opacity" | "box" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance">;
   /** The fields this scene's own change holds, and those the change to every element with the id holds. */
   changedHere: string[];
   changedEverywhere: string[];
@@ -322,7 +335,7 @@ export type ShowFile = Pick<ShowMedia, "id" | "name" | "file" | "kind"> & { stat
 
 /** v0.4.46 row 44: a file the package names and did not have when it was loaded. */
 export interface MissingAsset {
-  kind: "video" | "alphaVideo" | "image" | "audio";
+  kind: "video" | "alphaVideo" | "image" | "chart" | "audio";
   /** Where the package has it, relative to its root. */
   source: string;
 }
@@ -466,7 +479,7 @@ interface EditSide {
 
 /** One change `edit.undo` takes back (v0.4.46 rows 30 and 33). */
 export interface Edit {
-  did: "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "frame" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
+  did: "move" | "skip" | "unskip" | "add" | "story" | "remove" | "restore" | "graphic" | "graphicOff" | "place" | "crop" | "wall" | "effects" | "sound" | "frame" | "chart" | "entrance" | "opacity" | "show" | "hide" | "element" | "putIn" | "takeOut" | "layers" | "rename" | "scene" | "group" | "slides" | "find" | "transition";
   /** The item it was about; null for the whole order, for a scene and for an element. */
   itemId: string | null;
   /** The element it was about, else null, and the scene it, or the scene itself, was changed in (null: every scene). */
@@ -1217,6 +1230,7 @@ export class ControlPlaneState {
           effects: whatIsSet(e.effects),
           sound: plays ? { gainDb: e.audio?.gainDb ?? 0, muted: e.audio?.muted ?? false } : null,
           frame: frameOf(e),
+          chart: chartOf(e),
           entrance: entranceAs(e, this.pkg!.houseRate),
         };
         const transform = own.transform ?? all.transform;
@@ -1249,6 +1263,7 @@ export class ControlPlaneState {
             muted: own.audio?.muted ?? all.audio?.muted ?? declared.sound.muted,
           },
           frame: frameOf(e, all.frame, own.frame),
+          chart: chartOf(e, all.chart, own.chart),
           entrance: own.entrance ?? all.entrance ?? declared.entrance,
           boxFixed: e.boxFixed ?? BOX_FIXED_KINDS.has(e.kind),
           slides: this.slidesView(e),
@@ -1838,14 +1853,14 @@ export class ControlPlaneState {
       chromaKey: () => all !== undefined && patch.chromaKey?.enabled === false && declared.every((e) => e.chromaKey?.enabled !== true),
       entrance: () => all !== undefined && declared.every((e) => isDeepStrictEqual(entranceAs(e, this.pkg!.houseRate), patch.entrance)),
     };
-    // One that was not written is 0, of a sound, on, and of a frame, not there.
-    const plain: Record<(typeof IN_PARTS)[number], Record<string, unknown>> = { effects: {}, audio: { muted: false }, frame: NO_FRAME };
+    // One that was not written is 0, of a sound, on, of a frame, not there, and of a chart, plain.
+    const plain: Record<(typeof IN_PARTS)[number], Record<string, unknown>> = { effects: {}, audio: { muted: false }, frame: NO_FRAME, chart: PLAIN_CHART };
     const part = (field: (typeof IN_PARTS)[number], name: string, of: Partial<Record<string, unknown>> | undefined) =>
       of?.[name] ?? (name in plain[field] ? plain[field][name] : 0);
     return leftOf(patch, (field, name) => {
       if (name === undefined) return !(all !== undefined && field in all) && same[field as keyof typeof same]();
       const f = field as (typeof IN_PARTS)[number];
-      return all !== undefined && !(name in (all[f] ?? {})) && declared.every((e) => part(f, name, e[f]) === part(f, name, patch[f]));
+      return all !== undefined && !(name in (all[f] ?? {})) && declared.every((e) => isDeepStrictEqual(part(f, name, e[f]), part(f, name, patch[f])));
     });
   }
 
@@ -2139,7 +2154,7 @@ export class ControlPlaneState {
     throw this.pkg?.assets.has(id) ? new CpError("E_BAD_PAYLOAD", `${id} is not a picture`) : new CpError("E_NOT_FOUND", `the show has no picture ${id}`);
   }
 
-  /** A video or a picture of the package's, as an element made on the board shows it (v0.4.46 row 64); null for what is none. */
+  /** A video, a picture or a chart of the package's, as an element made on the board shows it (v0.4.46 row 64); null for what is none. */
   ownMedia(id: string): Source | null {
     const m = this.pkg?.media?.get(id);
     return m ? { kind: "media", id, own: m.is } : null;
@@ -2151,16 +2166,16 @@ export class ControlPlaneState {
     if (gone) this.refuse(gone);
   }
 
-  /** Every video and picture the show has, its own first (v0.4.46 row 64): what each is, where it is on this Mac, how far it has come, how long a clip is, and how high its picture is by its width, 1 for one shaped as the View (null until it is measured). `name` is null for one of the package's own: it goes by its id. */
-  mediaView(): Array<{ id: string; name: string | null; kind: "video" | "image"; state: string; path: string; durationFrames: number | null; shape: number | null }> {
+  /** Every video, picture and chart the show has, its own first (v0.4.46 row 64): what each is, where it is on this Mac, how far it has come, how long a clip is, how high its picture is by its width, 1 for one shaped as the View (null until it is measured, and of a chart, which takes the shape of its box), and what there is to choose of a chart. `name` is null for one of the package's own: it goes by its id. */
+  mediaView(): Array<{ id: string; name: string | null; kind: "video" | "image" | "chart"; state: string; path: string; durationFrames: number | null; shape: number | null; chart: ChartFacts | null }> {
     const shape = (box: { w?: number | undefined; h?: number | undefined } | undefined) => (box?.w && box.h ? box.h / box.w : null);
     const [folder, found, away] = [this.mediaFolder() ?? "", this.rundownPlan()?.found ?? [], this.away()];
     const own = [...(this.pkg?.media ?? [])].map(([id, m]) => {
       const f = found.find((f) => f.id === id);
-      const kind = f ? (f.kind === "image" ? ("image" as const) : ("video" as const)) : m.is === "still" ? ("image" as const) : ("video" as const);
-      return { id, name: f?.name ?? null, kind, state: away.find((f) => f.id === id)?.state ?? "ready", path: f ? join(folder, f.file) : join(this.pkg!.packagePath, this.pkg!.assets.get(id) ?? id), durationFrames: (f ? this.mediaReports.get(id)?.durationFrames : m.frames) ?? null, shape: f ? shape(this.mediaReports.get(id)?.transform) : m.is === "still" ? shape(m.shape) : 1 };
+      const kind = m.is === "chart" ? ("chart" as const) : (f ? f.kind === "image" : m.is === "still") ? ("image" as const) : ("video" as const);
+      return { id, name: f?.name ?? null, kind, state: away.find((f) => f.id === id)?.state ?? "ready", path: f ? join(folder, f.file) : join(this.pkg!.packagePath, this.pkg!.assets.get(id) ?? id), durationFrames: (f ? this.mediaReports.get(id)?.durationFrames : m.frames) ?? null, shape: f ? shape(this.mediaReports.get(id)?.transform) : m.is === "still" ? shape(m.shape) : m.is === "chart" ? null : 1, chart: (f ? this.mediaReports.get(id)?.chart : m.chart) ?? null };
     });
-    return [...own, ...this.files().map(({ id, name, kind, state, file }) => ({ id, name, kind, state, path: join(folder, file), durationFrames: this.mediaReports.get(id)?.durationFrames ?? null, shape: shape(this.mediaReports.get(id)?.transform) }))];
+    return [...own, ...this.files().map(({ id, name, kind, state, file }) => ({ id, name, kind, state, path: join(folder, file), durationFrames: this.mediaReports.get(id)?.durationFrames ?? null, shape: shape(this.mediaReports.get(id)?.transform), chart: this.mediaReports.get(id)?.chart ?? null }))];
   }
 
   /** Whether the show was loaded without this clip and has none ready in its place. */
@@ -2221,6 +2236,7 @@ export class ControlPlaneState {
       : patch.effects ? "effects"
       : patch.audio ? "sound"
       : patch.frame ? "frame"
+      : patch.chart ? "chart"
       : patch.entrance ? "entrance"
       : patch.opacity !== undefined ? "opacity"
       : patch.visible ? "show" : "hide";

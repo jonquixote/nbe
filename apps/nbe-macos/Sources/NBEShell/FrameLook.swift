@@ -121,7 +121,7 @@ extension ElementInspector {
         guard row.wears != nil else {
             return frame(last.map { FrameChange($0) } ?? FrameLook.new(in: scene.id, show: show), row, in: scene, everyScene: everyScene)
         }
-        let own = row.slides == nil ? row.shaped(in: row.box) : row.box
+        let own = row.slides == nil && row.chart == nil ? row.shaped(in: row.box) : row.box
         return .elementSet(elementId: row.id, scope: scope(scene, everyScene), box: own.isAbout(row.box) ? nil : row.kept(at: own), frame: .init(.none), over: glide)
     }
 

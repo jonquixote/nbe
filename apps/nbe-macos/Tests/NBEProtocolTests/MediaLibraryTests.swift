@@ -39,6 +39,18 @@ final class MediaLibraryTests: XCTestCase {
         XCTAssertEqual(MediaLibrary.tiles(nil, rate: 30), [])
     }
 
+    /// Row 70: a chart says how many lines it has, once it is read.
+    func testAChartIsATileOfItsOwnKind() {
+        var show = show
+        let facts = ShowStateView.ChartFacts(title: "Rain and heat", lines: [.init(id: "rain", name: "Rain"), .init(id: "heat", name: "Heat")], cases: ["Rain"])
+        show.media = [.init(id: "world", kind: "chart", chart: facts), .init(id: "media-rain", name: "Rain", kind: "chart", state: "loading")]
+        let tiles = MediaLibrary.tiles(show, rate: 30)
+        XCTAssertEqual(tiles.map(\.kind), [.chart, .chart])
+        XCTAssertEqual(tiles.map(\.note), ["2 lines", "GETTING READY"])
+        XCTAssertEqual(tiles.map(\.isVideo), [false, false])
+        XCTAssertEqual(ChartLook.count(1), "1 line")
+    }
+
     func testATileIsGoldOnTheAirAndGreenWhenItIsNext() {
         let roles = MediaLibrary.tiles(show, rate: 30).map { MediaLibrary.role($0, show: show, viewItem: "A", previewItem: "B") }
         XCTAssertEqual(roles, [.onAir, .neutral, .next, .next, .fault, .neutral, .fault], "what is hidden is not next, and a scene in itself ends")

@@ -94,6 +94,7 @@ export type Element = {
     | "group"
     | "slideshow"
     | "card"
+    | "chart"
     | "plugin";
   z: number;
   visible?: boolean;
@@ -113,6 +114,7 @@ export type Element = {
   chromaKey?: ChromaKey;
   effects?: Effects;
   frame?: Frame;
+  chart?: Chart;
   audio?: LayerAudio;
   clock?: ClockConfig;
   sceneRef?: Id;
@@ -242,11 +244,24 @@ export interface OutputDefaults {
 }
 export interface Asset {
   id: Id;
-  kind: "video" | "alphaVideo" | "audio" | "image" | "font" | "rss" | "wasm" | "wgsl";
+  kind: "video" | "alphaVideo" | "audio" | "image" | "chart" | "font" | "rss" | "wasm" | "wgsl";
   source: string;
   sha256?: string;
   format?:
-    "h264" | "prores4444" | "hapAlpha" | "pngSequence" | "aac" | "pcm" | "wav" | "png" | "svg" | "ttf" | "otf" | "rss";
+    | "h264"
+    | "prores4444"
+    | "hapAlpha"
+    | "pngSequence"
+    | "aac"
+    | "pcm"
+    | "wav"
+    | "png"
+    | "svg"
+    | "ttf"
+    | "otf"
+    | "rss"
+    | "json"
+    | "csv";
   cadence?: "preserve" | "interpolate";
   sourceFrameRate?: number;
   expectedDurationFrames?: number;
@@ -376,6 +391,23 @@ export interface Frame {
   text?: string;
   whole?: boolean;
   font?: "house" | "show";
+}
+export interface Chart {
+  look?: "panels" | "combined";
+  /**
+   * @minItems 1
+   * @maxItems 8
+   */
+  lines?:
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | null;
 }
 export interface LayerAudio {
   bus?: "clip" | "guest" | "sfx" | "music" | "mic";

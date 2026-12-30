@@ -156,7 +156,7 @@ export function unreadable(payload: unknown): string | null {
 const graphicZ = z.number().int().min(-100_000).max(100_000).optional();
 /** The words of a graphic given to a scene: journaled with the running order, so of a bounded size. */
 /** v0.4.46 row 36: a file's name in a show's media folder: one plain name of a kind the show can play. */
-export const MEDIA_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.(mp4|mov|m4v|png)$/;
+export const MEDIA_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.(mp4|mov|m4v|png|json|csv)$/;
 /** v0.4.46 row 44: and a sound's, which stands in for one the show is without. */
 export const SOUND_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.(wav|mp3|m4a|aif|aiff)$/;
 
@@ -229,6 +229,21 @@ export const NO_FRAME: Frame = {
   color: "#ffffff", width: 0, corners: 0, panel: "#0b0e13", opacity: 0, accent: null, shadow: 0, heading: "", text: "", whole: false, font: "house",
 };
 
+/**
+ * How a chart is shown (SPEC §7.20, v0.4.46 row 70), the manifest's
+ * `$defs.Chart`: each of its lines in a panel of its own, or all of them in
+ * one; and which of them, by their ids: null for all.
+ */
+export const chartSchema = z
+  .object({ look: z.enum(["panels", "combined"]), lines: z.array(z.string().min(1).max(200)).min(1).max(8).nullable() })
+  .strict();
+const someOfAChart = chartSchema.partial();
+/** What is said of a chart: the rest is as it was. */
+export type ChartPart = z.infer<typeof someOfAChart>;
+export type Chart = z.infer<typeof chartSchema>;
+/** A chart of which nothing is said: the manifest's defaults. */
+export const PLAIN_CHART: Chart = { look: "panels", lines: null };
+
 /** v0.4.46 row 60: what is in a group, by the ids it has in its scene. */
 const inGroup = z.array(id).min(1).max(1_000);
 
@@ -259,8 +274,8 @@ export const AskedElementSchema = z.union([
   z.object({ group: inGroup }).strict(),
   z.object({ slides: askedSlides.required({ pictures: true }), box: ElementBoxSchema.optional(), frame: someOfAFrame.optional() }).strict(),
   z.object({ id, of: id }).strict(),
-  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional() }).strict(),
-  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional() }).strict(),
+  z.object({ source: ElementSourceSchema, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional(), chart: someOfAChart.optional() }).strict(),
+  z.object({ file: mediaFile, name: givenName, box: ElementBoxSchema.optional(), audio: soundSchema.optional(), frame: someOfAFrame.optional(), chart: someOfAChart.optional() }).strict(),
   z.object({ frame: someOfAFrame, box: ElementBoxSchema.optional() }).strict(),
 ]);
 export type AskedElement = z.infer<typeof AskedElementSchema>;
@@ -383,8 +398,8 @@ export type Entrance = z.infer<z.ZodObject<typeof entranceShape>>;
  * The part of the picture that is shown is a field of its own, `crop` (row
  * 58 of v0.4.46), so that a move leaves it as it is; `chromaKey` (row 57) is
  * whole, whatever part of it a command named. `effects` (row 66), `audio`
- * (row 67) and `frame` (row 69) have what was changed of them, and no word on
- * the rest.
+ * (row 67), `frame` (row 69) and `chart` (row 70) have what was changed of
+ * them, and no word on the rest.
  * The engine reads the same shape (`scene.rs` `ElementPatch::read`).
  */
 export const ElementPatchSchema = z
@@ -397,13 +412,14 @@ export const ElementPatchSchema = z
     effects: effectsSchema.optional(),
     audio: soundSchema.optional(),
     frame: someOfAFrame.optional(),
+    chart: someOfAChart.optional(),
     entrance: z.object(entranceShape).strict().optional(),
   })
   .strict();
 export type ElementPatch = z.infer<typeof ElementPatchSchema>;
 export type ChromaKey = NonNullable<ElementPatch["chromaKey"]>;
 /** The fields of a change that are changed part by part: one part says nothing of another. */
-export const IN_PARTS = ["effects", "audio", "frame"] as const satisfies ReadonlyArray<keyof ElementPatch>;
+export const IN_PARTS = ["effects", "audio", "frame", "chart"] as const satisfies ReadonlyArray<keyof ElementPatch>;
 
 // ---------------------------------------------------------------------------
 // Command payload schemas (Section 16 — one entry per command)
@@ -529,6 +545,7 @@ export const CommandPayloadSchemas = {
           effects: effectsSchema.optional(),
           audio: soundSchema.optional(),
           frame: someOfAFrame.optional(),
+          chart: someOfAChart.optional(),
           entrance: z.object(entranceShape).partial().strict().optional(),
         })
         .strict(),
@@ -707,7 +724,7 @@ export const CommandPayloadSchemas = {
   // folder as a scene of its own (row 36), by the name it is to have.
   // v0.4.46 row 44: files of the media folder in the place of ones the package is without.
   "asset.set": z
-    .object({ files: z.array(z.object({ assetId: id, file: z.string().regex(/./).refine((f) => MEDIA_FILE.test(f) || SOUND_FILE.test(f), { message: "not the name of a video, a picture or a sound" }), name: givenName }).strict()).min(1).max(100) })
+    .object({ files: z.array(z.object({ assetId: id, file: z.string().regex(/./).refine((f) => MEDIA_FILE.test(f) || SOUND_FILE.test(f), { message: "not the name of a video, a picture, a chart or a sound" }), name: givenName }).strict()).min(1).max(100) })
     .strict(),
   "rundown.add": z
     .object({
@@ -1378,8 +1395,13 @@ export type AudioLevelsFrame = z.infer<typeof AudioLevelsFrameSchema>;
  * SPEC v0.4.46 row 36: every file put into the show, and how far each has come
  * on the render node, the whole set. Sent at each change and after a resync.
  * `transform` is the picture whole in the View, as large as it fits;
- * `durationFrames` a clip's length in house frames.
+ * `durationFrames` a clip's length in house frames; `chart` what there is to
+ * choose of a chart.
  */
+const ChartFactsSchema = z
+  .object({ title: z.string(), lines: z.array(z.object({ id: z.string(), name: z.string() }).strict()), cases: z.array(z.string()) })
+  .strict();
+export type ChartFacts = z.infer<typeof ChartFactsSchema>;
 export const MediaReportFrameSchema = z
   .object({
     v: z.literal(PROTOCOL_VERSION),
@@ -1392,6 +1414,7 @@ export const MediaReportFrameSchema = z
           transform: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).strict().optional(),
           durationFrames: z.number().int().positive().optional(),
           hasAudio: z.boolean(),
+          chart: ChartFactsSchema.optional(),
           reason: z.string().optional(),
         })
         .strict(),
