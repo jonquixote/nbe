@@ -438,13 +438,26 @@ final class OperateDesignTests: XCTestCase {
 
     // MARK: The T-bar (v0.4.46 row 9)
 
-    func testTheBarFollowsTheHandDownAndNeverBack() {
-        XCTAssertEqual(TBar.position(start: 0, dy: 50, height: 200, held: 0), 0.25)
-        XCTAssertEqual(TBar.position(start: 0.25, dy: 100, height: 200, held: 0.25), 0.75, "taken hold of again, it carries on from where it was")
-        XCTAssertEqual(TBar.position(start: 0.5, dy: -100, height: 200, held: 0.5), 0.5, "pulled back, it holds")
-        XCTAssertEqual(TBar.position(start: 0.5, dy: -40, height: 200, held: 0.6), 0.6, "never above what is already on air")
-        XCTAssertEqual(TBar.position(start: 0.9, dy: 500, height: 200, held: 0), 1, "the bottom is the end")
-        XCTAssertEqual(TBar.position(start: 0, dy: 50, height: 0, held: 0.3), 0.3, "no track, no move")
+    func testTheBarFollowsTheHandDownAndBack() {
+        XCTAssertEqual(TBar.position(start: 0, dy: 50, height: 200), 0.25)
+        XCTAssertEqual(TBar.position(start: 0.25, dy: 100, height: 200), 0.75, "taken hold of again, it carries on from where it was")
+        XCTAssertEqual(TBar.position(start: 0.5, dy: -50, height: 200), 0.25, "pulled back, it goes back")
+        XCTAssertEqual(TBar.position(start: 0.5, dy: -400, height: 200), 0, "the top is the top")
+        XCTAssertEqual(TBar.position(start: 0.9, dy: 500, height: 200), 1, "the bottom is the end")
+        XCTAssertEqual(TBar.position(start: 0.3, dy: 50, height: 0), 0.3, "no track, no move")
+    }
+
+    func testLetGoBeforeHalfItGoesBackAndFromHalfOnItIsFinished() {
+        XCTAssertEqual(TBar.LetGo.at(0.49), .back)
+        XCTAssertEqual(TBar.LetGo.at(0.5), .onAir)
+        XCTAssertEqual([TBar.LetGo.back.words, TBar.LetGo.onAir.words], ["LET GO: BACK", "LET GO: ON AIR"])
+        let mix = TransitionChoice(kind: .mix, durationFrames: 20)
+        XCTAssertEqual(TBar.seconds(from: 0.4, inForce: mix), 8.0 / 30, accuracy: 1e-9, "its switch's length for the way back")
+        XCTAssertEqual(TBar.seconds(from: 0.5, inForce: mix), 10.0 / 30, accuracy: 1e-9)
+        XCTAssertEqual(TBar.seconds(from: 0.4, inForce: TransitionChoice(kind: .mix, durationFrames: 300)), 1, accuracy: 1e-9, "a second at most")
+        XCTAssertEqual(TBar.seconds(from: 0.4, inForce: .cut), 6.0 / 30, accuracy: 1e-9, "a cut comes in as a mix, of 15 frames")
+        XCTAssertEqual(TBar.command(position: 0.4, inForce: mix, letGo: true).payload["letGo"], .bool(true))
+        XCTAssertNil(TBar.command(position: 0.4, inForce: mix).payload["letGo"])
     }
 
     func testTheFirstMoveCarriesTheSwitchInForceAndACutComesInAsAMix() {
@@ -471,6 +484,7 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertTrue(TBar.usable(previewOn: true, previewItem: nil, held: held), "a take in the hand carries on with the Preview empty")
         XCTAssertFalse(TBar.usable(previewOn: true, previewItem: nil, held: nil), "nothing to bring in")
         XCTAssertFalse(TBar.usable(previewOn: false, previewItem: "B3", held: nil), "with the Preview off, a click is the take")
+        XCTAssertFalse(TBar.usable(previewOn: true, previewItem: "B3", held: nil, slateUp: true), "under the slate there is no picture to mix from")
     }
 
     func testTheBarShowsTheHandThenTheHeldTakeThenTheTop() throws {

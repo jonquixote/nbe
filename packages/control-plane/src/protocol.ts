@@ -548,6 +548,9 @@ export const CommandPayloadSchemas = {
       color: DipColorSchema.optional(),
       // Of the first move, which is the take.
       ready: ReadySchema.optional(),
+      // v0.4.46 row 80: the hand has let go there: before half the picture
+      // goes back by itself, from half on it is finished.
+      letGo: z.literal(true).optional(),
     })
     .strict(),
   // v0.4.46 row 73: `on: false` takes the slate off again, and what was on
@@ -1385,6 +1388,22 @@ export const TakeDirectivePayloadSchema = z
   })
   .strict();
 export type TakeDirectivePayload = z.infer<typeof TakeDirectivePayloadSchema>;
+
+/**
+ * `view.tbar`'s directive (v0.4.46 rows 9 and 80): the take in the hand is at
+ * `position`; with `overFrames` it goes there by itself, over as many frames.
+ * `back` gives it back: the item that was on the View is there again, its end
+ * `remainingFrames` away if it has one, and `thenPreview` is in the Preview.
+ */
+export const TbarDirectivePayloadSchema = z
+  .object({
+    position: z.number().min(0).max(1),
+    overFrames: z.number().int().min(0).max(600).optional(),
+    back: z.object({ itemRef: id.nullable(), remainingFrames: z.number().int().min(0).optional() }).strict().optional(),
+    thenPreview: id.optional(),
+  })
+  .strict();
+export type TbarDirectivePayload = z.infer<typeof TbarDirectivePayloadSchema>;
 
 /**
  * `show.resync`'s `viewItemEnd` (SPEC v0.4.8 row 3, §5.9.4): the on-air timed

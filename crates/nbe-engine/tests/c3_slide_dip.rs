@@ -17,7 +17,7 @@
 
 use nbe_engine::directive::DirectiveHandler;
 use nbe_engine::render::{RenderLoop, VIEW_H, VIEW_W};
-use nbe_engine::scene::{TransitionKind, WipeDirection};
+use nbe_engine::scene::{Hand, TransitionKind, WipeDirection};
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 use std::sync::Arc;
@@ -459,7 +459,7 @@ async fn the_hand_holds_a_slide_a_swipe_or_a_dip_where_it_is() {
             serde_json::json!({ "transition": kind, "durationFrames": 20, "handPosition": 0.5 }),
         )
         .await;
-        assert_eq!(transition(&state).hand, Some(0.5), "{kind}");
+        assert_eq!(transition(&state).hand, Some(Hand::At(0.5)), "{kind}");
         // Far past its length: where the hand is.
         let f = frame(&mut render, s + 200).await;
         match kind {

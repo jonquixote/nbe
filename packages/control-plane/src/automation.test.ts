@@ -1110,10 +1110,17 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
   await probe("view.cut", { itemRef: "A1" });
   // v0.4.46 row 9: the T-bar's first move is a take, held at the bar; its
   // next moves carry it on and raise nothing more.
-  await setup("view.fallback");
   await setup("preview.set", { itemRef: "A2" });
   await probe("view.tbar", { position: 0.5 });
   await probe("view.tbar", { position: 1 });
+  // v0.4.46 row 80: let go early, what was on the View is there again. It had
+  // not left it: what begins with a scene does not begin once more.
+  await setup("preview.set", { itemRef: "A1" });
+  await setup("view.tbar", { position: 0.2 });
+  const letGo = automationRows().length;
+  await probe("view.tbar", { position: 0.2, letGo: true });
+  assert.equal(state.viewItem, "A2");
+  assert.deepEqual([raised(letGo).has("stateChange:viewItem"), raised(letGo).has("mediaStart")], [true, false]);
   await setup("view.cut", { itemRef: "AT" });
   await probe("item.stop", { itemId: "AT" });
   await probe("item.arm", { itemId: "A2" });
@@ -1297,6 +1304,8 @@ test("§13.4.1, row by row: every command raises only the same-dispatch triggers
     // show clears them (state.ts loadPackage), and the new rules see it: the
     // evaluator loads them before the diff (server.ts afterAccepted).
     "show.load": ["stateChange:viewItem", "stateChange:previewItem", "stateChange:fallbackActive", "stateChange:itemState"],
+    // The handler takes as every take does; under the slate it is refused before (row 80).
+    "view.tbar": ["stateChange:fallbackActive"],
   };
   const undemonstrated: string[] = [];
   for (const [command] of Object.entries(EFFECTS.commands)) {

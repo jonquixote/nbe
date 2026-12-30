@@ -481,6 +481,8 @@ impl DirectiveHandler {
         if let Some(t) = self.state.transition.locked().as_ref() {
             if !t.is_complete(now.unwrap_or(0)) {
                 items.extend(t.from_item.clone());
+                // One whose take is going back is on neither monitor (row 80).
+                items.push(t.to_item.clone());
             }
         }
         let overlays = self.state.overlays.locked();
@@ -1598,7 +1600,6 @@ impl DirectiveHandler {
     }
 
     fn on_take(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
-        *self.state.view_hold.locked() = None;
         self.apply_take(d, true)?;
         // The control plane's `take` clears `previewItem` when the item it put
         // on air was the one in preview (`state.ts`); the Preview bus follows.
@@ -1774,7 +1775,7 @@ impl DirectiveHandler {
                         d.command
                     )));
                 }
-                Some(h) if kind.is_timed() => Some(h as f32),
+                Some(h) if kind.is_timed() => Some(crate::scene::Hand::At(h as f32)),
                 Some(_) => {
                     return Err(DirectiveError::Invalid(format!(
                         "{}: a take the hand holds is a mix, a wipe, a move, a slide, a swipe or a dip",
@@ -1848,7 +1849,7 @@ impl DirectiveHandler {
                                     .map(|from| crate::scene::FrozenLayer {
                                         item: from.to_string(),
                                         alpha: 1.0,
-                                        t0: old.from_start_frame,
+                                        t0: old.from_t0(frozen_frame),
                                         clip: None,
                                         mask: None,
                                     })
@@ -1917,12 +1918,19 @@ impl DirectiveHandler {
             // transition has begun (a sting before its cut point; two takes
             // in one frame) starts from what is displayed, the previous
             // transition's outgoing item, not the item it never put on air.
-            let (previous, previous_start) = match &previous_transition {
+            // The hold of a stopped item (`item.stop`) goes with it into the
+            // transition: the View's next item is not a stopped one.
+            let hold = self.state.view_hold.locked().take();
+            let (previous, previous_start, was_held) = match &previous_transition {
                 Some(old) if frozen_frame < old.start_frame => {
-                    (old.from_item.clone(), old.from_start_frame)
+                    (old.from_item.clone(), old.from_start_frame, old.from_hold)
                 }
-                _ => (previous, previous_start),
+                _ => (previous, previous_start, None),
             };
+            let previous_hold = hold
+                .filter(|(item, _)| Some(item) == previous.as_ref())
+                .map(|(_, at)| at)
+                .or(was_held);
             *self.state.transition.locked() = Some(crate::scene::Transition {
                 // STALE-UNDER-UNDERLAY (harmless by construction): while the
                 // new transition carries an `underlay`, `scene_for` composites
@@ -1933,6 +1941,7 @@ impl DirectiveHandler {
                 // path, which does read it.
                 from_item: previous,
                 from_start_frame: previous_start,
+                from_hold: previous_hold,
                 to_item: r.to_string(),
                 kind,
                 direction,
@@ -2801,18 +2810,29 @@ impl DirectiveHandler {
         let at = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
         if d.payload.get("on").and_then(|v| v.as_bool()) == Some(false) {
             self.state.release_operators_fallback();
-            let item = self.state.view_item.locked().clone();
-            let start = self
-                .state
-                .view_item_start_frame
-                .load(std::sync::atomic::Ordering::SeqCst);
-            crate::record::captions::note_airing(item.as_deref(), start, at);
+            self.note_view_airing(at);
             return Ok(());
         }
         self.state
             .engage_fallback(crate::state::FallbackSource::Held);
         crate::record::captions::note_airing(None, at, at);
         Ok(())
+    }
+
+    /// The View's item is aired from `at`: its captions with it, unless it is
+    /// stopped or the operator's slate covers it.
+    fn note_view_airing(&self, at: u64) {
+        let start = self
+            .state
+            .view_item_start_frame
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let stopped = self.state.view_hold.locked().is_some();
+        let covered = self
+            .state
+            .fallback_held_by(crate::state::FallbackSource::Held);
+        let item = self.state.view_item.locked().clone();
+        let item = item.filter(|_| !stopped && !covered);
+        crate::record::captions::note_airing(item.as_deref(), start, at);
     }
 
     /// Overlay show/hide (SPEC §7.10). The control plane already validated the
@@ -3252,6 +3272,7 @@ impl DirectiveHandler {
             self.hear_view_item(
                 !silent,
                 self.state.view_item_start_frame.load(Ordering::SeqCst),
+                0,
             );
         }
         // v0.4.46 row 34: what is up over every scene, the whole set. Before,
@@ -3580,6 +3601,7 @@ impl DirectiveHandler {
     fn clear_view(&self, p: &TakePayload) {
         let start_frame = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
         *self.state.transition.locked() = None;
+        *self.state.view_hold.locked() = None;
         self.state.set_view_item(None);
         self.state
             .view_item_start_frame
@@ -4183,13 +4205,14 @@ impl DirectiveHandler {
         }
         let t0 = self.state.view_item_start_frame.load(Ordering::SeqCst);
         info!(item = %item, t0, "the View item's audio changed with an element; re-issued");
-        self.hear_view_item(true, t0);
+        self.hear_view_item(true, t0, 0);
     }
 
     /// The item on the View is heard as it is now, by the take's path, as a
-    /// cut: its own sounds from its start `t0`, unless it is `plays`ing none,
-    /// the library at its level, and the microphone as it has it.
-    fn hear_view_item(&self, plays: bool, t0: u64) {
+    /// cut, or over `crossfade_frames`: its own sounds from its start `t0`,
+    /// unless it is `plays`ing none, the library at its level, and the
+    /// microphone as it has it.
+    fn hear_view_item(&self, plays: bool, t0: u64, crossfade_frames: u64) {
         let view = self.state.view_item.locked().clone();
         let own = |item: &String| self.state.item_audio.locked().get(item).cloned();
         self.state
@@ -4203,7 +4226,7 @@ impl DirectiveHandler {
                 t0,
                 mode: "follow".to_string(),
                 ramp_ms: 10.0,
-                crossfade_frames: 0,
+                crossfade_frames,
                 library_db: self.state.library_level_on_view(),
                 mic_closed: self.state.view_closes_mic(),
             });
@@ -4282,7 +4305,7 @@ impl DirectiveHandler {
         // A stopped item's captions stop with it (v0.4.42 row 4).
         crate::record::captions::note_airing(None, at, at);
         self.playing.clear();
-        self.hear_view_item(false, at);
+        self.hear_view_item(false, at, 0);
     }
 
     /// `guest.connect` (SPEC §16.9; PR D): start the guest's session — its
@@ -4399,7 +4422,7 @@ impl DirectiveHandler {
         let failed = self.state.failed_items.locked().contains(&item);
         if plays && !held && !failed {
             let t0 = self.state.view_item_start_frame.load(Ordering::SeqCst);
-            self.hear_view_item(true, t0);
+            self.hear_view_item(true, t0, 0);
         }
     }
 
@@ -4525,12 +4548,31 @@ impl DirectiveHandler {
     /// it waits on (`playing: true`), or pause it on the frame it shows
     /// (`false`), from the next frame boundary. A live input or a loop on the
     /// Preview runs whatever this says.
-    /// v0.4.46 row 9: the T-bar moves the take the hand holds on to
-    /// `position`. It never moves back: once the incoming item shows, the
-    /// control plane says it is on air, and a bar pulled back would show the
-    /// audience the item it says is gone. A move with no take in the hand
-    /// (a take or a cut since replaced it) changes nothing.
+    /// v0.4.46 row 9: the T-bar moves the take the hand holds to `position`,
+    /// on or back. A move with no take in the hand (a take or a cut since
+    /// replaced it) changes nothing. Row 80: with `overFrames` the hand has let
+    /// go, and it goes there by itself, over as many frames. With `back` the
+    /// take is given back: the item that was on the View is there again, as if
+    /// it had never left, and `thenPreview` waits in the Preview.
     fn on_tbar(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Back {
+            item_ref: Option<String>,
+            remaining_frames: Option<u32>,
+        }
+        let back: Option<Back> = d
+            .payload
+            .get("back")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| DirectiveError::Invalid(format!("{}: back: {e}", d.command)))?;
+        let over = d.payload.get("overFrames").map(|v| {
+            v.as_u64().filter(|n| *n <= 600).ok_or_else(|| {
+                DirectiveError::Invalid(format!("{}: overFrames must be 0 to 600", d.command))
+            })
+        });
+        let over = over.transpose()?;
         let position = d
             .payload
             .get("position")
@@ -4539,15 +4581,74 @@ impl DirectiveHandler {
             .ok_or_else(|| {
                 DirectiveError::Invalid(format!("{}: position must be 0 to 1", d.command))
             })? as f32;
+        let start = self.state.master_frame().map(|f| f + 1).unwrap_or(0);
+        // The item that comes back is the View's before the transition may say
+        // it is through: there is no frame between the two that draws the other.
+        let was = self
+            .state
+            .transition
+            .locked()
+            .as_ref()
+            .map(|t| (t.from_start_frame, t.from_hold));
+        if let Some(back) = &back {
+            let was = was.unwrap_or((start, None));
+            let playing = self.give_back(back.item_ref.as_deref(), was, start, over);
+            if let (Some(item), Some(left)) = (&back.item_ref, back.remaining_frames) {
+                self.schedule_done(item.clone(), left, playing);
+            }
+            match d.payload.get("thenPreview").and_then(|v| v.as_str()) {
+                Some(item) => self.stage(item),
+                None => *self.state.preview_item.locked() = None,
+            }
+        }
         let mut transition = self.state.transition.locked();
         match transition.as_mut() {
-            Some(t) if t.hand.is_some() => {
-                let held = t.hand.unwrap_or(0.0);
-                t.hand = Some(held.max(position));
-            }
-            _ => tracing::info!(position, "view.tbar: no take in the hand; nothing moves"),
+            Some(t) => match t.hand {
+                Some(hand @ crate::scene::Hand::At(_)) => {
+                    t.hand = Some(match over {
+                        Some(frames) => crate::scene::Hand::Going {
+                            from: hand.position(start),
+                            to: position,
+                            start,
+                            frames,
+                        },
+                        None => crate::scene::Hand::At(position),
+                    });
+                }
+                _ => tracing::info!(position, "view.tbar: no take in the hand; nothing moves"),
+            },
+            None => tracing::info!(position, "view.tbar: no take in the hand; nothing moves"),
         }
         Ok(())
+    }
+
+    /// `item` is on the View again, from the frame it went on air (and stopped
+    /// at the frame it was stopped at), picture and sound; the sound goes over
+    /// in the frames the picture takes. One that is stopped, or whose clip
+    /// failed, is as silent as it was. The generation its end is counted by:
+    /// the end of the item that is given up is not this one's.
+    fn give_back(
+        &self,
+        item: Option<&str>,
+        (t0, hold): (u64, Option<u64>),
+        now: u64,
+        over: Option<u64>,
+    ) -> u64 {
+        self.state
+            .view_item_start_frame
+            .store(t0, std::sync::atomic::Ordering::SeqCst);
+        *self.state.view_hold.locked() = item.map(String::from).zip(hold);
+        self.state.set_view_item(item.map(String::from));
+        self.note_view_airing(now);
+        let failed = item.is_some_and(|i| self.state.failed_items.locked().contains(i));
+        self.hear_view_item(hold.is_none() && !failed, t0, over.unwrap_or(0));
+        match item {
+            Some(item) => self.playing.begin(item),
+            None => {
+                self.playing.clear();
+                0
+            }
+        }
     }
 
     /// `audio.sceneLevel.set` (v0.4.46 row 17): the library's own level in

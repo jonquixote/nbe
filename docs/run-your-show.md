@@ -326,12 +326,14 @@ you see:
     microphone with it unless you **MUTE** it.
   - **The T-bar**, the tall bar beside the switches (Preview on): drag it
     down to bring the Preview on air by hand. It mixes (or wipes, moves,
-    slides, swipes or dips, if that is the switch you picked). Let go part
-    way and the picture holds there;
-    take hold again and it carries on. It only goes down: once the new
-    scene shows, it is on air. At the bottom the scene is fully on air and
-    the bar springs back to the top. The sound comes in over the switch's
-    length from your first move; it does not yet follow your hand.
+    slides, swipes or dips, if that is the switch you picked), and goes
+    back when your hand does. **Let go above the mark at half and it goes
+    back by itself**, as if nothing had been; let go below it and it
+    finishes. The words over the switches say which: **LET GO: BACK** or
+    **LET GO: ON AIR**. The picture never stays half way. At the bottom the
+    scene is on air and the bar springs back to the top. The sound comes in
+    over the switch's length from your first move; it does not follow your
+    hand.
 - **When the slate goes up by itself**, the View says why, and whether it goes
   by itself:
   - The camera or the guest that is the whole picture has given nothing for

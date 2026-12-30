@@ -26,7 +26,9 @@ public enum ShellCommand: Equatable, Sendable {
     /// first move off the top brings the Preview in as a take the hand
     /// holds, by the switch in force (`transition`, `durationFrames`); the
     /// control plane reads those only then.
-    case viewTbar(position: Double, transition: Transition?, durationFrames: Int?)
+    /// `letGo` (v0.4.46 row 80): the hand has left the bar there: before half
+    /// the picture goes back by itself, from half on it is finished.
+    case viewTbar(position: Double, transition: Transition?, durationFrames: Int?, letGo: Bool = false)
     /// `anyway` (v0.4.46 row 73): though the camera or the guest that is all
     /// of its picture is not there, which puts the slate up.
     case take(transition: Transition, durationFrames: Int?, anyway: Bool = false)
@@ -639,8 +641,8 @@ public enum ShellCommand: Equatable, Sendable {
         case .showLength(let frames): ["lengthFrames": frames.map { .number(Double($0)) } ?? .null]
         case .previewSet(let ref): ["itemRef": .string(ref)]
         case .previewPlay(let playing): ["playing": .bool(playing)]
-        case .viewTbar(let position, let transition, let frames):
-            Self.airs(["position": .number(position)], false)
+        case .viewTbar(let position, let transition, let frames, let letGo):
+            Self.airs(["position": .number(position)].merging(letGo ? ["letGo": .bool(true)] : [:]) { a, _ in a }, false)
                 .merging(transition.map { ["transition": .string($0.rawValue)] } ?? [:]) { a, _ in a }
                 .merging(frames.map { ["durationFrames": .number(Double($0))] } ?? [:]) { a, _ in a }
         case .viewFallback(let on, let reason): (on ? [:] : ["on": .bool(false)]).merging(reason.map { ["reason": .string($0)] } ?? [:]) { a, _ in a }
@@ -713,6 +715,7 @@ public enum ShellCommand: Equatable, Sendable {
         .showLength(frames: 54000), .showLength(frames: nil),
         .previewSet(itemRef: "B2"), .previewPlay(playing: true), .previewPlay(playing: false),
         .viewTbar(position: 0.25, transition: .wipe, durationFrames: 20), .viewTbar(position: 1, transition: nil, durationFrames: nil),
+        .viewTbar(position: 0.4, transition: .mix, durationFrames: 15, letGo: true),
         .take(transition: .cut, durationFrames: nil),
         .take(transition: .mix, durationFrames: 12), .takePreset(preset: "WIPE_IN"), .cut(itemRef: "B3"),
         .take(transition: .mix, durationFrames: 12, anyway: true), .takePreset(preset: "WIPE_IN", anyway: true), .cut(itemRef: "B3", anyway: true),

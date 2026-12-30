@@ -517,6 +517,7 @@ fn install_transition_directly(state: &Arc<EngineState>, start: u64, duration: u
     *state.transition.lock().unwrap() = Some(Transition {
         from_item: Some("A1".into()),
         from_start_frame: 0,
+        from_hold: None,
         to_item: "A2".into(),
         kind: TransitionKind::Mix,
         direction: Default::default(),

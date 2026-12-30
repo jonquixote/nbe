@@ -11,7 +11,7 @@
 
 use nbe_engine::directive::DirectiveHandler;
 use nbe_engine::render::{RenderLoop, VIEW_H, VIEW_W};
-use nbe_engine::scene::TransitionKind;
+use nbe_engine::scene::{Hand, TransitionKind};
 use nbe_engine::state::{EngineState, OutgoingQueue};
 use nbe_protocol::{DirectiveFrame, DirectiveKind, PROTOCOL_VERSION};
 use std::sync::Arc;
@@ -260,7 +260,10 @@ async fn the_hand_holds_a_move_where_it_is() {
     )
     .await;
     let t = transition(&state);
-    assert_eq!((t.kind, t.hand), (TransitionKind::Move, Some(0.5)));
+    assert_eq!(
+        (t.kind, t.hand),
+        (TransitionKind::Move, Some(Hand::At(0.5)))
+    );
     // Far past the move's length: still where the hand is.
     let f = frame(&mut render, t.start_frame + 200).await;
     assert_px(

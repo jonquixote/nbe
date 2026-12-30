@@ -340,6 +340,8 @@ export interface Snapshot {
   recordState: string;
   automationHold: boolean;
   fallbackActive: boolean;
+  /** A take is in the hand on the T-bar: what is on the View was put there before. */
+  held: boolean;
   itemStates: ReadonlyMap<string, ItemState>;
 }
 
@@ -352,6 +354,7 @@ export function snapshot(state: ControlPlaneState): Snapshot {
     recordState: state.recordState,
     automationHold: state.automationHold,
     fallbackActive: state.fallbackActive,
+    held: state.tbar !== null,
     itemStates: new Map(state.itemStates),
   };
 }

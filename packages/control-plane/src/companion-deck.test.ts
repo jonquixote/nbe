@@ -104,7 +104,8 @@ test("plan on a new page: every key the import adds, no hand edits", async (t) =
   const r = await run(["plan", "--spec", SPEC, "--package", PKG, "--companion", c.url, "--state", state]);
   assert.equal(r.code, 0, r.out.join("\n"));
   assert.ok(r.out.some((l) => l.includes("importing would change 13 key(s) on page 2")), r.out.join("\n"));
-  assert.ok(!r.out.some((l) => /hand/.test(l)));
+  // Its words, not a path it names: a worktree may be called anything.
+  assert.ok(!r.out.some((l) => /by hand|would replace/.test(l)), r.out.join("\n"));
   assert.deepEqual(c.seen, ["GET /int/export/page/2?format=json"], "one read, nothing written to Companion");
 });
 
