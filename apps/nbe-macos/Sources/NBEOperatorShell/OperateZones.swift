@@ -111,7 +111,7 @@ struct InputRowView: View {
             if fold == .line {
                 HStack(spacing: 8) {
                     who
-                    Spacer(minLength: 0)
+                    if row.kind == .camera { device } else { Spacer(minLength: 0) }
                     ViewThatFits(in: .horizontal) {
                         short(both: true)
                         short(both: false)
@@ -158,7 +158,7 @@ struct InputRowView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     who
-                    Spacer(minLength: 4)
+                    if row.kind == .camera { device } else { Spacer(minLength: 4) }
                     controls
                     invite
                     turn
@@ -173,6 +173,7 @@ struct InputRowView: View {
                     controls.padding(.leading, 29)
                 }
             }
+            if row.kind == .microphone { device.padding(.leading, 29) }
             if let bus = row.fader {
                 FaderView(model: model, bus: bus, title: row.name).padding(.leading, 29)
             }
@@ -219,17 +220,19 @@ struct InputRowView: View {
             Mark(symbol, size: 15, strength: row.role == .done ? 0.5 : 1, lamp: lamp).frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 name
-                HStack(spacing: 6) {
-                    Text(row.detail).font(.system(size: 10, weight: .medium)).foregroundStyle(lamp.map(Color.core) ?? Color.faint).lineLimit(1)
-                        .layoutPriority(1)
-                    if let device = row.device, let all = model.show?.devices {
-                        DeviceMenu(model: model, input: device, all: all)
-                    }
-                }
+                Text(row.detail).font(.system(size: 10, weight: .medium)).foregroundStyle(lamp.map(Color.core) ?? Color.faint).lineLimit(1)
             }
             // Room for a plain name; a longer one takes what there is.
             .frame(minWidth: 0, idealWidth: 84, alignment: .leading)
         }
+    }
+
+    /// Which camera or microphone it is: apart from what is carried, so that a
+    /// click on it is never the start of a drag (v0.4.46 row 74).
+    @ViewBuilder private var device: some View {
+        if let device = row.device, let all = model.show?.devices {
+            DeviceField(model: model, input: device, all: all)
+        } else { Spacer(minLength: 0) }
     }
 
     /// Principle 7: the name renames in place (a double click, or the
@@ -331,37 +334,41 @@ struct InputRowView: View {
     }
 }
 
-/// The device a camera or the microphone has, by its name (v0.4.46 row 39): a
-/// click has the others. The one that is on stays on until the chosen one is
-/// there.
-struct DeviceMenu: View {
+/// The device a camera or the microphone has, by its name (v0.4.46 rows 39 and
+/// 74): a field that any click opens, with the others in it. The one that is on
+/// stays on until the chosen one is there.
+struct DeviceField: View {
     @ObservedObject var model: ShellModel
     let input: Devices.Input
     let all: Devices
 
     var body: some View {
-        Menu {
-            ForEach(InputDevices.menu(input, all), id: \.first!.id) { section in
-                Section {
-                    ForEach(section) { choice in
-                        Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in model.run(choice.command) }))
-                    }
-                }
+        Menu { choices } label: {
+            HStack(spacing: 6) {
+                Text(InputDevices.label(input)).font(.system(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color.faint)
             }
-        } label: {
-            HStack(spacing: 3) {
-                Text(InputDevices.label(input)).font(.system(size: 10, weight: .medium)).lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
-            }
-            .foregroundStyle(Color.faint)
-            // A line of small type, a hand's worth to click.
-            .padding(.vertical, 5).padding(.trailing, 8).contentShape(Rectangle())
+            .foregroundStyle(Color.etched)
+            .padding(.horizontal, 9).frame(height: 24)
+            .background(Slot()).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .padding(.vertical, -5)
+        .contextMenu { choices }
+        .frame(minWidth: 70, idealWidth: 90, maxWidth: .infinity)
         .disabled(!model.may(.inputSet(input: input.input, device: "auto")))
         .help("\(InputDevices.label(input)). Click for another\(input.sound == nil ? "" : ", or for how you sound"): this one stays on until the other is there")
+    }
+
+    private var choices: some View {
+        ForEach(InputDevices.menu(input, all), id: \.first!.id) { section in
+            Section {
+                ForEach(section) { choice in
+                    Toggle(choice.title, isOn: Binding(get: { choice.on }, set: { _ in model.run(choice.command) }))
+                }
+            }
+        }
     }
 }
 
@@ -766,8 +773,8 @@ struct GraphicsPane: View {
             let t = templates.first { $0.id == chosen } ?? templates[0]
             let onAir = GraphicControl.onAir(t, show: model.show)
             let seconds = timed ? Self.time : nil
-            let viewItem = OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
-            let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
+            let viewItem = model.monitors.view
+            let previewItem = model.ahead.preview
             let home = GraphicHome.of(show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
             VStack(alignment: .leading, spacing: 7) {
                 KeptGraphics(model: model, holding: holding, drop: drop, templates: templates, viewItem: viewItem, previewItem: previewItem,
@@ -896,7 +903,7 @@ struct KeptGraphics: View {
                     .disabled(press.map { !model.may($0) } ?? true)
                     .help(role == .onAir ? "Take \(title) down" : "Put \(title) up. Drag it onto a scene to have it come in with that scene")
                     .contextMenu { menu(page, title) }
-                    .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) }, drop: drop))
+                    .modifier(Draggable(feed: holding, held: { GraphicDrag(page: page, at: $0) }, click: { if let press, model.may(press) { model.run(press) } }, drop: drop))
                 }
             }
             .padding(.bottom, 2)

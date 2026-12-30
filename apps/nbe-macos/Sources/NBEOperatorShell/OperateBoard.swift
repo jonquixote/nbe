@@ -44,11 +44,14 @@ struct OperateBoard: View {
     @AppStorage(GraphicsPane.timedKey) private var graphicsTimed = false
 
     private var showState: String? { OperatorView.pick(telemetry: model.telemetry.showState, status: model.status.showState) }
-    private var viewItem: String? { OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem) }
-    private var previewItem: String? { OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem) }
+    /// On the View, as the show says; in the Preview, and on the View next,
+    /// once every press is done: what the next press is about (row 74).
+    private var viewItem: String? { model.monitors.view }
+    fileprivate var previewItem: String? { model.ahead.preview }
+    fileprivate var airing: String? { model.ahead.view }
     private var slate: Slate { .of(status: model.status, telemetry: model.telemetry, show: model.show, name: model.inputName) }
     private var switches: [TransitionChoice] { TransitionSwitches.of(model.show) }
-    private var transition: TransitionChoice { TransitionSwitches.inForce(model.show, picked: picked) }
+    fileprivate var transition: TransitionChoice { TransitionSwitches.inForce(model.show, picked: picked) }
 
     var body: some View {
         let slate = slate
@@ -104,16 +107,23 @@ struct OperateBoard: View {
         }
         .environment(\.colorScheme, .dark)
         .environment(\.sayMissing) { say(MissingFiles.words($0), find: $0) }
+        // Said where the press was made, not at the other side of the board.
+        .onChange(of: model.refused) { r in
+            guard let r, Refusal.isOfScenes(r.command) else { return }
+            say(r.words, seconds: 6)
+            model.lastProblem = nil
+        }
         .background(KeyCatcher(handle: { press($0) }, letGo: { model.muteKey(MuteHold.mic, down: false) }))
+        .modifier(FirstClick())
     }
 
     /// A key does what a click does (`BoardKey`, `KeyAction`).
-    private func press(_ key: BoardKey) {
+    fileprivate func press(_ key: BoardKey) {
         // Escape puts back what is in the hand, and only that; then the scenes
         // where breaking news is typed.
         if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() || sourcing.cancel() { return }
         if key == .escape, breakingOpen || storyOpen { return close() }
-        switch KeyAction.of(key, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
+        switch KeyAction.of(key, show: model.show, viewItem: airing, previewItem: previewItem, previewOn: previewOn,
                             transition: transition, may: { model.may($0) }) {
         case .click(let item, let note):
             click(item)
@@ -146,7 +156,7 @@ struct OperateBoard: View {
                 HStack(alignment: .top, spacing: OperateLayout.air) {
                     previewMonitor(width: l.previewWidth)
                     TransitionBar(model: model, previewOn: previewOn, switches: switches, inForce: transition,
-                                  spaceGoes: TransitionSwitches.spaceGoes(show: model.show, viewItem: viewItem,
+                                  spaceGoes: TransitionSwitches.spaceGoes(show: model.show, viewItem: airing,
                                                                           previewItem: previewItem, previewOn: previewOn),
                                   hasPreview: previewItem != nil, plan: l.bar, media: media, slate: slate, pressSlate: pressSlate,
                                   send: { send([$0]) }, say: { say($0) }, picked: $picked, armed: $armed)
@@ -156,10 +166,10 @@ struct OperateBoard: View {
             .padding(.leading, OperateLayout.air)
             .frame(width: l.viewWidth + 2 * OperateLayout.air, alignment: .leading)
             .frame(width: l.centre, height: l.body - OperateLayout.lane - OperateLayout.scenes, alignment: .top)
-            SceneStrip(model: model, viewItem: viewItem, previewItem: previewItem, fallback: slate.on, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
+            SceneStrip(model: model, viewItem: viewItem, previewItem: model.next, fallback: slate.on, notice: notice, missing: MissingFiles.of(finding, model.show), find: find, dragging: dragging,
                        media: media, breaking: $breaking, breakingOpen: Binding { breakingOpen } set: { (breakingOpen, storyOpen) = ($0, false) }, previewOn: previewOn, goBreaking: goBreaking,
                        story: $story, storyShown: storyShown, tell: tell, pick: pick, addStory: addStory, close: close,
-                       bring: { atTheEnd($0, slideshow: $1) }, click: click) { item, drag in drop(item, drag, l) }
+                       bring: { atTheEnd($0, slideshow: $1) }, click: click, put: { drop($0, on: $1) }) { item, drag in drop(item, drag, l) }
             .frame(width: l.centre, height: OperateLayout.scenes)
         }
     }
@@ -175,8 +185,8 @@ struct OperateBoard: View {
 
     private func click(_ item: ShowStateView.Item) {
         if let file = MissingFiles.of(item.media?.id, model.show) { return say(MissingFiles.words(file), find: file) }
-        let pair = TransitionSwitches.pair(to: item, from: viewItem, show: model.show)
-        act(SceneClick.of(item: item, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn, transition: transition, pair: pair, slate: slate))
+        let pair = TransitionSwitches.pair(to: item, from: airing, show: model.show)
+        act(SceneClick.of(item: item, viewItem: airing, previewItem: previewItem, previewOn: previewOn, transition: transition, pair: pair, slate: slate))
     }
 
     /// A dragged scene let go (v0.4.46 row 30).
@@ -185,7 +195,7 @@ struct OperateBoard: View {
     }
 
     private func drop(_ item: ShowStateView.Item, on target: SceneDrag.Target) {
-        guard let does = SceneDrag.drop(item, on: target, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn,
+        guard let does = SceneDrag.drop(item, on: target, show: model.show, viewItem: airing, previewItem: previewItem, previewOn: previewOn,
                                         running: showState == "RUNNING", transition: transition) else { return }
         act(does)
     }
@@ -406,12 +416,12 @@ struct OperateBoard: View {
     /// press sends it (v0.4.46 row 73).
     private func send(_ commands: [ShellCommand]) {
         var commands = commands
-        if let item = Slate.airing(commands, previewItem: previewItem), item != viewItem, let away = Slate.notThere(item, model.telemetry).first {
+        if let item = Slate.airing(commands, previewItem: previewItem), item != airing, let away = Slate.notThere(item, model.telemetry).first {
             guard second.press(item, now: Date()) else { return say(Slate.asks(away, model.inputName(away)), seconds: SecondPress.window) }
             commands = commands.map(\.allTheSame)
         }
         notice = nil
-        if commands.count == 1 { model.run(commands[0]) } else { Task { await model.runSequence(commands) } }
+        model.press(commands)
     }
 
     /// The slate up, or off again.
@@ -428,6 +438,7 @@ struct OperateBoard: View {
     /// A word over the scenes for three seconds: why nothing happened. With a
     /// file to be found, the key that finds it, and longer to reach it.
     private func say(_ why: String, find file: MissingFiles.File? = nil, seconds: TimeInterval = 3) {
+        let why = Refusal.words(why, show: model.show)
         notice = why
         finding = file?.id
         Task {
@@ -517,9 +528,11 @@ struct OperateBoard: View {
         Group {
             if previewOn {
                 Monitor(
-                    role: previewItem == nil ? .done : .next, tag: previewItem == nil ? "PREVIEW" : "PREVIEW · NEXT", title: tile(previewItem)?.name, detail: previewItem, clock: nil,
+                    role: previewItem == nil ? .done : .next, tag: previewItem == nil || width < Self.roomy ? "PREVIEW" : "PREVIEW · NEXT",
+                    title: previewItem == nil ? "Pick a scene below" : tile(previewItem)?.name, detail: width < Self.roomy ? nil : previewItem, clock: nil,
                     picture: preview.picture, fixtureItem: previewItem, width: width, prominent: false
                 ) {
+                    if previewItem != nil { goKey(room: width) }
                     Button { previewOn = false } label: {
                         Image(systemName: "eye.slash").font(.system(size: 12, weight: .semibold))
                     }
@@ -550,6 +563,29 @@ struct OperateBoard: View {
                 PreviewOff(width: width) { previewOn = true }
             }
         }
+    }
+}
+
+extension OperateBoard {
+    /// What the Preview is for, on the Preview (v0.4.46 row 75): it goes on
+    /// air by a press here as by the space bar, and the key says how.
+    /// A Preview narrower than this says which scene it has, and nothing twice:
+    /// its green light says "next", the switches how it goes.
+    private static let roomy = 400.0
+
+    fileprivate func goKey(room: Double) -> some View {
+        let way = TransitionSwitches.spaceGoes(show: model.show, viewItem: airing, previewItem: previewItem, previewOn: true) ?? transition
+        return Button { press(.next) } label: {
+            HStack(spacing: 6) {
+                Text("PUT ON AIR").font(.system(size: 11, weight: .semibold)).tracking(0.2)
+                if room >= Self.roomy { Text(way.label(rate: boardRate)).font(.system(size: 9.5, weight: .medium)).monospacedDigit().foregroundStyle(.secondary) }
+            }
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 10).frame(height: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(BoardButtonStyle(role: .onAir, lit: false, acts: true))
+        .disabled(!model.may(way.take))
+        .help("Put the Preview on air: \(way.label(rate: boardRate)). Space does the same. The switches beside it go another way")
     }
 }
 
@@ -703,7 +739,8 @@ struct TransitionBar: View {
     var body: some View {
         let black = model.show?.ftbActive == true
         VStack(spacing: 0) {
-            Plate(previewOn ? "TO AIR" : "SCENES GO WITH").minimumScaleFactor(0.6)
+            // Never dead without a word (v0.4.46 row 75).
+            Plate(!previewOn ? "SCENES GO WITH" : hasPreview ? "TO AIR" : "PICK A SCENE", lamp: previewOn && !hasPreview ? .orange : nil).minimumScaleFactor(0.6)
                 .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: BarPlan.title, maxHeight: BarPlan.title)
             HStack(alignment: .top, spacing: 0) {
@@ -745,8 +782,10 @@ struct TransitionBar: View {
         // What the space bar uses (`BoardKey.next`): a point of light in its
         // corner says so.
         let space = s == inForce && spaceGoes == nil
-        let usable = previewOn ? hasPreview && model.may(s.take) : true
+        let usable = previewOn ? model.may(s.take) : true
+        let ready = usable && (hasPreview || !previewOn)
         return Button {
+            guard ready else { return say(KeyAction.pickFirst) }
             picked = s.id
             if previewOn { send(s.take) }
         } label: {
@@ -768,8 +807,9 @@ struct TransitionBar: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(BoardButtonStyle(role: .onAir, lit: !previewOn && s == inForce, acts: true, line: previewOn && space && usable ? .bead(.green) : .dark, inset: 7))
+        .buttonStyle(BoardButtonStyle(role: .onAir, lit: !previewOn && s == inForce, acts: true, line: previewOn && space && ready ? .bead(.green) : .dark, inset: 7))
         .disabled(!usable)
+        .opacity(usable && !ready ? 0.45 : 1)
         .frame(minHeight: plan.key, maxHeight: BarPlan.mostKey)
         .help(help(s))
         // v0.4.46 row 61: how it goes, never whether.
@@ -778,6 +818,7 @@ struct TransitionBar: View {
 
     private func help(_ s: TransitionChoice) -> String {
         let way = TransitionMenu.words(s, pictures: model.show?.pictures ?? [], rate: boardRate)
+        if previewOn, !hasPreview { return KeyAction.pickFirst }
         return (previewOn
             ? "Put the Preview on air with \(way)" + (s == inForce ? ". Space does the same" : "")
             : "Scenes you click go on air with \(way). Space puts the next scene on air")
@@ -946,7 +987,7 @@ struct TBarView: View {
 
     var body: some View {
         let held = model.status.tbar
-        let usable = TBar.usable(previewOn: previewOn, previewItem: model.status.previewItem, held: held)
+        let usable = TBar.usable(previewOn: previewOn, previewItem: model.ahead.preview, held: held)
             && model.may(.viewTbar(position: 1, transition: nil, durationFrames: nil))
         let shown = TBar.shown(dragging: dragging, status: model.status)
         GeometryReader { g in
@@ -1145,6 +1186,8 @@ struct SceneStrip: View {
     let close: () -> Void
     let bring: ([URL], _ slideshow: Bool) -> Void
     let click: (ShowStateView.Item) -> Void
+    /// Onto that monitor, as if carried there.
+    let put: (ShowStateView.Item, SceneDrag.Target) -> Void
     let drop: (ShowStateView.Item, SceneDrag) -> Void
     /// The item whose scene is getting another name.
     @State private var renaming: String?
@@ -1189,7 +1232,7 @@ struct SceneStrip: View {
                         } else {
                             SceneTileView(tile: t, compact: shape.rows > 1, key: BoardKey.label(tile: i), progress: through) { click(item) }
                                 .contextMenu { menu(item) }
-                                .modifier(Draggable(feed: dragging, held: { SceneDrag(item: item.id, at: $0) }) { drop(item, $0) })
+                                .modifier(Draggable(feed: dragging, held: { SceneDrag(item: item.id, at: $0) }, click: { click(item) }) { drop(item, $0) })
                         }
                     }
                         .frame(width: at.width, height: at.height)
@@ -1197,6 +1240,7 @@ struct SceneStrip: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            .overlay { if !previewOn, !breakingOpen, !storyShown, !items.isEmpty { LampFrame(lamp: .red) } }
             .overlay(alignment: .topLeading) {
                 if let notice {
                     NoticeLine(model: model, words: notice, missing: missing, find: find)
@@ -1215,6 +1259,13 @@ struct SceneStrip: View {
                     .padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 9)
                     .background(GlassTile(line: .along(.gold, slow.part, of: 1), cut: Cut(inset: 0, radius: 7, rise: 4, thickness: 2)))
                     .offset(y: -33)
+                } else if !previewOn, !breakingOpen, !storyShown, !items.isEmpty {
+                    // The same click does something else now: that is said for
+                    // as long as it does (v0.4.46 row 75).
+                    Text("A CLICK GOES ON AIR").font(.system(size: 12, weight: .bold)).tracking(0.6).foregroundStyle(Color.core(.red))
+                        .padding(.horizontal, 10).frame(height: 24)
+                        .background(GlassTile(light: .within(.red), cut: Cut(inset: 0, radius: 7)))
+                        .offset(y: -31).allowsHitTesting(false)
                 }
             }
         }
@@ -1224,6 +1275,10 @@ struct SceneStrip: View {
 extension SceneStrip {
     /// A right-click: what else can be done with a scene (`SceneMenu`).
     @ViewBuilder private func menu(_ item: ShowStateView.Item) -> some View {
+        // What a scene is there for, first (v0.4.46 row 75).
+        Button("Preview") { put(item, .preview) }.disabled(item.id == viewItem || item.id == previewItem)
+        Button("Put on Air") { put(item, .view) }.disabled(item.id == viewItem)
+        Divider()
         if let scene = item.sceneRef {
             Button("Rename…") { renaming = item.id }.disabled(!model.may(.sceneSet(sceneId: scene, name: "")))
             Divider()
@@ -1358,7 +1413,7 @@ struct TimingStrip: View {
             let length = model.show?.rundown?.lengthFrames
             let lane = TimingLane.of(
                 items: model.show?.rundown?.items ?? [],
-                viewItem: OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem),
+                viewItem: model.monitors.view,
                 viewStartFrame: model.status.viewItemStartFrame, masterFrame: frame,
                 lengthFrames: length, running: state == "RUNNING", rate: boardRate)
             HStack(spacing: 18) {
@@ -1376,8 +1431,8 @@ struct TimingStrip: View {
             // Its meter is the rundown: a segment for each scene.
             .background(GlassTile(line: RundownLine.line(
                 items: model.show?.rundown?.items ?? [],
-                viewItem: OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem),
-                previewItem: OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem),
+                viewItem: model.monitors.view,
+                previewItem: model.next,
                 startFrame: model.status.viewItemStartFrame, masterFrame: frame, running: state == "RUNNING")))
         }
     }
@@ -1597,7 +1652,7 @@ struct KeyCatcher: NSViewRepresentable {
                 let menu = !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
                 let (up, again) = (event.type == .keyUp, event.type == .keyDown && event.isARepeat)
                 guard let key = BoardKey.of(characters: event.charactersIgnoringModifiers, isRepeat: false, menuModifier: menu && !up) else { return event }
-                let from = event.window.map(ObjectIdentifier.init)
+                let from = event.window
                 let heard = MainActor.assumeIsolated { () -> Bool in
                     guard let self else { return false }
                     if up {
@@ -1605,7 +1660,7 @@ struct KeyCatcher: NSViewRepresentable {
                         self.release()
                         return true
                     }
-                    guard let window = self.window, from == ObjectIdentifier(window), !(window.firstResponder is NSText) else { return false }
+                    guard let from, self.hears(from) else { return false }
                     // Held down: heard, or the Mac would beep at each repeat.
                     if again { return true }
                     if key == .mute { self.isHeld = true }
@@ -1614,6 +1669,14 @@ struct KeyCatcher: NSViewRepresentable {
                 }
                 return heard ? nil : event
             }
+        }
+
+        /// The board's own window, and the soundboard's in front of it
+        /// (v0.4.46 row 74): a key is the same key in both. Not what hangs on
+        /// them or asks something, and not where something is being typed.
+        private func hears(_ from: NSWindow) -> Bool {
+            guard !(from.firstResponder is NSText) else { return false }
+            return from === window || !(from is NSPanel) && from.parent == nil
         }
 
         private func release() {

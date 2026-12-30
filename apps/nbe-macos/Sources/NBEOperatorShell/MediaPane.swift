@@ -39,8 +39,8 @@ struct MediaPane: View {
     private func grid(_ tiles: [MediaLibrary.Tile], _ size: CGSize) -> some View {
         let grid = MediaLibrary.grid(count: tiles.count, in: size)
         let p = ElementInspector.page(count: tiles.count, capacity: grid.holds, asked: page)
-        let viewItem = OperatorView.pick(telemetry: model.telemetry.viewItem, status: model.status.viewItem)
-        let previewItem = OperatorView.pick(telemetry: model.telemetry.previewItem, status: model.status.previewItem)
+        let viewItem = model.monitors.view
+        let previewItem = model.ahead.preview
         let here = Array(tiles[p.range])
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(stride(from: 0, to: here.count, by: grid.columns)), id: \.self) { row in
@@ -66,7 +66,8 @@ struct MediaPane: View {
 
     private func key(_ tile: MediaLibrary.Tile, _ role: BoardRole) -> some View {
         let missing = MissingFiles.of(tile.id, model.show)
-        return Button { if let missing { sayMissing(missing) } else if tile.isWell { cue(tile.source) } } label: {
+        let press = { if let missing { sayMissing(missing) } else if tile.isWell { cue(tile.source) } }
+        return Button(action: press) {
             VStack(spacing: 0) {
                 MediaPicture(tile: tile)
                 HStack(spacing: 4) {
@@ -84,7 +85,7 @@ struct MediaPane: View {
         .buttonStyle(BoardButtonStyle(role: role, lit: role != .neutral, inset: 0))
         .disabled(!model.may(.rundownAdd(.scene(""), before: nil)) || !tile.isWell && missing == nil)
         .help(missing.map { MissingFiles.words($0) } ?? "\(previewOn ? "Put \(tile.name) in the Preview" : "Put \(tile.name) on the air"). Or carry it: onto a monitor, into a corner of one, or onto a scene")
-        .modifier(Draggable(feed: sourcing, may: tile.isWell && missing == nil, held: { SourceDrag(source: tile.source, at: $0) }, drop: put))
+        .modifier(Draggable(feed: sourcing, may: tile.isWell && missing == nil, held: { SourceDrag(source: tile.source, at: $0) }, click: press, drop: put))
     }
 
     private func turn(_ symbol: String, _ words: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {

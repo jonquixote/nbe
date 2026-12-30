@@ -79,7 +79,7 @@ struct TopBarView: View {
         }
         if let here = cell.here {
             switch here {
-            case .previewSwitch: previewOn.toggle()
+            case .previewOn: previewOn = true
             case .details: held = held == cell.id ? nil : cell.id
             case .chat: library = LibraryTab.chat.rawValue
             }

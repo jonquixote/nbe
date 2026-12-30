@@ -400,7 +400,7 @@ public enum RundownLine {
 // MARK: - The top bar
 
 /// One piece of the top bar: a mark, a meter at its foot, and the plain words a hand hovering over it reads. Every piece is a button: some
-/// act on the show, the shield switches the Preview, and the rest open what
+/// act on the show, the shield turns the Preview on, and the rest open what
 /// they know in the glass below, until pressed again.
 public struct TopBarCell: Equatable, Sendable, Identifiable {
     public enum Kind: String, CaseIterable, Sendable {
@@ -408,8 +408,9 @@ public struct TopBarCell: Equatable, Sendable, Identifiable {
     }
 
     public enum Here: Equatable, Sendable {
-        /// The Preview monitor on or off: the safety (principle 4).
-        case previewSwitch
+        /// The Preview monitor on: the safety (principle 4). It is turned off
+        /// at the Preview only (v0.4.46 row 75).
+        case previewOn
         case details
         /// The chat, in the library.
         case chat
@@ -787,9 +788,9 @@ public enum TopBar {
             return c
         }
         var c = TopBarCell(.safety, "Safety", previewOn ? "on: scenes wait in the Preview first" : "off: a scene you click goes straight to air")
-        c.line = .bead(previewOn ? .green : .orange)
-        c.here = .previewSwitch
-        c.pressWords = previewOn ? "Press to turn the Preview off" : "Press to turn the Preview on"
+        c.line = previewOn ? .bead(.green) : .on(.red)
+        c.here = previewOn ? .details : .previewOn
+        if previewOn { c.details = [.init(name: "To turn it off", value: "the eye on the Preview")] } else { c.pressWords = "Press to turn the Preview on" }
         return c
     }
 

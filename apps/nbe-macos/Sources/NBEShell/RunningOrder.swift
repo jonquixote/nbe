@@ -22,6 +22,17 @@ public enum RunningOrder {
         return (nil, passed)
     }
 
+    /// What a take of `item` leaves in the Preview (v0.4.46 row 75), as the
+    /// control plane has it: the next one that can be shown; after the last,
+    /// the one that goes off, `left`. `away`: those whose camera or guest is
+    /// not there.
+    static func follows(_ item: String, left: String?, in items: [ShowStateView.Item], away: Set<String>) -> String? {
+        let shows = { (i: ShowStateView.Item) in i.id != item && cannot(i) == nil && !away.contains(i.id) }
+        let from = (items.firstIndex { $0.id == item } ?? -1) + 1
+        return items[from...].first { $0.id != left && $0.skipped != true && shows($0) }?.id
+            ?? items.first { $0.id == left }.flatMap { shows($0) ? $0.id : nil }
+    }
+
     /// Why an item cannot go on air, in a word or two; nil when it can.
     static func cannot(_ item: ShowStateView.Item) -> String? {
         switch (item.state, item.media?.state) {

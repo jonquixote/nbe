@@ -360,10 +360,28 @@ jobs:
           # prompt04 and prompt07_overlay gates, and for the same reason — a
           # suite that silently runs zero tests is a green build that proves
           # nothing.
-          if [ "$ran" -lt 14 ]; then
-            echo "expected at least 14 prompt07b_graphics tests to run, got $ran"; exit 1
+          # 14 until v0.4.46 row 71: the two about the ticker's one doubled
+          # picture went with that picture. How a ticker goes by is held by the
+          # suite of its own below.
+          if [ "$ran" -lt 12 ]; then
+            echo "expected at least 12 prompt07b_graphics tests to run, got $ran"; exit 1
           fi
           echo "prompt07b_graphics tests that ran: $ran"
+        timeout-minutes: 5
+      - name: the ticker suite actually ran
+        # v0.4.46 row 71: every frame is the last one moved, a long list goes by
+        # whole, news comes after what is on. Same shape as the gate above.
+        run: |
+          out=$(cargo test -p nbe-engine --test ticker 2>&1) && rc=0 || rc=$?
+          echo "$out"
+          if [ "$rc" -ne 0 ]; then echo "FAIL ticker: cargo test exited $rc (the output is above)"; exit "$rc"; fi
+          line=$(echo "$out" | grep "test result: ok")
+          ran=$(echo "$line" | sed -E 's/^test result: ok\. ([0-9]+) passed.*/\1/')
+          case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+          if [ "$ran" -lt 9 ]; then
+            echo "expected at least 9 ticker tests to run, got $ran"; exit 1
+          fi
+          echo "ticker tests that ran: $ran"
         timeout-minutes: 5
       - name: the bindings suite actually ran
         # Prompt 08's preflight binding checks (unknown action, bad payload,

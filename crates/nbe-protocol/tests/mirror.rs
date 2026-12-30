@@ -1261,6 +1261,7 @@ fn rust_and_typescript_agree_on_the_take_payload_fields() {
         shape: Some("circle".into()),
         softness: Some(0.1),
         matte_asset_id: Some("RAMP".into()),
+        then_preview: Some("B1".into()),
     };
     let value = serde_json::to_value(&full).unwrap();
     let ours: BTreeSet<String> = value.as_object().unwrap().keys().cloned().collect();
@@ -1279,6 +1280,7 @@ fn rust_and_typescript_agree_on_the_take_payload_fields() {
             "shape",
             "softness",
             "stingAssetId",
+            "thenPreview",
             "transition",
             "visibleOverlays"
         ]

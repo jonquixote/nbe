@@ -346,3 +346,39 @@ async fn a_wipe_in_the_hand_shows_its_edge_where_the_hand_holds_it() {
         );
     }
 }
+
+/// v0.4.46 row 75: a take has the scene that comes after it, which is in the
+/// Preview in the same moment, a clip of it waiting on its first frame.
+#[tokio::test]
+async fn a_take_puts_the_next_scene_in_the_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    make_package(dir.path());
+    let (state, handler) = loaded_handler(dir.path()).await;
+    let monitors = || {
+        (
+            state.view_item.lock().unwrap().clone(),
+            state.preview_item.lock().unwrap().clone(),
+        )
+    };
+    let are = |view: &str, preview: Option<&str>| (Some(view.into()), preview.map(String::from));
+    *state.preview_item.lock().unwrap() = Some("A2".into());
+    let payload = serde_json::json!({ "transition": "cut", "thenPreview": "A3" });
+    take(&handler, 2, "A2", payload).await.unwrap();
+    assert_eq!(monitors(), are("A2", Some("A3")));
+    let waits = state.preview_cue.lock().unwrap().paused_at.is_some();
+    assert!(waits, "a clip there waits on its first frame");
+    // The one that left, after the last; and without it, nothing.
+    let payload =
+        serde_json::json!({ "transition": "mix", "durationFrames": 5, "thenPreview": "A2" });
+    take(&handler, 3, "A3", payload).await.unwrap();
+    assert_eq!(monitors(), are("A3", Some("A2")));
+    take(
+        &handler,
+        4,
+        "A2",
+        serde_json::json!({ "transition": "cut" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(monitors(), are("A2", None));
+}

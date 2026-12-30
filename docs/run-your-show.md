@@ -125,7 +125,7 @@ the pointer over one to read how it is and what a press does.
 | Waves | Red while you are live | Goes live; twice ends it |
 | Gear | The engine: the ring is how busy it is, the line its last two minutes, orange for a late frame, red for a dropped one | Opens the numbers |
 | Three points | Where the stream goes | Says how it is |
-| Shield | Bright while the Preview is on, orange when a click goes straight to air | Turns the Preview on or off |
+| Shield | Bright while the Preview is on, red when a click goes straight to air | Turns the Preview on. To turn it off, press the eye on the Preview |
 | Globe | This board's line to the show; it speaks only when something is wrong | Tries again at once |
 
 **The timing lane**, over the View, says how the show stands, and its line is
@@ -173,9 +173,9 @@ View's clock counts a scene down to its planned length, then up past it
   **SOUND OUT**, in the row **Music**: **Off**, **Some** or **Low**.
 - **NOBODY HEARS YOU** comes up when you talk into a muted microphone and the
   show is silent. Press **MUTE**, or **M**.
-- **Which camera, which microphone.** The device's name is on its row. Click
-  it and pick another, also while you are on the air: the one you have stays
-  on until the new one is there. **Automatic** is the one your Mac would pick.
+- **Which camera, which microphone.** The dark field with the device's name on
+  its row. Click it and pick another, also while you are on the air: the one
+  you have stays on until the new one is there. **Automatic** is the one your Mac would pick.
   **Mirror the Picture** turns a camera left to right, for the viewers too.
   **No Microphone** lets go of it. A device you unplug is waited for, and the
   row says so; nothing else takes its place until you pick it. Your choice
@@ -264,6 +264,13 @@ View's clock counts a scene down to its planned length, then up past it
   waits there on its first frame, which is where it starts on air; **PLAY**
   on the Preview runs it to check it, and **STOP** puts it back on its first
   frame.
+  - **PUT ON AIR**, on the Preview, puts it on air. The key says how it will
+    go (**WIPE 0.7 s**), and the space bar does the same.
+  - **After a take, the next scene is there by itself**: the next one in the
+    row that can be shown, or after the last one, the scene that just went
+    off. So a show in its order is one press a scene. For another one, click
+    it. A second press in haste, while a scene is still coming on, does
+    nothing.
 - **The bar** on the Preview's right:
   - **CUT**, **MIX**, **WIPE**, **MOVE**, **SLIDE** and **DIP** put the
     Preview on air. **MOVE** flies what is in both scenes from where it
@@ -307,8 +314,13 @@ View's clock counts a scene down to its planned length, then up past it
   - **Preview on**: the scene goes to the Preview. Nothing changes on air
     until you press a switch in the bar.
   - **Preview off** (the eye on the Preview turns it off; click the dark
-    Preview to turn it back on): the scene goes straight to air, with the
-    switch you picked last in the bar (a mix until you pick one).
+    Preview, or the shield, to turn it back on): the scene goes straight to
+    air, with the switch you picked last in the bar (a mix until you pick
+    one). As long as it is off, the row is framed in red and says **A CLICK
+    GOES ON AIR**. The app always starts with the Preview on.
+
+  A right-click on a scene has both, whichever it is: **Preview** and **Put
+  on Air**.
 
   A scene that has already played can simply be clicked again.
 
@@ -477,7 +489,7 @@ View's clock counts a scene down to its planned length, then up past it
   before it: `# title: …`, `# label: …`, `# source: …`. A line the file marks
   as not for air is not on the board at all.
 
-  **A whole story.** Press **S**, or right-click **+ SCENE** and choose
+  **A whole story.** Press **T**, or right-click **+ SCENE** and choose
   **A Whole Story**. The row of scenes becomes the story's desk; what is on
   the air stays there. Choose what kind it is, for example **Video, They
   Speak**: you read it, you talk over a video, then somebody in a video
@@ -507,7 +519,8 @@ View's clock counts a scene down to its planned length, then up past it
     last). With the Preview off, the next scene goes. One you skipped, or
     one whose clip is missing or still getting ready, is passed over, and
     the board says so.
-    Nothing in the Preview means nothing happens.
+    With nothing in the Preview the bar says **PICK A SCENE**, and a press
+    says so too.
   - **B**: breaking news (above).
   - **S**: the slate, and off again.
   - **T**: a whole story (above).
@@ -518,6 +531,15 @@ View's clock counts a scene down to its planned length, then up past it
 
   The stops have no key; they always take two presses by hand. Holding any
   other key down fires it once. While you type a name or a headline, keys go to it.
+  The keys are the same with the soundboard's window in front.
+
+- **Press once.** Every press counts, also while the show is still answering
+  the one before. Click a scene and press a switch right after it: that scene
+  goes. Click three scenes quickly: the last one is in the Preview. The same
+  switch pressed twice within half a second is one press. A press that slides
+  a little is a press still; only what leaves its tile is carried. When the
+  show says no, the reason stands over the scenes for a few seconds, and what
+  you had pressed after it is not done.
 
 **Out (right).** **SHOW**, **STREAM** and **RECORDING**, each with its
 state, its time and one button. **STOP SHOW**, **END STREAM** and **STOP
@@ -564,7 +586,7 @@ same. While a show runs, it can't be swapped: stop it first.
    **HIDE**. Then click **Host and guest** (A3), press **WITH HOST AND
    GUEST** and look at the Preview: the name is on it, and comes in with it
    in the next step.
-6. Click **Host and guest** (A3), then press **MOVE**. Your camera flies
+6. Press **MOVE**. Your camera flies
    from the whole frame into its box, and the guest's box fades in beside
    it; it stays empty until a guest joins, and the show stays on air.
 7. Play a sound from **Sounds**.

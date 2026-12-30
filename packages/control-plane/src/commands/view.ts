@@ -27,14 +27,7 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
           throw new CpError("E_ASSET_MISSING", `asset ${item.assetId} not declared in manifest`);
         }
       }
-      if (cur === "READY") state.armItem(itemRef);
-      if (state.previewItem && state.previewItem !== itemRef) {
-        const prevState = state.itemStateOf(state.previewItem);
-        if (prevState === "ARMED") state.itemStates.set(state.previewItem, "READY");
-      }
-      state.previewItem = itemRef;
-      // v0.4.46 row 4: staged, a clip waits on its first frame.
-      state.previewPlayingItem = null;
+      state.stage(itemRef);
       return {};
     },
   });
@@ -68,16 +61,18 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       // first: explicit payload fields override the preset.
       const note: TransitionNote = {};
       const transition = resolveTransition(state, payload, note);
+      const ready = state.nextUp(preview, payload.ready);
       const directive = {
         command: "view.take",
         target: { itemRef: preview },
-        payload: takePayload(state, preview, transition),
+        payload: takePayload(state, preview, withNext(transition, ready)),
       };
       // v0.4.43 row 2: behind a sting the item goes on air at the cut point.
       const airDelay = transition.transition === "sting" ? Number(transition.cutPointFrame) : 0;
       // A sting hides the one it takes off at that point; a cut has no after.
       const over = TIMED.has(String(transition.transition)) ? Number(transition.durationFrames ?? 600) : 0;
       const next = state.take(preview, airDelay, over);
+      state.keepNext(ready, payload.ready);
       const data: Record<string, unknown> = { item: preview, state: next };
       if (note.notBuilt) {
         data.transition = {
@@ -124,13 +119,15 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (payload.direction !== undefined) asked.direction = payload.direction;
       if (payload.color !== undefined) asked.color = payload.color;
       const transition = resolveTransition(state, asked);
+      const ready = state.nextUp(preview, payload.ready);
       const directive = {
         command: "view.take",
         target: { itemRef: preview },
-        payload: { ...takePayload(state, preview, transition), handPosition: Math.min(position, 1) },
+        payload: { ...takePayload(state, preview, withNext(transition, ready)), handPosition: Math.min(position, 1) },
       };
       TakeDirectivePayloadSchema.parse(directive.payload);
       const next = state.take(preview);
+      state.keepNext(ready, payload.ready);
       state.tbar = position >= 1 ? null : { item: preview, position };
       return { data: { item: preview, state: next, tbar: state.tbar }, extraDirectives: [directive] };
     },
@@ -154,13 +151,15 @@ export function viewHandlers(reg: CommandRegistry, _deps: DispatchDeps): void {
       if (payload.anyway !== true) state.requireLiveThere(itemRef);
       // Built and validated before the arm and the take mutate anything (the
       // take invariant, on `takePayload` below).
+      const ready = state.nextUp(itemRef, payload.ready);
       const directive = {
         command: "view.take",
         target: { itemRef },
-        payload: takePayload(state, itemRef, { transition: "cut" }),
+        payload: takePayload(state, itemRef, withNext({ transition: "cut" }, ready)),
       };
       if (cur !== "ARMED") state.armItem(itemRef); // cut implies arm+take
       const next = state.take(itemRef);
+      state.keepNext(ready, payload.ready);
       return { data: { item: itemRef, state: next }, extraDirectives: [directive] };
     },
   });
@@ -222,6 +221,9 @@ export function takePayload(
     durationFrames == null ? base : { ...base, itemDurationFrames: durationFrames },
   );
 }
+
+/** A take's payload with the item that is in the Preview after it (v0.4.46 row 75). */
+const withNext = (base: Record<string, unknown>, next: string | null): Record<string, unknown> => (next === null ? base : { ...base, thenPreview: next });
 
 /** Transition kinds the schema accepts and the engine does not draw (§19.2.2). The wipe is drawn since v0.4.43 row 1, the sting since row 2, the move since v0.4.46 row 18, the slide, the swipe and the dip since row 20. */
 export const UNBUILT_TRANSITIONS: ReadonlySet<string> = new Set(["dve"]);

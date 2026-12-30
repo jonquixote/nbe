@@ -1509,6 +1509,50 @@ export class ControlPlaneState {
     this.itemStates.set(itemRef, "ARMED");
   }
 
+  /** Whether a take that says nothing of it leaves the next scene in the Preview (v0.4.46 row 75): as the last take that did. */
+  private keepsNext = false;
+
+  /**
+   * What a take of `itemRef` puts into the Preview, which it would leave empty:
+   * the first scene after it in the running order that can be shown now; after
+   * the last one, the scene that leaves the View. Null when the Preview keeps
+   * what it has, or there is nothing. Changes nothing (the take invariant).
+   */
+  nextUp(itemRef: string, ready: unknown): string | null {
+    if (ready === undefined ? !this.keepsNext : ready !== "next") return null;
+    if (this.previewItem !== null && this.previewItem !== itemRef) return null;
+    const pkg = this.pkg;
+    if (!pkg) return null;
+    const skipped = this.rundownPlan()?.skipped ?? [];
+    const order = [...pkg.items.keys()];
+    const shows = (id: string): boolean => {
+      const item = pkg.items.get(id);
+      const cur = this.itemStateOf(id);
+      if (!item || id === itemRef || cur === "MISSING" || cur === "ERROR") return false;
+      if (item.assetId && !pkg.assets.has(item.assetId)) return false;
+      return this.waitsFor(item) === undefined && this.notThere(id).length === 0;
+    };
+    const after = order.slice(order.indexOf(itemRef) + 1).find((id) => id !== this.viewItem && !skipped.includes(id) && shows(id));
+    return after ?? (this.viewItem !== null && shows(this.viewItem) ? this.viewItem : null);
+  }
+
+  /** `next` (of `nextUp`) is in the Preview, the take done. */
+  keepNext(next: string | null, ready: unknown): void {
+    if (ready !== undefined) this.keepsNext = ready === "next";
+    if (next !== null) this.stage(next);
+  }
+
+  /** An item into the Preview, armed; the one that was there is ready again. */
+  stage(itemRef: string): void {
+    if (this.itemStateOf(itemRef) !== "ARMED") this.armItem(itemRef);
+    if (this.previewItem && this.previewItem !== itemRef && this.itemStateOf(this.previewItem) === "ARMED") {
+      this.itemStates.set(this.previewItem, "READY");
+    }
+    this.previewItem = itemRef;
+    // v0.4.46 row 4: staged, a clip waits on its first frame.
+    this.previewPlayingItem = null;
+  }
+
   /** ARMED -> READY. */
   unarmItem(itemRef: string): void {
     this.requireItem(itemRef);

@@ -185,14 +185,16 @@ public enum SceneClick: Equatable, Sendable {
             case .nothing(let why): return .nothing(why)
             }
         }
-        if item.id == viewItem || item.state == "LIVE" || item.state == "PLAYING" {
+        // Its state is as the show was read last: just after a take it still
+        // has the one that went off on air (row 74).
+        if item.id == viewItem || viewItem == nil && ["LIVE", "PLAYING"].contains(item.state) {
             return .nothing("\(item.id) is on air already")
         }
         // A file that is not there can wait nowhere (v0.4.46 row 44).
         if item.media?.state == "missing", let not = RunningOrder.notYet(item) { return .nothing(not) }
         let again: [ShellCommand] = ["DONE", "MISSING", "ERROR"].contains(item.state) ? [.itemReset(itemId: item.id)] : []
         if previewOn {
-            if item.id == previewItem { return .nothing("\(item.id) is in the Preview already") }
+            if item.id == previewItem { return .nothing("\(item.id) is in the Preview. PUT ON AIR or the space bar takes it") }
             return .send(again + [.previewSet(itemRef: item.id)])
         }
         if let not = RunningOrder.notYet(item) { return .nothing(not) }
@@ -275,6 +277,9 @@ public enum KeyAction: Equatable, Sendable {
     /// Nothing, and why, for the board to say.
     case nothing(String)
 
+    /// Said by whatever puts the Preview on air while nothing is in it.
+    public static let pickFirst = "Nothing in the Preview: click a scene or press its number"
+
     public static func of(_ key: BoardKey, show: ShowStateView?, viewItem: String?, previewItem: String?, previewOn: Bool,
                           transition: TransitionChoice, may: (ShellCommand) -> Bool) -> KeyAction {
         let items = show?.rundown?.items ?? []
@@ -296,7 +301,7 @@ public enum KeyAction: Equatable, Sendable {
             return .click(items[i])
         case .next:
             if previewOn {
-                guard let previewItem else { return .nothing("Nothing in the Preview: click a scene or press its number") }
+                guard let previewItem else { return .nothing(pickFirst) }
                 let waiting = items.first { $0.id == previewItem }
                 if let not = waiting.flatMap(RunningOrder.notYet) { return .nothing(not) }
                 // v0.4.46 row 10: the Preview's scene's own way on air, else
@@ -794,7 +799,7 @@ public enum InputFold {
     public static func height(_ row: InputRow, width: Double, link: Bool = false) -> Double {
         let note = row.device.flatMap(InputDevices.note) == nil ? 0 : 19.0
         switch row.kind {
-        case .microphone: return (width < 300 ? 82 : line) + 22 + note
+        case .microphone: return (width < 300 ? 82 : line) + 22 + (row.device == nil ? 0 : 30) + note
         case .camera: return line + note
         case .guest: return line + (row.fader == nil ? 0 : 53) + (link ? 21 : 0)
         // Nothing open has no sound.
