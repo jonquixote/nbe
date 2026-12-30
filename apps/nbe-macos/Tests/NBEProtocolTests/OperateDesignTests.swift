@@ -265,9 +265,26 @@ final class OperateDesignTests: XCTestCase {
             """)
         var show = ShowStateView()
         show.guestIds = ["g1", "g2"]
-        let rows = Inputs.rows(status: status, telemetry: Telemetry(), show: show)
+        let here: Telemetry = try decode(#"{"liveInputs": [{"source": "guest:g1", "framesIn": 4, "ageMs": 5}]}"#)
+        let rows = Inputs.rows(status: status, telemetry: here, show: show)
         XCTAssertEqual(rows.map(\.id), ["mic", "guest:g1", "guest:g2"])
         XCTAssertEqual(rows.map(\.fader), ["mic", "guest:g1", nil])
+        // Row 79: one who is invited and has not been here has nothing to set yet.
+        let asked: Telemetry = try decode(#"{"liveInputs": [{"source": "guest:g1", "framesIn": 0, "ageMs": -1}]}"#)
+        let unknown: Telemetry = try decode(#"{"liveInputs": []}"#)
+        for t in [unknown, asked] {
+            let row = Inputs.rows(status: status, telemetry: t, show: show)[1]
+            XCTAssertEqual([row.detail, row.fader], ["waiting for Ana", nil])
+            XCTAssertTrue(row.waits)
+            XCTAssertEqual(row.role, .warning, "the engine says -1 until there is a picture: that is not a new one")
+        }
+        // Somebody who is heard has a MUTE, seen or not; and so has one of whom the engine says nothing.
+        let heard: Telemetry = try decode(#"{"liveInputs": [{"source": "guest:g1", "framesIn": 0, "micFramesIn": 480, "ageMs": -1}]}"#)
+        for (t, word) in [(heard, "no picture"), (Telemetry(), "no word from the engine")] {
+            let row = Inputs.rows(status: status, telemetry: t, show: show)[1]
+            XCTAssertEqual([row.detail, row.fader], [word, "guest:g1"])
+            XCTAssertFalse(row.waits)
+        }
     }
 
     func testAFadersKeyIsItsLevelCommandAGuestsCarriesTheirId() {
@@ -508,7 +525,7 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(rows.first?.muted, false, "the operator has not muted it")
         let cell = TopBar.host(status, rows)
         XCTAssertTrue(cell.struck)
-        XCTAssertEqual(cell.press, [.audioBusMute(bus: "mic", muted: true)])
+        XCTAssertEqual(cell.keys?.hasPrefix("MUTE is"), true)
         let open: Telemetry = try decode(#"{"micClosed": false}"#)
         XCTAssertEqual(Inputs.rows(status: status, telemetry: open, show: nil).map(\.detail), ["live"])
         status = try decode(#"{"audioBuses": {"mic": {"muted": true, "gainDb": 0}}}"#)
@@ -583,8 +600,9 @@ final class OperateDesignTests: XCTestCase {
         XCTAssertEqual(rows[1].name, "Camera 1", "a camera is numbered, not named by its source id")
         XCTAssertEqual(rows[1].role, .onAir, "in the View's scene")
         XCTAssertEqual(rows[2].name, "Ana")
-        XCTAssertEqual(rows[2].detail, "waiting for the guest")
-        XCTAssertEqual(rows[3].detail, "not connected")
+        XCTAssertEqual(rows[2].detail, "Ana is gone: waiting", "they were here, and keep their keys")
+        XCTAssertFalse(rows[2].waits)
+        XCTAssertEqual(rows[3].detail, "not here")
         XCTAssertEqual(rows[3].name, "Guest 2", "a guest without a name is numbered in the show's order")
         XCTAssertEqual(rows[4].name, "Bed news")
         XCTAssertEqual(rows[4].detail, "playing, 00:01:00 left".replacingOccurrences(of: "00:01:00", with: BoardTime.clock(60)))

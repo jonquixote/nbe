@@ -31,6 +31,32 @@ public final class ChatLog: ObservableObject {
     /// Whether it may be put on the air, listed still or not.
     func mayUse(_ m: ChatFrame.Message) -> Bool { !took(m) && m.n >= since[m.place] ?? anew }
 
+    /// The message lined up: the next press on it puts it on the air (row 78).
+    /// A stranger's words are looked at once more before everybody reads them.
+    @Published public private(set) var ready: String?
+    private var readySince = Date.distantPast
+    /// Two presses quicker than this are one, by a hand used to double-clicks.
+    nonisolated static let again = 0.4
+
+    /// A press on `m`: true when it goes on the air, else it is lined up.
+    public func press(_ m: ChatFrame.Message, now: Date = Date()) -> Bool {
+        guard ready == m.id else {
+            (ready, readySince) = (m.id, now)
+            return false
+        }
+        guard now.timeIntervalSince(readySince) >= Self.again else { return false }
+        ready = nil
+        return true
+    }
+
+    /// True when there was one.
+    @discardableResult
+    public func letGo() -> Bool {
+        guard ready != nil else { return false }
+        ready = nil
+        return true
+    }
+
     /// True when it brought something not read before.
     @discardableResult
     public func heard(_ frame: ChatFrame) -> Bool {
@@ -49,6 +75,7 @@ public final class ChatLog: ObservableObject {
         let new = frame.add.filter { !known.contains($0.id) && !frame.takes($0) }
         let next = ((frame.fresh ? frame.add : messages + new).filter { !frame.takes($0) }).suffix(Self.held)
         if Array(next) != messages { messages = Array(next) }
+        if let ready, !messages.contains(where: { $0.id == ready }) { self.ready = nil }
         if frame.rooms != rooms { rooms = frame.rooms }
         if frame.keyed != keyed { keyed = frame.keyed }
         return new.contains { $0.n > last }

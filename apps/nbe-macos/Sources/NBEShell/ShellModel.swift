@@ -417,7 +417,11 @@ public final class ShellModel: ObservableObject {
     /// `command` on its way, now, so that two presses leave in their order;
     /// nil when it is not sent.
     private func sending(_ command: ShellCommand) -> Task<CommandResponse?, Never>? {
-        guard let session else { return nil }
+        guard let session else {
+            // What the board would have asked for, for the hand's tests.
+            if case .fixture = connection { fixtureSent.append(command) }
+            return nil
+        }
         guard !isSent(command) else {
             note("\(command.name) already pending: not sent again")
             return nil

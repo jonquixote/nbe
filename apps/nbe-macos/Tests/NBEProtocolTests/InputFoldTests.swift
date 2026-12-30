@@ -18,7 +18,7 @@ final class InputFoldTests: XCTestCase {
     private var rows: [InputRow] { Inputs.rows(status: model.status, telemetry: model.telemetry, show: model.show) }
 
     private func height(_ row: InputRow, _ fold: InputFold.Row, width: Double) -> Double {
-        let view = InputRowView(model: model, row: row, sourcing: SourceDragFeed(), put: { _ in }, fold: fold, toggle: {}, link: nil, newLink: { _, _ in }, rename: { _ in })
+        let view = InputRowView(model: model, row: row, sourcing: SourceDragFeed(), put: { _ in }, fold: fold, toggle: {}, link: nil, invite: { _, _ in }, rename: { _ in })
         let hosting = NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true))
         return hosting.fittingSize.height
     }
@@ -29,7 +29,13 @@ final class InputFoldTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["mic", "camera:main", "guest:g1", "guest:g2", "guest:g3", "browser:web", "sound:4"])
         for width in [262.0, 385] {
             for row in rows {
-                XCTAssertEqual(height(row, .whole, width: width), InputFold.height(row, width: width), accuracy: 4, "\(row.id) at \(width)")
+                let takes = height(row, .whole, width: width), counted = InputFold.height(row, width: width)
+                if row.kind == .guest, row.fader != nil, width > 300 {
+                    // Beside a short name there is room for the keys: a long one has them under it.
+                    XCTAssertEqual(takes, counted - 32, accuracy: 4, "\(row.id) at \(width)")
+                } else {
+                    XCTAssertEqual(takes, counted, accuracy: 4, "\(row.id) at \(width)")
+                }
                 if row.kind == .microphone { continue }
                 XCTAssertEqual(height(row, .line, width: width), InputFold.line, accuracy: 4, "\(row.id) as a line at \(width)")
                 // Where the arrow takes the keys' room, they go under the name.
@@ -40,7 +46,7 @@ final class InputFoldTests: XCTestCase {
     }
 
     func testOnlyARowWithMoreHasAnArrow() {
-        XCTAssertEqual(rows.filter(InputFold.hasMore).map(\.id), ["mic", "guest:g1", "guest:g2", "guest:g3", "browser:web"])
+        XCTAssertEqual(rows.filter(InputFold.hasMore).map(\.id), ["mic", "guest:g1", "guest:g2", "browser:web"], "one who is waited for has all of its keys on its line")
     }
 
     /// The microphone is live from the first second to the last: its level and
@@ -71,7 +77,8 @@ final class InputFoldTests: XCTestCase {
         for h in stride(from: 300.0, through: 1200, by: 1) {
             XCTAssertEqual(tight(one, h), tight(quiet, h), "a sound that begins moves no key")
         }
-        let least = (300...1200).first { !tight(one, Double($0)) }!
-        XCTAssertTrue(tight(one, Double(least), links: ["guest:g1"]), "an invitation takes a line of its own")
+        let asked = rows.filter { $0.id != "guest:g2" }, least = (300...1200).first { !tight(asked, Double($0)) }!
+        XCTAssertTrue(tight(asked, Double(least), links: ["guest:g3"]), "an invitation takes a line of its own")
+        XCTAssertFalse(tight(asked, Double(least), links: ["guest:g1"]), "until its guest is here")
     }
 }

@@ -399,18 +399,17 @@ public enum RundownLine {
 
 // MARK: - The top bar
 
-/// One piece of the top bar: a mark, a meter at its foot, and the plain words a hand hovering over it reads. Every piece is a button: some
-/// act on the show, the shield turns the Preview on, and the rest open what
-/// they know in the glass below, until pressed again.
+/// One piece of the top bar: a mark with a word under it, a meter at its foot,
+/// and what a hand over it reads. The bar shows how things are and changes
+/// nothing (v0.4.46 row 79): a press on any piece holds open what it knows,
+/// until pressed again, and that says where its keys are.
 public struct TopBarCell: Equatable, Sendable, Identifiable {
     public enum Kind: String, CaseIterable, Sendable {
         case host, guests, cameras, sound, chat, record, stream, engine, destination, safety
     }
 
-    public enum Here: Equatable, Sendable {
-        /// The Preview monitor on: the safety (principle 4). It is turned off
-        /// at the Preview only (v0.4.46 row 75).
-        case previewOn
+    public enum Opens: Equatable, Sendable {
+        /// What it knows, in the glass below.
         case details
         /// The chat, in the library.
         case chat
@@ -432,6 +431,8 @@ public struct TopBarCell: Equatable, Sendable, Identifiable {
     }
 
     public let kind: Kind
+    /// Under the mark: what it is, or how it is where that is the news ("LIVE 4:05").
+    public var tag: String
     /// The thing's name, and how it is: "Microphone", "live".
     public let name: String
     public var words: String
@@ -451,15 +452,12 @@ public struct TopBarCell: Equatable, Sendable, Identifiable {
     public var line: LampLine = .dark
     /// Something is wrong or wants a look: a mark that is not a colour.
     public var alert: BoardRole?
-    /// What a press sends, in order; empty where a press sends nothing.
-    public var press: [ShellCommand] = []
-    /// What a press does on this board alone.
-    public var here: Here?
+    public var opens: Opens = .details
     /// What the piece knows, a line each: read under a hovering hand, or
-    /// held open by a press (`Here.details`).
+    /// held open by a press.
     public var details: [Detail] = []
-    /// What a press does, in plain words ("Press to mute").
-    public var pressWords: String?
+    /// Where the keys are that change it, in plain words.
+    public var keys: String?
 
     public var id: String { kind.rawValue }
 
@@ -467,6 +465,18 @@ public struct TopBarCell: Equatable, Sendable, Identifiable {
         self.kind = kind
         self.name = name
         self.words = words
+        tag = switch kind {
+        case .host: "MIC"
+        case .guests: "GUESTS"
+        case .cameras: "CAMERAS"
+        case .sound: "SOUND"
+        case .chat: "CHAT"
+        case .record: "REC OFF"
+        case .stream: "STREAM OFF"
+        case .engine: "ENGINE"
+        case .destination: "DESTINATION"
+        case .safety: "PREVIEW"
+        }
     }
 }
 
@@ -479,20 +489,12 @@ public enum TopBar {
     /// The bar, left to right.
     /// - rows: the IN column's rows, so one thing has one name everywhere.
     /// - previewOn: the Preview monitor, which sets the safety (principle 4).
-    /// - delaySeconds: what the next stream starts with (the STREAM panel's).
     /// - frames: the engine's last two minutes, as this board heard them.
     public static func cells(status s: StatusSnapshot, telemetry t: Telemetry, show: ShowStateView?, rows: [InputRow],
-                             previewOn: Bool, slate: Slate = .off, delaySeconds: Int = 0, frames: FrameLog = FrameLog(), rate: Int = 30,
+                             previewOn: Bool, slate: Slate = .off, frames: FrameLog = FrameLog(), rate: Int = 30,
                              chat: ChatGlance = ChatGlance(), mutedTalk: Bool = false, now: Date = Date()) -> [TopBarCell] {
-        [host(s, rows, mutedTalk), guests(s, show, rows), cameras(rows), sound(t), self.chat(chat), record(s, t, now),
-         stream(s, t, delaySeconds, now), engine(t, frames, rate), destination(s, t), safety(previewOn: previewOn, slate: slate)]
-            .map { cell in
-                // No mark is dead under a hand: with nothing to send, a press
-                // holds open what the piece knows.
-                var cell = cell
-                if cell.press.isEmpty, cell.here == nil { cell.here = .details }
-                return cell
-            }
+        [host(s, rows, mutedTalk), guests(rows), cameras(rows), sound(t), self.chat(chat), record(s, t, now),
+         stream(s, t, now), engine(t, frames, rate), destination(s, t, show), safety(previewOn: previewOn, slate: slate)]
     }
 
     static func host(_ s: StatusSnapshot, _ rows: [InputRow], _ mutedTalk: Bool = false) -> TopBarCell {
@@ -510,6 +512,7 @@ public enum TopBar {
             c.dots = [.lit(.orange)]
         } else if mic.role == .muted {
             c.struck = true
+            c.tag = "MIC OFF"
             c.dots = [.dark]
             if mutedTalk {
                 c.words = MutedTalk.words
@@ -521,12 +524,11 @@ public enum TopBar {
             c.dots = [.lit(.green)]
             c.line = .sound(bus: "mic", dbfs: mic.level)
         }
-        c.press = [.audioBusMute(bus: "mic", muted: !mic.muted)]
-        c.pressWords = mic.muted ? "Press to open it, or hold to say a word" : "Press to mute, or hold to cough"
+        c.keys = "\(mic.muted ? "UNMUTE" : "MUTE") is on its row, at the left, and on the key M"
         return c
     }
 
-    static func guests(_ s: StatusSnapshot, _ show: ShowStateView?, _ rows: [InputRow]) -> TopBarCell {
+    static func guests(_ rows: [InputRow]) -> TopBarCell {
         let guests = rows.filter { $0.kind == .guest }
         guard !guests.isEmpty else {
             var c = TopBarCell(.guests, "Guests", "none in this show")
@@ -549,13 +551,7 @@ public enum TopBar {
         c.details = guests.map { .init(name: $0.name, value: $0.detail, lamp: tallyLamp($0)) }
         // A guest called over and not arriving: the lamp says it, and so does a mark.
         if guests.contains(where: { $0.role == .warning }) { c.alert = .warning }
-        let here = (s.guests ?? []).filter { known in guests.contains { $0.id == "guest:\(known.guestId)" } }
-        if !here.isEmpty {
-            let open = here.filter { !$0.muted }
-            c.press = (open.isEmpty ? here : open).map { .guestMute(guestId: $0.guestId, muted: !open.isEmpty) }
-            c.pressWords = open.isEmpty ? "Press to open \(here.count == 1 ? "their sound" : "every guest's sound")"
-                : "Press to mute \(here.count == 1 ? "them" : "every guest")"
-        }
+        c.keys = "TALK and MUTE are on each guest's row, at the left"
         return c
     }
 
@@ -570,7 +566,7 @@ public enum TopBar {
                            cams.count == 1 ? cams[0].detail : cams.map { "\($0.name) \($0.detail)" }.joined(separator: ", "))
         c.line = tally(cams)
         c.details = cams.map { .init(name: $0.name, value: $0.detail, lamp: tallyLamp($0)) }
-        c.here = .details
+        c.keys = "Each camera is chosen on its row, at the left"
         if cams.contains(where: { $0.role == .warning }) { c.alert = .warning }
         return c
     }
@@ -604,8 +600,8 @@ public enum TopBar {
         c.bars = buses.map { MeterRole.fraction(peaks[$0] ?? nil) }
         // The engine's analyzer costs a little, so it is asked for.
         c.line = t.masterSpectrumDb.map(LampLine.spectrum) ?? .sound(bus: "master", dbfs: master)
-        c.press = [.analyzerSet(active: t.masterSpectrumDb == nil)]
-        c.pressWords = t.masterSpectrumDb == nil ? "Press for its spectrum, low notes at the left" : "Press for its level"
+        c.details = [.init(name: "Peak", value: level.replacingOccurrences(of: "peak ", with: "")), .init(name: "Loudness", value: loud.lit ? loud.caption : "nothing to measure", lamp: Lamp.of(loud.role))]
+        c.keys = "Its keys are under SOUND, at the right. Held open, the line is its spectrum, low notes at the left"
         c.present = master != nil
         if loud.role == .warning { c.alert = .warning }
         return c
@@ -615,9 +611,9 @@ public enum TopBar {
     /// that was not read yet.
     static func chat(_ g: ChatGlance) -> TopBarCell {
         var c = TopBarCell(.chat, "Chat", "not connected")
-        c.here = .chat
+        c.opens = .chat
         c.present = g.rooms.contains { $0.state == "open" }
-        c.pressWords = g.rooms.isEmpty ? "Press to choose whose chat to read" : "Press to read it"
+        c.keys = g.rooms.isEmpty ? "Press to choose whose chat to read" : "Press to read it"
         guard !g.rooms.isEmpty else { return c }
         let telling = ChatPlaces.telling(g.rooms)
         if let room = telling, room.state != "joining" {
@@ -640,13 +636,13 @@ public enum TopBar {
                                                        on: "recording", why: OperatorView.pick(telemetry: t.recordFailure, status: s.recordFailure)))
         light(&c, out.0, on: .red, line: RecordRoom.line(minutesLeft: t.recordMinutesLeft, .red))
         if on, let room = RecordRoom.words(minutesLeft: t.recordMinutesLeft) { c.words += ", " + room }
-        c.press = [on ? .recordStop : .recordStart(outputId: nil)]
-        c.pressWords = on ? "Press twice to stop" : "Press to record"
-        waitForShow(&c, on: on, s, t)
+        c.tag = tag(out.0, on: "REC", off: "REC OFF", since: BoardSignals.liveFor(t.recordLiveSince, now: now))
+        c.keys = keys(on ? "STOP REC" : "START REC", on: on, s, t)
+        if c.keys == ShowStep.outputsWait { c.present = c.alert != nil }
         return c
     }
 
-    static func stream(_ s: StatusSnapshot, _ t: Telemetry, _ delaySeconds: Int, _ now: Date) -> TopBarCell {
+    static func stream(_ s: StatusSnapshot, _ t: Telemetry, _ now: Date) -> TopBarCell {
         let state = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
         let on = ["live", "starting", "reconnecting"].contains(state ?? "")
         if !on, let finishing = StreamDelay.finishing(t.streamDrainLeftMs) {
@@ -654,6 +650,7 @@ public enum TopBar {
             var c = TopBarCell(.stream, "Stream", finishing)
             c.lamp = .blue
             c.line = .running(.blue)
+            c.tag = "ENDING"
             return c
         }
         let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
@@ -666,18 +663,26 @@ public enum TopBar {
             c.words += ", " + trouble
             light(&c, .warning, on: .blue, line: .running(.orange))
         }
-        c.press = [on ? .streamStop : .streamStart(outputId: nil, delaySeconds: delaySeconds)]
-        c.pressWords = on ? "Press twice to end it" : "Press to go live"
-        waitForShow(&c, on: on, s, t)
+        c.tag = tag(out.0, on: "LIVE", off: "STREAM OFF", since: BoardSignals.liveFor(t.streamLiveSince, now: now))
+        c.keys = keys(on ? "END STREAM" : "START STREAM", on: on, s, t)
+        if c.keys == ShowStep.outputsWait { c.present = c.alert != nil }
         return c
     }
 
-    /// Dark, with nothing to press, until the show it would carry runs.
-    private static func waitForShow(_ c: inout TopBarCell, on: Bool, _ s: StatusSnapshot, _ t: Telemetry) {
-        guard !on, !ShowStep.outputsMayStart(OperatorView.pick(telemetry: t.showState, status: s.showState)) else { return }
-        c.press = []
-        c.pressWords = ShowStep.outputsWait
-        c.present = c.alert != nil
+    /// Where an output's key is, or what it waits for: the show it would carry.
+    private static func keys(_ key: String, on: Bool, _ s: StatusSnapshot, _ t: Telemetry) -> String {
+        on || ShowStep.outputsMayStart(OperatorView.pick(telemetry: t.showState, status: s.showState)) ? "\(key) is at the right" : ShowStep.outputsWait
+    }
+
+    /// An output's word under its mark: the news, with how long it has gone on.
+    private static func tag(_ role: BoardRole, on: String, off: String, since: String?) -> String {
+        switch role {
+        case .live: since.map { "\(on) \($0)" } ?? on
+        case .preparing: "STARTING"
+        case .warning: "TROUBLE"
+        case .fault: "FAILED"
+        default: off
+        }
     }
 
     private static func words(_ out: (BoardRole, String), since: String?, on: String, why: String?) -> String {
@@ -711,7 +716,6 @@ public enum TopBar {
         guard t.engineConnected != false, let work = t.frameWorkMsMax, work >= 0 else {
             var c = TopBarCell(.engine, "Engine", t.engineConnected == false ? "not answering" : "no reading yet")
             c.present = false
-            c.here = .details
             if t.engineConnected == false { c.alert = .fault }
             return c
         }
@@ -722,7 +726,6 @@ public enum TopBar {
                                                dropped > 0 ? "\(dropped) dropped" : nil, free].compactMap { $0 }.joined(separator: ", "))
         c.gauge = max(0, min(1, share))
         c.line = frames.line
-        c.here = .details
         c.details = [.init(name: "Slowest frame", value: String(format: "%.1f of %.1f ms", work, 1000 / Double(max(1, rate))),
                            lamp: share >= 1 ? .red : share > 0.8 ? .orange : .green),
                      .init(name: "Dropped", value: dropped == 0 ? "none" : "\(dropped) since it started", lamp: dropped == 0 ? nil : .red),
@@ -742,11 +745,14 @@ public enum TopBar {
     }
 
     /// Where the stream goes. Set is not the same as proven: the words say so.
-    static func destination(_ s: StatusSnapshot, _ t: Telemetry) -> TopBarCell {
+    static func destination(_ s: StatusSnapshot, _ t: Telemetry, _ show: ShowStateView? = nil) -> TopBarCell {
         let state = OperatorView.pick(telemetry: t.streamState, status: s.streamState)
         let out = BoardSignals.output(state, showState: OperatorView.pick(telemetry: t.showState, status: s.showState), engineConnected: t.engineConnected)
         var c = TopBarCell(.destination, "Destination", "none until a show is loaded")
-        c.here = .details
+        if let places = StreamPlaces.lines(show?.streamPlaces, t.streamPlaces, stream: state) {
+            c.details = places.map { .init(name: $0.title, value: $0.word, lamp: Lamp.of($0.role)) }
+            c.keys = "Each has its key at the right, under the stream"
+        }
         switch out.0 {
         case .live:
             c.words = "receiving the stream"
@@ -774,23 +780,18 @@ public enum TopBar {
     /// Principle 4: the monitors showing set the safety.
     static func safety(previewOn: Bool, slate: Slate) -> TopBarCell {
         if slate.on {
-            // While it is up this is about it, and never about the Preview
-            // (v0.4.46 row 73): a press takes it off, or says what will.
+            // While it is up this is about it (v0.4.46 row 73).
             var c = TopBarCell(.safety, "Slate", "on air. \(slate.why)")
+            c.tag = "SLATE"
             c.lamp = .blue
             c.line = .on(.blue)
-            if case .send(let off) = slate.press {
-                c.press = [off]
-                c.pressWords = "Press to take it off"
-            } else {
-                c.details = [.init(name: "Then", value: slate.ends)]
-            }
+            c.keys = slate.comesOff ? "SLATE OFF is beside the Preview, and on the key S" : slate.ends
             return c
         }
         var c = TopBarCell(.safety, "Safety", previewOn ? "on: scenes wait in the Preview first" : "off: a scene you click goes straight to air")
         c.line = previewOn ? .bead(.green) : .on(.red)
-        c.here = previewOn ? .details : .previewOn
-        if previewOn { c.details = [.init(name: "To turn it off", value: "the eye on the Preview")] } else { c.pressWords = "Press to turn the Preview on" }
+        if !previewOn { c.tag = "NO PREVIEW" }
+        c.keys = previewOn ? "The eye on the Preview turns it off" : "The eye where the Preview was turns it on"
         return c
     }
 

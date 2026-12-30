@@ -596,11 +596,11 @@ public struct ArmedStops: Equatable, Sendable {
     public init() {}
 
     /// Ending the show, the stream or the recording, and fading to black:
-    /// what the audience sees or what is kept. And starting a show that is
-    /// not all there (v0.4.46 row 44).
+    /// what the audience sees or what is kept. Going live (row 79). And
+    /// starting a show that is not all there (v0.4.46 row 44).
     public static func needsArming(_ c: ShellCommand) -> Bool {
         switch c {
-        case .showStop, .streamStop, .recordStop, .showStartAnyway: true
+        case .showStop, .streamStart, .streamStop, .recordStop, .showStartAnyway: true
         case .viewFtb(let on): on
         default: false
         }
@@ -661,6 +661,9 @@ public struct InputRow: Equatable, Sendable, Identifiable {
     /// A level, dBFS, for the meter; nil for none.
     public let level: Double?
     public let muted: Bool
+    /// A guest who is invited and has not been here yet (v0.4.46 row 79). One
+    /// who was, and whose picture stopped, keeps the keys that a hand is on.
+    public var waits = false
     /// A playing sound's asset, for its STOP.
     public var asset: String? = nil
     /// How much of a playing sound has played, 0 to 1.
@@ -763,7 +766,7 @@ public enum Inputs {
         }
         let cameras = (t.liveInputs ?? []).filter { $0.source.hasPrefix("camera:") }.sorted { $0.source < $1.source }
         for (n, input) in cameras.enumerated() {
-            let fresh = (input.ageMs ?? .infinity) < 1000
+            let fresh = input.isFresh
             let (role, word) = BoardSignals.sourceRole(input.source, fresh: fresh, muted: false, status: status)
             let plain = "Camera \(n + 1)"
             rows.append(InputRow(id: input.source, kind: .camera, name: names[input.source] ?? plain, detail: word, role: role,
@@ -773,15 +776,25 @@ public enum Inputs {
             let source = "guest:\(g)"
             let state = status.guests?.first { $0.guestId == g }
             let input = t.liveInputs?.first { $0.source == source }
-            let fresh = (input?.ageMs ?? .infinity) < 1000
+            let fresh = input?.isFresh == true
             let muted = state?.muted == true
             let plain = state?.displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "Guest \(n + 1)"
-            let (role, word): (BoardRole, String) = state == nil
-                ? (.done, "not connected")
-                : fresh ? BoardSignals.sourceRole(source, fresh: true, muted: muted, status: status) : (muted ? .muted : .warning, "waiting for the guest")
-            rows.append(InputRow(id: source, kind: .guest, name: names[source] ?? plain, detail: word, role: role,
-                                 level: peak[source] ?? nil, muted: muted, defaultName: plain,
-                                 fader: state == nil ? nil : source))
+            let name = names[source] ?? plain
+            // Only where the engine says so: one it says nothing of may be
+            // heard, and keeps its MUTE.
+            let waits = state != nil && t.liveInputs != nil && input?.isEmpty != false
+            var (role, word): (BoardRole, String) = if state == nil {
+                (.done, "not here")
+            } else if fresh {
+                BoardSignals.sourceRole(source, fresh: true, muted: muted, status: status)
+            } else {
+                (muted ? .muted : .warning,
+                 waits ? "waiting for \(name)" : input == nil ? "no word from the engine" : input?.framesIn == 0 ? "no picture" : "\(name) is gone: waiting")
+            }
+            if word == "connected" { word = "here" }
+            rows.append(InputRow(id: source, kind: .guest, name: name, detail: word, role: role,
+                                 level: peak[source] ?? nil, muted: muted, waits: waits, defaultName: plain,
+                                 fader: state == nil || waits ? nil : source))
         }
         rows += WebPages.rows(status: status, telemetry: t, show: show, names: names)
         // v0.4.46 row 11: talking, the mic is off the air and says to whom.
@@ -815,10 +828,14 @@ public enum InputFold {
     /// The height of a row with all it has, in a column `width` wide.
     public static func height(_ row: InputRow, width: Double, link: Bool = false) -> Double {
         let note = row.device.flatMap(InputDevices.note) == nil ? 0 : 19.0
+        // Where the keys do not fit beside the name they go under it.
+        let narrow = width < 300
         switch row.kind {
-        case .microphone: return (width < 300 ? 82 : line) + 22 + (row.device == nil ? 0 : 30) + note
+        case .microphone: return (narrow ? 85 : line) + 22 + (row.device == nil ? 0 : 30) + note
         case .camera: return line + note
-        case .guest: return line + (row.fader == nil ? 0 : 53) + (link ? 21 : 0)
+        case .guest where row.waits: return (narrow ? 82 : line) + (link ? 21 : 0)
+        // Counted with the keys under the name, where a long name puts them.
+        case .guest: return line + (row.fader == nil ? 0 : 56)
         // Nothing open has no sound.
         case .page: return line + 33 + (row.role == .done ? 0 : 33)
         case .screen: return line + (row.role == .done ? 0 : 33)

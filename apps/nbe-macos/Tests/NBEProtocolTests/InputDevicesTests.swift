@@ -41,17 +41,19 @@ final class InputDevicesTests: XCTestCase {
                        "with nothing connected there is no empty section")
     }
 
-    /// Row 56: how it sounds is under the devices, with the mark at what is so
-    /// now; and a line changes that one thing.
-    func testTheMicrophonesMenuHasHowItSounds() {
+    /// Row 79: how it sounds has a key of its own, with all of it in sight, the
+    /// mark at what is so now; and a key changes that one thing.
+    func testHowTheMicrophoneSoundsIsThreeThingsEachWithItsChoices() {
         let mic = Input("mic", device: "cable", asked: "cable", sound: .init(hissOff: true, tone: "clear", even: "firm"))
-        XCTAssertEqual(lines(mic).suffix(3), [["✓ Take the Hiss Out"], ["Tone: As It Is", "✓ Tone: Clear", "Tone: Warm"],
-                                              ["Level: As You Speak", "Level: Evened a Little", "✓ Level: Evened a Lot"]])
-        XCTAssertEqual(InputDevices.menu(mic, all).suffix(3).map { $0.map(\.command) },
-                       [[.micSound(.hissOff(false))], [.micSound(.tone(.natural)), .micSound(.tone(.clear)), .micSound(.tone(.warm))],
+        let words = { (input: Input) in InputDevices.sound(input).map { [$0.title] + $0.choices.map { ($0.on ? "✓ " : "") + $0.title } } }
+        XCTAssertEqual(words(mic), [["HISS", "Left In", "✓ Taken Out"], ["TONE", "As It Is", "✓ Clear", "Warm"],
+                                    ["LEVEL", "As You Speak", "Evened a Little", "✓ Evened a Lot"]])
+        XCTAssertEqual(InputDevices.sound(mic).map { $0.choices.map(\.command) },
+                       [[.micSound(.hissOff(false)), .micSound(.hissOff(true))], [.micSound(.tone(.natural)), .micSound(.tone(.clear)), .micSound(.tone(.warm))],
                         [.micSound(.even(.off)), .micSound(.even(.gentle)), .micSound(.even(.firm))]])
-        XCTAssertEqual(lines(Input("mic", device: "cable", sound: .init())).suffix(3).map(\.first), ["Take the Hiss Out", "✓ Tone: As It Is", "✓ Level: As You Speak"])
-        XCTAssertEqual(lines(Input("mic", state: "off", runs: false, asked: "none", sound: .init())).last, ["✓ No Microphone"], "there is none to hear")
+        XCTAssertEqual(lines(mic), [["Automatic"], ["USB desk", "✓ VB-Cable"], ["No Microphone"]], "and its own field has the microphones alone")
+        XCTAssertEqual(words(Input("mic", device: "cable", sound: .init())).map { $0.filter { $0.hasPrefix("✓") } }, [["✓ Left In"], ["✓ As It Is"], ["✓ As You Speak"]])
+        XCTAssertEqual(words(Input("mic", state: "off", runs: false, asked: "none", sound: .init())), [], "there is none to hear")
         XCTAssertEqual(ShellCommand.micSound(.even(.gentle)).payload, ["input": .string("mic"), "even": .string("gentle")])
         XCTAssertEqual(ShellCommand.micSound(.hissOff(true)).name, "input.set")
     }

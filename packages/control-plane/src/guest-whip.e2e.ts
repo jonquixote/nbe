@@ -553,7 +553,9 @@ before(async () => {
 
   // Item 7a (the user's ruling of 2026-11-14 22:20): the guest joins and
   // leaves again and again, publishing throughout; then the engine has no
-  // ffmpeg child left, running or defunct.
+  // ffmpeg child left, running or defunct. The disconnect ended the first
+  // invite (v0.4.46 row 79); a camera already let in is not cut by the next ones.
+  guestToken = ((await send("guest.link", { guestId: "g1", maxUses: 10 }))["data"] as { token: string }).token;
   guest = publisher();
   for (let i = 0; i < 5; i++) {
     await applied("guest.connect", { guestId: "g1", whipUrl: WHIP_URL });

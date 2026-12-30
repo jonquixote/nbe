@@ -54,10 +54,19 @@ final class OperateControlsTests: XCTestCase {
                                     "expiresAt": "2026-12-19T07:00:00.000Z", "maxUses": 3])
         let info = try old.decode(GuestLinkInfo.self)
         XCTAssertEqual(info.token, "a.b.c")
-        XCTAssertEqual(GuestInvite.words(info), "Invite: 3 joins, address hidden", "no posture: relay, the control plane's default")
+        XCTAssertEqual(GuestInvite.words(info), "Invite copied: 3 joins, address hidden", "no posture: relay, the control plane's default")
         let direct = JSONValue.object(["guestId": "g1", "path": "g1", "jti": "8f0c", "token": "a.b.c",
                                        "expiresAt": "2026-12-19T07:00:00.000Z", "maxUses": 20, "posture": "direct"])
-        XCTAssertEqual(GuestInvite.words(try direct.decode(GuestLinkInfo.self)), "Invite: 20 joins, trusted, direct")
+        XCTAssertEqual(GuestInvite.words(try direct.decode(GuestLinkInfo.self)), "Invite copied: 20 joins, trusted, direct")
+        // What a second press on COPY INVITE hands out: never this Mac's address, nor one that is over.
+        func link(_ posture: String, expires: String) throws -> GuestLinkInfo {
+            try JSONDecoder().decode(GuestLinkInfo.self, from: Data(#"{"guestId":"g1","jti":"j","token":"t","expiresAt":"\#(expires)","maxUses":20,"posture":"\#(posture)"}"#.utf8))
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15T08:00:00Z
+        XCTAssertTrue(GuestInvite.again(try link("relay", expires: "2027-01-15T08:30:00.000Z"), now: now))
+        XCTAssertFalse(GuestInvite.again(try link("relay", expires: "2027-01-15T08:04:00.000Z"), now: now))
+        XCTAssertFalse(GuestInvite.again(try link("direct", expires: "2027-01-15T08:30:00.000Z"), now: now))
+        XCTAssertFalse(GuestInvite.again(nil, now: now))
     }
 
     /// Each join and each reconnect spends a use (row 19), so the board's

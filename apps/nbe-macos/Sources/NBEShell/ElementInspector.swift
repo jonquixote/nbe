@@ -235,7 +235,7 @@ public enum RowDial: Hashable, Sendable {
     }
 
     /// As its menu has it.
-    var title: String {
+    public var title: String {
         switch self {
         case .solid: "How Solid"
         case .sound: "How Loud"
@@ -514,6 +514,17 @@ public enum ElementInspector {
         return has.contains(.chart) ? .chart : .solid
     }
 
+    /// What it says on its key: how much, where that is not as it came.
+    public static func value(_ dial: RowDial, _ row: ElementRow) -> String? {
+        switch dial {
+        case .solid: row.opacity == 1 ? nil : percent(row.opacity, bothWays: false)
+        case .sound: loudness(row) == 1 ? nil : percent(loudness(row), bothWays: false)
+        case .effect(let e): row.effects[e].flatMap { $0 == 0 ? nil : percent($0, bothWays: e.bothWays) }
+        case .frame(let part): much(part, row).flatMap { $0 == usual(part) ? nil : percent($0, bothWays: false) }
+        case .background, .slides, .chart: nil
+        }
+    }
+
     /// The words of one in that menu: one that does something says how much.
     public static func title(_ dial: RowDial, _ row: ElementRow) -> String {
         if dial == .sound, loudness(row) != 1 { return "\(dial.title)  \(percent(loudness(row), bothWays: false))" }
@@ -601,35 +612,55 @@ public enum ElementInspector {
 
     public static let rowHeight = 30.0
     public static let gap = 4.0
-    /// The open row's controls: opacity, background, places, and the plan. In
-    /// a low window the first two take turns on one line. A slideshow has how
-    /// it goes in the background's place, and a line of its pictures; a chart
-    /// how it is shown, and its lines.
-    static let openHeight = 132.0, lowOpenHeight = 100.0
     static let slidesHeight = Slideshow.pictureHeight + 8
     /// What is in a frame has two lines for its words.
     public static let headingHeight = 26.0, textHeight = 38.0
     static let wordsHeight = headingHeight + 8 + textHeight + 8
 
-    /// The most that one of `rows` has more than others when it is open.
-    public static func more(_ rows: [ElementRow]) -> Double {
-        rows.map { ($0.slides == nil ? 0 : slidesHeight) + ($0.wears == nil ? 0 : wordsHeight) + ChartLook.height($0) }.max() ?? 0
-    }
-
-    /// Whether `count` rows with all of the open one's controls are too high;
-    /// `more`: what one of them has more than others.
-    public static func isLow(height: Double, count: Int, more: Double = 0) -> Bool {
-        count > fit(height - openHeight - more - gap)
-    }
-
     private static func fit(_ height: Double) -> Int { Int((height + gap) / (rowHeight + gap)) }
 
-    /// How many rows fit in `height`, with one open (its controls stand in
-    /// the room whether or not a row is open, so opening one never moves the
-    /// page). The page's own keys take a row when there is more than a page.
-    public static func capacity(height: Double, count: Int, more: Double = 0) -> Int {
-        let open = (isLow(height: height, count: count, more: more) ? lowOpenHeight : openHeight) + more
-        let all = fit(height - open - gap)
-        return max(1, count <= all ? all : fit(height - open - gap - rowHeight - gap))
+    /// How many closed rows fit in `height`. The page's own keys take a row
+    /// when there is more than a page.
+    public static func capacity(height: Double, count: Int) -> Int {
+        let all = fit(height)
+        return max(1, count <= all ? all : fit(height - rowHeight - gap))
+    }
+
+    // MARK: The open one (v0.4.46 row 79)
+
+    /// How an open element's settings are laid out: every one a key with its
+    /// name, and what goes of the picture on a line of its own; that line among
+    /// the keys, where there is no room for it; or, for one with much of its own
+    /// in a low window, one word that has a menu.
+    public enum Room: Equatable, Sendable { case whole, turns, menu }
+
+    /// The keys that name the settings: how many to a line, and how high.
+    public static func settingsAcross(_ room: Room) -> Int { room == .whole ? 4 : 5 }
+    public static let settingHeight = 22.0, settingGap = 2.0
+
+    public static func settings(_ row: ElementRow, _ room: Room) -> [RowDial] {
+        room == .menu ? [] : dials(row, low: room == .turns).flatMap { $0 }
+    }
+
+    /// How high its row is open, its name's line with it.
+    static func height(_ row: ElementRow, _ room: Room) -> Double {
+        let own = (row.slides == nil ? 0 : slidesHeight) + (row.wears == nil ? 0 : wordsHeight) + ChartLook.height(row)
+        let keys = settings(row, room).count, across = settingsAcross(room), lines = Double((keys + across - 1) / across)
+        let named = keys < 2 ? 0 : lines * (settingHeight + settingGap) - settingGap + 8
+        let below = room == .whole && !dials(row, low: true).joined().allSatisfy { !$0.isBelow } ? 26.0 + 8 : 0
+        let places = row.movable ? 32.0 + 8 : 0
+        // A fader's line, or the one that takes turns with it; the plan's keys.
+        return rowHeight + 8 + own + named + 18 + 8 + below + places + 26 + 11
+    }
+
+    public static func room(_ row: ElementRow, height: Double) -> Room {
+        [Room.whole, .turns].first { self.height(row, $0) <= height } ?? .menu
+    }
+
+    /// Whether the open one has the list's place to itself: with the others it
+    /// would not fit. It is closed by the same press that opened it, and
+    /// another is opened by its picture on the monitor.
+    public static func isAlone(_ row: ElementRow, height: Double, count: Int) -> Bool {
+        self.height(row, room(row, height: height)) + Double(count - 1) * (rowHeight + gap) > height
     }
 }

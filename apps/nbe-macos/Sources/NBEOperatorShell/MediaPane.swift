@@ -87,6 +87,7 @@ struct MediaPane: View {
         .help(missing.map { MissingFiles.words($0) } ?? "\(previewOn ? "Put \(tile.name) in the Preview" : "Put \(tile.name) on the air"). Or carry it: onto a monitor, into a corner of one, or onto a scene")
         .contextMenu { SlotLines(kept: .media(tile.id)) }
         .modifier(Draggable(feed: sourcing, may: tile.isWell && missing == nil, held: { SourceDrag(source: tile.source, at: $0) }, click: press, drop: put))
+        .modifier(Dots { SlotLines(kept: .media(tile.id)) })
     }
 
     private func turn(_ symbol: String, _ words: String, _ may: Bool, _ go: @escaping () -> Void) -> some View {

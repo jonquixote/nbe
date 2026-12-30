@@ -324,6 +324,14 @@ impl DirectiveHandler {
                     scenes: read_given(d, "scenes")?,
                     patches: given_patches(d)?,
                 };
+                // v0.4.46 row 78: the item in the Preview leaves the show with
+                // this, and another is there in the same moment, or none.
+                if let Some(preview) = d.payload.get("preview") {
+                    match preview.as_str() {
+                        Some(item) => self.stage(item),
+                        None => *self.state.preview_item.locked() = None,
+                    }
+                }
                 self.set_added(added, changes, true)?;
                 self.sync_cameras_aside();
                 self.close_cameras_that_leave();

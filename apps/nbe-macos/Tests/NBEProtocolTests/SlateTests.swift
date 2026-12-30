@@ -51,14 +51,11 @@ final class SlateTests: XCTestCase {
         }
     }
 
-    func testTheShieldTakesItOffAndIsNeverThePreviewsSwitchMeanwhile() throws {
+    func testTheShieldSaysTheSlateIsUpAndHowItComesOff() throws {
         let shield = TopBar.safety(previewOn: true, slate: try slate("\"held\""))
-        XCTAssertNil(shield.here)
-        XCTAssertEqual(shield.press, [.viewFallback(on: false)])
-        XCTAssertEqual(shield.words, "on air. It was put up by hand")
-        let late = TopBar.safety(previewOn: true, slate: try slate("\"late\""))
-        XCTAssertNil(late.here)
-        XCTAssertEqual(late.press, [])
+        XCTAssertEqual([shield.tag, shield.words, shield.keys], ["SLATE", "on air. It was put up by hand", "SLATE OFF is beside the Preview, and on the key S"])
+        let late = try slate("\"late\"")
+        XCTAssertEqual(TopBar.safety(previewOn: true, slate: late).keys, late.ends)
     }
 
     func testAnItemWithNobodyThereSaysSoOnItsTile() throws {

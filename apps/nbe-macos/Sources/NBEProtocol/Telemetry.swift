@@ -31,10 +31,19 @@ public struct SoundboardVoice: Decodable, Equatable, Sendable {
 public struct LiveInput: Decodable, Equatable, Sendable {
     public let source: String
     public let framesIn: Int?
+    /// Sound of its own that has come.
+    public let micFramesIn: Int?
     public let skips: Int?
     public let ageMs: Double?
     public let mic: Bool?
     public let micUnderrunFrames: Int?
+
+    /// Its picture is coming. The age is -1 until the first frame: that is no
+    /// new picture, it is none (v0.4.46 row 79).
+    public var isFresh: Bool { ageMs.map { (0..<1000).contains($0) } ?? false }
+
+    /// Neither a picture nor a sound has come: nobody has been here.
+    public var isEmpty: Bool { framesIn == 0 && (micFramesIn ?? 0) == 0 }
 }
 
 /// An item of the running order whose camera or guest is all of its picture

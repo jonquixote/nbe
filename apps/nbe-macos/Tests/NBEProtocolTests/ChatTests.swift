@@ -327,9 +327,29 @@ final class ChatTests: XCTestCase {
         for _ in 0..<200 where model.fixtureSent.count < sent || sent == 0 { try? await Task.sleep(for: .milliseconds(1)) }
     }
 
+    /// v0.4.46 row 78: a stranger's words are looked at once more.
+    func testTheFirstPressLinesAMessageUpAndTheSecondPutsItOnTheAir() {
+        let log = ChatLog(), at = Date(timeIntervalSince1970: 1_000)
+        log.heard(ChatFrame(rooms: open, add: [m(1, "one"), m(2, "two")]))
+        XCTAssertFalse(log.press(m(1, "one"), now: at))
+        XCTAssertEqual(log.ready, m(1, "one").id)
+        XCTAssertFalse(log.press(m(1, "one"), now: at + 0.2), "a double-click is one press")
+        XCTAssertEqual(log.ready, m(1, "one").id)
+        XCTAssertFalse(log.press(m(2, "two"), now: at + 5), "another is lined up in its place")
+        XCTAssertTrue(log.press(m(2, "two"), now: at + 6))
+        XCTAssertNil(log.ready)
+        XCTAssertFalse(log.press(m(2, "two"), now: at + 7), "taken down and pressed again, it is lined up as at first")
+        XCTAssertTrue(log.letGo())
+        XCTAssertFalse(log.letGo())
+        // Taken away by a moderator, it is not lined up any more.
+        XCTAssertFalse(log.press(m(1, "one"), now: at + 8))
+        log.heard(ChatFrame(rooms: open, gone: [.init(key: "twitch:1", n: 9)]))
+        XCTAssertNil(log.ready)
+    }
+
     func testTheTopBarSaysHowTheChatIs() {
         func cell(_ g: ChatGlance) -> TopBarCell { TopBar.chat(g) }
-        XCTAssertEqual([cell(.init()).words, cell(.init()).pressWords], ["not connected", "Press to choose whose chat to read"])
+        XCTAssertEqual([cell(.init()).words, cell(.init()).keys], ["not connected", "Press to choose whose chat to read"])
         XCTAssertFalse(cell(.init()).present)
         let quiet = cell(.init(rooms: open)), new = cell(.init(rooms: open, new: true))
         XCTAssertTrue(quiet.present && quiet.alert == nil)
@@ -346,7 +366,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(half.present && half.line == .on(.gold))
         XCTAssertEqual([[waits], [waits, open[0]], [.init(channel: "a", state: "joining")]].map { cell(.init(rooms: $0)).words },
                        ["Waits for your stream", "open, nothing new", "joining"])
-        XCTAssertEqual([ChatGlance(), .init(rooms: open)].map { TopBar.chat($0).here }, [.chat, .chat])
+        XCTAssertEqual([ChatGlance(), .init(rooms: open)].map { TopBar.chat($0).opens }, [.chat, .chat])
         XCTAssertEqual([gone, waits, open[0]].map(ChatPlaces.words), ["Twitch's chat cannot be reached. It is tried again", "Waits for your stream", nil])
     }
 

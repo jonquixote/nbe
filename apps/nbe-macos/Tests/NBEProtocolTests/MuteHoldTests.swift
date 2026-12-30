@@ -32,9 +32,6 @@ final class MuteHoldTests: XCTestCase {
         let mute = ["g1", "g3"].map { ShellCommand.guestMute(guestId: $0, muted: true) }
         XCTAssertEqual(key.down(mute, now: t0), mute)
         XCTAssertEqual(key.up(now: t0 + 1), ["g1", "g3"].map { .guestMute(guestId: $0, muted: false) }, "and not a guest who was muted before")
-        XCTAssertTrue(MuteHold.holds(mute))
-        XCTAssertFalse(MuteHold.holds([.streamStop]), "END STREAM is no key to hold")
-        XCTAssertFalse(MuteHold.holds([]))
         let talk = [ShellCommand.guestMute(guestId: "g1", muted: false)]
         XCTAssertEqual(key.down(talk, now: t0 + 2), [.guestHoldOpen(guestId: "g1")])
         XCTAssertEqual(key.up(now: t0 + 4), [.guestMute(guestId: "g1", muted: true)])

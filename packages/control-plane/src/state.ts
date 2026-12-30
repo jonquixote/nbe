@@ -1525,15 +1525,46 @@ export class ControlPlaneState {
     if (!pkg) return null;
     const skipped = this.rundownPlan()?.skipped ?? [];
     const order = [...pkg.items.keys()];
-    const shows = (id: string): boolean => {
-      const item = pkg.items.get(id);
-      const cur = this.itemStateOf(id);
-      if (!item || id === itemRef || cur === "MISSING" || cur === "ERROR") return false;
-      if (item.assetId && !pkg.assets.has(item.assetId)) return false;
-      return this.waitsFor(item) === undefined && this.notThere(id).length === 0;
-    };
-    const after = order.slice(order.indexOf(itemRef) + 1).find((id) => id !== this.viewItem && !skipped.includes(id) && shows(id));
-    return after ?? (this.viewItem !== null && shows(this.viewItem) ? this.viewItem : null);
+    const after = order.slice(order.indexOf(itemRef) + 1).find((id) => id !== this.viewItem && !skipped.includes(id) && this.couldAir(id));
+    return after ?? (this.viewItem !== null && this.viewItem !== itemRef && this.couldAir(this.viewItem) ? this.viewItem : null);
+  }
+
+  /** Whether an item could go on the air now: its files are here, and the guests and pages it needs are there. */
+  private couldAir(id: string): boolean {
+    const item = this.pkg?.items.get(id);
+    const cur = this.itemStateOf(id);
+    if (!item || cur === "MISSING" || cur === "ERROR") return false;
+    if (item.assetId && !this.pkg!.assets.has(item.assetId)) return false;
+    return this.waitsFor(item) === undefined && this.notThere(id).length === 0;
+  }
+
+  /** What was in the Preview before what is there now. */
+  private previewWas: string | null = null;
+
+  /** Whether `next` is without the item in the Preview (v0.4.46 row 78). */
+  leavesPreview(next: RundownPlan): boolean {
+    return this.previewItem !== null && this.pkg!.items.has(this.previewItem) && !next.order.includes(this.previewItem);
+  }
+
+  /**
+   * The item in the Preview leaves the show with `next`: what was there before
+   * it comes back, else the nearest one that can be shown, those after it
+   * first; with none, the Preview is empty. Returns what is there now.
+   */
+  leavePreview(next: RundownPlan): string | null {
+    const leaving = this.previewItem!;
+    const order = this.rundownPlan()!.order;
+    const at = order.indexOf(leaving);
+    const nearest = [this.previewWas, ...order.slice(at + 1), ...order.slice(0, at).reverse()];
+    const instead = nearest.find((id) => id !== null && id !== leaving && id !== this.viewItem && next.order.includes(id) && !next.skipped.includes(id) && this.couldAir(id)) ?? null;
+    if (instead !== null) this.stage(instead);
+    else {
+      if (this.itemStateOf(leaving) === "ARMED") this.itemStates.set(leaving, "READY");
+      this.previewItem = null;
+      this.previewPlayingItem = null;
+    }
+    this.previewWas = null;
+    return instead;
   }
 
   /** `next` (of `nextUp`) is in the Preview, the take done. */
@@ -1548,6 +1579,7 @@ export class ControlPlaneState {
     if (this.previewItem && this.previewItem !== itemRef && this.itemStateOf(this.previewItem) === "ARMED") {
       this.itemStates.set(this.previewItem, "READY");
     }
+    if (this.previewItem !== itemRef) this.previewWas = this.previewItem;
     this.previewItem = itemRef;
     // v0.4.46 row 4: staged, a clip waits on its first frame.
     this.previewPlayingItem = null;
@@ -2411,12 +2443,13 @@ export class ControlPlaneState {
     return [...new Set(seen.flatMap((id) => scenesIn(look, id)))];
   }
 
-  private mustKeepOnAir(next: RundownPlan): void {
+  mustKeepOnAir(next: RundownPlan, preview: "stays" | "may leave" = "stays"): void {
     // A found file the viewers see stays, whatever would come in its place.
     const seen = this.filesOnAir();
     const gone = this.rundownPlan()!.found.find((f) => seen.includes(f.id) && this.mediaReports.get(f.id)?.state === "ready" && !next.found.some((n) => n.id === f.id && n.file === f.file));
     if (gone) throw new CpError("E_FORBIDDEN_STATE", `${gone.name} is on air: it cannot leave the show now`);
     for (const [id, where] of [[this.viewItem, "on air"], [this.previewItem, "in the Preview"]] as const) {
+      if (where === "in the Preview" && preview === "may leave") continue;
       if (id !== null && this.pkg!.items.has(id) && !next.order.includes(id)) {
         throw new CpError("E_FORBIDDEN_STATE", `${id} is ${where}: it cannot leave the show now`);
       }

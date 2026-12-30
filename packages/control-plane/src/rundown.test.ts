@@ -155,19 +155,61 @@ test("a scene added is another airing of it, with its length, sound and way on a
   await assert.rejects(run("rundown.add", { itemId: "A", sceneId: "OPEN", beforeItemId: null }), code("E_BAD_PAYLOAD"));
 });
 
-test("only an added scene is removed, and not while it is on air or in the Preview, by any way out", async () => {
+/** Every way an added scene leaves the show. */
+const OUT = [["rundown.remove", { itemId: "A-2" }], ["edit.undo", {}], ["rundown.restore", {}]] as const;
+
+test("a scene leaves the show from the Preview, and what was there before it is back (v0.4.46 row 78)", async () => {
+  for (const [command, payload] of OUT) {
+    const { state, run, sent } = board();
+    await run("preview.set", { itemRef: "C" });
+    await run("rundown.add", { itemId: "A", beforeItemId: null });
+    await run("preview.set", { itemRef: "A-2" });
+    sent();
+    await run(command, payload);
+    assert.deepEqual([order(state), state.previewItem, state.itemStateOf("C")], ["A B C D", "C", "ARMED"], command);
+    // In one directive: no frame of the Preview is without a scene.
+    assert.deepEqual(sent(), [{ command: "rundown.items", payload: { added: [], graphics: [], media: [], scenes: [], preview: "C" } }], command);
+  }
+});
+
+test("with nothing there before, the nearest scene that can be shown is in the Preview; with none, it is empty", async () => {
+  const { state, run, sent } = board();
+  await run("rundown.add", { itemId: "A", beforeItemId: "C" });
+  assert.equal(order(state), "A B A-2 C D");
+  await run("preview.set", { itemRef: "A-2" });
+  await run("rundown.skip", { itemId: "C", skip: true });
+  state.viewItem = "D";
+  await run("rundown.remove", { itemId: "A-2" });
+  assert.equal(state.previewItem, "B", "C is skipped and D is on the air");
+
+  await run("rundown.add", { itemId: "A", beforeItemId: "C" });
+  await run("preview.set", { itemRef: "A-3" });
+  for (const id of ["A", "B"]) state.itemStates.set(id, "MISSING");
+  sent();
+  await run("edit.undo");
+  assert.equal(state.previewItem, null);
+  assert.equal(sent().at(-1)!.payload["preview"], null);
+  // Done again, it is in the show; the Preview stays as it is.
+  await run("edit.redo");
+  assert.deepEqual([order(state), state.previewItem], ["A B A-3 (C) D", null]);
+});
+
+test("only an added scene is removed, and not while it is on air, by any way out", async () => {
   const { state, run, sent } = board();
   await assert.rejects(run("rundown.remove", { itemId: "A" }), /skip it instead/);
   await run("rundown.add", { itemId: "A", beforeItemId: null });
   sent();
-  for (const field of ["viewItem", "previewItem"] as const) {
-    state[field] = "A-2";
-    for (const [command, payload] of [["rundown.remove", { itemId: "A-2" }], ["edit.undo", {}], ["rundown.restore", {}]] as const) {
-      await assert.rejects(run(command, payload), code("E_FORBIDDEN_STATE"), `${command} with it as ${field}`);
+  // In the Preview as well as on the air: the Preview keeps it too.
+  for (const preview of [null, "A-2"]) {
+    state.viewItem = "A-2";
+    state.previewItem = preview;
+    for (const [command, payload] of OUT) {
+      await assert.rejects(run(command, payload), code("E_FORBIDDEN_STATE"), `${command} with it on air`);
       assert.equal(order(state), "A B C D A-2");
+      assert.equal(state.previewItem, preview);
     }
-    state[field] = null;
   }
+  state.viewItem = state.previewItem = null;
   assert.deepEqual(sent(), [], "a refused change tells the engine nothing");
   await run("rundown.remove", { itemId: "A-2" });
   assert.equal(order(state), "A B C D");

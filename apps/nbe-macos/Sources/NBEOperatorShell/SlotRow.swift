@@ -73,6 +73,7 @@ struct SlotRow: View {
     let typing: Bool
     let press: (BoardKey) -> Void
     @Environment(\.intoSlots) private var into
+    @AppStorage("operate.previewOn") private var previewOn = true
 
     var body: some View {
         GeometryReader { g in
@@ -119,13 +120,17 @@ struct SlotRow: View {
                 .opacity(s.role == .done ? 0.45 : 1)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }
-            .buttonStyle(BoardButtonStyle(role: s.isLit ? s.role : .neutral, lit: s.isLit))
+            .buttonStyle(BoardButtonStyle(role: s.isLit ? s.role : .neutral, lit: s.isLit, airs: model.monitors.view != nil && s.airs(previewOn: previewOn)))
             .help(s.help).accessibilityLabel("Slot \(s.key), \(s.name)")
             .contextMenu {
                 Menu("Change To") { choices(s.id) }
                 Button("Empty Slot \(s.key)") { into?.put(nil, s.id) }
             }
             .modifier(SlotMoved(slot: s) { press(.slot(s.id)) })
+            .modifier(Dots {
+                Menu("Change To") { choices(s.id) }
+                Button("Empty Slot \(s.key)") { into?.put(nil, s.id) }
+            })
         }
     }
 
@@ -159,7 +164,7 @@ struct SlotRow: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
         }
-        .buttonStyle(BoardButtonStyle(role: graphic.isUp ? .onAir : .neutral, lit: graphic.isUp))
+        .buttonStyle(BoardButtonStyle(role: graphic.isUp ? .onAir : .neutral, lit: graphic.isUp, airs: graphic.title != nil && !graphic.isUp))
         .help(graphic.title.map { graphic.isUp ? "Take \($0) down (G)" : "Put \($0) up (G); it goes with its scene, and G takes it down" } ?? graphic.why)
     }
 

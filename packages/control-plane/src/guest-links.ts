@@ -138,6 +138,17 @@ export class GuestLinks {
     return true;
   }
 
+  /** Every link issued for the guest admits nothing more (v0.4.46 row 79): how many still did. */
+  revokeAllOf(guestId: string): number {
+    let live = 0;
+    for (const e of this.ledger.values()) {
+      if (e.guestId !== guestId || e.revoked) continue;
+      e.revoked = true;
+      if (e.exp > this.nowSec() && e.used < e.maxUses) live += 1;
+    }
+    return live;
+  }
+
   /** The signature, algorithm and claims' shape; nothing about the ledger. */
   verify(token: string): VerifyResult {
     const parts = token.split(".");

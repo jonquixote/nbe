@@ -123,22 +123,36 @@ thing is doing:
 
 A thin line around the window's edge is red while you are recording or live.
 
-**The bar along the top** has a mark for each thing you might reach for. Hold
-the pointer over one to read how it is and what a press does.
+**A key with a red edge puts something in the picture at once**, over what the
+viewers see: a graphic, an overlay, a message pressed a second time. Everything
+else goes to the Preview first, where only you see it, or is one of the switches
+beside the Preview, which are there to put it on the air.
 
-| Mark | Its light | A press |
-|---|---|---|
-| Person and microphone | Your voice's level | Mutes you, or opens you |
-| Person | Gold for each guest on air; a dot for each guest here | Mutes the guests, or opens them |
-| Camera | Gold on air, green next, one part for each camera | Says how each camera is |
-| Loudspeaker | The whole show's level | Shows its spectrum, low notes at the left; again, the level |
-| Speech bubble | White while there is something you have not read, orange when a chat is away; dark: no chat is connected | Opens your viewers' chat |
-| Ring | Red while recording; the line is the room left, an hour a part | Starts; twice stops |
-| Waves | Red while you are live | Goes live; twice ends it |
-| Gear | The engine: the ring is how busy it is, the line its last two minutes, orange for a late frame, red for a dropped one | Opens the numbers |
-| Three points | Where the stream goes | Says how it is |
-| Shield | Bright while the Preview is on, red when a click goes straight to air | Turns the Preview on. To turn it off, press the eye on the Preview |
-| Globe | This board's line to the show; it speaks only when something is wrong | Tries again at once |
+**The scene on the air is locked.** At the left you see what it is made of, and
+**UNLOCK** lets you change it; from then on every change is seen at once, and
+the list has a red edge. A press on the scene's own key, now **UNLOCKED**, locks
+it again, and it locks itself when another scene comes on. A scene that is not
+on the air is never locked. With the Preview off nothing is
+locked, because then every click goes straight to the air.
+
+**The bar along the top tells, and changes nothing.** It has a mark for each
+part of the show, with a word under it. A press on one keeps its details open
+until the next press, and they say where its keys are. No press on the bar mutes
+you, starts anything or ends it.
+
+| Mark | Its light |
+|---|---|
+| Person and microphone: **MIC** | Your voice's level; **MIC OFF** when you are muted |
+| Person: **GUESTS** | Gold for each guest on air; a dot for each guest here |
+| Camera: **CAMERAS** | Gold on air, green next, one part for each camera |
+| Loudspeaker: **SOUND** | The whole show's level; held open it has the spectrum, low notes at the left |
+| Speech bubble: **CHAT** | White while there is something you have not read, orange when a chat is away; dark: no chat is connected. A press opens your viewers' chat |
+| Ring: **REC** | Red while recording, with how long; the line is the room left, an hour a part |
+| Waves: **STREAM** | Red while you are **LIVE**, with how long |
+| Gear: **ENGINE** | The ring is how busy it is, the line its last two minutes, orange for a late frame, red for a dropped one |
+| Three points: **DESTINATION** | Where the stream goes, and how each place is |
+| Shield: **PREVIEW** | Bright while the Preview is on, red when a click goes straight to air |
+| Globe | This board's line to the show; it speaks only when something is wrong |
 
 **The timing lane**, over the View, says how the show stands, and its line is
 the whole rundown: a part for each scene, as long as its plan. Gold fills the
@@ -155,15 +169,17 @@ left to right:
 - **OFF AIR IN**: the time to the end. It turns orange in the last minute,
   and past the end it reads **PAST THE END** and counts up.
 
-Click the end to set the show's length: 15 to 120 minutes, a minute longer
-or shorter, or the show's own. You can change it while the show runs. The
+The end is a field: press it to set the show's length, 15 to 120 minutes, a
+minute longer or shorter, or the show's own. Before the show starts the same
+field, **LENGTH**, stands beside **START SHOW**. You can change it while the
+show runs. The
 View's clock counts a scene down to its planned length, then up past it
 (**+0:12 over**).
 
 **Inputs (left, at the top).**
 - **INPUTS** lists the microphone, each camera, each guest, each web page,
   each screen share and every sound that is playing. Each one has its own controls: **MUTE** for the microphone;
-  **CONNECT**, **MUTE** and a link button for a guest; **STOP** for a sound.
+  **INVITE** for a guest, and **MUTE** once they are here; **STOP** for a sound.
   A web page has a place for its address (see **A web page** below).
   Cameras are numbered (**Camera 1**, **Camera 2**) and a guest goes by the
   name they gave. Double-click a name to call it what you like; press
@@ -177,9 +193,14 @@ View's clock counts a scene down to its planned length, then up past it
   until you press it again: through every transition, under **SLATE**, and if
   the engine has to restart. A scene the show file gives no microphone says
   **off in this scene**.
-- **Hold MUTE to cough.** While you hold it the microphone is off; let go and it
-  is open again. If it is muted, hold it to say a word. A guest's **MUTE**, the
-  microphone at the top of the board and the **M** key do the same.
+- **Hold MUTE to cough**, as the key says. While you hold it the microphone is
+  off; let go and it is open again. If it is muted, hold it to say a word. A
+  guest's **MUTE** and the **M** key do the same.
+- **What a fader says is its way back.** Where a level is not at 0 dB, a press
+  on its number puts it there.
+- **Three dots** come up in the corner of what your pointer is on, a scene, a
+  sound, a graphic, a slot or an element, when more can be done with it. A press
+  on them opens the same menu as a right-click.
 - **Music makes room for a voice.** While you or a guest speaks the music goes
   down, and it comes back when you stop. Long sounds from **Sounds** (15 seconds
   and more) do the same; stings and hits stay as loud as they are. How far is in
@@ -193,9 +214,10 @@ View's clock counts a scene down to its planned length, then up past it
   **No Microphone** lets go of it. A device you unplug is waited for, and the
   row says so; nothing else takes its place until you pick it. Your choice
   stays for the next show.
-- **How you sound.** The same menu has **Take the Hiss Out**, a **Tone** (as it
-  is, clear or warm) and a **Level** that brings your loud and your quiet words
-  together. Each is one click, also on the air. They stay for the next show.
+- **How you sound.** **VOICE**, beside the microphone's name, has three settings:
+  the **hiss**, left in or taken out; the **tone**, as it is, clear or warm; and a
+  **level** that brings your loud and your quiet words together. Each is one
+  press, also on the air. They stay for the next show.
 - **An audio interface** works as it is, with the microphone in either of its
   first two inputs. Set the interface's gain so that your loudest voice stays
   out of the red. The meter moves before you press START, so you can do this
@@ -398,7 +420,8 @@ you see:
   would: into the Preview, or straight to air with the Preview off. The key
   beside the headline says which. It goes over the scene you used last time;
   pick another under the headline. **Esc** puts the scenes back and keeps
-  what you typed. **⌘Z** takes the scene back out.
+  what you typed. **⌘Z** takes the scene back out, also when it waits in the Preview; what
+  was there before it is back. A scene on the air stays.
 
   **Drop in a video or a picture.** Drag a file from the Finder onto the
   board, even in the middle of the show:
@@ -456,20 +479,23 @@ you see:
   little less if they begin to go with it. Press the dot again to leave the
   wall in.
 
-  **Make a picture look right.** In the open row, the word beside the fader
-  is a key: **Solid**. Press it, and the fader is for something else instead.
+  **Make a picture look right.** Press a name in the Scene list and it opens,
+  with all of its settings in sight, each a key with its name; the others wait
+  under **3 more** while it needs their room, and the same press closes it. The
+  lit key is what the fader under them moves. A setting that is not as it came
+  says how much on its key, and a press on the fader's number puts it back.
   **Light** and **Contrast** help a dark guest; **Color** at -100% is black
   and white; **Warmth** makes two cameras match, warmer to the right and
-  colder to the left; **Sharpness** helps a soft picture; **Blur** hides what
-  a picture shows, at 100% whoever is in it; **Round Corners** makes a square
-  picture a circle. A right-click on the row, **Colors and Edges**, goes
-  straight to one of them. A double-click on the fader puts that one back as
-  it came. The menu says which ones do something, and how much.
+  colder to the left; **Sharp** helps a soft picture; **Blur** hides what
+  a picture shows, at 100% whoever is in it; **Corners** makes a square
+  picture a circle. **RESET** puts all of it back the way the show has it. In a
+  low window an element with words or lines of its own has the settings in a
+  menu, on the word beside the fader.
 
   **Read over a video.** A video in a scene has a speaker on its row. Press
   it, and nobody hears the video while you read; press it again when they
-  should. For something in between, the word beside the fader of the open row
-  has **How Loud**: drag it down until your voice is well over it. It is for
+  should. For something in between, open the row, press **Sound**, and drag the
+  fader down until your voice is well over it. It is for
   this scene alone, so the same video can be heard in the next one.
 
   **A picture over your shoulder.** In the scene's list press **+ ADD**, then
@@ -481,9 +507,8 @@ you see:
   screen** and back: it glides there, and is the same box. Drag it on the
   monitor to put it anywhere, and its edges to give it any shape.
 
-  Its look is on the fader, like everything else: press the word beside the
-  fader for **Panel**, **Band**, **Edge**, **Corners** and **Shadow**, each
-  with its color beside it. Right-click the row, **Frame**, **Make Every
+  Its look is on the fader, like everything else: **Panel**, **Band**,
+  **Edge**, **Corners** and **Shadow**, each with its color beside it. Right-click the row, **Frame**, **Make Every
   Frame Look Like This** gives the show's other frames that look; a new one
   has it from the start. The first of the small keys takes any picture out of
   its frame or puts it in one: your camera, a guest, a web page. Two guests in
@@ -525,15 +550,17 @@ you see:
   A scene can come on air its own way, if the show says so: a wipe, a
   sting, or a particular way from one scene to another. Its tile says it
   (e.g. **WIPE 0.7 s**). The space bar, and a click with the Preview off,
-  bring it in that way; when the next scene has its own way, the bar shows
-  it under the switches (**SPACE · STING · its own**). Pressing a switch
-  yourself always does what the switch says.
+  bring it in that way. **SPACE**, the field under the switches, always says
+  how the space bar will go: in green when it is the next scene's own way.
+  Press it to have the space bar go another way, or to set how long that way
+  takes and what it looks like; nothing goes on the air by it. Pressing a
+  switch yourself always does what the switch says.
 
 - **Keys.** A key does what a click does, nothing more:
   - **1** to **9**, then **0**: the scene with that number in its corner.
   - **Space**: the next thing goes on air. With the Preview on, the Preview
-    goes, with the switch marked **SPACE** in the bar (the one you pressed
-    last). With the Preview off, the next scene goes. One you skipped, or
+    goes, the way that **SPACE** under the switches says (the switch you pressed
+    last, or picked there). With the Preview off, the next scene goes. One you skipped, or
     one whose clip is missing or still getting ready, is passed over, and
     the board says so.
     With nothing in the Preview the bar says **PICK A SCENE**, and a press
@@ -630,7 +657,8 @@ same. While a show runs, it can't be swapped: stop it first.
 ## A suggested first run
 
 1. Click **START SHOW** on the View.
-2. Press **START STREAM** if you want the stream running, and **START REC**
+2. Press **START STREAM** if you want the stream running, twice, for the first
+   press turns the key into **GO LIVE NOW** for a moment, and **START REC**
    if you want a take to watch back.
 3. In the library's **Overlays**, turn on **LOGO**, **CLOCK** and
    **TICKER**. Type a line for the ticker and press **Return**.
@@ -670,22 +698,23 @@ see themselves, choose their camera and microphone, press **JOIN**, and hear
 the show without their own voice (headphones, so the show does not hear
 itself through them).
 
-1. In **INPUTS**, press **CONNECT** on the guest's row. The engine starts
-   listening for the guest's picture.
-2. Click the link key on that row. The row shows **Invite: 20 joins, address
-   hidden** and **Copy invite**. Copy it and send it to the guest.
-   - The key's arrow offers **Invite a trusted guest**: direct and a little
-     faster, but the guest's browser learns this Mac's address. A plain click
+1. In **INPUTS**, press **INVITE** on the guest's row. The show waits for them
+   from then on, and their invite is copied: paste it into a message to them.
+   The row says **waiting for** and their name. **COPY INVITE** copies it again,
+   and **CANCEL** stops the waiting: that invite lets nobody in any more.
+   - The key's arrow offers **Invite Someone You Trust**: direct and a little
+     faster, but the guest's browser learns this Mac's address. A plain press
      never does that.
-3. The guest opens the invite, allows the camera, checks their picture and
+2. The guest opens the invite, allows the camera, checks their picture and
    level, and presses **JOIN**.
-4. The guest's row turns from orange (waiting) to live. Put **Guest** (B1,
-   full frame) or **Host and guest** (A3, the two-shot) on air.
-5. An invite lasts an hour. Each join and each reconnect uses one of its 20;
+3. The guest's row says **here**. Put **Guest** (B1, full frame) or **Host and
+   guest** (A3, the two-shot) on air. If their picture stops, the row says that
+   they are gone and keeps all of its keys while it waits for them.
+4. An invite lasts an hour. Each join and each reconnect uses one of its 20;
    opening or reloading the page does not. Once the guest has joined, the
    invite works only from where they joined, so a forwarded copy is useless.
-   Click the link key again for a new invite; the old one keeps working until
-   it runs out.
+   The three dots on their name have **Copy a New Invite**; the old one keeps
+   working until it runs out, or until you press **DROP**.
 
 For now the guest is on **this Mac**: the invite's address is
 `http://127.0.0.1:8464/guest#…`, and a browser grants the camera to plain
@@ -786,9 +815,12 @@ come as one list; the **CHATS** key at its foot brings the two back.
 
 Then:
 
-- **Press a message** and it is on the air as a headline, with the writer's
-  name under it. Press it again and it is gone. **Drag it onto a scene** and it
-  comes in with that scene. A right click keeps it in **Graphics**.
+- **Press a message** and it is lined up: it turns green, and the list stands
+  still. **Press it again** and it is on the air as a headline, with the writer's
+  name under it. A third press takes it down. **Esc** lets go of one that is
+  lined up, and so does a press on another.
+- **Drag it onto a scene** and it comes in with that scene. A right click keeps
+  it in **Graphics**.
 - The list stands still while your hand is over it; the key at its foot says
   how many wait, and brings the newest.
 - What a moderator removes goes from the list, and from the air.
@@ -824,7 +856,8 @@ stream goes to every one that is lit, at the same time.
    Studio has it under Go live, Stream. Paste it and press Return. The key
    lights amber: *ready*. Twitch is the same; its key is in the Creator
    Dashboard, under Settings, Stream (Primary Stream key).
-2. Press **START STREAM** once the show runs. Each key turns its platform's own
+2. Press **START STREAM** once the show runs, and again when it says **GO LIVE
+   NOW**. Each key turns its platform's own
    colour and says *live* when that platform is taking the stream.
 
 You give a key once; it is kept for the next show. **KEYS**, at the top of the

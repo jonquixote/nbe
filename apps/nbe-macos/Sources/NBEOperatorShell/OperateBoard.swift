@@ -69,7 +69,7 @@ struct OperateBoard: View {
             ZStack(alignment: .top) {
                 Ground().ignoresSafeArea()
                 VStack(spacing: 0) {
-                    TopBarView(model: model, previewOn: $previewOn, slate: slate, pressSlate: pressSlate, armed: $armed, leading: boardFixture ? 24 : 80)
+                    TopBarView(model: model, previewOn: previewOn, slate: slate, leading: boardFixture ? 24 : 80)
                         .frame(height: OperateLayout.strip)
                         .zIndex(2)
                     HStack(alignment: .top, spacing: 0) {
@@ -144,6 +144,7 @@ struct OperateBoard: View {
             }
         }
         .onChange(of: model.status.package?.path) { shots.forget() }
+        .onChange(of: viewItem) { hands.lock.onAir(viewItem) }
         // What a story is made of is in the library: it is there to be taken.
         .onChange(of: storyOpen) { if storyOpen { (library, breakingOpen) = (LibraryTab.media.rawValue, false) } }
     }
@@ -152,6 +153,7 @@ struct OperateBoard: View {
     fileprivate func press(_ key: BoardKey) {
         // Escape puts back what is in the hand, and only that; then what was
         // where a story or breaking news is typed.
+        if key == .escape, model.chat.letGo() { return }
         if key == .escape, dragging.cancel() || hands.cancel() || holding.cancel() || sourcing.cancel() || slotting.cancel() { return }
         if key == .escape, breakingOpen || storyOpen { return close() }
         switch KeyAction.of(key, show: model.show, viewItem: airing, previewItem: previewItem, previewOn: previewOn,
@@ -304,12 +306,13 @@ struct OperateBoard: View {
 
     /// Something of the show let go (v0.4.46 row 64).
     private func target(_ drag: SourceDrag, _ l: OperateLayout) -> SceneDrag.Target {
-        if let list = hands.list, list.frame.contains(drag.at) { return .list(list.scene) }
+        if let list = hands.list, list.frame.contains(drag.at) { return list.locked ? .nowhere : .list(list.scene) }
         let target = Loose.target(drag.at, in: l, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn)
         return storyOpen ? story.target(drag.at, in: l.contentsFrame, else: target) { story.with(drag.source, at: $0, show: model.show) != nil } : target
     }
 
     private func drop(_ drag: SourceDrag, _ l: OperateLayout) {
+        if let list = hands.list, list.locked, list.frame.contains(drag.at) { return say(LiveLock.locked) }
         guard l.slots.slot(at: drag.at) != nil else { return drop(drag, on: target(drag, l)) }
         guard drag.source.kind == .media else { return say(Kept.onlyScenes) }
         _ = keep(.media(drag.source.source), at: drag.at, l)
@@ -617,6 +620,8 @@ struct OperateBoard: View {
     /// The pictures of the monitor's scene, to be moved where they are.
     @ViewBuilder private func pictures(_ place: InspectedScene.Place, width: Double) -> some View {
         if let scene = ElementInspector.underHand(place, show: model.show, viewItem: viewItem, previewItem: previewItem, previewOn: previewOn),
+           // A scene that is in the one on the air is locked with it.
+           !(hands.lock.isOn(viewItem: viewItem, previewOn: previewOn) && LiveLock.isSeen(scene.id, viewItem: viewItem, model.show)),
            model.may(.elementSet(elementId: "", scope: scene.id, box: .full)) {
             ElementHandsView(model: model, hands: hands, place: place, scene: scene, size: CGSize(width: width, height: width * 9 / 16))
                 .id("\(place)/\(scene.id)")
@@ -948,20 +953,45 @@ struct TransitionBar: View {
         }
     }
 
-    /// v0.4.46 row 10: what the space bar does. The next scene may come in
-    /// its own way.
-    @ViewBuilder private var spaceNote: some View {
-        let own = spaceGoes
-        let shape = plan.columns == 1 ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))
-        shape {
-            Plate("SPACE", size: 7.5)
-            Text(own.map { $0.label(rate: boardRate) } ?? inForce.word).font(.system(size: 10, weight: .bold))
-                .foregroundStyle(own == nil ? Color.etched : Color.core(.green))
+    /// The switches, for the space bar to go with, and how the one it goes with
+    /// goes (row 79): its length, its side, its shape. Nothing in it touches the
+    /// air.
+    @ViewBuilder private var spaceMenu: some View {
+        if let own = spaceGoes { Text("The next scene has its own way: \(own.label(rate: boardRate))") }
+        Section("Space Goes With") {
+            ForEach(switches) { s in
+                Toggle(s.label(rate: boardRate), isOn: Binding(get: { s == inForce }, set: { _ in picked = s.id }))
+            }
         }
-        .lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 5)
+        if !TransitionMenu.of(inForce, pictures: [], rate: boardRate).isEmpty {
+            Section("How a \(inForce.kind.rawValue.capitalized) Goes") { menu(inForce) }
+        }
+    }
+
+    /// v0.4.46 row 10: what the space bar does. The next scene may come in
+    /// its own way. Pressed, it has `spaceMenu`.
+    private var spaceNote: some View {
+        let own = spaceGoes
+        return VStack(spacing: 0) {
+            Menu { spaceMenu } label: {
+                HStack(spacing: 5) {
+                    Plate("SPACE", size: 7.5)
+                    Text((own ?? inForce).label(rate: boardRate)).font(.system(size: 10.5, weight: .bold)).monospacedDigit()
+                        .foregroundStyle(own == nil ? Color.etched : Color.core(.green))
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.faint)
+                }
+                .lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 7)
+                .frame(maxWidth: .infinity).frame(height: BarPlan.note - 6).background(Slot()).contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .contextMenu { spaceMenu }
+            .padding(.horizontal, 4).padding(.vertical, 3)
+            .help(own.map { "Space puts the next scene on air its own way: \($0.label(rate: boardRate).lowercased()). Press for how the others go" }
+                  ?? "Space goes with a \(inForce.kind.rawValue). Press for another, or for how long it takes")
+            Spacer(minLength: 0)
+        }
         .frame(maxWidth: .infinity, minHeight: BarPlan.note, maxHeight: .infinity)
-        .help(own.map { "Space puts the next scene on air its own way: \($0.label(rate: boardRate).lowercased())" }
-              ?? "Space goes with a \(inForce.kind.rawValue)")
     }
 }
 
@@ -1141,6 +1171,8 @@ struct ArmedButton: View {
     var enabled = true
     var compact = false
     var acts = false
+    /// What it says for the second press; "CONFIRM" and its title without.
+    var confirm: String?
 
     var body: some View {
         // Still at rest: only while it is armed does it count.
@@ -1153,7 +1185,7 @@ struct ArmedButton: View {
                     model.run(command)
                 }
             } label: {
-                WideKeyWord(text: left == nil ? title : "CONFIRM \(title)", compact: compact)
+                WideKeyWord(text: left == nil ? title : confirm ?? "CONFIRM \(title)", compact: compact)
             }
             // Armed, its meter runs out with the time left to press again.
             .buttonStyle(BoardButtonStyle(role: left != nil ? .armed : role, lit: left != nil || lit, acts: acts,
@@ -1330,6 +1362,7 @@ struct SceneStrip: View {
                                             height: SceneTileView.pictureHeight(at.size))) { click(item) }
                                 .contextMenu { menu(item) }
                                 .modifier(Draggable(feed: dragging, held: { SceneDrag(item: item.id, at: $0) }, click: { click(item) }) { drop(item, $0) })
+                                .modifier(Dots { menu(item) })
                         }
                     }
                         .frame(width: at.width, height: at.height)
@@ -1549,7 +1582,6 @@ struct TimingStrip: View {
 struct TimingLaneView: View {
     @ObservedObject var model: ShellModel
     let lane: TimingLane
-    @State private var choosing = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1579,16 +1611,30 @@ struct TimingLaneView: View {
         .lineLimit(1).fixedSize()
     }
 
-    /// The show's end, and the way to set its length: a click opens the
-    /// lengths beside it (a popover, never a dialog).
     private var endCell: some View {
+        ShowLengthField(model: model) { cell(lane.end ?? TimingLane.Cell(label: "LENGTH", value: "SET", role: .neutral)) }
+    }
+}
+
+/// The show's length: a field like the others that open (v0.4.46 row 79). On
+/// the timing lane, which counts back to it, and beside START SHOW. A press
+/// has the lengths beside it (a popover, never a dialog).
+struct ShowLengthField<Label: View>: View {
+    @ObservedObject var model: ShellModel
+    @ViewBuilder let label: Label
+    @State private var choosing = false
+
+    var body: some View {
         Button { choosing = true } label: {
-            cell(lane.end ?? TimingLane.Cell(label: "LENGTH", value: "SET", role: .neutral))
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                label
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.faint)
+            }
+            .padding(.horizontal, 7).frame(height: 21).background(Slot()).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!model.may(.showLength(frames: nil)))
-        .help("The show's length: the lane counts back to it. Click to set it")
+        .help("How long the show is: the clocks count back to its end. Press to change it")
         .popover(isPresented: $choosing, arrowEdge: .bottom) { lengths }
     }
 
@@ -1685,6 +1731,8 @@ struct RowButton: View {
     var role: BoardRole = .neutral
     var lit = false
     var enabled = true
+    /// A press is seen by the viewers at once.
+    var airs = false
     /// What it does, in the operator's words; else the command and who may
     /// send it.
     var tip: String? = nil
@@ -1698,7 +1746,7 @@ struct RowButton: View {
             }
         }
         .accessibilityLabel(title)
-        .buttonStyle(BoardButtonStyle(role: role, lit: lit))
+        .buttonStyle(BoardButtonStyle(role: role, lit: lit, airs: airs))
         .disabled(!enabled || !model.may(command))
         .help(tip ?? model.why(command))
     }
@@ -1707,12 +1755,18 @@ struct RowButton: View {
 /// A small key's word.
 struct KeyWord: View {
     let word: String
+    /// What holding it does, under its word (v0.4.46 row 79).
+    let held: String?
 
-    init(_ word: String) { self.word = word }
+    init(_ word: String, held: String? = nil) { (self.word, self.held) = (word, held) }
 
     var body: some View {
-        Text(word).font(.system(size: 11, weight: .semibold)).tracking(0.18).lineLimit(1).fixedSize()
-            .padding(.horizontal, 2).frame(minWidth: 42, minHeight: 27).contentShape(Rectangle())
+        VStack(spacing: 0) {
+            Text(word).font(.system(size: held == nil ? 11 : 10.5, weight: .semibold)).tracking(0.18)
+            if let held { Text(held).font(.system(size: 8, weight: .medium)).opacity(0.75).padding(.top, -1.5) }
+        }
+        .lineLimit(1).fixedSize()
+        .padding(.horizontal, 2).frame(minWidth: 42, minHeight: held == nil ? 27 : 30).contentShape(Rectangle())
     }
 }
 

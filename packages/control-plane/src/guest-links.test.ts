@@ -8,7 +8,9 @@ import { join } from "node:path";
 import WebSocket from "ws";
 
 import { AuditLog, type AuditRecord } from "./audit.js";
+import { buildRegistry, dispatch, type DispatchDeps } from "./dispatch.js";
 import { GuestLinks, linkTokenId, mediaAuthDecision, RefusalAudit, REFUSALS_PER_WINDOW, REFUSAL_WINDOW_MS } from "./guest-links.js";
+import { MockRenderBridge } from "./render-bridge.js";
 import { createControlPlaneServer } from "./server.js";
 import { ControlPlaneState } from "./state.js";
 import { tempDir } from "./test-tmp.js";
@@ -47,6 +49,35 @@ test("a link is refused for another guest's path, after it expires, and once rev
   assert.equal(links.revoke(r.jti), true);
   assert.deepEqual(links.admit(r.token, "g1"), { ok: false, reason: "revoked", jti: r.jti });
   assert.equal(links.revoke(randomUUID()), false, "an unknown jti");
+});
+
+test("every link of one guest is revoked at once, and no other guest's (v0.4.46 row 79)", () => {
+  const c = clock();
+  const links = new GuestLinks(SECRET, c.now);
+  const old = links.issue("g1", { ttlSec: 60 });
+  c.advance(61);
+  const [a, b, other] = [links.issue("g1"), links.issue("g1", { posture: "direct" }), links.issue("g2")];
+  assert.equal(links.revokeAllOf("g1"), 2, "the one that ran out let nobody in already");
+  for (const l of [old, a, b]) assert.equal(links.admit(l.token, "g1").ok, false);
+  assert.deepEqual(links.admit(b.token, "g1"), { ok: false, reason: "revoked", jti: b.jti });
+  assert.equal(links.admit(other.token, "g2").ok, true);
+  assert.equal(links.admit(links.issue("g1").token, "g1").ok, true, "a new one is good");
+});
+
+test("a guest who is dropped, or waited for no more, gets in on no invite of theirs from before (v0.4.46 row 79)", async () => {
+  const state = new ControlPlaneState();
+  const deps: DispatchDeps = { state, bridge: new MockRenderBridge(), persistence: { onDirty: () => {}, flushNow: () => {} } };
+  const run = async (command: string, payload: Record<string, unknown>) =>
+    dispatch(deps, buildRegistry(deps), { connectionId: "c1", role: "producer", envelope: { v: "0.3", id: randomUUID(), command, payload } });
+  const mint = async (guestId: string) => ((await run("guest.link", { guestId })) as unknown as { data: { token: string } }).data.token;
+  const connect = (guestId: string) => run("guest.connect", { guestId, whipUrl: `http://127.0.0.1:8889/${guestId}/whip` });
+  await connect("g1");
+  const [first, second, other] = [await mint("g1"), await mint("g1"), await mint("g2")];
+  await run("guest.disconnect", { guestId: "g1" });
+  await connect("g1");
+  for (const token of [first, second]) assert.equal(state.guestLinks.admit(token, "g1").ok, false, "waited for again, and the old invites are dead");
+  assert.equal(state.guestLinks.admit(other, "g2").ok, true, "nobody else's");
+  assert.equal(state.guestLinks.admit(await mint("g1"), "g1").ok, true, "the new one lets them in");
 });
 
 test("only an HS256 token signed by this control plane verifies: tampered, re-signed elsewhere, alg none and junk are refused", () => {
