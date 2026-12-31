@@ -432,6 +432,36 @@ test("a rule of the show brings no routine back, and what a producer does is no 
   assert.deepEqual(view().watching?.steps, [mark("mine")]);
 });
 
+test("a routine that a hand begins lets a guest in; one that begins by itself only sends them back (row 92)", async () => {
+  await run("show.start");
+  await run("guest.connect", { guestId: "ana", whipUrl: "http://127.0.0.1:8889/ana/whip" });
+  const door = (backstage: boolean): RoutineStep => ({ command: "guest.backstage", payload: { guestId: "ana", backstage } });
+  const heard = (): boolean | undefined => state.guests.get("ana")?.letIn;
+  await run("routine.set", { steps: [door(false)] });
+  await run("routine.set", { steps: [door(true)] });
+  await run("routine.run", { routineId: "1" });
+  await until(() => heard() === true, "let in by hand");
+  // The same routines, begun by rules that the show brings.
+  const begins = (id: string, itemRef: string) => ({ id: `r${id}`, trigger: { kind: "mediaStart" as const, itemRef }, conditions: [], action: { command: "routine.run", payload: { routineId: id } }, enabled: true });
+  server.automation.load({ ...show(), automation: [begins("2", "A"), begins("1", "B")] });
+  await run("view.cut", { itemRef: "A" });
+  await until(() => heard() === false, "sent backstage by itself");
+  await run("view.cut", { itemRef: "B" });
+  await until(() => one("1").stopped !== null, "the step is refused");
+  assert.match(one("1").stopped!.why, /lets nobody in/);
+  assert.equal(heard(), false);
+  // Nor is it said only then.
+  assert.match(await refused("routine.set", { steps: [door(false)], when: onAir("A") }, "E_BAD_PAYLOAD"), /step 1.*lets nobody in/);
+  await refused("routine.set", { routineId: "1", when: onAir("A") }, "E_BAD_PAYLOAD");
+  await run("routine.set", { routineId: "2", when: onAir("A") });
+  // Done while it is watched, it is left out of that one, and the rest is kept.
+  await run("routine.watch", { on: true, routineId: "2" });
+  await run("guest.backstage", { guestId: "ana", backstage: false });
+  await run("marker.add", { name: "after" });
+  await run("routine.watch", { on: false });
+  assert.deepEqual(one("2").steps, [door(true), mark("after")]);
+});
+
 test("only an operator makes one, by hand, or takes a change to one back", async () => {
   const producer = await session("producer", "pr");
   for (const [command, payload] of [["routine.set", { steps: [mark("a")] }], ["routine.run", { routineId: "1" }], ["routine.watch", { on: true }]] as const) await refused(command, payload, "E_AUTH", producer);

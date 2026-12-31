@@ -823,6 +823,31 @@ final class OperateDesignTests: XCTestCase {
     func testASmallerWindowIsLaidOutAsTheSmallest() {
         XCTAssertEqual(OperateLayout.compute(width: 800, height: 500, switches: 6), OperateLayout.compute(width: 1180, height: 760, switches: 6))
     }
+
+    /// v0.4.46 row 92: a guest's row says whether anybody hears them, and shows
+    /// their voice arriving in white while nobody does.
+    func testAGuestsRowSaysWhetherTheyAreHeard() throws {
+        let show: ShowStateView = try decode(#"{"guestIds": ["g1"]}"#)
+        let t: Telemetry = try decode(#"{"busPeakDbfs": {"guest:g1": -120, "guestIn:g1": -30}, "liveInputs": [{"source": "guest:g1", "framesIn": 9, "ageMs": 5}]}"#)
+        func row(_ guest: String, on: String = "") throws -> InputRow {
+            let status: StatusSnapshot = try decode(#"{"guests": [{"guestId": "g1", "displayName": "Ana", \#(guest)}], "viewSources": [\#(on)]}"#)
+            return try XCTUnwrap(Inputs.rows(status: status, telemetry: t, show: show).first)
+        }
+        let back = try row(#""muted": false, "letIn": false"#)
+        XCTAssertEqual([back.detail, back.fader], ["backstage", "guest:g1"])
+        XCTAssertTrue(back.backstage)
+        XCTAssertEqual(back.line, .unheard(bus: "guestIn:g1", dbfs: -30))
+        XCTAssertEqual(back.line.meter, [.init(.white, fill: 0.5)], "never the gold of what is on the air")
+        XCTAssertTrue(back.line.isLive, "it moves with the voice")
+        let mutedToo = try row(#""muted": true, "letIn": false"#)
+        XCTAssertEqual(mutedToo.detail, "backstage, muted")
+        XCTAssertEqual(mutedToo.line, back.line, "it arrives all the same")
+        let inside = try row(#""muted": false, "letIn": true"#)
+        XCTAssertEqual([inside.detail, String(inside.backstage)], ["in the show", "false"])
+        XCTAssertEqual(inside.line, .sound(bus: "guest:g1", dbfs: -120))
+        XCTAssertEqual(try row(#""muted": false, "letIn": true"#, on: #""guest:g1""#).detail, "on air")
+        XCTAssertEqual(try row(#""muted": false"#).detail, "here", "a control plane from before says nothing of it")
+    }
 }
 
 /// Quitting the board turns the session off (the operator's word of

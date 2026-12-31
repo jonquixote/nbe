@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename, join } from "node:path";
 import { GuestLinks } from "./guest-links.js";
+import type { Stand } from "./guest-stand.js";
 import {
   DUMPED_MAX,
   LIVE_CUES_MAX,
@@ -59,6 +60,7 @@ import {
   type Frame,
   type FramePart,
   type Crop,
+  type RecordTakeLine,
 } from "./protocol.js";
 import type { Alert } from "./alerts.js";
 import { Captioner, type SaidCue } from "./heard.js";
@@ -441,6 +443,10 @@ export interface GuestState {
   displayName?: string | undefined;
   layout: "pip" | "full";
   muted: boolean;
+  /** v0.4.46 row 92: the viewers and the other guests hear them. Until then they are backstage. */
+  letIn: boolean;
+  /** v0.4.46 row 93: what the operator wrote to them, on their page until it is taken away. */
+  message?: string | undefined;
   placeholderAssetId?: string | undefined;
   returnConfig: {
     mode: "programMinusSelf" | "producerMix" | "mute";
@@ -550,6 +556,8 @@ export interface BeforeTbar {
   next: { item: string; state: ItemState } | null;
   /** How long its switch takes. */
   frames: number;
+  /** Which guests were in the show (v0.4.46 row 92). */
+  doors: Map<string, boolean>;
 }
 
 const ON_AIR_FIELDS: Record<string, OnAirField> = {
@@ -737,7 +745,7 @@ export class ControlPlaneState {
         /** The engine's latest report while fresh (null when stale or absent): its own view of the outputs. */
         outputs?: {
           streamTransportState: string;
-          recordTake: { state: string; reason: string | null };
+          recordTake: RecordTakeLine;
           /** v0.4.42 row 3: the master frame the stream's video PTS count from, once it has one. */
           streamBaseFrame?: number | null;
         } | null;
@@ -1792,7 +1800,7 @@ export class ControlPlaneState {
   noteBeforeTbar(next: string | null, frames: number): BeforeTbar {
     const { viewItem, viewItemStartFrame, viewItemTakenAtMs, previewWas } = this;
     const stateOf = (item: string | null) => (item === null ? null : { item, state: this.itemStateOf(item) });
-    return { view: stateOf(viewItem), viewItemStartFrame, viewItemTakenAtMs, previewWas, next: stateOf(next), frames };
+    return { view: stateOf(viewItem), viewItemStartFrame, viewItemTakenAtMs, previewWas, next: stateOf(next), frames, doors: this.doors() };
   }
 
   /** The T-bar has begun its take, and holds it at `position`. */
@@ -1826,6 +1834,8 @@ export class ControlPlaneState {
       this.previewPlayingItem = null;
       this.previewWas = was.previewWas;
     } else if (!dead) this.itemStates.set(taken, "READY");
+    // A guest who came with it was not in the show before it.
+    for (const guest of this.guestsSeenIn(taken)) guest.letIn = was.doors.get(guest.guestId) ?? false;
     this.tbar = null;
     this.beforeTbar = null;
     this.leaving = new Map([[taken, this.seenUntil(overFrames)]]);
@@ -1984,9 +1994,57 @@ export class ControlPlaneState {
     const of = (id: string, g: GuestState): Record<string, unknown> => {
       const { gainDb } = this.audioBuses.get(`guest:${id}`) ?? {};
       const heard = this.audioBuses.get(`guestReturn:${id}`);
-      return { muted: g.muted, ...(gainDb !== undefined && { gainDb }), ...(heard && { return: heard }) };
+      return { muted: g.muted, letIn: g.letIn, ...(gainDb !== undefined && { gainDb }), ...(heard && { return: heard }) };
     };
     return Object.fromEntries([...this.guests].map(([id, g]) => [id, of(id, g)]));
+  }
+
+  /** Who is in the show and who is backstage (v0.4.46 row 92). */
+  doors(): Map<string, boolean> {
+    return new Map([...this.guests].map(([id, g]) => [id, g.letIn]));
+  }
+
+  /**
+   * A guest who is on the View is in the show, whatever brought them there,
+   * and stays in it when the View goes on to something else. The doors that
+   * are not as they were at `before`: the command's own directive carries them.
+   */
+  openDoors(before: Map<string, boolean>): Record<string, boolean> {
+    for (const guest of this.guestsSeenIn(this.viewItem)) guest.letIn = true;
+    return Object.fromEntries([...this.doors()].filter(([id, now]) => (before.get(id) ?? false) !== now));
+  }
+
+  /** What the guest's own page says (v0.4.46 row 93): of themselves, and nothing else of the show. */
+  guestStand(guestId: string): Stand {
+    const g = this.guests.get(guestId);
+    const muted = g !== undefined && (g.muted || [`guest:${guestId}`, "master"].some((bus) => this.audioBuses.get(bus)?.muted === true));
+    const air = !this.fallbackActive && !this.ftbActive && this.isOnView(guestId);
+    return {
+      air,
+      next: !air && this.guestsSeenIn(this.previewItem).some((s) => s.guestId === guestId),
+      heard: g?.letIn === true && !muted,
+      muted,
+      talk: this.talkback !== null && (this.talkback.guestId === null || this.talkback.guestId === guestId),
+      recorded: g !== undefined && this.isRecorded(guestId, g.letIn),
+      message: g?.message ?? null,
+    };
+  }
+
+  /**
+   * Whether a recording has the guest (v0.4.46 row 94): the show's has who is
+   * in the show, and their own file has them backstage too. What the engine
+   * has not said yet counts as yes: they are not told "no" while it may be so.
+   */
+  private isRecorded(guestId: string, inShow: boolean): boolean {
+    const take = this.engineStatus?.().outputs?.recordTake;
+    if (this.recordState !== "recording" || take?.state === "failed") return false;
+    const own = take?.guests?.find((g) => g.guestId === guestId);
+    return inShow || (own?.ended ?? null) === null;
+  }
+
+  /** Whether the viewers see the guest now. */
+  isOnView(guestId: string): boolean {
+    return this.guestsSeenIn(this.viewItem).some((g) => g.guestId === guestId);
   }
 
   /** What was held open is muted again, and nobody holds it (v0.4.46 row 52). */
@@ -3030,6 +3088,8 @@ export class ControlPlaneState {
     // v0.4.46 row 21: the operator's planned length, if it reads as one.
     if (typeof j.showLength === "number" && Number.isInteger(j.showLength) && j.showLength >= 1) this.showLength = j.showLength;
     this.guests = map(j.guests);
+    // Kept by a control plane from before row 92, when who joined was heard.
+    for (const g of this.guests.values()) g.letIn ??= true;
     // v0.4.46 row 28: the pages the adopted engine has open.
     for (const [id, url] of Object.entries((j.pages ?? {}) as Record<string, unknown>)) {
       if (typeof url === "string" && isPageAddress(url)) this.pages.set(id, url);
@@ -3154,21 +3214,33 @@ export class ControlPlaneState {
     if (this.filling.at !== this.stateVersion) this.filling = { at: this.stateVersion, of: new Map() };
     const known = this.filling.of.get(itemId);
     if (known) return known;
+    const out = this.whoIsSeenIn(itemId).filter((s) => s.full);
+    this.filling.of.set(itemId, [...new Set(out.map((s) => s.source))]);
+    return this.filling.of.get(itemId)!;
+  }
+
+  /** The cameras and guests the viewers would see in an item, in the scenes in its scene too, each with whether it is all of the picture. */
+  private whoIsSeenIn(itemId: string): Array<{ source: string; full: boolean }> {
     const item = this.pkg?.items.get(itemId);
-    const out = new Set<string>();
-    if (item?.sourceId && /^(camera|guest):/.test(item.sourceId)) out.add(item.sourceId);
+    const out: Array<{ source: string; full: boolean }> = [];
+    if (item?.sourceId && /^(camera|guest):/.test(item.sourceId)) out.push({ source: item.sourceId, full: true });
     const add = (sceneId: string, [x, y, w, h]: readonly [number, number, number, number], deep: number): void => {
       for (const e of deep > 8 ? [] : this.sceneElementsView(sceneId)) {
         if (!e.visible || e.opacity <= 0 || !e.source) continue;
         const at = [x + e.box.x * w, y + e.box.y * h, e.box.w * w, e.box.h * h] as const;
         if (e.source.kind === "scene") add(e.source.id, at, deep + 1);
         const full = at[0] <= 0.01 && at[1] <= 0.01 && at[0] + at[2] >= 0.99 && at[1] + at[3] >= 0.99;
-        if (full && (e.source.kind === "camera" || e.source.kind === "guest")) out.add(`${e.source.kind}:${e.source.id}`);
+        if (e.source.kind === "camera" || e.source.kind === "guest") out.push({ source: `${e.source.kind}:${e.source.id}`, full });
       }
     };
     if (item?.sceneRef) add(item.sceneRef, [0, 0, 1, 1], 0);
-    this.filling.of.set(itemId, [...out]);
-    return [...out];
+    return out;
+  }
+
+  /** The guests who are here and the viewers see in an item. */
+  private guestsSeenIn(itemId: string | null): GuestState[] {
+    const seen = itemId === null ? [] : this.whoIsSeenIn(itemId);
+    return seen.flatMap(({ source }) => (source.startsWith("guest:") ? (this.guests.get(source.slice("guest:".length)) ?? []) : []));
   }
 
   /**
@@ -3212,6 +3284,15 @@ export class ControlPlaneState {
     if (!live) this.streamLiveSinceMs = null;
   }
 
+  /**
+   * The snapshot for `GET /status`, which asks for no token: without what the
+   * operator wrote to a guest (v0.4.46 row 93). It goes to who has signed in.
+   */
+  publicStatus(renderNode?: Parameters<ControlPlaneState["statusSnapshot"]>[0]): Record<string, unknown> {
+    const all = this.statusSnapshot(renderNode);
+    return { ...all, guests: (all["guests"] as Array<Record<string, unknown>>).map(({ message: _, ...g }) => g) };
+  }
+
   statusSnapshot(
     renderNode: { connected: boolean; clockState: string; lastAppliedStateVersion: number | null } = {
       connected: false,
@@ -3249,7 +3330,7 @@ export class ControlPlaneState {
       audioBuses: Object.fromEntries([...this.audioBuses].map(([bus, b]) => [bus, { muted: b.muted, gainDb: b.gainDb ?? null }])),
       // v0.4.46 row 17: the library's own level in each item that sets one.
       libraryLevels: Object.fromEntries(this.libraryLevels),
-      guests: [...this.guests.values()].map((g) => ({ guestId: g.guestId, displayName: g.displayName ?? null, muted: g.muted })),
+      guests: [...this.guests.values()].map((g) => ({ guestId: g.guestId, displayName: g.displayName ?? null, muted: g.muted, letIn: g.letIn, message: g.message ?? null })),
       visibleOverlays: Array.from(this.visibleOverlays),
       fallbackActive: this.fallbackActive,
       // The operator's view (2026-12-01): STARTING until the engine reports

@@ -198,12 +198,19 @@ pub fn linear_to_db(v: f32) -> f32 {
 /// can be told that nobody hears them.
 pub const MIC_IN: &str = "micIn";
 
+/// The same of a guest who is muted or backstage, before their id: so that the
+/// operator sees that their voice arrives.
+pub const GUEST_IN: &str = "guestIn:";
+
 /// One bus: gain, mute, and metering (§8.2).
 #[derive(Debug)]
 pub struct Bus {
     pub id: BusId,
     gain: Ramp,
     mute: Ramp,
+    /// Of a guest's bus (v0.4.46 row 92): shut while they are backstage. Not
+    /// the mute, which is the operator's and stays as it was set.
+    door: Ramp,
     peak: f32,
     rms_accum: f64,
     rms_count: u64,
@@ -222,8 +229,8 @@ pub struct Bus {
     /// time. `trace_len` frames are valid.
     trace: Vec<f32>,
     trace_len: usize,
-    /// The peak before the gain and the mute, of the microphone's bus while it
-    /// is muted (v0.4.46 row 53): what nobody hears.
+    /// The peak before the gain and the mute, of the microphone's bus or a
+    /// guest's while it is shut (v0.4.46 rows 53, 92): what nobody hears.
     unheard: f32,
     /// Of a voice's bus (v0.4.46 row 55): whether somebody speaks on it.
     talker: Option<Box<crate::under_voice::Talker>>,
@@ -240,6 +247,7 @@ impl Bus {
             id,
             gain: Ramp::new(1.0),
             mute: Ramp::new(1.0),
+            door: Ramp::new(1.0),
             peak: 0.0,
             rms_accum: 0.0,
             rms_count: 0,
@@ -251,8 +259,9 @@ impl Bus {
         }
     }
 
-    fn is_muted(&self) -> bool {
-        self.mute.target == 0.0
+    /// Whether nobody hears it: muted, or its guest is backstage.
+    fn is_shut(&self) -> bool {
+        self.mute.target == 0.0 || self.door.target == 0.0
     }
 
     /// The gain to apply at frame `f` of a return render: the program's
@@ -296,7 +305,7 @@ impl Bus {
 
     /// The gain applied now (after the mute), in dB: what a ramp has reached.
     pub fn gain_now_db(&self) -> f32 {
-        linear_to_db(self.gain.value() * self.mute.value())
+        linear_to_db(self.gain.value() * self.mute.value() * self.door.value())
     }
 
     /// SPEC §8.2: −60 dB to +12 dB.
@@ -310,7 +319,7 @@ impl Bus {
 
     #[inline]
     fn next_gain(&mut self) -> f32 {
-        self.gain.advance() * self.mute.advance()
+        self.gain.advance() * self.mute.advance() * self.door.advance()
     }
 
     /// Advance the ramps for `frames` without contributing signal.
@@ -650,6 +659,10 @@ pub struct AudioGraph {
     /// counts the rest in `ended_overflow`, so it never allocates.
     ended: Vec<EndedVoice>,
     ended_overflow: u64,
+    /// Where a guest's voice goes as it comes in, whatever the show makes of
+    /// it: their own file, while there is a take (v0.4.46 row 94). By their
+    /// id, so that one who calls again goes on in the same.
+    guest_taps: BTreeMap<String, std::sync::Arc<crate::record::AudioTap>>,
     /// Master-bus record tap (WU34, SPSC rewrite): `None` until `set_record_tap`. When
     /// present, `render` pushes a copy of the post-master mix into it via the
     /// tap's lock-free `push` (atomic head publish, preallocated ring, no
@@ -718,6 +731,7 @@ impl AudioGraph {
             talk: Ramp::new(0.0),
             talk_trace: Vec::new(),
             talk_trace_len: 0,
+            guest_taps: BTreeMap::new(),
             record_tap: None,
             stream_tap: None,
             voice_tap: None,
@@ -828,6 +842,17 @@ impl AudioGraph {
     }
 
     /// Detach the record tap.
+    /// The take is over: no guest's file takes any more. See
+    /// [`Self::tap_guest`].
+    pub fn clear_guest_taps(&mut self) {
+        self.guest_taps.clear();
+    }
+
+    /// Guest G's voice, before the show's fader, mute and door, goes here too.
+    pub fn tap_guest(&mut self, guest_id: &str, tap: std::sync::Arc<crate::record::AudioTap>) {
+        self.guest_taps.insert(guest_id.to_string(), tap);
+    }
+
     pub fn clear_record_tap(&mut self) {
         self.record_tap = None;
     }
@@ -1134,6 +1159,21 @@ impl AudioGraph {
         self.return_levels.get_mut(guest_id)
     }
 
+    /// The viewers and the other guests hear guest G from now on, or no longer
+    /// (v0.4.46 row 92). What G hears, and G's own mute, stay as they are.
+    pub fn let_guest_in(&mut self, guest_id: &str, in_show: bool, ramp_ms: f32) {
+        if let Some(bus) = self.guest_bus_mut(guest_id) {
+            bus.door.fade(f32::from(u8::from(in_show)), ramp_ms);
+        }
+    }
+
+    /// Guest G has just joined, and nobody has heard them yet.
+    pub fn begin_backstage(&mut self, guest_id: &str) {
+        if let Some(bus) = self.guest_bus_mut(guest_id) {
+            bus.door = Ramp::new(0.0);
+        }
+    }
+
     pub fn guest_ids(&self) -> Vec<String> {
         self.guests.keys().cloned().collect()
     }
@@ -1403,6 +1443,7 @@ impl AudioGraph {
             others_scratch,
             house_frame_rate,
             rendered_samples,
+            guest_taps,
             record_tap,
             stream_tap,
             voice_tap,
@@ -1413,6 +1454,7 @@ impl AudioGraph {
             next_out_pos,
             next_sample,
             talk,
+            talk_to,
             talk_trace,
             talk_trace_len,
             ifb,
@@ -1537,7 +1579,7 @@ impl AudioGraph {
             let ducking = *id == BusId::Music;
             let talking = *id == BusId::Mic;
             let bus = buses.get_mut(id).expect("every BusId has a Bus");
-            if talking && bus.is_muted() {
+            if talking && bus.is_shut() {
                 bus.unheard = scratch.iter().fold(bus.unheard, |p, v| p.max(v.abs()));
             }
             if let (true, Some(talker)) = (listening, &mut bus.talker) {
@@ -1636,10 +1678,19 @@ impl AudioGraph {
             let buf = &mut buf[..out.len()];
             buf.fill(0.0);
             render_sources(guest_sources, buf, base, block, *house_frame_rate);
+            if let Some(own) = guest_taps.get(gid) {
+                own.push_at(buf, base);
+            }
             if let (true, Some(talker)) = (listening, &mut bus.talker) {
                 talker.hear(buf);
             }
             bus.power = 0.0;
+            if bus.is_shut() {
+                bus.unheard = buf.iter().fold(bus.unheard, |p, v| p.max(v.abs()));
+            }
+            // v0.4.46 row 92: whom the operator talks to off the air, the
+            // operator hears, whoever else does not.
+            let aside = talk_to.as_ref().is_some_and(|t| t.hears(gid));
             let traced = bus.trace.len() >= frames;
             // `buf` stays as it came in: the others' returns read it.
             let part = record_tap.as_ref().and_then(|t| t.of_guest(gid));
@@ -1659,7 +1710,9 @@ impl AudioGraph {
                     bus.power += f64::from(v * v);
                     out[f * CHANNELS + c] += v;
                     if let Some((mix, _, _)) = &mut ifb {
-                        mix[f * CHANNELS + c] += v;
+                        let raw = buf[f * CHANNELS + c] * bus.gain.value();
+                        let ear = if aside { talk_trace[f] } else { 0.0 };
+                        mix[f * CHANNELS + c] += v + (raw - v) * ear;
                     }
                     if part.is_some() {
                         scratch[f * CHANNELS + c] = v;
@@ -1691,7 +1744,7 @@ impl AudioGraph {
             let all = std::iter::once((mic, 1.0 - talk))
                 .chain(guests.values_mut().map(|(b, _)| (b, 1.0)))
                 .filter_map(|(b, on_air)| {
-                    let gain = b.gain.value() * b.mute.value() * on_air;
+                    let gain = b.gain.value() * b.mute.value() * b.door.value() * on_air;
                     Some((b.talker.as_deref_mut()?, b.power / sides, gain))
                 });
             under_voice.after(all, whole / sides, frames);
@@ -1997,12 +2050,15 @@ impl AudioGraph {
         let mut out = BTreeMap::new();
         for (id, bus) in &self.buses {
             out.insert(id.as_str().to_string(), bus.peak_dbfs() as f64);
-            if *id == BusId::Mic && bus.is_muted() {
+            if *id == BusId::Mic && bus.is_shut() {
                 out.insert(MIC_IN.to_string(), linear_to_db(bus.unheard) as f64);
             }
         }
         for (gid, (bus, _)) in &self.guests {
             out.insert(format!("guest:{gid}"), bus.peak_dbfs() as f64);
+            if bus.is_shut() {
+                out.insert(format!("{GUEST_IN}{gid}"), linear_to_db(bus.unheard) as f64);
+            }
         }
         // Each guest's return as rendered (item 7a), and `guestReturn` the
         // loudest of them. With no return feed, `guestReturn` stays the bus's

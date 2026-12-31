@@ -4,9 +4,9 @@
 //! threshold — a stale report means stub values plus `engineConnected: false`.
 //! Field shape is always complete: consumers never see a missing field.
 
-import type { AutoLevelLine, BrowserLine, CompressorLine, EngineTelemetryFrame, ErrorCode, GpuLine, LiveInputLine, OverlayStateLine, SoundboardVoiceLine, UnderVoiceLine } from "./protocol.js";
+import type { AutoLevelLine, BrowserLine, CompressorLine, EngineTelemetryFrame, ErrorCode, GpuLine, LiveInputLine, OverlayStateLine, RecordTakeLine, SoundboardVoiceLine, UnderVoiceLine } from "./protocol.js";
 import type { ControlPlaneState, ShowState } from "./state.js";
-import { recordMinutesLeft, type Alert } from "./alerts.js";
+import { guestFiles, recordMinutesLeft, type Alert } from "./alerts.js";
 
 export interface TelemetryTick {
   // timing
@@ -98,7 +98,7 @@ export interface TelemetryTick {
    *  (its record thread ended without a stop: nothing more is recorded), or
    *  the `"none"` stub with no take running or no fresh report. Engine-owned;
    *  `recordState` above is the commanded one. */
-  recordTake: { state: string; reason: string | null };
+  recordTake: RecordTakeLine;
   /** The device-audio design record, D5 and D6: which output device carries
    *  program audio — `"open"`, `"null"` (silent by configuration), `"absent"`,
    *  `"lost"`, or `"none"` with no fresh engine report. Engine-owned; required,
@@ -230,7 +230,7 @@ export function buildTick(
     streamDrainLeftMs: f?.streamDrainLeftMs ?? null,
     streamPlaces: f?.streamPlaces ?? [],
     recordSpaceMib: f?.recordSpaceMib ?? 0,
-    recordMinutesLeft: f !== null && f.recordSpaceMib > 0 ? recordMinutesLeft(f.recordSpaceMib) : null,
+    recordMinutesLeft: f !== null && f.recordSpaceMib > 0 ? recordMinutesLeft(f.recordSpaceMib, guestFiles(f.recordTake)) : null,
     masterClockDriftMs: f?.masterClockDriftMs ?? 0,
     fallbackActive: f?.fallbackActive ?? state.fallbackActive,
     fallbackBy: f?.fallbackBy ?? [],

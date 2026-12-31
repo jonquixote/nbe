@@ -1,21 +1,46 @@
 /* The `hidden` attribute wins over every display rule below. */
 [hidden] { display: none !important; }
-:root { color-scheme: dark; font-family: -apple-system, system-ui, sans-serif; }
-body { margin: 0; background: #16181c; color: #e8e8ea; }
-main { max-width: 640px; margin: 0 auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 14px; }
+:root { color-scheme: dark; font-family: -apple-system, system-ui, sans-serif; --ink: #f3e9d8; --dim: #b5a993; --gold: #f2b544; --green: #6fcf85; --red: #ff6b5e; --well: #0a0806; --line: #3a3228; }
+body { margin: 0; min-height: 100vh; background: #14110d radial-gradient(120% 70% at 50% 0, #2a2116, #14110d 70%) no-repeat; color: var(--ink); }
+main { max-width: 640px; margin: 0 auto; padding: 20px 16px 28px; display: flex; flex-direction: column; gap: 14px; }
 h1 { margin: 0; font-size: 22px; }
 .status { margin: 0; font-size: 17px; font-weight: 600; }
-.status.bad { color: #ff6b5e; }
-.status.good { color: #5fd47a; }
+.status.bad { color: var(--red); }
+.status.good { color: var(--green); }
 section { display: flex; flex-direction: column; gap: 12px; }
-.self { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; transform: scaleX(-1); }
-.unseen { margin: 0; padding: 28px 16px; text-align: center; font-size: 17px; background: #000; border-radius: 6px; }
-.meter { height: 8px; background: #2a2d33; border-radius: 4px; overflow: hidden; }
-.level { height: 100%; width: 0; background: #5fd47a; }
-label { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 15px; }
-select { flex: 1; max-width: 70%; font-size: 15px; padding: 4px; }
-.hint { margin: 0; font-size: 14px; color: #a8abb2; }
-button { font: 700 17px -apple-system, system-ui, sans-serif; letter-spacing: 0.06em; padding: 14px; border-radius: 6px; border: 2px solid #e8e8ea; background: transparent; color: #e8e8ea; cursor: pointer; }
-button.go { background: #2f8f4e; border-color: #2f8f4e; }
-button.stop { border-color: #ff6b5e; color: #ff6b5e; }
+/* Where the guest stands: gold on the air, green next, as on the show's own board. */
+.stand, .message { gap: 4px; padding: 14px 16px; border-radius: 10px; background: #1d1812; border: 2px solid var(--line); }
+.stand strong { font-size: 25px; letter-spacing: 0.03em; }
+.stand span { font-size: 16px; }
+.stand.next { border-color: var(--green); }
+.stand.next strong { color: var(--green); }
+.stand.air { background: var(--gold); border-color: var(--gold); color: #1a1206; box-shadow: 0 0 36px #f2b54466; }
+.stand .talk { margin-top: 6px; font-weight: 700; }
+.kept { margin: 0; font-size: 16px; font-weight: 600; }
+.kept::before { content: ""; display: inline-block; width: 11px; height: 11px; margin-right: 9px; border-radius: 50%; background: var(--red); }
+.message { border-color: var(--ink); }
+.message span { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: var(--dim); }
+.message strong { font-size: 21px; overflow-wrap: anywhere; }
+.message.new { animation: new 0.5s ease-in-out 3; }
+@keyframes new { 50% { background: #5a4a2c; } }
+@media (prefers-reduced-motion: reduce) { .message.new { animation: none; } }
+.self { width: 100%; aspect-ratio: 16 / 9; background: var(--well); border-radius: 10px; transform: scaleX(-1); }
+.unseen { margin: 0; padding: 28px 16px; text-align: center; font-size: 17px; background: var(--well); border-radius: 10px; }
+.meter { height: 8px; background: var(--well); border-radius: 4px; overflow: hidden; }
+.level { height: 100%; width: 0; background: var(--gold); }
+details { display: flex; flex-direction: column; font-size: 15px; }
+summary { padding: 6px 0; color: var(--dim); cursor: pointer; }
+label { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 0; font-size: 15px; }
+select { flex: 1; max-width: 70%; font-size: 16px; padding: 6px; }
+.hint { margin: 0; font-size: 14px; color: var(--dim); }
+button { font: 700 17px -apple-system, system-ui, sans-serif; letter-spacing: 0.06em; padding: 14px; border-radius: 10px; border: 2px solid var(--ink); background: transparent; color: var(--ink); cursor: pointer; }
+button.go { background: var(--green); border-color: var(--green); color: #0c1a10; }
+button.on { background: var(--red); border-color: var(--red); color: #1c0805; }
+button.stop { border-color: var(--red); color: var(--red); }
 button:disabled { opacity: 0.4; cursor: default; }
+/* On a computer everything they need stays in the window, LEAVE too. */
+@media (min-width: 600px) {
+  .self { max-height: 30vh; }
+  #live { display: grid; grid-template-columns: 1fr 1fr; }
+  #live .hint { grid-column: 1 / -1; }
+}

@@ -156,6 +156,17 @@ final class LampsTests: XCTestCase {
         XCTAssertEqual(RecordRoom.words(minutesLeft: 300), "over 4 hours of room left")
     }
 
+    /// SPEC v0.4.46 row 94: whose own files are written beside the recording.
+    func testTheRecordingSaysHowManyGuestsHaveAFileOfTheirOwn() throws {
+        func said(_ take: String) throws -> String? {
+            RecordRoom.guests(try JSONDecoder().decode(Telemetry.self, from: Data(#"{"recordTake":\#(take)}"#.utf8)).recordTake)
+        }
+        XCTAssertNil(try said(#"{"state":"recording","reason":null}"#))
+        XCTAssertEqual(try said(#"{"state":"recording","reason":null,"guests":[{"guestId":"g1","ended":null},{"guestId":"g2","ended":"3000 MiB free"}]}"#), "1 guest file")
+        XCTAssertEqual(try said(#"{"state":"recording","reason":null,"guests":[{"guestId":"g1","ended":null},{"guestId":"g2","ended":null}]}"#), "2 guest files")
+        XCTAssertNil(try said(#"{"state":"failed","reason":"gone","guests":[{"guestId":"g1","ended":null}]}"#), "with the take they are over")
+    }
+
     func testTheRundownIsOneLineOfLight() {
         let items = [ShowStateView.Item(id: "A1", durationFrames: 300, state: "DONE"), ShowStateView.Item(id: "A2", durationFrames: 900, state: "LIVE"),
                      ShowStateView.Item(id: "B1", state: "READY"), ShowStateView.Item(id: "C1", durationFrames: 30, state: "READY")]

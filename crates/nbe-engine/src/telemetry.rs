@@ -226,14 +226,18 @@ pub fn record_take_line(state: &EngineState) -> nbe_protocol::RecordTakeLine {
     if !recording {
         return nbe_protocol::RecordTakeLine::none();
     }
-    let ended = match state.record_session.try_lock() {
-        Ok(session) => session.as_ref().and_then(|s| s.ended_on_its_own()),
+    let (ended, guests) = match state.record_session.try_lock() {
+        Ok(session) => session
+            .as_ref()
+            .map(|s| (s.ended_on_its_own(), s.guests.lines())),
         Err(_) => None,
-    };
-    match ended {
+    }
+    .unwrap_or_default();
+    let line = match ended {
         Some(reason) => nbe_protocol::RecordTakeLine::failed(&reason),
         None => nbe_protocol::RecordTakeLine::recording(),
-    }
+    };
+    nbe_protocol::RecordTakeLine { guests, ..line }
 }
 
 /// Build one engine-owned telemetry frame, reading `recordSpaceMib` for the

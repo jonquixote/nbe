@@ -270,8 +270,7 @@ final class BoardHandsTests: XCTestCase {
         let guest = try XCTUnwrap(rows.firstIndex { $0.kind == .guest && $0.fader != nil })
         XCTAssertEqual(rows[0].fader, "mic")
         let page = try XCTUnwrap(rows.firstIndex { $0.kind == .page })
-        /// Counted with a guest's keys under the name; beside one this short they fit.
-        func height(_ row: InputRow) -> Double { InputFold.height(row, width: layout.side) - (row.kind == .guest ? 32 : 0) }
+        func height(_ row: InputRow) -> Double { InputFold.height(row, width: layout.side) }
         /// Where the row at `row` begins while the one named is open.
         func top(_ row: Int, open: Int?) -> Double {
             let id = open.map { rows[$0].id }, line = InputFold.lines(rows, open: id, width: layout.side, height: layout.inputs)
@@ -290,7 +289,8 @@ final class BoardHandsTests: XCTestCase {
             }))
         }
         let ofMic = top(0, open: nil) + InputFold.height(rows[0], width: layout.side) - 22
-        func fader(_ row: Int) -> Double { top(row, open: row) + height(rows[row]) - 22 }
+        /// Under a guest's fader is the field for the words on their screen: 24 high, 6 below it.
+        func fader(_ row: Int) -> Double { top(row, open: row) + height(rows[row]) - 22 - (rows[row].kind == .guest ? 30 : 0) }
         XCTAssertEqual(moves(ofMic), ["mic"], "the microphone never folds")
         XCTAssertEqual(moves(fader(guest)), [], "a line has no fader")
         click(arrow(guest, open: nil))
@@ -1771,6 +1771,50 @@ final class BoardHandsTests: XCTestCase {
         let row = try input("guest:g4")
         click(CGPoint(x: layout.side - 65, y: row.y))
         XCTAssertEqual(model.fixtureSent.last, .guestDisconnect(guestId: "g4"), "it need not be waited for")
+    }
+
+    /// Row 92: LET IN stands where MUTE is once they are in the show, and a
+    /// second click on it does not mute whom the first let in.
+    func testAGuestIsLetInByOnePressAndMutedOnlyByAnother() throws {
+        func ana(_ letIn: Bool) throws {
+            model.status.guests = [try JSONDecoder().decode(StatusSnapshot.Guest.self, from: Data(#"{"guestId":"g1","displayName":"Ana","muted":false,"letIn":\#(letIn)}"#.utf8))]
+        }
+        model.status.viewSources = []
+        try ana(false)
+        turn(0.3)
+        picture("backstage")
+        let key = CGPoint(x: layout.side - 62, y: try input("guest:g1").y)
+        click(key)
+        XCTAssertEqual(model.fixtureSent, [.guestBackstage(guestId: "g1", backstage: false)])
+        try ana(true)
+        turn(0.05)
+        picture("let-in")
+        click(key)
+        XCTAssertEqual(model.fixtureSent.count, 1, "the hand's second click is not for the key that comes next")
+        turn(0.8)
+        picture("in-the-show")
+        click(key)
+        XCTAssertEqual(model.fixtureSent.last, .guestMute(guestId: "g1", muted: true))
+    }
+
+    /// Row 93: a card on the guest's own screen in two presses, the row says
+    /// that it is there, and it comes off again.
+    func testACardIsHeldUpToAGuest() throws {
+        let name = CGPoint(x: 60, y: try input("guest:g1").y - 6), menu = "Words for Ana\u{2019}s Screen"
+        try choose("Please wrap up", from: menu, at: name)
+        XCTAssertEqual(model.fixtureSent, [.guestMessage(guestId: "g1", text: "Please wrap up")])
+        model.status.guests = [try JSONDecoder().decode(StatusSnapshot.Guest.self, from: Data(#"{"guestId":"g1","displayName":"Ana","muted":false,"letIn":true,"message":"Please wrap up"}"#.utf8))]
+        turn(0.3)
+        picture("words")
+        let away = ShellCommand.guestMessage(guestId: "g1", text: "")
+        try choose("Take It Off Their Screen", from: menu, at: name)
+        XCTAssertEqual(model.fixtureSent.dropFirst(), [away])
+        // Opened, the row has what stands there under the level, with a cross.
+        click(CGPoint(x: layout.side - 20, y: name.y + 6))
+        turn(0.4)
+        picture("words-open")
+        click(CGPoint(x: layout.side - 23, y: name.y + 68))
+        XCTAssertEqual(model.fixtureSent.dropFirst(2), [away])
     }
 
     /// Row 88: a page's background goes by a press on its row, and comes back.

@@ -179,7 +179,8 @@ View's clock counts a scene down to its planned length, then up past it
 **Inputs (left, at the top).**
 - **INPUTS** lists the microphone, each camera, each guest, each web page,
   each screen share and every sound that is playing. Each one has its own controls: **MUTE** for the microphone;
-  **INVITE** for a guest, and **MUTE** once they are here; **STOP** for a sound.
+  **INVITE** for a guest, **LET IN** once they are here and **MUTE** once they
+  are in the show; **STOP** for a sound.
   A web page has a place for its address (see **A web page** below).
   Cameras are numbered (**Camera 1**, **Camera 2**) and a guest goes by the
   name they gave. Double-click a name to call it what you like; press
@@ -759,7 +760,9 @@ Mac's screen, though, so it can be in the picture of a screen you show.
 A guest joins from a web browser with one link: no app, no password. They
 see themselves, choose their camera and microphone, press **JOIN**, and hear
 the show without their own voice (headphones, so the show does not hear
-itself through them).
+itself through them). From then on their page says, large, where they stand:
+**BACKSTAGE**, **STAND BY** when the scene in the Preview shows them, and
+**YOU ARE ON THE AIR**.
 
 1. In **INPUTS**, press **INVITE** on the guest's row. The show waits for them
    from then on, and their invite is copied: paste it into a message to them.
@@ -775,15 +778,28 @@ itself through them).
      viewers see their name, and bars that move as they speak. Double-click
      **Guest 1** in **INPUTS** and type who they are: the viewers read that,
      at once, also on the air.
-3. The guest's row says **here**. Put **Guest** (B1, full frame) or **Host and
-   guest** (A3, the two-shot) on air. If their picture stops, the row says that
+3. The guest's row says **backstage**. They hear the show, and nobody hears
+   them yet: a white line on their row shows their voice arriving. Hold **TALK**
+   for a word aside; you hear their answer, and the viewers hear neither.
+4. Put **Guest** (B1, full frame) or **Host and guest** (A3, the two-shot) on
+   air. **That is all it takes: from the moment they are seen, they are
+   heard.** They stay in the show over your next scene too, until you mute them,
+   send them backstage or drop them. If their picture stops, the row says that
    they are gone and keeps all of its keys while it waits for them.
-4. An invite lasts an hour. Each join and each reconnect uses one of its 20;
+   - **LET IN** on their row lets them speak before they are seen, or without
+     being seen at all. Once they are in, **MUTE** is there instead.
+   - **Send Backstage** is under the three dots on their name.
+   - **Words for their screen**: right-click their name and choose a card
+     ("Please wrap up", "Stand by, you are next"), and it is on their own page.
+     Their row says what they read until you take it off. The viewers do not
+     see it. With their row open, the same is under their level, and there you
+     can write words of your own.
+5. An invite lasts an hour. Each join and each reconnect uses one of its 20;
    opening or reloading the page does not. Once the guest has joined, the
    invite works only from where they joined, so a forwarded copy is useless.
    The three dots on their name have **Copy a New Invite**; the old one keeps
    working until it runs out, or until you press **DROP**.
-5. **DROP** hangs up: their picture and sound no longer reach this Mac, their
+6. **DROP** hangs up: their picture and sound no longer reach this Mac, their
    page says that the call is over, and no invite of theirs lets anybody in.
 
 For now the guest is on **this Mac**: the invite's address is
@@ -1002,8 +1018,8 @@ you give Custom an address on the board.
 
 ## Your recording
 
-**REC** makes one file, in the show's `recordings` folder. It plays and uploads
-like any other video. Inside it, beside the show's sound, is **each voice on a
+**REC** makes a file of your show, in its `recordings` folder. It plays and
+uploads like any other video. Inside it, beside the show's sound, is **each voice on a
 track of its own**: your microphone, videos and web pages, music, sounds, and
 each guest by name. A player leaves them alone. An editor such as DaVinci
 Resolve or Final Cut finds them, so a guest who was too quiet, or a cough, can
@@ -1013,6 +1029,15 @@ be mended afterwards.
   in none of them.
 - A guest who joins after you pressed REC, and whom the show has no place for,
   is on **Other guests**.
+- **Each guest has a file of their own beside it**, named after them: their
+  whole picture and their voice as they came in, whatever the show had on, what
+  you muted and what they said backstage included. It is exactly as long as the
+  show's file: lay it over the show in an editor and the two are in step.
+  - They read before they join that the show may record them, and see a red dot
+    for as long as it does.
+  - It is about 2 GB an hour for each guest. With less than 4 GB free on the
+    disk they are left out, so that the show itself has the room, and a notice
+    says so.
 - Some editors show the tracks' names and some only their numbers: 1 is the
   whole show, 2 your microphone, 3 videos and web pages, 4 music, 5 sounds,
   then the guests.

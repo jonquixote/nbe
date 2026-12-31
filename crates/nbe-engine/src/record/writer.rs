@@ -691,11 +691,34 @@ impl RecordingWriter {
         Self::create_with_parts(params, &[])
     }
 
+    /// With one track of sound, by its title.
+    pub fn create_titled(params: &RecordParams, title: &str) -> Result<Self, RecordError> {
+        Self::create_with(params, title, &[])
+    }
+
     /// With a track beside the whole show's for each part of it, by its title.
     pub fn create_with_parts(params: &RecordParams, parts: &[&str]) -> Result<Self, RecordError> {
+        let whole = if parts.is_empty() {
+            "SoundHandler"
+        } else {
+            "The whole show"
+        };
+        Self::create_with(params, whole, parts)
+    }
+
+    fn create_with(
+        params: &RecordParams,
+        whole: &str,
+        parts: &[&str],
+    ) -> Result<Self, RecordError> {
         super::ensure_final_dir(&params.directory)?;
         let path = params.directory.join(super::recording_filename(params));
-        let file = File::create(&path).map_err(disk)?;
+        // Never over a file that is there: a recording cannot be made again.
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(disk)?;
         // Fail loudly BEFORE any sample is accepted: no AAC means no
         // recording, never a video-only file masquerading as complete.
         if !super::aac::is_available() {
@@ -704,11 +727,6 @@ impl RecordingWriter {
                 "AudioToolbox AAC refused the probe; refusing to record".into(),
             ));
         }
-        let whole = if parts.is_empty() {
-            "SoundHandler"
-        } else {
-            "The whole show"
-        };
         let sounds = std::iter::once(&whole)
             .chain(parts)
             .map(|title| SoundTrack::new(title))
@@ -1002,7 +1020,18 @@ impl RecordingWriter {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<PathBuf, RecordError> {
+    pub fn finish(self) -> Result<PathBuf, RecordError> {
+        let path = self.finish_alone()?;
+        // WU5 [RI-5]: the always-sidecar. fMP4 carries chapters poorly, so
+        // chapters ride `<stem>.markers.json` beside the recording for every
+        // container. This is the single place takes finalize — a sidecar
+        // write failure is E_DISK like any other finalize failure.
+        super::markers::write_sidecar(&path, &super::markers::list())?;
+        Ok(path)
+    }
+
+    /// [`Self::finish`] without the take's chapters beside it.
+    pub fn finish_alone(mut self) -> Result<PathBuf, RecordError> {
         // Fix the tail sample, flush the encoder, emit everything left. The
         // last frame lasts one frame period: video PTS are master-clock frame
         // positions, so the sample before it may hold several periods (a
@@ -1022,11 +1051,6 @@ impl RecordingWriter {
         self.try_emit(true)?;
         self.patch_durations()?;
         self.file.flush().map_err(disk)?;
-        // WU5 [RI-5]: the always-sidecar. fMP4 carries chapters poorly, so
-        // chapters ride `<stem>.markers.json` beside the recording for every
-        // container. This is the single place files finalize — a sidecar
-        // write failure is E_DISK like any other finalize failure.
-        super::markers::write_sidecar(&self.path, &super::markers::list())?;
         Ok(self.path.clone())
     }
 

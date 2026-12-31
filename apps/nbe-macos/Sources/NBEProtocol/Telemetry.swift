@@ -326,11 +326,16 @@ public struct StatusSnapshot: Decodable, Equatable, Sendable {
         public let guestId: String?
         public init(guestId: String?) { self.guestId = guestId }
     }
-    /// A guest's mute.
+    /// A guest's mute, and whether they are in the show: heard by the viewers
+    /// and the other guests, or backstage (v0.4.46 row 92; nil from a control
+    /// plane that does not say).
     public struct Guest: Codable, Equatable, Sendable {
         public let guestId: String
         public let displayName: String?
         public let muted: Bool
+        public let letIn: Bool?
+        /// v0.4.46 row 93: what stands on their page from the operator.
+        public let message: String?
     }
 
     public var showState: String?
@@ -469,8 +474,16 @@ public struct EngineRefusal: Codable, Equatable, Sendable {
 }
 
 public struct RecordTake: Codable, Equatable, Sendable {
+    /// A guest's own file beside the take (SPEC v0.4.46 row 94).
+    public struct Guest: Codable, Equatable, Sendable {
+        public var guestId: String
+        /// Why it ended before the take; none while it is being written.
+        public var ended: String?
+    }
+
     public var state: String
     public var reason: String?
+    public var guests: [Guest]?
 }
 
 /// The engine's GPU line (SPEC v0.4.27 row 1): the setting and what it got.

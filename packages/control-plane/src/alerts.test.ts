@@ -968,6 +968,31 @@ test("record.failed: the engine going not-reporting clears it; that alert owns t
   r.signals.close();
 });
 
+test("record.guest: a guest without a file of their own is named with the reason; the take goes on, and its end clears it", async () => {
+  const r = rig();
+  r.state.guests.set("g1", { displayName: "Ana" } as never);
+  r.state.recordState = "recording";
+  const report = async (state: string, guests: Array<{ guestId: string; ended: string | null }>) => {
+    await sleep(2);
+    r.reportWith({ recordTake: { ...take(state), guests } });
+    r.signals.evaluate();
+  };
+  await report("recording", [{ guestId: "g1", ended: null }]);
+  assert.deepEqual(r.ids(), []);
+  await report("recording", [{ guestId: "g1", ended: "3000 MiB free" }, { guestId: "g2", ended: null }, { guestId: "g3", ended: "no encoder" }]);
+  assert.deepEqual(r.ids(), [ALERT.recordGuest.id]);
+  assert.equal(r.state.alerts[0]!.severity, "warning");
+  assert.equal(r.state.alerts[0]!.reason, "not recorded in a file of their own: Ana: 3000 MiB free; g3: no encoder. The show's recording goes on");
+  await report("failed", [{ guestId: "g1", ended: "3000 MiB free" }]);
+  assert.deepEqual(r.ids(), [ALERT.recordFailed.id], "the take's own end says more");
+  await report("recording", [{ guestId: "g1", ended: "3000 MiB free" }]);
+  assert.deepEqual(r.ids(), [ALERT.recordGuest.id]);
+  r.state.recordState = "idle";
+  r.signals.evaluate();
+  assert.deepEqual(r.ids(), []);
+  r.signals.close();
+});
+
 // --- audio.settingsReset: a restarted engine lost the operator's audio ------
 
 test("audio.settingsReset: a restart after operator audio changes raises a warning naming them; re-sending each clears it; a load clears it; none raised with no changes", () => {

@@ -1660,6 +1660,35 @@
       }
     },
     {
+      "name": "guest.backstage",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "guestId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "backstage": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
       "name": "guest.configureReturn",
       "roles": [
         "operator",
@@ -1859,6 +1888,35 @@
                 "direct",
                 "relay"
               ]
+            }
+          }
+        },
+        "strict": true
+      }
+    },
+    {
+      "name": "guest.message",
+      "roles": [
+        "operator",
+        "admin"
+      ],
+      "payload": {
+        "type": "object",
+        "keys": {
+          "guestId": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "required": true,
+            "hasDefault": false,
+            "nullable": false,
+            "value": {
+              "type": "string"
             }
           }
         },

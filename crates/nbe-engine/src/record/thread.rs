@@ -86,7 +86,7 @@ pub fn set_free_space_override(mib: Option<f64>) {
         .unwrap_or_else(|p| p.into_inner()) = mib;
 }
 
-fn take_free_mib(dir: &std::path::Path) -> Result<f64, String> {
+pub(crate) fn take_free_mib(dir: &std::path::Path) -> Result<f64, String> {
     if let Some(mib) = *FREE_SPACE_OVERRIDE
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -165,6 +165,8 @@ pub struct ThreadArgs {
     /// believed running, so telemetry can say the take failed
     /// ([`RecordSession::ended_on_its_own`](crate::record::RecordSession::ended_on_its_own)).
     pub ended_on_its_own: Arc<Mutex<Option<String>>>,
+    /// Which master frames the take has, for the guests' own files (row 94).
+    pub span: Arc<crate::record::own::Span>,
 }
 
 /// Spawn the record thread (detached: the done channel is the rendezvous, the
@@ -258,6 +260,7 @@ struct Drive {
     frame_rx: Receiver<RecordMsg>,
     control_rx: Receiver<ControlMsg>,
     skipped: Arc<dyn CountSkip>,
+    span: Arc<crate::record::own::Span>,
     encoder: Option<EncodeSession>,
     /// Eager-open refusal (SPEC `E_NO_HARDWARE_ENCODER` shape): `Frame`s shed
     /// from here on; `Unit`s still flow (the hermetic seam); the stop reports
@@ -377,6 +380,7 @@ fn drive(args: ThreadArgs) -> (SessionResult, Sender<SessionResult>, bool, Optio
         done_tx,
         skipped,
         ended_on_its_own: _,
+        span,
     } = args;
     let output_path = params
         .directory
@@ -389,6 +393,7 @@ fn drive(args: ThreadArgs) -> (SessionResult, Sender<SessionResult>, bool, Optio
         frame_rx,
         control_rx,
         skipped,
+        span,
         encoder: None,
         setup_err: None,
         writer: None,
@@ -811,7 +816,8 @@ impl Drive {
 
     /// The encoder took master frame `frame`: the take's span grows to it.
     fn note_encoded(&mut self, frame: u64) {
-        self.first_frame.get_or_insert(frame);
+        let first = *self.first_frame.get_or_insert(frame);
+        self.span.first.get_or_init(|| first);
         self.last_frame = Some(frame);
     }
 
@@ -837,6 +843,9 @@ impl Drive {
     /// Graceful finish: snapshot markers, finalize file + always-sidecar (or
     /// fail loudly), clear the take's markers, report.
     fn finish_take(&mut self) -> SessionResult {
+        if let Some(last) = self.last_frame {
+            self.span.last.get_or_init(|| last);
+        }
         if let Some(t) = self.trace.as_mut() {
             t.flush();
         }

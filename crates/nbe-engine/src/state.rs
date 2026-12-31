@@ -509,10 +509,6 @@ pub struct FallbackSlate {
 pub const AUDIO_COMMANDS_CAP: usize = 1024;
 
 impl EngineState {
-    /// Publish an audio intent for the audio thread (H2). Under
-    /// [`AUDIO_COMMANDS_CAP`] it is queued and this returns true; at the cap it
-    /// is refused, counted in `audio_commands_refused_total`, logged on the
-    /// first refusal, and this returns false.
     /// The library's own level in `item` (v0.4.46 row 17), if it sets one.
     pub fn library_level(&self, item: &str) -> Option<f32> {
         self.library_levels.locked().get(item).copied()
@@ -525,6 +521,18 @@ impl EngineState {
         view.and_then(|v| self.library_level(&v))
     }
 
+    /// The take is over: neither the show's sound nor what a guest gives goes
+    /// to its files any more (v0.4.46 row 94).
+    pub fn detach_take(&self) {
+        *self.record_tap.locked() = None;
+        self.push_audio_command(crate::audio_control::AudioCommand::UntapGuests);
+        self.live.end_copies();
+    }
+
+    /// Publish an audio intent for the audio thread (H2). Under
+    /// [`AUDIO_COMMANDS_CAP`] it is queued and this returns true; at the cap it
+    /// is refused, counted in `audio_commands_refused_total`, logged on the
+    /// first refusal, and this returns false.
     pub fn push_audio_command(&self, cmd: crate::audio_control::AudioCommand) -> bool {
         let mut pending = self.audio_commands.locked();
         if pending.len() >= AUDIO_COMMANDS_CAP {

@@ -142,6 +142,10 @@ public enum RoutineDesk {
         case "audio.sceneLevel.set": return "This scene\u{2019}s sounds" + (p["gainDb"]?.number.map { " to \(Fader.readout($0))" } ?? " as every scene\u{2019}s")
         case "audio.duck": return on("enabled") == false ? "Music back up" : "Music down"
         case "guest.mute": return "\(guest(text("guestId") ?? "", inputs)) \(on("muted") == false ? "open" : "muted")"
+        case "guest.backstage": return on("backstage") == false ? "Let \(guest(text("guestId") ?? "", inputs)) in" : "\(guest(text("guestId") ?? "", inputs)) backstage"
+        case "guest.message":
+            let who = guest(text("guestId") ?? "", inputs), words = text("text") ?? ""
+            return words.isEmpty ? "Nothing on \(who)\u{2019}s screen" : "To \(who): \(words)"
         case "marker.add": return "Mark this moment"
         case "record.start": return "Start recording"
         default: return s.command
@@ -192,8 +196,9 @@ public enum RoutineDesk {
     }
 
     /// Everything that can be a step without a word typed, by what it is done
-    /// to. What needs words is done once under WATCH ME.
-    public static func choices(show: ShowStateView?, pages: [GraphicPage], inputs: [InputRow]) -> [Group] {
+    /// to. What needs words is done once under WATCH ME. `bySelf`: one that
+    /// begins by itself, which lets no guest in (v0.4.46 row 92).
+    public static func choices(show: ShowStateView?, pages: [GraphicPage], inputs: [InputRow], bySelf: Bool = false) -> [Group] {
         let items = show?.rundown?.items ?? [], templates = (show?.templates ?? []).filter { $0.kind != "ticker" }
         let guests = (show?.guestIds ?? []).map { ($0, guest($0, inputs)) }
         func group(_ title: String, _ commands: [ShellCommand?], words: ((ShellCommand) -> String)? = nil) -> Group {
@@ -215,6 +220,7 @@ public enum RoutineDesk {
             group("Sound", (show?.sounds ?? []).map { .soundboardPlay(assetId: $0) } + [.soundboardStopAll]),
             group("Mute and Open", [.audioBusMute(bus: "mic", muted: true), .audioBusMute(bus: "mic", muted: false)]
                 + guests.flatMap { [.guestMute(guestId: $0.0, muted: true), .guestMute(guestId: $0.0, muted: false)] }
+                + guests.flatMap { [bySelf ? nil : .guestBackstage(guestId: $0.0, backstage: false), .guestBackstage(guestId: $0.0, backstage: true)] }
                 + [.audioBusMute(bus: "music", muted: true), .audioBusMute(bus: "music", muted: false)]),
             group("Ticker", show?.ticker == nil ? [] : [.tickerSource(.manual), .tickerSource(.rss), .tickerSource(.mixed), .tickerSet(.paused(true)), .tickerSet(.paused(false))]),
             group("Captions", [.captionsSet(on: true), .captionsSet(on: false), .captionsSet(at: "top"), .captionsSet(at: "foot")]),

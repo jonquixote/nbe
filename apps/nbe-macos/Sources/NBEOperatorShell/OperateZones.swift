@@ -214,6 +214,9 @@ struct InputRowView: View {
             if let bus = row.fader {
                 FaderView(model: model, bus: bus, title: row.name).padding(.leading, 29)
             }
+            if row.kind == .guest, row.fader != nil {
+                GuestWordsField(model: model, guestId: String(row.id.dropFirst("guest:".count)), name: row.name).padding(.leading, 29)
+            }
             if let device = row.device, let (words, trouble) = InputDevices.note(device) {
                 Text(words).font(.system(size: 10.5, weight: .medium)).foregroundStyle(trouble ? Color.core(.orange) : Color.faint)
                     .fixedSize(horizontal: false, vertical: true)
@@ -303,6 +306,23 @@ struct InputRowView: View {
             }
             .disabled(!model.may(.guestLink(guestId: g)))
             Divider()
+            if row.fader != nil, !row.backstage {
+                let back = ShellCommand.guestBackstage(guestId: g, backstage: true)
+                Button("Send Backstage: Nobody Hears Them") { model.run(back) }
+                    .disabled(!model.may(back) || model.status.viewSources?.contains(row.id) == true)
+                Divider()
+            }
+            if row.fader != nil {
+                Menu("Words for \(row.name)\u{2019}s Screen") {
+                    GuestCards(model: model, guestId: g)
+                    if GuestWords.now(g, status: model.status) != nil {
+                        Divider()
+                        Button("Take It Off Their Screen") { model.run(GuestWords.away(g)) }
+                    }
+                }
+                .disabled(!model.may(GuestWords.away(g)))
+                Divider()
+            }
         }
         if let plain = row.defaultName {
             Button("Rename") { startRename() }
@@ -373,8 +393,7 @@ struct InputRowView: View {
             } else {
                 let g = String(row.id.dropFirst("guest:".count))
                 if talk { TalkKeyView(model: model, title: "TALK", guestId: g, to: row.name) }
-                MuteKeyView(model: model, id: row.id, name: row.name, muted: row.muted,
-                            command: .guestMute(guestId: g, muted: !row.muted))
+                GuestHeardKey(model: model, row: row, guestId: g)
             }
         }
         .fixedSize()
@@ -512,7 +531,7 @@ struct TalkKeyView: View {
                         if let c = TalkKey.release(wasLit: wasLit, held: Date().timeIntervalSince(at)) { model.setTalk(c) }
                     }
             )
-            .help(lit ? "Talking to \(to), off the air. Tap to stop" : "Talk to \(to), off the air: hold to talk, tap to keep talking")
+            .help(lit ? "Talking to \(to), off the air. Tap to stop" : "Talk with \(to), off the air: hold to talk, tap to keep talking")
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -547,6 +566,107 @@ struct MuteKeyView: View {
     private func press(_ down: Bool) {
         pressedFor = down ? muted : nil
         model.muteKey(id, [command], down: down)
+    }
+}
+
+/// Whether a guest is heard (v0.4.46 row 92). LET IN while they are backstage,
+/// and MUTE in its place once they are in the show. The one key becomes the
+/// other under the hand, by a press or by a take that shows them; it stays lit
+/// and does nothing for a moment first, so that a second click does not mute
+/// whom the first let in.
+struct GuestHeardKey: View {
+    @ObservedObject var model: ShellModel
+    let row: InputRow
+    let guestId: String
+    @State private var turning: Task<Void, Never>?
+
+    var body: some View {
+        let enter = ShellCommand.guestBackstage(guestId: guestId, backstage: false)
+        HStack(spacing: 0) {
+            if row.backstage || turning != nil {
+                Button { if row.backstage { model.run(enter) } } label: { KeyWord("LET IN") }
+                    .buttonStyle(BoardButtonStyle(role: .next, lit: !row.backstage))
+                    .disabled(row.backstage && !model.may(enter))
+                    .help(row.backstage && !model.may(enter) ? model.why(enter)
+                          : "Backstage: nobody hears \(row.name). Press to have them heard now; put on the View, they are heard by themselves")
+            } else {
+                MuteKeyView(model: model, id: row.id, name: row.name, muted: row.muted,
+                            command: .guestMute(guestId: guestId, muted: !row.muted))
+            }
+        }
+        .onChange(of: row.backstage) { _, backstage in
+            turning?.cancel()
+            turning = backstage ? nil : Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled { turning = nil }
+            }
+        }
+    }
+}
+
+/// The cards of a menu, each sent by its press (v0.4.46 row 93).
+struct GuestCards: View {
+    @ObservedObject var model: ShellModel
+    let guestId: String
+
+    var body: some View {
+        ForEach(GuestWords.cards, id: \.self) { card in
+            Button(card) { if let go = GuestWords.send(card, to: guestId) { model.run(go) } }
+        }
+    }
+}
+
+/// What stands on a guest's own page, and what can be put there (v0.4.46 row
+/// 93): a press opens the cards, one more sends one, and they are read at once.
+struct GuestWordsField: View {
+    @ObservedObject var model: ShellModel
+    let guestId: String
+    let name: String
+    @State private var writes = false
+    @State private var draft = ""
+
+    var body: some View {
+        let now = GuestWords.now(guestId, status: model.status)
+        HStack(spacing: 4) {
+            Menu {
+                GuestCards(model: model, guestId: guestId)
+                Divider()
+                Button("Write Something Else\u{2026}") { draft = now.map { GuestWords.cards.contains($0) ? "" : $0 } ?? ""; writes = true }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.bubble").font(.system(size: 10)).foregroundStyle(Color.faint)
+                    Text(now ?? "Words for \(name)\u{2019}s screen").font(.system(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(now == nil ? Color.faint : Color.etched)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color.faint)
+                }
+                .padding(.horizontal, 9).frame(height: 24)
+                .background(Slot()).contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .help(now.map { "On \(name)\u{2019}s screen: \($0)" } ?? "What you choose is on \(name)\u{2019}s own screen at once. The viewers do not see it")
+            .popover(isPresented: $writes, arrowEdge: .trailing) { writing.padding(14).frame(width: 320) }
+            if now != nil {
+                Button { model.run(GuestWords.away(guestId)) } label: {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.faint).frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Take it off \(name)\u{2019}s screen").accessibilityLabel("Take it off \(name)\u{2019}s screen")
+            }
+        }
+        .disabled(!model.may(GuestWords.away(guestId)))
+    }
+
+    private var writing: some View {
+        HStack(spacing: 8) {
+            TextField("Words for \(name)\u{2019}s screen", text: $draft).font(.system(size: 13)).glassField().onSubmit(sendDraft)
+            Button(action: sendDraft) { KeyWord("SEND") }
+                .buttonStyle(BoardButtonStyle(role: .next, lit: false)).disabled(GuestWords.send(draft, to: guestId) == nil)
+        }
+    }
+
+    private func sendDraft() {
+        if let go = GuestWords.send(draft, to: guestId) { model.run(go) }
+        writes = false
     }
 }
 
@@ -1188,7 +1308,7 @@ struct OutColumn: View {
             let free = t.recordSpaceMib.map { String(format: "%.0f GB free", $0 / 1024) }
             let left = t.recordMinutesLeft.map { "\($0) min left" }
             OutRow(role: o.role, word: on ? o.word : "Recording \(o.word.lowercased())",
-                   detail: failure ?? [on ? time : nil, on ? left ?? free : free].compactMap { $0 }.joined(separator: " · "), trouble: failure == nil ? nil : .fault) {
+                   detail: failure ?? [on ? time : nil, on ? left ?? free : free, on ? RecordRoom.guests(t.recordTake) : nil].compactMap { $0 }.joined(separator: " · "), trouble: failure == nil ? nil : .fault) {
                 ArmedButton(model: model, armed: $armed, title: on ? "STOP REC" : "START REC",
                             command: on ? .recordStop : .recordStart(outputId: nil), role: on ? .live : .onAir,
                             enabled: on || mayStart, acts: true)

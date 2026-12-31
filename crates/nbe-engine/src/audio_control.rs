@@ -37,6 +37,20 @@ impl PartialEq for GuestReturnFeed {
     }
 }
 
+/// Where a guest's voice is written down as it comes in (v0.4.46 row 94).
+#[derive(Clone)]
+pub struct GuestTap(pub std::sync::Arc<crate::record::AudioTap>);
+impl std::fmt::Debug for GuestTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GuestTap")
+    }
+}
+impl PartialEq for GuestTap {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One audio intent, parsed from a Section 16.8 directive.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioCommand {
@@ -145,12 +159,29 @@ pub enum AudioCommand {
     /// [`AudioCommand::TakeItem`]'s `mic_closed` says with a take.
     MicClosed(bool),
     /// A guest joined (PR D): its bus carries its live input, and its
-    /// mix-minus return is pushed to its feed after every program block.
+    /// mix-minus return is pushed to its feed after every program block. They
+    /// are backstage until [`AudioCommand::LetGuestIn`].
     UpsertGuest {
         guest_id: String,
         input: AudioInput,
         feed: GuestReturnFeed,
     },
+    /// The viewers and the other guests hear a guest from now on, or no longer
+    /// (v0.4.46 row 92).
+    LetGuestIn {
+        guest_id: String,
+        in_show: bool,
+        /// How long the transition that shows them takes, house frames; 0 for
+        /// a cut and for everything else.
+        over_frames: u64,
+    },
+    /// A guest's voice goes into their own file from now on (v0.4.46 row 94).
+    TapGuest {
+        guest_id: String,
+        tap: GuestTap,
+    },
+    /// The take is over, and the guests' files with it.
+    UntapGuests,
     /// A guest left: its bus and its return feed go.
     RemoveGuest {
         guest_id: String,
@@ -658,11 +689,30 @@ pub fn apply(
                         gain: 1.0,
                     }],
                 );
+                graph.begin_backstage(&guest_id);
                 if let Some(producer) = feed.0.locked().take() {
                     graph.set_guest_return(&guest_id, producer);
                 }
                 tracing::info!(guest = %guest_id, "guest bus and return feed in the graph");
             }
+            AudioCommand::LetGuestIn {
+                guest_id,
+                in_show,
+                over_frames,
+            } => {
+                // They come in with their picture, but no later than a second
+                // on: somebody who is greeted answers at once.
+                let house = graph.house_frame_rate().max(1);
+                let picture_ms = over_frames as f32 * 1000.0 / house as f32;
+                graph.let_guest_in(
+                    &guest_id,
+                    in_show,
+                    picture_ms.clamp(DEFAULT_RAMP_MS, 1_000.0),
+                );
+                tracing::info!(guest = %guest_id, in_show, "a guest is heard, or backstage");
+            }
+            AudioCommand::TapGuest { guest_id, tap } => graph.tap_guest(&guest_id, tap.0),
+            AudioCommand::UntapGuests => graph.clear_guest_taps(),
             AudioCommand::RemoveGuest { guest_id } => {
                 graph.remove_guest(&guest_id);
                 tracing::info!(guest = %guest_id, "guest bus removed");

@@ -213,6 +213,19 @@ impl DirectiveHandler {
 
     /// Apply a directive; advance the last-applied stateVersion on success.
     pub async fn apply(&self, d: &DirectiveFrame) -> Result<(), DirectiveError> {
+        // v0.4.46 row 92: which guests are heard from here on, and which no
+        // longer. It comes with whatever changed that, a take above all; the
+        // rest is the command's own.
+        let doors = read_given::<std::collections::BTreeMap<String, bool>>(d, "letIn")?;
+        let mut own = None;
+        if doors.is_some() {
+            let mut rest = d.clone();
+            if let Some(payload) = rest.payload.as_object_mut() {
+                payload.remove("letIn");
+            }
+            own = Some(rest);
+        }
+        let d = own.as_ref().unwrap_or(d);
         match d.command.as_str() {
             // `show.load` decodes every video asset in the package — seconds of
             // blocking CPU work. Run inline on the async directive path it owned
@@ -301,6 +314,8 @@ impl DirectiveHandler {
             "view.tbar" => self.on_tbar(d)?,
             "guest.connect" => self.on_guest_connect(d)?,
             "guest.disconnect" => self.on_guest_disconnect(d),
+            // All it says is in its `letIn`.
+            "guest.backstage" => {}
             "guest.placeholder" => self.on_guest_placeholder(d)?,
             "input.set" => self.on_input_set(d)?,
             "webcam.set" => {
@@ -361,9 +376,33 @@ impl DirectiveHandler {
         // finalizes its file INSIDE its handler above, so this ack is only
         // observable after the file + sidecar are complete.
         self.hear_as_wanted();
+        if let Some(doors) = doors {
+            // A take in the hand has no length: the hand is on it.
+            let over = if d.command == "view.take" {
+                let going = self.state.transition.locked();
+                going
+                    .as_ref()
+                    .filter(|t| t.hand.is_none())
+                    .map_or(0, |t| t.duration_frames)
+            } else {
+                0
+            };
+            for (guest_id, in_show) in doors {
+                self.let_guest_in(guest_id, in_show, over);
+            }
+        }
         self.state.set_last_applied(d.state_version);
         self.ack(d.state_version);
         Ok(())
+    }
+
+    fn let_guest_in(&self, guest_id: String, in_show: bool, over_frames: u64) {
+        self.state
+            .push_audio_command(crate::audio_control::AudioCommand::LetGuestIn {
+                guest_id,
+                in_show,
+                over_frames,
+            });
     }
 
     /// `captions.set`, and a resync's `captions`.
@@ -1470,7 +1509,7 @@ impl DirectiveHandler {
                 }
                 (_, true) => {
                     if record_active {
-                        *self.state.record_tap.locked() = None;
+                        self.state.detach_take();
                         if let Some(mut s) = self.state.record_session.locked().take() {
                             s.abandon();
                         }
@@ -1611,7 +1650,7 @@ impl DirectiveHandler {
                 Ok(())
             }
         };
-        *self.state.record_tap.locked() = None;
+        self.state.detach_take();
         *self.state.record_state.locked() = RecordState::Idle;
         match &result {
             Ok(()) => {
@@ -2306,7 +2345,50 @@ impl DirectiveHandler {
         *self.state.record_tap.locked() = Some(tap);
         *self.state.record_session.locked() = Some(session);
         *self.state.record_state.locked() = RecordState::Recording;
+        let here: Vec<String> = self
+            .state
+            .live
+            .guest_names
+            .locked()
+            .keys()
+            .cloned()
+            .collect();
+        for source in here {
+            if let Some(guest_id) = crate::live::guest_of_source(&source) {
+                self.record_guest(guest_id);
+            }
+        }
         Ok(())
+    }
+
+    /// While there is a take, a guest who is here has a file of their own
+    /// beside it (v0.4.46 row 94). Without one the show's goes on as it is.
+    fn record_guest(&self, guest_id: &str) {
+        let source = crate::live::guest_source_id(guest_id);
+        let Some(mailbox) = self.state.live.mailbox(&source) else {
+            return;
+        };
+        let name = self.state.live.guest_names.locked().get(&source).cloned();
+        let name = name.map(|n| n.locked().clone()).unwrap_or_default();
+        let state = Arc::downgrade(&self.state);
+        let clock = Arc::new(move || state.upgrade()?.master_frame());
+        let way = match self.state.record_session.locked().as_mut() {
+            Some(take) => take.guests.of(guest_id, &name, clock),
+            None => return,
+        };
+        match way {
+            Ok((pictures, tap)) => {
+                mailbox.copy_to(Some(pictures));
+                self.state
+                    .push_audio_command(crate::audio_control::AudioCommand::TapGuest {
+                        guest_id: guest_id.to_string(),
+                        tap: crate::audio_control::GuestTap(tap),
+                    });
+            }
+            Err(e) => {
+                tracing::warn!(guest = %guest_id, err = %e, "record: a guest has no file of their own");
+            }
+        }
     }
 
     /// `record.stop` ends the take gracefully: signal + bounded wait for the
@@ -2382,7 +2464,7 @@ impl DirectiveHandler {
             // successful stop below); the next start/load clears anyway.
             None => Ok(()),
         };
-        *self.state.record_tap.locked() = None;
+        self.state.detach_take();
         *self.state.record_state.locked() = RecordState::Idle;
         match &result {
             Ok(()) if owned => {
@@ -3127,6 +3209,9 @@ impl DirectiveHandler {
         }
         // Row 52: and each guest's, of those this engine has.
         for (id, guest) in guests.into_iter().flatten() {
+            if let Some(in_show) = guest.let_in {
+                self.let_guest_in(id.clone(), in_show, 0);
+            }
             set("guest".into(), Some(id.clone()), guest.own);
             if let Some(heard) = guest.heard {
                 set("guestReturn".into(), Some(id), heard);
@@ -4432,6 +4517,7 @@ impl DirectiveHandler {
                     return_producer,
                 )))),
             });
+        self.record_guest(guest_id);
         Ok(())
     }
 
@@ -4984,6 +5070,9 @@ struct GivenGuest {
     own: GivenBus,
     #[serde(rename = "return")]
     heard: Option<GivenBus>,
+    /// Whether they are in the show, or backstage (v0.4.46 row 92).
+    #[serde(rename = "letIn")]
+    let_in: Option<bool>,
 }
 
 /// What of the show is not as its package was written, beside the added items;

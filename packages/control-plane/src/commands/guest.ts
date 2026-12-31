@@ -37,6 +37,8 @@ export function guestHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
         displayName: payload.displayName as string | undefined,
         layout: "full",
         muted: false,
+        // v0.4.46 row 92: nobody has asked for them yet.
+        letIn: false,
         returnConfig: { mode: "programMinusSelf", includeOtherGuests: true },
       });
       // v0.4.46 row 8: the engine starts the guest's level and return level
@@ -60,6 +62,37 @@ export function guestHandlers(reg: CommandRegistry, deps: DispatchDeps): void {
       // v0.4.46 row 11: talk to a guest who left ends (the engine's
       // remove_guest ends it too).
       if (ctx.state.talkback?.guestId === guestId) ctx.state.talkback = null;
+      return {};
+    },
+  });
+
+  // v0.4.46 row 92: a guest is let into the show by voice alone, or goes
+  // backstage again. `letIn` goes with the directive (dispatch step 6).
+  reg.set("guest.backstage", {
+    forward: true,
+    handler: (ctx, payload): HandlerOutput => {
+      const goes = payload.backstage === true;
+      // A routine is the operator's own; what begins by itself opens no microphone.
+      if (ctx.byRule && ctx.begun !== "hand" && !(goes && ctx.begun)) {
+        throw new CpError("E_AUTH", ctx.begun ? "a routine that began by itself lets nobody in" : "who is heard is the operator's to say: a rule may not let a guest in or out");
+      }
+      const guest = mustGuest(ctxStateOf(ctx), String(payload.guestId));
+      if (goes && ctx.state.isOnView(guest.guestId)) {
+        throw new CpError("E_FORBIDDEN_STATE", `${guest.displayName ?? "the guest"} is on the View: mute them, or take them off it first`);
+      }
+      guest.letIn = !goes;
+      return {};
+    },
+  });
+
+  // v0.4.46 row 93: words to a guest, which only their own page shows.
+  reg.set("guest.message", {
+    forward: false,
+    handler: (ctx, payload): HandlerOutput => {
+      if (ctx.byRule && !ctx.begun) throw new CpError("E_AUTH", "a guest is written to by the operator: a rule may not");
+      const guest = mustGuest(ctxStateOf(ctx), String(payload.guestId));
+      // eslint-disable-next-line no-control-regex
+      guest.message = String(payload.text).replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim() || undefined;
       return {};
     },
   });

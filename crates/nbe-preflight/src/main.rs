@@ -267,6 +267,8 @@ const REGISTERED_COMMANDS: &[&str] = &[
     "audio.analyzer.set",
     "audio.talkback",
     "guest.mute",
+    "guest.backstage",
+    "guest.message",
     "guest.connect",
     "guest.disconnect",
     "guest.setLayout",
@@ -340,6 +342,8 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
         "audio.dynamics.set" => &["processor", "active"],
         "audio.analyzer.set" => &["active"],
         "audio.talkback" => &["on"],
+        "guest.backstage" => &["guestId", "backstage"],
+        "guest.message" => &["guestId", "text"],
         "guest.mute"
         | "guest.connect"
         | "guest.disconnect"
@@ -369,10 +373,13 @@ fn required_payload_keys(action: &str) -> &'static [&'static str] {
 /// brings its rules and its deck keys with it, each under any label: none may
 /// open a camera or a microphone (v0.4.46 row 39), say where the operator's
 /// stream goes (row 42), whose chat their Mac reads (row 48), whether their
-/// Zoom call is shown the show (row 51), or which feeds it reads (row 71).
+/// Zoom call is shown the show (row 51), which feeds it reads (row 71), who of
+/// the guests is heard (row 92) or what they are told (row 93).
 const NOT_FOR_A_SHOW: &[&str] = &[
     "input.set",
     "webcam.set",
+    "guest.backstage",
+    "guest.message",
     "stream.place.set",
     "chat.set",
     "ticker.feed.set",

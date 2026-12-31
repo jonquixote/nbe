@@ -334,6 +334,13 @@ impl Drop for PixelBufferWriteGuard<'_> {
     }
 }
 
+/// The order of a picture's bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Rgba,
+    Bgra,
+}
+
 /// A hardware H.264 encode session over one stream.
 ///
 /// Sessions are a bounded resource (see `DecodeSession` in `super` for the
@@ -532,7 +539,7 @@ impl EncodeSession {
     /// the session drains ([`Self::set_drain_delivered`]).
     pub fn encode_rgba(&mut self, rgba: &[u8]) -> Result<Vec<EncodedUnit>, EncodeError> {
         let pts_index = self.frame_index;
-        self.feed_rgba(rgba, pts_index)
+        self.feed(rgba, Order::Rgba, pts_index)
     }
 
     /// [`Self::encode_rgba`] with the PTS supplied by the caller: `pts_index /
@@ -547,6 +554,24 @@ impl EncodeSession {
         rgba: &[u8],
         pts_index: u64,
     ) -> Result<Vec<EncodedUnit>, EncodeError> {
+        self.encode_at(rgba, Order::Rgba, pts_index)
+    }
+
+    /// [`Self::encode_rgba_at`] for a picture that is BGRA, as a guest's comes.
+    pub fn encode_bgra_at(
+        &mut self,
+        bgra: &[u8],
+        pts_index: u64,
+    ) -> Result<Vec<EncodedUnit>, EncodeError> {
+        self.encode_at(bgra, Order::Bgra, pts_index)
+    }
+
+    fn encode_at(
+        &mut self,
+        pixels: &[u8],
+        order: Order,
+        pts_index: u64,
+    ) -> Result<Vec<EncodedUnit>, EncodeError> {
         if let Some(last) = self.last_pts_index {
             if pts_index <= last {
                 return Err(no_hardware(format!(
@@ -554,12 +579,17 @@ impl EncodeSession {
                 )));
             }
         }
-        let units = self.feed_rgba(rgba, pts_index)?;
+        let units = self.feed(pixels, order, pts_index)?;
         self.last_pts_index = Some(pts_index);
         Ok(units)
     }
 
-    fn feed_rgba(&mut self, rgba: &[u8], pts_index: u64) -> Result<Vec<EncodedUnit>, EncodeError> {
+    fn feed(
+        &mut self,
+        pixels: &[u8],
+        order: Order,
+        pts_index: u64,
+    ) -> Result<Vec<EncodedUnit>, EncodeError> {
         let expected = (self.width as usize)
             .checked_mul(self.height as usize)
             .and_then(|pixels| pixels.checked_mul(4))
@@ -569,12 +599,12 @@ impl EncodeSession {
                     self.width, self.height
                 ))
             })?;
-        if rgba.len() != expected {
+        if pixels.len() != expected {
             return Err(no_hardware(format!(
                 "expected {expected} bytes of RGBA for {}x{}, got {}",
                 self.width,
                 self.height,
-                rgba.len()
+                pixels.len()
             )));
         }
         let Some(session) = self.session.as_ref() else {
@@ -583,7 +613,7 @@ impl EncodeSession {
         unsafe {
             feed_frame(
                 session,
-                rgba,
+                (pixels, order),
                 self.width,
                 self.height,
                 pts_index,
@@ -878,7 +908,7 @@ unsafe fn set_number_property(
 /// hand it to the encoder with PTS `frame_index / fps`.
 unsafe fn feed_frame(
     session: &CFRetained<VTCompressionSession>,
-    rgba: &[u8],
+    (pixels, order): (&[u8], Order),
     width: u32,
     height: u32,
     pts_index: u64,
@@ -943,10 +973,15 @@ unsafe fn feed_frame(
             )));
         }
 
-        // RGBA (caller) → BGRA (encoder). In range by the checks above.
-        let src = rgba.as_ptr();
+        // Into BGRA (encoder). In range by the checks above.
+        let src = pixels.as_ptr();
         let dst = base as *mut u8;
         for row in 0..pool_height {
+            if order == Order::Bgra {
+                let from = src.add(row * row_bytes);
+                std::ptr::copy_nonoverlapping(from, dst.add(row * stride), row_bytes);
+                continue;
+            }
             for col in 0..pool_width {
                 let s = src.add((row * pool_width + col) * 4);
                 let d = dst.add(row * stride + col * 4);

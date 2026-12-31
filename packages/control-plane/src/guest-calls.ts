@@ -12,7 +12,8 @@
 //! same name; those of the guest whose invite is no longer good, or that this
 //! control plane never let in, are ended. After `guest.disconnect` that is
 //! every call of theirs. At `guest.connect` it is whatever was left behind,
-//! never a guest who came in early with the new invite.
+//! never a guest who came in early with the new invite, nor one the media
+//! server is still asking about: it lists a call before it asks.
 //!
 //! The media server's API can also change its settings, so it is asked by
 //! nobody but this process: it listens on this machine alone, its admission
@@ -27,6 +28,8 @@ import { LOOPBACK, returnPath, type GuestLinks, type MediaAuthRequest } from "./
 export const MEDIA_API_TIMEOUT_MS = 1000;
 /** A call told to end is gone from the list within this many looks, 50 ms apart. */
 const LOOKS = 20;
+/** One nobody has asked about yet is left to its question for this many looks. */
+const ASKING = 10;
 const RETRY_MAX_MS = 30_000;
 
 export interface GuestCallsOptions {
@@ -73,6 +76,7 @@ export class GuestCalls {
     if (this.opts.api === null) return 0;
     const theirs = new Set([guestId, returnPath(guestId)]);
     const ended = new Set<string>();
+    const unasked = new Map<string, number>();
     for (let look = 0; look < LOOKS; look++) {
       if (look > 0) await new Promise((r) => setTimeout(r, 50));
       const calls = await this.calls();
@@ -83,6 +87,11 @@ export class GuestCalls {
       }
       for (const c of left) {
         if (ended.has(c.id)) continue;
+        if (!this.opts.links.knows(c.id)) {
+          const looks = (unasked.get(c.id) ?? 0) + 1;
+          unasked.set(c.id, looks);
+          if (looks <= ASKING) continue;
+        }
         // 404: it ended by itself since it was listed.
         const r = await this.ask(`/v3/webrtc/sessions/kick/${encodeURIComponent(c.id)}`, "POST");
         if (r !== null && r.status !== 200 && r.status !== 404) throw new Error(`the media server answered ${r.status}`);
