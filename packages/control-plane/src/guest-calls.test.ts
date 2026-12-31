@@ -123,6 +123,23 @@ test("the next one waited for by that name keeps their call: in on the new invit
   assert.equal(links.letIn("next", "g2"), false, "a call is its own guest's only");
 });
 
+test("a call the media server is still asking about is not ended: the next guest's, sent while the last one's ends", async (t) => {
+  const media = await mediaServer(t);
+  const links = new GuestLinks();
+  const calls = new GuestCalls({ api: `http://127.0.0.1:${media.port}`, links });
+  const old = links.issue("g1");
+  comesIn(links, media, old.token, "g1", "old");
+  links.revokeAllOf("g1");
+  // The media server lists a call from its start, and asks about it after.
+  const next = links.issue("g1");
+  media.calls.push({ id: "next", path: "g1" });
+  const asked = setTimeout(() => links.admit(next.token, "g1", "10.0.0.9", "next"), 120);
+  t.after(() => clearTimeout(asked));
+  assert.equal(await calls.clear("g1"), 1);
+  assert.deepEqual(media.kicked, ["old"]);
+  assert.deepEqual(media.calls, [{ id: "next", path: "g1" }]);
+});
+
 test("a media server that is not running holds nobody; one that refuses, or does not answer, has ended nothing", async (t) => {
   const media = await mediaServer(t);
   const links = new GuestLinks();

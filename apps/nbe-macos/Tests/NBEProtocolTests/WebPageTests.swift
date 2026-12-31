@@ -346,6 +346,8 @@ final class ScreenHostTests: XCTestCase {
         // Let go, nothing it still hands over is passed on.
         await capture.end()
         XCTAssertNil(capture.stream)
+        // One that was being handed over in that moment is dealt with first.
+        await withCheckedContinuation { k in capture.after { k.resume() } }
         let count = got.count
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(got.count, count)

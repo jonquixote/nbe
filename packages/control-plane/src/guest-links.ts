@@ -137,7 +137,6 @@ export class GuestLinks {
     const e = this.ledger.get(jti);
     if (!e) return null;
     e.revoked = true;
-    this.forgetCalls(jti);
     return e.guestId;
   }
 
@@ -166,8 +165,9 @@ export class GuestLinks {
     return [...this.calls.values()].includes(v.claims.jti) ? "in" : "no";
   }
 
-  private forgetCalls(jti: string): void {
-    for (const [id, by] of this.calls) if (by === jti) this.calls.delete(id);
+  /** Whether the media server's call `id` ever came in with a link of this control plane's. */
+  knows(id: string): boolean {
+    return this.calls.has(id);
   }
 
   /** Every link issued for the guest admits nothing more (v0.4.46 row 79): how many still did. */
@@ -176,7 +176,6 @@ export class GuestLinks {
     for (const [jti, e] of this.ledger) {
       if (e.guestId !== guestId || e.revoked) continue;
       e.revoked = true;
-      this.forgetCalls(jti);
       if (e.exp > this.nowSec() && e.used < e.maxUses) live += 1;
     }
     return live;
