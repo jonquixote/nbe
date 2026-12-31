@@ -205,13 +205,27 @@ test("it is told to who is in the show by their own invite, and a dropped guest 
   const { tag } = (await (await ask(token)).json()) as Told;
   const waits = ask(token, tag);
   await sleep(60);
+  const began = Date.now();
   await run("guest.disconnect", { guestId: "g1" });
   assert.equal((await waits).status, 410, "they need not find out by a call that breaks off");
+  assert.ok(Date.now() - began < 5000, "at once, not when the question has waited itself out");
   assert.equal((await ask(token)).status, 410);
   assert.equal((await ask(other, undefined, "g2")).status, 200, "the other guest stays");
+  // An invite withdrawn by itself: g2 stands where they stood, and is told as soon.
+  const { tag: theirs } = (await (await ask(other, undefined, "g2")).json()) as Told;
+  const held = ask(other, theirs, "g2");
+  await sleep(60);
+  const { jti } = JSON.parse(Buffer.from(other.split(".")[1]!, "base64url").toString("utf8")) as { jti: string };
+  const withdrawn = Date.now();
+  await run("guest.revokeLink", { jti });
+  assert.equal((await held).status, 410);
+  assert.ok(Date.now() - withdrawn < 5000);
 });
 
-test("a question is held until it is stale, somebody else's change leaves it, and few are held at once", async () => {
+test("a question is held until it is stale, somebody else's change leaves it, and few are held at once", async (t) => {
+  // A held question's own timer keeps no process up, and here there is no server that does.
+  const awake = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(awake));
   const stands: Record<string, Stand> = { a: { ...NOWHERE }, b: { ...NOWHERE } };
   const watch = new StandWatch((id) => stands[id]!, 40);
   const stay = () => {};

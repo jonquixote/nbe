@@ -39,6 +39,7 @@ export function tagOf(stand: Stand): string {
 
 interface Held {
   was: string | null;
+  over(): boolean;
   answer(): void;
 }
 
@@ -50,8 +51,11 @@ export class StandWatch {
     private readonly holdMs: number = STAND_HOLD_MS,
   ) {}
 
-  /** Answers when it is not as `was` says, or after a while as it is. `gone`: whoever asked no longer waits. */
-  ask(guestId: string, was: string | null, gone: (then: () => void) => void): Promise<Stand & { tag: string }> {
+  /**
+   * Answers when it is not as `was` says, or after a while as it is. `gone`: whoever asked no longer waits.
+   * `over`: whether their call is; one who stood nowhere stands no differently once dropped, and is told all the same.
+   */
+  ask(guestId: string, was: string | null, gone: (then: () => void) => void, over: () => boolean = () => false): Promise<Stand & { tag: string }> {
     const now = (): Stand & { tag: string } => {
       const stand = this.standOf(guestId);
       return { ...stand, tag: tagOf(stand) };
@@ -62,6 +66,7 @@ export class StandWatch {
       const of = this.held.get(guestId) ?? [];
       const one: Held = {
         was,
+        over,
         answer: () => {
           clearTimeout(timer);
           const at = of.indexOf(one);
@@ -80,11 +85,11 @@ export class StandWatch {
     });
   }
 
-  /** The show has changed: whoever stands elsewhere now is told. */
+  /** The show has changed: whoever stands elsewhere now, or whose call is over, is told. */
   changed(): void {
     for (const [guestId, of] of [...this.held]) {
       const tag = tagOf(this.standOf(guestId));
-      for (const one of [...of]) if (one.was !== tag) one.answer();
+      for (const one of [...of]) if (one.was !== tag || one.over()) one.answer();
     }
   }
 }

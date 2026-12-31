@@ -302,10 +302,11 @@ export async function handleGuestPortal(req: IncomingMessage, res: ServerRespons
       return reply(res, 401, "no call came in with this link", { "www-authenticate": "Bearer" });
     }
     const was = new URL(req.url ?? "", "http://localhost").searchParams.get("was");
-    const stand = await deps.stands.ask(guestId, was, (then) => res.once("close", then));
+    const over = (): boolean => deps.links.holds(token!, guestId, ip) === "over";
+    const stand = await deps.stands.ask(guestId, was, (then) => res.once("close", then), over);
     if (res.destroyed) return;
     // Dropped while it waited: the answer is that, not where nobody stands.
-    if (deps.links.holds(token!, guestId, ip) === "over") return reply(res, 410, "the call is over");
+    if (over()) return reply(res, 410, "the call is over");
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify(stand));
     return;

@@ -270,8 +270,7 @@ final class BoardHandsTests: XCTestCase {
         let guest = try XCTUnwrap(rows.firstIndex { $0.kind == .guest && $0.fader != nil })
         XCTAssertEqual(rows[0].fader, "mic")
         let page = try XCTUnwrap(rows.firstIndex { $0.kind == .page })
-        /// Counted with a guest's keys under the name; beside one this short they fit.
-        func height(_ row: InputRow) -> Double { InputFold.height(row, width: layout.side) - (row.kind == .guest ? 32 : 0) }
+        func height(_ row: InputRow) -> Double { InputFold.height(row, width: layout.side) }
         /// Where the row at `row` begins while the one named is open.
         func top(_ row: Int, open: Int?) -> Double {
             let id = open.map { rows[$0].id }, line = InputFold.lines(rows, open: id, width: layout.side, height: layout.inputs)
@@ -290,7 +289,8 @@ final class BoardHandsTests: XCTestCase {
             }))
         }
         let ofMic = top(0, open: nil) + InputFold.height(rows[0], width: layout.side) - 22
-        func fader(_ row: Int) -> Double { top(row, open: row) + height(rows[row]) - 22 }
+        /// Under a guest's fader is the field for the words on their screen: 24 high, 6 below it.
+        func fader(_ row: Int) -> Double { top(row, open: row) + height(rows[row]) - 22 - (rows[row].kind == .guest ? 30 : 0) }
         XCTAssertEqual(moves(ofMic), ["mic"], "the microphone never folds")
         XCTAssertEqual(moves(fader(guest)), [], "a line has no fader")
         click(arrow(guest, open: nil))
